@@ -1,0 +1,323 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+var (
+	acmeAdmin = &runActor{Login: "acme-admin", ID: 7001}
+	acmeDev   = &runActor{Login: "acme-dev", ID: 7002}
+)
+
+func beforeWrite(r *writerRecord) { r.RulesetHistory = r.RulesetHistory[1:] }
+
+func rolledBackAt(cutover, rollback string) func(*writerRecord) {
+	return func(r *writerRecord) {
+		r.RulesetHistory[0].UpdatedAt = at(cutover)
+		back := rulesetVersion{VersionID: 3, UpdatedAt: at(rollback), State: r.RulesetHistory[1].State}
+		r.RulesetHistory = slices.Insert(r.RulesetHistory, 0, back)
+	}
+}
+
+func otherAppMerge(r *writerRecord) {
+	insertBelow(r, sha("c107"), sha("c1b2"), "2026-12-22T08:00:00Z", "2026-12-22T08:00:00Z", "pr_merge")
+	r.Merges[sha("c1b2")] = []writerPull{mergedPull(112, sha("a112"), sha("c1b2"), "2026-12-22T08:00:00Z", otherBot)}
+}
+
+func ordinaryMergesOnly(r *writerRecord) {
+	r.Journal = []writerJournalRow{}
+	otherAppMerge(r)
+}
+
+func writerIntervalCases() []struct {
+	name  string
+	edit  func(*writerRecord)
+	code  int
+	fault string
+} {
+	return []struct {
+		name  string
+		edit  func(*writerRecord)
+		code  int
+		fault string
+	}{
+		{"interval-pass", nil, 0, "main: 6 commits from 2026-12-22T01:00:00Z until 2026-12-23T01:00:00Z"},
+		{"agent-merge-under-standing-success-passes", nil, 0, "within the known limit, from the cutover's write: commit " + sha("c107") + " (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z), under merge-bot success (check run 9207, posted 2026-12-23T00:04:58Z)"},
+		{"admin-merge-passes", nil, 0, "admin's merge, from the cutover's write: commit " + sha("c111") + " (#111, merged by acme-admin at 2026-12-22T06:00:00Z)"},
+		{"admin-direct-push-passes", nil, 0, "admin's push, from the cutover's write: commit " + sha("d0d1") + " (no pull request's merge, pushed by acme-admin at 2026-12-22T07:00:00Z)"},
+		{"app-merge-no-row-no-success", func(r *writerRecord) { r.Checks[sha("a107")] = []writerCheckRun{} }, 1,
+			"commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #107's head " + sha("a107") + " when it merged"},
+		{"app-merge-no-row-success-replaced", func(r *writerRecord) {
+			r.Checks[sha("a107")] = append(r.Checks[sha("a107")], botRun(9208, "failure", "2026-12-23T00:04:59Z"))
+		}, 1, "commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-23T00:05:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #107's head " + sha("a107") + " when it merged"},
+		{"success-before-read", func(r *writerRecord) { r.Checks[sha("a102")][0].StartedAt = at("2026-12-22T01:59:00Z") }, 1,
+			"#102's merge-bot success (check run 9102) was posted at 2026-12-22T01:59:00Z, before its row read main at 2026-12-22T02:00:00.25Z"},
+		{"read-main-not-held", func(r *writerRecord) {
+			r.Journal[1].Action, r.Journal[1].MainBefore = "success_posted", sha("c102")
+		}, 1, "the row of #104 read main at " + sha("c102") + ", which main no longer held: " + sha("c103") + " replaced it at 2026-12-22T02:00:06Z, before the row's write at 2026-12-22T03:00:00.4Z"},
+		{"found-done-other-head", func(r *writerRecord) {
+			r.Merges[sha("c104")][0].Head.SHA = sha("a1f4")
+			r.Checks[sha("a1f4")] = []writerCheckRun{botRun(9204, "success", "2026-12-22T03:00:00Z")}
+		}, 1, "found done: #104 merged at " + sha("a1f4") + ", not at " + sha("a104") + ", the head its group tested"},
+		{"found-done-other-parent", func(r *writerRecord) {
+			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
+			r.Merges[sha("c1b1")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b1"), "2026-12-22T02:30:00Z", acmeAdmin)}
+		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read on main"},
+		{"journaled-merge-by-admin-fails", func(r *writerRecord) { r.Merges[sha("c102")][0].MergedBy = acmeAdmin }, 1,
+			"#102's merged_by is acme-admin (7001), not legion-implementer[bot] (343353655)"},
+		{"other-app-merge-outside-known-limit", otherAppMerge, 1,
+			"commit " + sha("c1b2") + " on main (#112, merged by sjawhar-agent[bot] at 2026-12-22T08:00:00Z) has no journal row, and from the cutover's write a merge by sjawhar-agent[bot] is neither App 5341240's merge within the known limit nor an admin's through the bypass"},
+		{"non-admin-push-outside-known-limit", func(r *writerRecord) {
+			insertBelow(r, sha("c107"), sha("e0f1"), "2026-12-22T08:00:00Z", "2026-12-22T08:00:00Z", "push")
+			r.Activity[slices.IndexFunc(r.Activity, func(a mainUpdate) bool { return a.After == sha("e0f1") })].Actor = acmeDev
+			r.Merges[sha("e0f1")] = []writerPull{}
+			r.Permissions["acme-dev"] = "write"
+		}, 1, "commit " + sha("e0f1") + " on main (no pull request's merge, pushed by acme-dev at 2026-12-22T08:00:00Z) has no journal row, and from the cutover's write a push by acme-dev (write permission) is neither App 5341240's merge within the known limit nor an admin's through the bypass"},
+		{"before-write-ordinary-merge-not-a-violation", func(r *writerRecord) {
+			beforeWrite(r)
+			ordinaryMergesOnly(r)
+		}, 0, "merge that main's rules allowed, before the cutover's write: commit " + sha("c1b2") + " (#112, merged by sjawhar-agent[bot] at 2026-12-22T08:00:00Z)"},
+		{"after-rollback-ordinary-merge-not-a-violation", func(r *writerRecord) {
+			rolledBackAt("2026-12-20T01:00:00Z", "2026-12-22T00:30:00Z")(r)
+			ordinaryMergesOnly(r)
+		}, 0, "merge that main's rules allowed, after a rollback of the cutover: commit " + sha("c1b2") + " (#112, merged by sjawhar-agent[bot] at 2026-12-22T08:00:00Z)"},
+		{"before-write-bot-merge-fails", beforeWrite, 1,
+			"commit " + sha("c102") + " on main (#102, merged by legion-implementer[bot] at 2026-12-22T02:00:05Z) is a merge by the bot before the cutover's write, when the bot merges nothing"},
+		{"after-rollback-bot-merge-fails", rolledBackAt("2026-12-20T01:00:00Z", "2026-12-22T00:30:00Z"), 1,
+			"commit " + sha("c102") + " on main (#102, merged by legion-implementer[bot] at 2026-12-22T02:00:05Z) is a merge by the bot after a rollback of the cutover, when the bot merges nothing"},
+		{"rollback-write-inside-interval", rolledBackAt("2026-12-22T01:00:00Z", "2026-12-22T05:00:00Z"), 0,
+			"admin's merge, after a rollback of the cutover: commit " + sha("c111") + " (#111, merged by acme-admin at 2026-12-22T06:00:00Z)"},
+		{"success-standing-at-interval-end", func(r *writerRecord) {
+			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
+		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the interval's end on #106's head " + sha("a106") + ", which the bot is not merging"},
+		{"history-unreadable", func(r *writerRecord) { r.Main = nil }, 3, "origin/main's first-parent history was not read"},
+		{"check-runs-unreadable", func(r *writerRecord) { delete(r.Checks, sha("a102")) }, 3, "merge-bot check runs at #102's merged head " + sha("a102") + " were not read"},
+		{"known-limit-check-runs-unreadable", func(r *writerRecord) { delete(r.Checks, sha("a107")) }, 3, "merge-bot check runs at #107's merged head " + sha("a107") + " were not read"},
+		{"ruleset-history-unreadable", func(r *writerRecord) { r.RulesetHistory = nil }, 3, "ruleset 12331919's version history was not read"},
+		{"ruleset-history-starts-in-interval", func(r *writerRecord) {
+			r.RulesetHistory = r.RulesetHistory[:1]
+			r.RulesetHistory[0].UpdatedAt = at("2026-12-22T02:30:00Z")
+		}, 3, "ruleset 12331919's history holds no version from before 2026-12-22T02:00:05Z, when " + sha("c102") + " landed"},
+		{"ruleset-version-unread", func(r *writerRecord) { r.RulesetHistory[0].State = nil }, 3, "version 2 of ruleset 12331919: its state was not read"},
+		{"admin-permission-unread", func(r *writerRecord) { delete(r.Permissions, "acme-admin") }, 3,
+			"the repository permission of acme-admin, who made commit " + sha("c111") + " on main, was not read"},
+		{"read-before-interval-end", func(r *writerRecord) { r.ReadAt = at("2026-12-23T00:59:00Z") }, 3, "the reading began at 2026-12-23T00:59:00Z, before the interval's end"},
+	}
+}
+
+func TestWriterIntervalFromFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range writerIntervalCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[writerRecord](t, "writer", "interval-pass")
+			if tc.edit != nil {
+				tc.edit(&r)
+			}
+			code, text := runWriter(t, r)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+func TestWriterIntervalFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		message string
+	}{
+		{"from-without-until", []string{"--from", "2026-12-09T05:00:00Z"}, "writer requires --day YYYY-MM-DD, or --from and --until in RFC 3339"},
+		{"until-without-from", []string{"--until", "2026-12-10T05:00:00Z"}, "writer requires --day YYYY-MM-DD, or --from and --until in RFC 3339"},
+		{"day-and-interval", []string{"--day", "2026-12-09", "--from", "2026-12-09T05:00:00Z", "--until", "2026-12-10T05:00:00Z"}, "writer takes --day or --from and --until, not both"},
+		{"until-before-from", []string{"--from", "2026-12-10T05:00:00Z", "--until", "2026-12-09T05:00:00Z"}, "--until must come after --from"},
+		{"from-not-rfc3339", []string{"--from", "2026-12-09", "--until", "2026-12-10T05:00:00Z"}, "--from must be RFC 3339"},
+		{"day-not-a-date", []string{"--day", "2026-12-09T05:00:00Z"}, "--day must be YYYY-MM-DD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"writer"}, tc.args...), &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), tc.message) {
+				t.Fatalf("exit=%d, want 2 with %q: %s%s", code, tc.message, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
+	dir, commits := writerRepo(t, "2026-12-08T10:00:00Z", "2026-12-09T06:00:00Z", "2026-12-09T23:30:00Z", "2026-12-10T01:00:00Z")
+	base, push, agent, merge := commits[0], commits[1], commits[2], commits[3]
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
+	const rulesetPath = "/repos/acme/widgets/rulesets/12331919"
+	bot := map[string]any{"login": "legion-implementer[bot]", "id": 343353655}
+	admin := map[string]any{"login": "acme-admin", "id": 7001}
+	requiring := func(context string, app int) map[string]any {
+		return map[string]any{
+			"id": 12331919, "target": "branch", "enforcement": "active",
+			"conditions":    map[string]any{"ref_name": map[string]any{"include": []any{"~DEFAULT_BRANCH"}, "exclude": []any{}}},
+			"bypass_actors": []any{map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}},
+			"rules": []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{
+				"required_status_checks": []any{map[string]any{"context": context, "integration_id": app}},
+			}}},
+		}
+	}
+	version := func(id int, updated string) map[string]any {
+		return map[string]any{"version_id": id, "actor": map[string]any{"id": 5074378, "type": "User"}, "updated_at": updated}
+	}
+	states := map[string]map[string]any{"1": requiring("ci", 15368), "2": requiring("merge-bot", 5341240)}
+	pull := func(number int, head, commit, mergedAt string) map[string]any {
+		return map[string]any{"number": number, "head": map[string]any{"sha": head}, "merged_at": mergedAt, "merge_commit_sha": commit, "merged_by": bot}
+	}
+	pulls := map[string][]any{
+		merge: {pull(13, sha("a013"), merge, "2026-12-10T01:00:00Z")},
+		agent: {pull(12, sha("a012"), agent, "2026-12-09T23:30:00Z")},
+		push:  {},
+		base:  {},
+	}
+	success := func(id int64, at string) map[string]any {
+		return map[string]any{"check_runs": []any{map[string]any{"id": id, "name": "merge-bot", "status": "completed", "conclusion": "success", "started_at": at, "app": map[string]any{"id": 5341240}}}}
+	}
+	cutover := []any{version(3, "2026-12-10T05:00:00Z"), version(2, "2026-12-09T05:00:00Z"), version(1, "2026-11-01T00:00:00Z")}
+	for _, tc := range []struct {
+		name, broken, message string
+		code                  int
+		versions              []any
+	}{
+		{"pass", "", "admin's push, from the cutover's write: commit " + push, 0, cutover},
+		{"before-write", "", "commit " + merge + " on main (#13, merged by legion-implementer[bot] at 2026-12-10T01:00:00Z) is a merge by the bot before the cutover's write", 1, cutover[2:]},
+		{"history-unreadable", rulesetPath + "/history", "HTTP 403", 3, cutover},
+		{"version-unreadable", rulesetPath + "/history/2", "HTTP 403", 3, cutover},
+		{"permission-unreadable", "/repos/acme/widgets/collaborators/acme-admin/permission", "HTTP 403", 3, cutover},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var reads []string
+			days := map[string]bool{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				reads = append(reads, r.URL.Path)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+				path := r.URL.Path
+				if path == tc.broken {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				commit, _ := strings.CutSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/pulls")
+				switch {
+				case path == "/api/v2/merge-bot/journal":
+					day := r.URL.Query().Get("day")
+					mu.Lock()
+					days[day] = true
+					mu.Unlock()
+					entries := []any{}
+					if day == "2026-12-10" {
+						entries = append(entries, map[string]any{
+							"id": 13, "staging": "019b4a00-0000-7000-8000-000000000013", "action": "success_posted", "main_before": agent,
+							"layers":       []any{map[string]any{"number": 13, "head": sha("a013"), "commit": merge, "landed_at": "2026-12-10T01:00:00Z"}},
+							"refused_kind": "", "refused_reason": "",
+							"intended_at": "2026-12-10T00:59:59.5Z", "posted_at": "2026-12-10T00:59:59.8Z", "confirmed_at": "2026-12-10T01:00:03Z", "refused_at": nil, "failure_posted_at": nil,
+						})
+					} else if day != "2026-12-09" {
+						t.Errorf("journal read for %s, outside the interval", day)
+					}
+					reply(map[string]any{"entries": entries})
+				case path == "/repos/acme/widgets/git/ref/heads/main":
+					reply(map[string]any{"object": map[string]any{"sha": merge}})
+				case path == "/repos/acme/widgets/activity":
+					update := func(id int, before, after, at, kind string, actor map[string]any) map[string]any {
+						return map[string]any{"id": id, "before": before, "after": after, "timestamp": at, "activity_type": kind, "actor": actor}
+					}
+					reply([]any{
+						update(4, agent, merge, "2026-12-10T01:00:00Z", "pr_merge", bot),
+						update(3, push, agent, "2026-12-09T23:30:00Z", "pr_merge", bot),
+						update(2, base, push, "2026-12-09T06:00:00Z", "push", admin),
+						update(1, strings.Repeat("0", 40), base, "2026-12-08T10:00:00Z", "branch_creation", admin),
+					})
+				case strings.HasSuffix(path, "/pulls") && pulls[commit] != nil:
+					reply(pulls[commit])
+				case path == "/repos/acme/widgets/pulls/13":
+					reply(pulls[merge][0])
+				case path == "/repos/acme/widgets/pulls/12":
+					reply(pulls[agent][0])
+				case path == "/repos/acme/widgets/pulls":
+					reply([]any{})
+				case path == "/repos/acme/widgets/commits/"+sha("a013")+"/check-runs":
+					reply(success(130, "2026-12-10T01:00:00Z"))
+				case path == "/repos/acme/widgets/commits/"+sha("a012")+"/check-runs":
+					reply(success(120, "2026-12-09T23:29:58Z"))
+				case path == rulesetPath+"/history":
+					reply(tc.versions)
+				case strings.HasPrefix(path, rulesetPath+"/history/") && states[strings.TrimPrefix(path, rulesetPath+"/history/")] != nil:
+					id := strings.TrimPrefix(path, rulesetPath+"/history/")
+					read := version(map[string]int{"1": 1, "2": 2}[id], map[string]string{"1": "2026-11-01T00:00:00Z", "2": "2026-12-09T05:00:00Z"}[id])
+					read["state"] = states[id]
+					reply(read)
+				case path == "/repos/acme/widgets/collaborators/acme-admin/permission":
+					reply(map[string]any{"permission": "admin", "role_name": "admin", "user": admin})
+				case path == rulesetPath:
+					reply(states["2"])
+				default:
+					t.Errorf("unexpected read %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "writer.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--from", "2026-12-09T05:00:00Z", "--until", "2026-12-10T05:00:00Z", "--main-ref", "main", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			output := stdout.String() + stderr.String()
+			if code != tc.code || !strings.Contains(output, tc.message) {
+				t.Fatalf("live writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
+			}
+			if tc.broken != "" {
+				return
+			}
+			if !days["2026-12-09"] || !days["2026-12-10"] {
+				t.Errorf("journal days read %v, want both days of the interval", days)
+			}
+			if last := reads[len(reads)-1]; last != rulesetPath {
+				t.Errorf("the last read is %s, not the ruleset: %v", last, reads)
+			}
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded writerRecord
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if !recorded.From.Equal(at("2026-12-09T05:00:00Z")) || !recorded.Until.Equal(at("2026-12-10T05:00:00Z")) {
+				t.Errorf("recorded interval %s until %s", recorded.From, recorded.Until)
+			}
+			if len(recorded.Journal) != 1 || recorded.Permissions["acme-admin"] != "admin" || recorded.Checks[sha("a012")] == nil {
+				t.Errorf("record lacks a read: journal %v, permissions %v, checks %v", recorded.Journal, recorded.Permissions, recorded.Checks)
+			}
+			for _, v := range recorded.RulesetHistory {
+				if read := v.State != nil; read != v.UpdatedAt.Before(recorded.Until) {
+					t.Errorf("version %d, written %s: state read %v, want a read of each version written before the interval's end and no other", v.VersionID, v.UpdatedAt, read)
+				}
+			}
+			if tc.code == 0 && !strings.Contains(output, "within the known limit, from the cutover's write: commit "+agent) {
+				t.Errorf("the agent's merge under a standing success is not listed: %s", output)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if replay := run(t.Context(), []string{"writer", "--from-file", record}, &stdout, &stderr); replay != code {
+				t.Fatalf("replay exit=%d, live %d: %s%s", replay, code, &stdout, &stderr)
+			}
+		})
+	}
+}

@@ -16,6 +16,7 @@ type options struct {
 	before                                                               string
 	beforeTaken                                                          string
 	rollbackStarted                                                      string
+	intervalUntil                                                        string
 }
 
 var subcommands = []subcommand{

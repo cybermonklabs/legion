@@ -42,6 +42,7 @@ go_library(
         "verdict_time_population.go",
         "verdict_time_rules.go",
         "writer.go",
+        "writer_phase.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
     visibility = ["//visibility:private"],
@@ -104,6 +105,7 @@ go_test(
         "untouched_test.go",
         "verdict_time_rules_test.go",
         "verdict_time_test.go",
+        "writer_interval_test.go",
         "writer_test.go",
     ],
     data = glob(["testdata/**"]) + [

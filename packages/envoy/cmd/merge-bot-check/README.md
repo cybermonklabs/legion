@@ -5,6 +5,7 @@ Run from `packages/envoy`:
 ```sh
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set --profile cutover --before ruleset-before.json
+git fetch origin main && go run ./cmd/merge-bot-check writer --from <the cutover's write, RFC 3339> --until <24 hours later>
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
@@ -178,9 +179,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   attempt 1's jobs. Window mode does not test that a BEP stream ran to its end; it reads each
   invocation's command options.
   `--record` writes a window record with `ref_prefix`, which `--from-file` tells from a run record.
-- `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
-  (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
-  `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
+- `writer` checks who merged into `main` over an interval, by the phase of the cutover, against
+  the merge bot's journal (`GET /api/v2/merge-bot/journal`, read for each UTC day the interval
+  touches). The interval is `--from` until `--until` (RFC 3339), or the UTC day `--day`. The
+  Verification runs it over the 24 hours after the cutover's write and over the 24 hours after
+  the start of each rollback. Run it soon after the interval, from a checkout whose
+  `--main-ref` (default `origin/main`) was fetched after the interval's end. It reads that ref's whole
   first-parent history with git and places each commit by when it landed on `main`: when the
   update of `main` that brought it happened, as `main`'s activity log records it
   (`GET /repos/{repo}/activity?ref=refs/heads/main`, newest first, followed by its cursor only to
@@ -191,27 +195,56 @@ Both help forms accept `-h` and exit successfully without reading an API.
   holds `before`), so a rewind to a commit `main` held before brings nothing; the update that created `main`, from the all-zero commit, brings its `after` and every commit below it, with no compare. Committer dates are out of order
   on `main`, because the merge queue committed a group before `main` moved to it, and GitHub
   stamps a pull request's `merged_at` up to a second after `main` moved, so no rule reads either
-  to place a commit; a direct push after midnight counts on its own day only. The pull request
+  to place a commit; a direct push after the interval's end counts in a later interval only. The pull request
   GitHub merged as each commit (`GET /repos/{repo}/commits/{sha}/pulls`, then the pull request
   for its `merged_by`) names who merged it. The walk goes down from the tip to the first commit
-  that landed before the day and before every row's write, and stops sooner at a commit that
+  that landed before the interval and before every row's write, and stops sooner at a commit that
   nothing in the log, read to its end, dates. Each commit on the way costs one or two GitHub
-  calls, so a reading long after the day costs more; a `--main-ref` just past the day's end
+  calls, so a reading long after the interval costs more; a `--main-ref` just past the interval's end
   bounds it. A tip that is not GitHub's `main` must be on it (GitHub's `compare` gives `ahead` or
-  `identical`) and must have landed after the day's end; otherwise the day is UNKNOWN. A commit
+  `identical`) and must have landed after the interval's end; otherwise the interval is UNKNOWN. A commit
   no update in the activity log brought, an unread log, or a shallow checkout (a read error)
   gives UNKNOWN.
 
-  The rows are the day's journal: the route lists a row on each UTC day of its `intended_at`,
+  The phase of each commit that landed in the interval comes from ruleset 12331919's version
+  history (`GET /repos/{repo}/rulesets/12331919/history`, then
+  `GET /repos/{repo}/rulesets/12331919/history/{version_id}` for each version written before
+  the interval's end), not from the operator. The version in force when the commit landed (the
+  newest written at or before then) decides it: from the cutover's write while that version
+  applies to `main`, is active and requires `merge-bot` from App 5341240; after a rollback of the
+  cutover where it does not and an earlier version did; before the cutover's write where no
+  version has. A rollback before the cutover's write writes nothing, so its interval reads as
+  before the write. A history with no version from before a commit's landing, or a version whose
+  state was not read, gives UNKNOWN.
+
+  From the cutover's write, each commit is a bot merge or a merge found done (a layer of a row,
+  under the rules below), an admin's merge or push through the bypass, or a merge within the
+  known limit (`d-app-attribution-limit`). A commit a row names is judged by those rules whoever
+  merged it; no other reading saves it. A commit no row names passes as an admin's merge or push
+  where its actor (the pull request's `merged_by`, or the update's actor for a push) holds
+  `admin` permission on the repository (`GET /repos/{repo}/collaborators/{login}/permission`,
+  read now, not at the merge; a login ending in `[bot]` is an App's bot user, which holds no
+  repository role, so it is never read and never an admin). It passes as within the known limit
+  where `legion-implementer[bot]` merged it and the newest `merge-bot` run of App 5341240 posted
+  at its head no later than its merge is a success. Any other commit fails, with its actor. Before
+  the cutover's write and after a rollback, a commit a row names is a merge by the bot and fails,
+  since the bot merges nothing in stage mode, and every other commit passes. The report lists,
+  with its actor and phase, each admin's merge or push, each merge within the known limit, and
+  each other merge or push before the write or after a rollback. An unread permission of an actor
+  whose commit landed from the cutover's write gives UNKNOWN.
+
+  The rows are the interval's journal: the route lists a row on each UTC day of its `intended_at`,
   `posted_at` or `confirmed_at`, and of any layer's `landed_at`, and on each day it is open at the
   start, a unit row written before the day that the bot had neither confirmed nor posted failure
-  for by then. So a landing in flight for the whole day is in the answer. A row an older release
+  for by then; a row read on two days counts once, as last read, and a row written at or after
+  the interval's end is left out. So a landing in flight for the whole interval is in the answer. A row an older release
   wrote holds no `failure_posted_at` or `landed_at`, so it is missing from a day
   that only those times would name: a later day on which a layer of a row whose failure it posted
   merged, or the merge day of a row it found merged and wrote afterwards. A layer of such a row
-  then fails as having no journal row. Run the release that writes these times before the bot
-  lands anything. Each commit that
-  landed on the day must be the squash commit of a layer of one row, merged by
+  then reads as a commit no row names: within the known limit where a success of the bot stood
+  on its head, and a failure otherwise. Run the release that writes these times before the bot
+  lands anything. Each commit that a row names
+  must be the squash commit of a layer of that one row, merged by
   `legion-implementer[bot]` with id 343353655 at the head its group tested. A row's merged layers
   must be a run from its lowest layer, each held to the
   bot's own merge: on `main_before` or the layer below, with the success that let it merge. A
@@ -228,10 +261,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   later than the merge must be a success posted no earlier than the row's write, and no later run
   may replace it. GitHub stamps whole seconds, so these orders compare at the second.
 
-  At the day's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
+  At the interval's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
   (`success`, `neutral` or `skipped`) may stand on an open pull request's current head or on a
-  head a row of the day names, unless that head merged by then, or a row held its landing then.
-  Such a row was written before the day's end, was not confirmed before it, and posted that
+  head a row of the interval names, unless that head merged by then, or a row held its landing then.
+  Such a row was written before the interval's end, was not confirmed before it, and posted that
   success (it started no earlier than the row's write, and no run of the App that is not a success
   came after the write and before it); and its merge was confirmed at or after the end, the head
   is a layer of its merged run that merged then, or the bot gave the merge up at or after the end.
@@ -239,13 +272,14 @@ Both help forms accept `-h` and exit successfully without reading an API.
   it records no refusal (`failure_posted_at`): a success that stands at the end on a head the bot
   gave up before the end fails, with that time. Where only a row the journal has not settled
   could hold it, or a row whose give-up time the journal does not hold (a release before those
-  times wrote it) and whose success a later run replaced, the day is UNKNOWN. The ruleset's bypass
+  times wrote it) and whose success a later run replaced, the interval is UNKNOWN. The ruleset's bypass
   list must pass the same rule as in `required-set`, read after everything else. Missing or null
   `bypass_actors`, an unread journal, a refusal with no `refused_kind` (an older release wrote it)
-  or with a kind this check does not know, an unread check-run list or pull request, or a day with
-  no commit on `main` gives UNKNOWN. The report lists each merge found done with its head, its
-  parent and the time from its success to the merge. A reading lists the check runs of each open
-  pull request's head, one call or more for each.
+  or with a kind this check does not know, an unread check-run list or pull request, an unread
+  ruleset history, or an interval with no commit on `main` gives UNKNOWN. The report lists each
+  merge found done with its head, its parent and the time from its success to the merge. A reading
+  lists the check runs of each open pull request's head, and of the head of each pull request
+  `legion-implementer[bot]` merged in the interval, one call or more for each.
 - `private-names` checks recorded groups against the pull request base at the
   pass and the latest scan started by that pass. A sufficiently old successful
   scan makes its main-based omission wrong; a stacked pull request left out for

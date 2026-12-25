@@ -322,7 +322,7 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 		activityElsewhere, activityEnds                bool
 	}{
 		{"pass", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
-		{"second-page-success-stands", "success", tip, "", "stands at the day's end on #8's head " + head8, 1, false, false},
+		{"second-page-success-stands", "success", tip, "", "stands at the interval's end on #8's head " + head8, 1, false, false},
 		{"second-page-unreadable", "unreadable", tip, "", "HTTP 503", 3, false, false},
 		{"github-main-ahead", "failure", sha("e0e0"), "ahead", "PASS", 0, false, false},
 		{"github-main-diverged", "failure", sha("e0e0"), "diverged", "is not on GitHub's main " + sha("e0e0") + ": GitHub compares them as diverged", 3, false, false},
@@ -465,6 +465,11 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
+				case path == "/repos/acme/widgets/rulesets/12331919/history":
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"version_id": 2, "actor": map[string]any{"id": 5074378, "type": "User"}, "updated_at": "2026-12-01T00:00:00Z"}})
+				case path == "/repos/acme/widgets/rulesets/12331919/history/2":
+					required := map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "merge-bot", "integration_id": 5341240}}}}
+					_ = json.NewEncoder(w).Encode(map[string]any{"version_id": 2, "updated_at": "2026-12-01T00:00:00Z", "state": map[string]any{"id": 12331919, "target": "branch", "enforcement": "active", "conditions": map[string]any{"ref_name": map[string]any{"include": []any{"~DEFAULT_BRANCH"}, "exclude": []any{}}}, "rules": []any{required}}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
 					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
 					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})

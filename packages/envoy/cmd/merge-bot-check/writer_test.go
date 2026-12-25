@@ -174,7 +174,8 @@ func TestWriterFromFile(t *testing.T) {
 		{"no-journal-row", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c107"), sha("c1b0"), "2026-12-22T06:00:00Z", "2026-12-22T06:00:00Z", "pr_merge")
 			r.Merges[sha("c1b0")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b0"), "2026-12-22T06:00:00Z", botActor())}
-		}, 1, "commit " + sha("c1b0") + " on main (#110, merged by legion-implementer[bot] at 2026-12-22T06:00:00Z) has no journal row"},
+			r.Checks[sha("a110")] = []writerCheckRun{}
+		}, 1, "commit " + sha("c1b0") + " on main (#110, merged by legion-implementer[bot] at 2026-12-22T06:00:00Z) has no journal row, and no merge-bot success of App 5341240 stood on #110's head " + sha("a110") + " when it merged"},
 		{"direct-push-below-merge", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c102"), sha("d0d1"), "2026-12-21T23:50:00Z", "2026-12-22T01:59:00Z", "push")
 			r.Merges[sha("d0d1")] = []writerPull{}
@@ -187,6 +188,7 @@ func TestWriterFromFile(t *testing.T) {
 			commitOf(r, sha("c102")).CommittedAt = at("2026-12-21T23:59:00Z")
 			insertBelow(r, sha("c102"), sha("c1b2"), "2026-12-21T23:55:00Z", "2026-12-22T01:00:00Z", "pr_merge")
 			r.Merges[sha("c1b2")] = []writerPull{mergedPull(112, sha("a112"), sha("c1b2"), "2026-12-22T01:00:00Z", botActor())}
+			r.Checks[sha("a112")] = []writerCheckRun{}
 			r.Journal[0].MainBefore = sha("c1b2")
 		}, 1, "commit " + sha("c1b2") + " on main (#112, merged by legion-implementer[bot] at 2026-12-22T01:00:00Z) has no journal row"},
 		{"success-before-read", "day-pass", func(r *writerRecord) { r.Checks[sha("a104")][0].StartedAt = at("2026-12-22T02:59:00Z") }, 1, "#104's merge-bot success (check run 9104) was posted at 2026-12-22T02:59:00Z, before its row read main at 2026-12-22T03:00:00.4Z"},
@@ -230,9 +232,9 @@ func TestWriterFromFile(t *testing.T) {
 		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read on main"},
 		{"success-standing", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
-		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},
+		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the interval's end on #106's head " + sha("a106") + ", which the bot is not merging"},
 		{"merged-outside-landing", "day-pass", outsideLanding, 1, "commit " + sha("c1b0") + " on main (#105) is in a failure_posted journal row the bot did not confirm as its merge"},
-		{"layer-missing", "day-pass", func(r *writerRecord) { r.Journal[0].Layers = r.Journal[0].Layers[:1] }, 1, "commit " + sha("c103") + " on main (#103, merged by legion-implementer[bot] at 2026-12-22T02:00:06Z) has no journal row"},
+		{"layer-missing", "day-pass", func(r *writerRecord) { r.Journal[0].Layers = r.Journal[0].Layers[:1] }, 1, "the row of #104 read main at " + sha("c103") + ", but the bot's merge before it made " + sha("c102") + " and the journal holds no stop between them"},
 		{"layer-other-head", "day-pass", func(r *writerRecord) {
 			r.Merges[sha("c103")][0].Head.SHA = sha("a1f3")
 			r.Checks[sha("a1f3")] = []writerCheckRun{botRun(9203, "success", "2026-12-22T02:00:01Z")}
@@ -241,16 +243,16 @@ func TestWriterFromFile(t *testing.T) {
 		{"history-unreadable", "day-pass", func(r *writerRecord) { r.Main = nil }, 3, "origin/main's first-parent history was not read"},
 		{"history-no-boundary", "day-pass", func(r *writerRecord) { r.Main = r.Main[:4] }, 3, "origin/main's first-parent history ends at " + sha("c102") + ", and none of it landed before 2026-12-22T00:00:00Z"},
 		{"merges-unread", "day-pass", func(r *writerRecord) { delete(r.Merges, sha("c103")) }, 3, "the pull request GitHub merged as " + sha("c103") + ", on origin/main's first-parent history, was not read"},
-		{"not-fetched-past-day", "day-pass", func(r *writerRecord) { r.Main, r.TipCompare = r.Main[1:], "ahead" }, 3, "origin/main was not fetched past the day's end: its tip " + sha("c104") + " landed at 2026-12-22T03:00:03Z, and GitHub's main is " + sha("c107")},
+		{"not-fetched-past-day", "day-pass", func(r *writerRecord) { r.Main, r.TipCompare = r.Main[1:], "ahead" }, 3, "origin/main was not fetched past the interval's end: its tip " + sha("c104") + " landed at 2026-12-22T03:00:03Z, and GitHub's main is " + sha("c107")},
 		{"checks-unreadable", "day-pass", func(r *writerRecord) { delete(r.Checks, sha("a104")) }, 3, "merge-bot check runs at #104's merged head " + sha("a104") + " were not read"},
 		{"standing-after-refusal", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a105")] = slices.DeleteFunc(r.Checks[sha("a105")], withoutRun(9106))
-		}, 1, "a merge-bot success from App 5341240 (check run 9105, posted 2026-12-22T04:00:00Z) stands at the day's end on #105's head " + sha("a105") + ", which the bot is not merging"},
+		}, 1, "a merge-bot success from App 5341240 (check run 9105, posted 2026-12-22T04:00:00Z) stands at the interval's end on #105's head " + sha("a105") + ", which the bot is not merging"},
 		{"standing-row-open", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a105")] = slices.DeleteFunc(r.Checks[sha("a105")], withoutRun(9106))
 			j := &r.Journal[2]
 			j.Action, j.RefusedKind, j.RefusedReason, j.RefusedAt, j.FailurePostedAt = "success_posted", "", "", nil, nil
-		}, 3, "the journal has not settled the bot's merge of #105 at " + sha("a105") + ", on which merge-bot success (check run 9105) stands at the day's end"},
+		}, 3, "the journal has not settled the bot's merge of #105 at " + sha("a105") + ", on which merge-bot success (check run 9105) stands at the interval's end"},
 		{"failure-posted-after-day-end", "day-pass", failurePostedAtDayEnd, 0, ""},
 		{"merge-unconfirmed", "day-pass", unconfirmed, 3, "commit " + sha("c104") + " on main is the merge of #104 at " + sha("a104") + ", whose journal row the bot has not confirmed"},
 		{"merge-unconfirmed-other-actor", "day-pass", func(r *writerRecord) {
@@ -278,18 +280,18 @@ func TestWriterFromFile(t *testing.T) {
 		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
 		{"squash-two-parents", "day-pass", func(r *writerRecord) { commitOf(r, sha("c104")).Parents = []string{sha("c103"), sha("d0d0")} }, 1, "#104's squash commit " + sha("c104") + " has 2 parents, not one"},
 		{"layer-commit-off-main", "day-pass", func(r *writerRecord) { r.Journal[1].Layers[0].Commit = sha("c1ff") }, 1, "#104's squash commit " + sha("c1ff") + " is not on main's first-parent history"},
-		{"read-before-day-end", "day-pass", func(r *writerRecord) { r.ReadAt = at("2026-12-22T23:00:00Z") }, 3, "the reading began at 2026-12-22T23:00:00Z, before the day's end"},
+		{"read-before-day-end", "day-pass", func(r *writerRecord) { r.ReadAt = at("2026-12-22T23:00:00Z") }, 3, "the reading began at 2026-12-22T23:00:00Z, before the interval's end"},
 		{"journal-unread", "day-pass", func(r *writerRecord) { r.Journal = nil }, 3, "the merge journal was not read"},
 		{"history-not-a-chain", "day-pass", func(r *writerRecord) { commitOf(r, sha("c104")).Parents = []string{sha("c102")} }, 3, "origin/main's recorded history is not one first-parent chain at " + sha("c104")},
 		{"stray-success-after-failure", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a105")] = append(r.Checks[sha("a105")], botRun(9300, "success", "2026-12-22T05:00:00Z"))
-		}, 1, "a merge-bot success from App 5341240 (check run 9300, posted 2026-12-22T05:00:00Z) stands at the day's end on #105's head " + sha("a105") + ", which the bot is not merging"},
+		}, 1, "a merge-bot success from App 5341240 (check run 9300, posted 2026-12-22T05:00:00Z) stands at the interval's end on #105's head " + sha("a105") + ", which the bot is not merging"},
 		{"stray-success-swept", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a105")] = append(r.Checks[sha("a105")], botRun(9300, "success", "2026-12-22T05:00:00Z"), botRun(9301, "failure", "2026-12-23T00:00:10Z"))
-		}, 1, "a merge-bot success from App 5341240 (check run 9300, posted 2026-12-22T05:00:00Z) stands at the day's end on #105's head " + sha("a105") + ", which the bot is not merging"},
+		}, 1, "a merge-bot success from App 5341240 (check run 9300, posted 2026-12-22T05:00:00Z) stands at the interval's end on #105's head " + sha("a105") + ", which the bot is not merging"},
 		{"neutral-standing", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "neutral", "2026-12-22T05:00:00Z"))
-		}, 1, "a merge-bot neutral from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},
+		}, 1, "a merge-bot neutral from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the interval's end on #106's head " + sha("a106") + ", which the bot is not merging"},
 		{"gave-up-failure-after-day-end-untimed", "day-pass", func(r *writerRecord) {
 			untimed(r)
 			for i := range r.Checks[sha("a105")] {
@@ -297,7 +299,7 @@ func TestWriterFromFile(t *testing.T) {
 					run.StartedAt = at("2026-12-23T00:00:03Z")
 				}
 			}
-		}, 3, "the journal does not show when the bot gave up #105 at " + sha("a105") + ", whose merge-bot success (check run 9105) stood at the day's end"},
+		}, 3, "the journal does not show when the bot gave up #105 at " + sha("a105") + ", whose merge-bot success (check run 9105) stood at the interval's end"},
 		{"refused-row-unsettled", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a105")] = slices.DeleteFunc(r.Checks[sha("a105")], withoutRun(9106))
 			r.Journal[2].Action, r.Journal[2].FailurePostedAt = "success_posted", nil
@@ -309,11 +311,11 @@ func TestWriterFromFile(t *testing.T) {
 					run.StartedAt = at("2026-12-23T00:00:03Z")
 				}
 			}
-		}, 1, "a merge-bot success from App 5341240 (check run 9105, posted 2026-12-22T04:00:00Z) stands at the day's end on #105's head " + sha("a105") + ", which the bot is not merging: it gave up the merge at 2026-12-22T04:00:01.4Z"},
+		}, 1, "a merge-bot success from App 5341240 (check run 9105, posted 2026-12-22T04:00:00Z) stands at the interval's end on #105's head " + sha("a105") + ", which the bot is not merging: it gave up the merge at 2026-12-22T04:00:01.4Z"},
 		{"failure-posted-after-day-end-untimed", "day-pass", func(r *writerRecord) {
 			failurePostedAtDayEnd(r)
 			untimed(r)
-		}, 3, "the journal does not show when the bot gave up #105 at " + sha("a105") + ", whose merge-bot success (check run 9105) stood at the day's end"},
+		}, 3, "the journal does not show when the bot gave up #105 at " + sha("a105") + ", whose merge-bot success (check run 9105) stood at the interval's end"},
 		{"merged-outside-kind-only", "day-pass", func(r *writerRecord) {
 			outsideLanding(r)
 			r.Journal[2].RefusedReason = "every layer merged, at another head"

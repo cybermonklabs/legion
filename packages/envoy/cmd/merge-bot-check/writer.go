@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"net/url"
@@ -18,36 +17,39 @@ import (
 )
 
 func writerCommand() subcommand {
-	command := newSubcommand("writer", "Checks that App 5341240's bot user, legion-implementer[bot], made every merge of the day into main, as the merge bot's journal records it.\nA commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed on the day is the squash commit of a layer of one row of the day's journal, which lists each row the bot wrote, posted or confirmed on the day, each row a layer of which landed on it, and each unit row open at its start. It is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, and each later layer one commit on the layer below; the next row read the commit the last merge made, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the day's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on an open pull request's head, or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after midnight, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: exactly one entry, RepositoryRole 5 in mode always. The report lists each merge found done with its head, its parent and the time from its success to the merge.\nEvidence: the day's journal; --main-ref's first-parent history in the checkout, fetched past the day's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the day and every row's write, or to the first the log read to its end cannot date; every open pull request; the merge-bot check runs of App 5341240 at each judged head; and ruleset 12331919, read last.",
-		collectWriter, checkWriter)
+	command := newSubcommand("writer", writerDescription, collectWriter, checkWriter)
 	command.flags = func(fs *flag.FlagSet, o *options) {
-		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
-		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the day's end")
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD: the interval of that day; or give --from and --until")
+		fs.StringVar(&o.from, "from", "", "the interval's start, RFC 3339")
+		fs.StringVar(&o.intervalUntil, "until", "", "the interval's end, RFC 3339; run after it")
+		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the interval's end")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
-		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
-			return errors.New("--day must be YYYY-MM-DD")
-		}
-		return nil
+		_, _, err := writerSpan(o)
+		return err
 	}
 	return command
 }
 
 type writerRecord struct {
-	Repo       string                      `json:"repo"`
-	Day        string                      `json:"day"`
-	ReadAt     time.Time                   `json:"read_at"`
-	Journal    []writerJournalRow          `json:"journal"`
-	MainRef    string                      `json:"main_ref"`
-	Main       []mainCommit                `json:"main"`
-	GitHubMain string                      `json:"github_main"`
-	TipCompare string                      `json:"tip_compare,omitempty"`
-	Merges     map[string][]writerPull     `json:"merges"`
-	Activity   []mainUpdate                `json:"main_activity"`
-	ForceBases map[string]string           `json:"force_merge_bases"`
-	OpenPulls  []writerPull                `json:"open_pulls"`
-	Checks     map[string][]writerCheckRun `json:"checks"`
-	Ruleset    ruleset                     `json:"ruleset"`
+	Repo           string                      `json:"repo"`
+	Day            string                      `json:"day,omitempty"`
+	From           time.Time                   `json:"from"`
+	Until          time.Time                   `json:"until"`
+	ReadAt         time.Time                   `json:"read_at"`
+	Journal        []writerJournalRow          `json:"journal"`
+	MainRef        string                      `json:"main_ref"`
+	Main           []mainCommit                `json:"main"`
+	GitHubMain     string                      `json:"github_main"`
+	TipCompare     string                      `json:"tip_compare,omitempty"`
+	Merges         map[string][]writerPull     `json:"merges"`
+	Activity       []mainUpdate                `json:"main_activity"`
+	ForceBases     map[string]string           `json:"force_merge_bases"`
+	OpenPulls      []writerPull                `json:"open_pulls"`
+	Checks         map[string][]writerCheckRun `json:"checks"`
+	RulesetHistory []rulesetVersion            `json:"ruleset_history"`
+	Permissions    map[string]string           `json:"permissions"`
+	Ruleset        ruleset                     `json:"ruleset"`
 }
 
 type writerJournalRow struct {
@@ -115,11 +117,12 @@ const writerWalkLimit = 7 * 24 * time.Hour
 
 func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord) error {
 	r.Repo, r.Day, r.MainRef, r.ReadAt = o.repo, o.day, o.mainRef, time.Now().UTC()
-	day, err := time.Parse(time.DateOnly, o.day)
+	from, until, err := writerSpan(o)
 	if err != nil {
 		return err
 	}
-	if r.Journal, err = c.writerJournal(ctx, o.repo, day); err != nil {
+	r.From, r.Until = from, until
+	if r.Journal, err = c.writerJournal(ctx, o.repo, from, until); err != nil {
 		return err
 	}
 	history, err := firstParentHistory(ctx, checkoutDir(), o.mainRef)
@@ -144,7 +147,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		}
 		r.TipCompare = compare.Status
 	}
-	if err := walkMain(ctx, c, o.repo, history, day, r); err != nil {
+	if err := walkMain(ctx, c, o.repo, history, from, r); err != nil {
 		return err
 	}
 	open, err := pageList[writerPull](ctx, c, "/repos/"+o.repo+"/pulls?state=open", "")
@@ -173,6 +176,8 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 	for _, pull := range open {
 		heads = append(heads, pull.Head.SHA)
 	}
+	merged, logins := intervalMerges(r, from, until)
+	heads = append(heads, merged...)
 	r.Checks = map[string][]writerCheckRun{}
 	for _, head := range heads {
 		if _, read := r.Checks[head]; read || head == "" {
@@ -189,20 +194,35 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		}
 		r.Checks[head] = runs
 	}
+	if r.RulesetHistory, err = c.rulesetHistory(ctx, o.repo, until); err != nil {
+		return err
+	}
+	if r.Permissions, err = c.permissions(ctx, o.repo, logins); err != nil {
+		return err
+	}
 	return c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset)
 }
 
-func (c *apiClient) writerJournal(ctx context.Context, repo string, day time.Time) ([]writerJournalRow, error) {
-	var journal struct {
-		Entries []writerJournalRow `json:"entries"`
+func (c *apiClient) writerJournal(ctx context.Context, repo string, from, until time.Time) ([]writerJournalRow, error) {
+	rows := []writerJournalRow{}
+	at := map[int64]int{}
+	for day := from.Truncate(24 * time.Hour); day.Before(until); day = day.AddDate(0, 0, 1) {
+		var journal struct {
+			Entries []writerJournalRow `json:"entries"`
+		}
+		if err := c.dispatchGet(ctx, "journal", repo, day.Format(time.DateOnly), &journal); err != nil {
+			return nil, err
+		}
+		for _, row := range journal.Entries {
+			if i, seen := at[row.ID]; seen {
+				rows[i] = row
+				continue
+			}
+			at[row.ID] = len(rows)
+			rows = append(rows, row)
+		}
 	}
-	if err := c.dispatchGet(ctx, "journal", repo, day.Format(time.DateOnly), &journal); err != nil {
-		return nil, err
-	}
-	if journal.Entries == nil {
-		journal.Entries = []writerJournalRow{}
-	}
-	return journal.Entries, nil
+	return rows, nil
 }
 
 func (c *apiClient) mergedAs(ctx context.Context, repo, commit string) ([]writerPull, error) {
@@ -334,36 +354,38 @@ func writerFloor(rows []writerJournalRow, start time.Time) time.Time {
 	return floor
 }
 
-func inDay(at, day time.Time) bool { return !at.Before(day) && at.Before(day.AddDate(0, 0, 1)) }
-
 type writerDay struct {
 	r                 *writerRecord
 	start, end, floor time.Time
+	span              string
 	walk              []mainCommit
 	at                map[string]int
 	tipIsGitHubMain   bool
 	ix                writerIndex
 	rows              []writerJournalRow
 	commits           [][]string
+	phases            []phaseChange
+	phasesRead        bool
 }
 
 func checkWriter(r *writerRecord, _ options) result {
 	var out result
-	start, err := time.Parse(time.DateOnly, r.Day)
+	start, end, err := r.interval()
 	if err != nil {
-		out.unread("writer day %q is unreadable", r.Day)
+		out.unread("the writer's interval is unreadable: %v", err)
 		return out
 	}
-	d := &writerDay{r: r, start: start, end: start.AddDate(0, 0, 1)}
+	d := &writerDay{r: r, start: start, end: end, span: spanName(start, end)}
 	switch {
 	case r.ReadAt.Before(d.end):
-		out.unread("the reading began at %s, before the day's end", r.ReadAt.Format(time.RFC3339))
+		out.unread("the reading began at %s, before the interval's end", r.ReadAt.Format(time.RFC3339))
 		return out
 	case r.Journal == nil:
 		out.unread("the merge journal was not read")
 		return out
 	}
-	for _, row := range r.Journal {
+	d.rows = slices.DeleteFunc(slices.Clone(r.Journal), func(row writerJournalRow) bool { return !row.IntendedAt.Before(end) })
+	for _, row := range d.rows {
 		switch {
 		case row.RefusedKind == "" && row.RefusedReason != "":
 			out.unread("the journal row of %s records a refusal with no kind: %s", rowName(row), row.RefusedReason)
@@ -374,6 +396,7 @@ func checkWriter(r *writerRecord, _ options) result {
 	if !d.readHistory(&out) {
 		return out
 	}
+	d.readPhases(&out)
 	d.checkCommits(&out)
 	d.checkRows(&out)
 	d.checkStanding(&out)
@@ -405,7 +428,6 @@ func (d *writerDay) readHistory(out *result) bool {
 		return false
 	}
 	d.ix = indexRecord(r)
-	d.rows = r.Journal
 	d.floor = writerFloor(d.rows, d.start)
 	boundary := -1
 	for i, commit := range r.Main {
@@ -443,7 +465,7 @@ func (d *writerDay) readHistory(out *result) bool {
 		return false
 	}
 	if at, _ := landing(d.ix.arrival, tip.SHA); !d.tipIsGitHubMain && at.Before(d.end) {
-		out.unread("%s was not fetched past the day's end: its tip %s landed at %s, and GitHub's main is %s", r.MainRef, tip.SHA, at.Format(time.RFC3339), r.GitHubMain)
+		out.unread("%s was not fetched past the interval's end: its tip %s landed at %s, and GitHub's main is %s", r.MainRef, tip.SHA, at.Format(time.RFC3339), r.GitHubMain)
 		return false
 	}
 	d.commits = make([][]string, len(d.rows))
@@ -466,7 +488,8 @@ func (d *writerDay) checkCommits(out *result) {
 	merged := 0
 	for i := len(d.walk) - 2; i >= 0; i-- {
 		commit := d.walk[i]
-		if at, _ := landing(d.ix.arrival, commit.SHA); !inDay(at, d.start) {
+		landed, _ := landing(d.ix.arrival, commit.SHA)
+		if !within(landed, d.start, d.end) {
 			continue
 		}
 		merged++
@@ -475,11 +498,15 @@ func (d *writerDay) checkCommits(out *result) {
 			continue
 		}
 		refs := of[commit.SHA]
+		phase, known := d.phaseAt(out, commit.SHA, landed)
 		switch {
-		case len(refs) == 0:
-			out.fail("commit %s on main (%s) has no journal row", commit.SHA, d.describeMerge(commit.SHA))
 		case len(refs) > 1:
 			out.fail("commit %s on main is the squash commit of %d journal rows, not one", commit.SHA, len(refs))
+		case !known:
+		case len(refs) == 0:
+			d.checkOutside(out, commit.SHA, phase)
+		case phase != phaseFromWrite:
+			out.fail("commit %s on main (%s) is a merge by the bot %s, when the bot merges nothing", commit.SHA, d.describeMerge(commit.SHA), phase)
 		case d.rows[refs[0].row].mergedOutside():
 			row := d.rows[refs[0].row]
 			out.fail("commit %s on main (#%d) is in a %s journal row the bot did not confirm as its merge: %s",
@@ -487,9 +514,9 @@ func (d *writerDay) checkCommits(out *result) {
 		}
 	}
 	if merged == 0 {
-		out.unread("main's first-parent history holds no commit on %s", d.r.Day)
+		out.unread("main's first-parent history holds no commit %s", d.span)
 	}
-	out.summary = append(out.summary, fmt.Sprintf("main: %d commits on %s", merged, d.r.Day))
+	out.summary = append(out.summary, fmt.Sprintf("main: %d commits %s", merged, d.span))
 }
 
 func mergeArrival(update mainUpdate) bool {
@@ -757,7 +784,7 @@ func (d *writerDay) checkStanding(out *result) {
 			if gaveUp != nil {
 				detail = ": it gave up the merge at " + gaveUp.UTC().Format(time.RFC3339Nano)
 			}
-			out.fail("a merge-bot %s from App 5341240 (check run %d, posted %s) stands at the day's end on #%d's head %s, which the bot is not merging%s",
+			out.fail("a merge-bot %s from App 5341240 (check run %d, posted %s) stands at the interval's end on #%d's head %s, which the bot is not merging%s",
 				runs[i].Conclusion, runs[i].ID, runs[i].StartedAt.Format(time.RFC3339), h.number, h.sha, detail)
 		}
 	}
@@ -780,14 +807,14 @@ func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (lan
 		case row.ConfirmedAt != nil, !row.mergedOutside() && j < mergedRun(commits):
 			return true, "", nil
 		case row.unsettled():
-			unknown = fmt.Sprintf("the journal has not settled the bot's merge of #%d at %s, on which merge-bot success (check run %d) stands at the day's end", row.Layers[j].Number, head, runs[i].ID)
+			unknown = fmt.Sprintf("the journal has not settled the bot's merge of #%d at %s, on which merge-bot success (check run %d) stands at the interval's end", row.Layers[j].Number, head, runs[i].ID)
 		case row.gaveUp() != nil:
 			if !row.gaveUp().Before(d.end) {
 				return true, "", nil
 			}
 			gaveUp = row.gaveUp()
 		case slices.ContainsFunc(runs[:i], func(run writerCheckRun) bool { return !run.passed() }):
-			unknown = fmt.Sprintf("the journal does not show when the bot gave up #%d at %s, whose merge-bot success (check run %d) stood at the day's end", row.Layers[j].Number, head, runs[i].ID)
+			unknown = fmt.Sprintf("the journal does not show when the bot gave up #%d at %s, whose merge-bot success (check run %d) stood at the interval's end", row.Layers[j].Number, head, runs[i].ID)
 		}
 	}
 	return false, unknown, gaveUp
