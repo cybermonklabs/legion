@@ -44,6 +44,7 @@
     "preload/*.ts",
     "../pi-shared/src/omp-host.d.ts",
     "scripts/skill-scenarios/*.ts",
+    "scripts/skill-scenarios/run-names/*.ts",
     "scripts/forward-count/*.ts",
     "scripts/*.ts",
     "src/**/*.ts"
