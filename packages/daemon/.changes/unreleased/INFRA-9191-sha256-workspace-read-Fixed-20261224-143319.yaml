@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The read of an issue pod's workspace now takes a SHA-256 repository's commit ids, 64 lowercase
+  hexadecimal digits, as well as SHA-1's 40. Before, the daemon refused the shim's answer for such a
+  repository as a malformed frame (`workspace-work-result head ... is not a commit id`), so every
+  update round over its pod ended keeping the pod, and a role that needed the round's new pod, such
+  as an agent a later plan version named, could never start. The shim's read of merged heads and of
+  side heads, the frames of the read both ways, and the daemon's read of an issue's merged heads,
+  which left a 64-digit merged head out, each take both lengths now.
+time: 2026-12-24T14:33:19Z
+custom:
+    Issue: INFRA-9191
