@@ -766,7 +766,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 	filterChainTerms := chainTerm("filter_chain", filterChainSeed) + `, filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
-		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		where c.priority_open and c.seen_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
 	), filter_priority as (
 		select c.start as key, max(c.priority) as priority
 		from filter_priority_chain c
