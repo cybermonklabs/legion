@@ -58,7 +58,8 @@ The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
 A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
-A prefix that left the stream before the intake read it is a finding too, unless a row of either state already holds that whole range, such as the closed row `envoy-dispatch ci-purge` writes: then the intake writes no row, and no gap's end moves.
+A prefix that left the stream before the intake read it is a finding too, unless a row of the same stream epoch already holds that whole range and is either open or the closed row `envoy-dispatch ci-purge` writes: then the intake writes no row, and no gap's end moves.
+A closed row the intake wrote holds no later loss: a consumer re-creation or an oldest-uncommitted finding writes a one-sequence row for the next sequence, and the loss of that message after the row closed is a new finding.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.

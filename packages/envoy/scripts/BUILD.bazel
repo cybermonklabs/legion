@@ -155,6 +155,7 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",

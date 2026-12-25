@@ -252,7 +252,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		if gap.reason == ciGapRetentionPrefix {
 			var held bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
-				where stream_epoch = $1 and first_seq <= $2 and last_seq >= $3)`,
+				where stream_epoch = $1 and first_seq <= $2 and last_seq >= $3 and (closed_at is null or operator_purge))`,
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&held); err != nil {
 				return nil, nil, false, err
 			}

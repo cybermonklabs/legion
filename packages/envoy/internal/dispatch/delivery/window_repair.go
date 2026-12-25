@@ -20,10 +20,11 @@ const windowRepairReads = 40
 
 const windowGapAgeMargin = time.Hour
 
-const (
-	windowColdReadPeriods = int(time.Hour / WindowReconcileInterval)
-	windowColdReadAge     = time.Hour
-)
+const windowColdReadAge = time.Hour
+
+func (r *WindowReconcile) coldReadPeriods() int {
+	return int(windowColdReadAge / r.tickInterval())
+}
 
 // WindowStream is the notification stream's identity, last sequence and retention age.
 type WindowStream struct {
@@ -220,7 +221,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
 			from merge_window_repositories w where w.repo = $1), true)`,
-		full, windowColdReadPeriods, windowColdReadAge, windowUnknownReads).Scan(&cold)
+		full, r.coldReadPeriods(), windowColdReadAge, windowUnknownReads).Scan(&cold)
 	return cold, err
 }
 

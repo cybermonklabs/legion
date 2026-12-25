@@ -91,6 +91,7 @@ type bootConfig struct {
 	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
+	WindowReconcileInterval       time.Duration
 	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration

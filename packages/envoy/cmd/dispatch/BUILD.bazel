@@ -775,6 +775,57 @@ with_tools_test(
 )
 
 # keep
+go_test_part(
+    name = "ci_reads_at_boot_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached"]),
+    ],
+    data = [
+        ":dispatch_test_plain",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode([
+            _PLAIN_BINARY,
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                }],
+                "command": "envoy-listener",
+            },
+        ]),
+    },
+    gotags = ["e2e"],
+    shared_inner = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:2400",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "ci_reads_at_boot_approval_check_test",
+    size = "small",
+    timeout = "short",
+    of = "ci_reads_at_boot_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheServerWithTheApprovalCheckAtBootReadsNoCIOfTwoHeadsNoEventReached"]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
 _FULL_MARGIN_MEMORY = [
     "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",

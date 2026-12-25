@@ -340,6 +340,7 @@ func bootReadsAwait(t *testing.T, what string, read func() (string, bool)) {
 
 func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func() (string, bool)) {
 	t.Helper()
+	bound = testwait.Bounded(t, bound, testwait.Margin())
 	var last string
 	if !testwait.Holds(bound, testwait.Poll, func() bool {
 		var holds bool

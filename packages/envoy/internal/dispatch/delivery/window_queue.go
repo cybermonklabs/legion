@@ -28,7 +28,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		if err == nil {
 			return
 		}
-		delay := WindowReconcileInterval
+		delay := r.tickInterval()
 		if limit, limited := githubapp.AsRateLimit(err); limited {
 			delay = max(delay, limit.Wait)
 		}
