@@ -664,7 +664,7 @@ func reviewFixtureCommitTree(f *reviewFixture, tree, message string, parents ...
 	return f.fixture.Run(f.ws.Clone, args...)
 }
 
-func TestReviewPreparationStopsWhenItReachesTheRecordedBase(t *testing.T) {
+func TestReviewPreparationVerifiesMergedCommitsInTheReviewRange(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
 	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
@@ -681,11 +681,23 @@ func TestReviewPreparationStopsWhenItReachesTheRecordedBase(t *testing.T) {
 	if got := f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head); got != base {
 		t.Fatalf("Git merge base = %s, want the recorded base %s", got, base)
 	}
-	if err := os.Remove(f.loose(hole)); err != nil {
+	originDir := filepath.Join(f.root, "origin.git")
+	f.fixture.Run(f.ws.Clone, f.git, "branch", "review", head)
+	f.fixture.Run(f.root, f.git, "clone", "--bare", "--no-local", f.ws.Clone, originDir)
+	other := reviewFixtureCommitTree(f.at(2), tree, "different side commit", root)
+	otherBytes, err := os.ReadFile(f.loose(other))
+	if err != nil {
 		t.Fatal(err)
 	}
 	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
 	if err != nil {
+		t.Fatal(err)
+	}
+	f.overwrite(hole, otherBytes)
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err == nil {
+		t.Error("prepare review accepted different bytes for a commit in the range")
+	}
+	if err := os.Remove(f.loose(hole)); err != nil {
 		t.Fatal(err)
 	}
 	control, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
@@ -696,9 +708,14 @@ func TestReviewPreparationStopsWhenItReachesTheRecordedBase(t *testing.T) {
 	if _, err := control.mergeBase(t.Context(), base, side); !errors.Is(err, errIncompleteReviewWalk) {
 		t.Errorf("merge base without the train path returned %v, want incomplete ancestry", err)
 	}
-	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
-		t.Fatalf("prepare review with a verified path to the base and an unrelated hole: %v", err)
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err == nil || !strings.Contains(err.Error(), hole) {
+		t.Errorf("prepare review with a missing side commit returned %v, want a refusal naming %s", err, hole)
 	}
+	origin := ReviewOrigin{URL: originDir, credential: func() (remote, error) { return remote{}, nil }}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, origin); err != nil {
+		t.Fatalf("prepare review by fetching the missing side commit: %v", err)
+	}
+	f.fixture.Run(f.ws.Clone, f.git, "cat-file", "-e", hole)
 	for _, pair := range [][2]string{{base, head}, {head, base}} {
 		diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, pair[0], pair[1], "")
 		if err != nil || diff.From != base {

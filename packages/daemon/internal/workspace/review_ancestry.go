@@ -227,10 +227,7 @@ func (store *reviewObjectStore) reviewLiveDepth(tips [2]string, entries map[stri
 	return limit
 }
 
-func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
-	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
-		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
-	}
+func (store *reviewObjectStore) readReviewTips(ctx context.Context, left, right string) error {
 	tips := [2]string{left, right}
 	unread := make([]string, 0, len(tips))
 	for _, id := range slices.Compact(tips[:]) {
@@ -238,7 +235,15 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			unread = append(unread, id)
 		}
 	}
-	if err := store.readReviewParents(ctx, unread); err != nil {
+	return store.readReviewParents(ctx, unread)
+}
+
+func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
+	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
+		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
+	}
+	tips := [2]string{left, right}
+	if err := store.readReviewTips(ctx, left, right); err != nil {
 		return nil, err
 	}
 	l, r := store.commits[left], store.commits[right]
@@ -249,6 +254,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		return []string{right}, nil
 	}
 
+	unread := make([]string, 0, len(tips))
 	entries := make(map[string]*reviewPaintEntry)
 	var live, stale reviewPaintQueue
 	var staleOrder heap.Interface = &stale
