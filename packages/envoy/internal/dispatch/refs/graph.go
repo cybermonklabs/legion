@@ -1605,7 +1605,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id::text = any($1) and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
+		where k.id::text = any($1) and (k.issue_key is null or i.project_key is not null)
+		  and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1667,7 +1668,8 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
+		where c.id::text = any($1) and (c.issue_key is null or i.project_key is not null)
+		  and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1726,7 +1728,8 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id::text = any($1) and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
+		where m.id::text = any($1) and (m.issue_key is null or i.project_key is not null)
+		  and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}

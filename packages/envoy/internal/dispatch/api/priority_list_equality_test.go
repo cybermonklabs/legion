@@ -295,7 +295,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	t.Helper()
 	ctx := context.Background()
 	deepest := chain[len(chain)-1]
-	if _, err := mergeBase.deps.Store.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
+	if _, err := mergeBase.deps.System.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
 		t.Fatalf("clear %s's repository: %v", deepest, err)
 	}
 	target := "/api/v1/issues?advances=none&project=" + valuesPastTheCapProject

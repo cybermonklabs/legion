@@ -43,7 +43,13 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	if credential == personCredential {
 		reader.Act = nil
 	}
-	viewer, err := access.Resolve(ctx, q, reader)
+	if caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		if caller.err != nil {
+			return nil, caller.err
+		}
+		reader = caller.actor
+	}
+	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, reader), q)
 	if err != nil {
 		return nil, err
 	}

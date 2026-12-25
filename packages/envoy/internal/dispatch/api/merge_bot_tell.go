@@ -21,7 +21,7 @@ type MergeBotTeller struct{ s *server }
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
 func NewMergeBotTeller(deps Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{deps: deps}}
+	return &MergeBotTeller{s: &server{deps: deps.systemWork()}}
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {

@@ -171,8 +171,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.brokerTokenRefusal(err)
 	}
-	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
+	if caller := verified.Caller; caller.PersonPod && caller.Session != "" && s.deps.System != nil {
+		current, err := currentSessionMove(r.Context(), s.deps.System.Pool, caller.Session)
 		if err != nil {
 			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 		}
@@ -316,7 +316,7 @@ type sessionRecords struct {
 }
 
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
-	if s.deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
+	if s.deps.System == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
 	session, person := caller.Session, caller.Person
@@ -331,7 +331,7 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := access.TieSession(ctx, s.deps.Store.Pool, session, person); err != nil {
+	if err := access.TieSession(ctx, s.deps.System.Pool, session, person); err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()

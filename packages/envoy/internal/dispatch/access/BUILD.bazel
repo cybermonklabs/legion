@@ -1,4 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+ISSUE_RULE = [
+    "TestAGroupWriteTakesALimitedMember",
+    "TestALimitedMemberIsAdmittedThroughAGroup",
+    "TestALimitedMembersGroupRevocationRecordsItsSessionsReach",
+    "TestDirectSignInAdmissionDoesNotIncludeGroupMembership",
+    "TestTheRuleOverTheSeededCallers",
+]
 
 go_library(
     name = "access",
@@ -47,6 +55,10 @@ go_test(
         "slack_channels_test.go",
         "store_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ISSUE_RULE),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/access/access_test.tsv",
     embed = [":access"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -64,4 +76,18 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+go_test_part(
+    name = "access_issue_rule_test",
+    size = "small",
+    timeout = "short",
+    of = "access_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_RULE),
+    ],
+    deadline = 60,
+    services = ["postgres"],
 )

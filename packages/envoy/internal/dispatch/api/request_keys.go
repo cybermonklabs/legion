@@ -406,7 +406,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 }
 
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(store.WithSystemWork(context.Background())), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()

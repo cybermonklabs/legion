@@ -204,7 +204,6 @@
 ["TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt"]	300
 ["TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader"]	300
 ["TestAContentFreeCreateTakesNoDocumentRole"]	300
-["TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot"]	300
 ["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300
 ["TestAConversationMovesOnActivityDeepInItsChain"]	300
 ["TestAConversionMapNamingACheckOfAnotherProjectWritesNothing"]	300
@@ -292,7 +291,6 @@
 ["TestADeliveredOnlyConversationIsListedAndCountsNothingUnread"]	300
 ["TestADeliveryCallbackReplyAnswersTheCommentItWasHanded"]	300
 ["TestADeliveryClaimMovesTheCommentListsValidator"]	300
-["TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes"]	300
 ["TestADeliveryResolutionMovesTheCommentListsValidator"]	300
 ["TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID"]	300
@@ -539,7 +537,6 @@
 ["TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]	300
 ["TestALegionCardSaysWhatItsSlotHolds"]	300
 ["TestALegionCardSaysWhyItWaits"]	300
-["TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot"]	300
 ["TestALegionSettingIsRefusedToAProjectScopedToken"]	300
 ["TestALegionSettingRoundTripsAndIsRemoved"]	300
 ["TestALegionViewNamesItsProjectAndNothingElse"]	300
@@ -886,7 +883,6 @@
 ["TestAPushShowsAFollowerNoCheckThatHoldsNoResult"]	300
 ["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]	300
 ["TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord"]	300
-["TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot"]	300
 ["TestAQuestionMapOfADocumentCostsOneStatement"]	300
 ["TestAQuestionMapPollAnswers304UntilAnInputChanges"]	300
 ["TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth"]	300
@@ -976,7 +972,6 @@
 ["TestARefusedP0WriteWritesNothingElseOfItsRequest"]	300
 ["TestARefusedRequestIsLoggedWithNoCaller"]	300
 ["TestARefusedRoleHoldersPublicationAppendsNoEvent"]	300
-["TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession"]	300
 ["TestARelayDropEndsTheSubscriptionAsDropped"]	300
 ["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300
@@ -1117,7 +1112,6 @@
 ["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300
 ["TestAResultNamesItsRunAndNoPerson"]	300
 ["TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck"]	300
-["TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken"]	300
 ["TestAResultStandsAtItsCommitOnceAPullRequestOpensThere"]	300
 ["TestAResultStandsOnlyAtAHeadOfItsOwnRepository"]	300
 ["TestAResultTakesItsRoleFromTheBySessionSet"]	300
@@ -1127,7 +1121,6 @@
 ["TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone"]	300
 ["TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead"]	300
 ["TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails"]	300
-["TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList"]	300
 ["TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest"]	300
 ["TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree"]	300
 ["TestAResultsWriteRefusesACheckRewordedAtEveryAttempt"]	300
@@ -1248,7 +1241,6 @@
 ["TestASearchHitCarriesItsSnippetAsPlainText"]	300
 ["TestASearchHitCarriesTheTreeOfItsSnippet"]	300
 ["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]	300
-["TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestASearchItsClientClosedIsLoggedAs499"]	300
 ["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]	300
 ["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]	300
@@ -1346,7 +1338,6 @@
 ["TestASlugPathOfItsOwnKindReachesItsDocument"]	300
 ["TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne"]	300
 ["TestASlugRowLinksTheValueItsHandlerResolved"]	300
-["TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld"]	300
 ["TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing"]	300
 ["TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository"]	300
 ["TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository"]	300
@@ -1468,7 +1459,6 @@
 ["TestATokenClosesChildrenWithTheirParent"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
 ["TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves"]	300
-["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300
 ["TestATokenSocketOutlivesAnEmptiedAddressBucket"]	300
 ["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]	300
@@ -2127,7 +2117,6 @@
 ["TestBacklinkCountEqualsTodaysStatement"]	300
 ["TestBacklinkCountsCountEachCitingBlock"]	300
 ["TestBadCarriedIDsAreRefused"]	300
-["TestBatchedIssueReadAnswersTheSequentialLoadersBytes"]	300
 ["TestBatchedIssueReadStillAnswersAMissingKey"]	300
 ["TestBearerReadRoutesDoNotRequireActor"]	300
 ["TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssueAllows"]	300
@@ -4112,7 +4101,6 @@
 ["TestTheIssueReadV2NotesItsShape"]	300
 ["TestTheIssueReadWithoutExcludeKeepsItsArtifacts"]	300
 ["TestTheIssueReferencesRouteListsNoDecidedBy"]	300
-["TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement"]	300
 ["TestTheIssueWalkStopsBelowAHiddenIssue"]	300
 ["TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession"]	300
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -124,6 +125,7 @@ type routeDecl struct {
 	Pattern     string
 	Auth        routeAuth
 	Sight       sightClass
+	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 

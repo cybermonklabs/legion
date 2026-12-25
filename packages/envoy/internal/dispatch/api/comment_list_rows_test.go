@@ -47,8 +47,8 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 
 func wholeCommentList(t *testing.T, served *server, owner owner, filter string, trees bool) []byte {
 	t.Helper()
-	ctx := context.Background()
-	comments, err := served.loadOwnerComments(ctx, served.deps.Store.Pool, everyReader, owner, filter)
+	ctx := store.WithSystemWork(context.Background())
+	comments, err := served.loadOwnerComments(ctx, served.deps.System.Pool, everyReader, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
 	}
@@ -128,7 +128,7 @@ func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, 
 func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := served.begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTL")
 	handler, served := world.handler, world.served
-	database := served.deps.Store
+	database := served.deps.System
 	target := commentListOf(world.issue)
 	parent := world.comment(t, map[string]any{"body": "Alpha & <omega>.\n\nBeta."})
 	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks", map[string]any{
@@ -240,11 +240,11 @@ func freezeCommentListRows(t *testing.T, served *server) {
 	t.Helper()
 	ctx := context.Background()
 	testwait.Until(t, "every row of comment_list_marks and comment_watermarks frozen", func() (int64, bool) {
-		if _, err := served.deps.Store.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
+		if _, err := served.deps.System.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
 			t.Fatalf("freeze the comment lists' rows: %v", err)
 		}
 		var unfrozen int64
-		if err := served.deps.Store.Pool.QueryRow(ctx, `
+		if err := served.deps.System.Pool.QueryRow(ctx, `
 			select (select count(*) from comment_list_marks m, pg_class c
 			        where c.oid = 'comment_list_marks'::regclass and age(m.xmin) <= age(c.relfrozenxid))
 			     + (select count(*) from comment_watermarks w, pg_class c
@@ -326,7 +326,7 @@ type commentListHistory struct {
 func readCommentListHistory(t *testing.T, served *server, list restoredCommentList) commentListHistory {
 	t.Helper()
 	var history commentListHistory
-	if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+	if err := served.deps.System.Pool.QueryRow(context.Background(), `
 		select coalesce((select seq from comment_watermarks where `+list.column+` = $1), 0),
 		       coalesce((select array_agg(comment_id::text order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
 		       coalesce((select array_agg(seq order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
@@ -341,7 +341,7 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 	also ...func(exec func(statement string, args ...any))) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := served.deps.Store.Pool.Begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the restore of %s: %v", list.target, err)
 	}
@@ -543,7 +543,7 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 				read[index] = comment.ID
 			}
 			var stored []string
-			if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+			if err := served.deps.System.Pool.QueryRow(context.Background(), `
 				select coalesce(array_agg(id::text order by created_at, id), '{}') from comments where `+list.column+` = $1
 			`, list.value).Scan(&stored); err != nil {
 				t.Fatalf("read the comments of %s: %v", list.target, err)
@@ -557,14 +557,14 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 
 func plainExec(t *testing.T, served *server, statement string, args ...any) {
 	t.Helper()
-	if _, err := served.deps.Store.Pool.Exec(context.Background(), statement, args...); err != nil {
+	if _, err := served.deps.System.Pool.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
 func execAs(served *server, role, statement string, args ...any) error {
 	ctx := context.Background()
-	tx, err := served.deps.Store.Pool.Begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -812,7 +812,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 				run  func() error
 			}{
 				{"an SQL edit", func() error {
-					_, err := world.served.deps.Store.Pool.Exec(context.Background(),
+					_, err := world.served.deps.System.Pool.Exec(context.Background(),
 						`update comments set body = 'Edited in SQL once the watermark fell below its mark.' where id = $1`, highest)
 					return err
 				}},
@@ -825,7 +825,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 					return nil
 				}},
 				{"a mention", func() error {
-					_, err := world.served.deps.Store.Pool.Exec(context.Background(), `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+					_, err := world.served.deps.System.Pool.Exec(context.Background(), `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 						values ($1, 'session:s1', 'steer', 's1')`, highest)
 					return err
 				}},
@@ -863,7 +863,7 @@ func TestTheMarkingTriggersRunWithAnEmptySearchPath(t *testing.T) {
 	world.settle(t)
 	before := readCommentListHistory(t, world.served, list).watermark
 	ctx := context.Background()
-	tx, err := world.served.deps.Store.Pool.Begin(ctx)
+	tx, err := world.served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -891,8 +891,9 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 	list.comment("Not selected by any set.")
 	id := list.comment("Selected by its own id.")
 	world.settle(t)
+	ctx := withRequestViewer(world.served.requestContext(t.Context()), model.BrowserActor("alice"))
 	for _, ids := range [][]string{nil, {}, {id}} {
-		comments, err := readOwnerCommentsAmong(t.Context(), world.served.deps.Store.Pool, list.owner, "", ids)
+		comments, err := readOwnerCommentsAmong(ctx, world.served.deps.Store.Pool, list.owner, "", ids)
 		if err != nil {
 			t.Fatal(err)
 		}

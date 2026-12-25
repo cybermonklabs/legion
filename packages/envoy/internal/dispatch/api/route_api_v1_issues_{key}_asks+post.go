@@ -4,13 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/issues/{key}/asks",
-	Auth:    authAny,
-	Sight:   sightPath,
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	Method:     http.MethodPost, Pattern: "/api/v1/issues/{key}/asks", Auth: authAny,
+	Sight: sightPath,
 	Description: "Open a question ask on an issue (options optional). asked_of names a signed-in person's email; otherwise the issue assignee or project default receives the ask. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. An ask anchored in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" " + limitedAssigneeDescription + limitedLinkMentionDescription +
 		" A new ask can carry an anchor. Use {artifact, quote, occurrence?} for a new quote mark or " +

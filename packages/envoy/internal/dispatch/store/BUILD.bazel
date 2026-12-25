@@ -7,6 +7,30 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+ISSUE_POLICY = [
+    "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestEveryViewReadsAsItsCaller",
+    "TestIndependentTransactionViewersAndImportedSnapshots",
+    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
+    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
+    "TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking",
+    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
+    "TestOwnerReadProviderPreservesTransactionDecorator",
+    "TestRequestPoolKeepsUTCAndCancellation",
+    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
+    "TestRequestPriorityWritesKeepHiddenMemberships",
+    "TestRequestViewerObserverReadsActualDatabaseState",
+    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
+    "TestTheRolesHoldWhatTheMigrationGives",
+    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
+    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestTransactionViewerFailureRollsBackBeforeReturning",
+    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -50,7 +74,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + ISSUE_POLICY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -85,6 +109,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -167,6 +192,21 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_issue_policy_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_POLICY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
 
 # keep
 filegroup(

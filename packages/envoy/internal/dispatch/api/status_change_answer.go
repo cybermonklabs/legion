@@ -5,39 +5,54 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
-	s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
+	answer.Changed = s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) {
+func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) []statusChangeEntry {
 	if (issue == nil && len(changed) == 0) || !viewerHidesRows(ctx) {
-		return
+		return changed
 	}
-	fields := make([]**string, 0, 2+3*len(changed))
+	if len(changed) > 0 {
+		keys := make([]string, len(changed))
+		for i := range changed {
+			keys[i] = changed[i].Key
+		}
+		hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, keys)
+		if err != nil {
+			slog.WarnContext(ctx, "dispatch: omit unverified changed entries from a status reply", "route", routeName(ctx), "error", err)
+		}
+		changed = slices.DeleteFunc(slices.Clone(changed), func(entry statusChangeEntry) bool {
+			return err != nil || hidden[entry.Key]
+		})
+	}
+	fields := make([]**string, 0, len(changed))
 	if issue != nil {
-		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
+		projectWrittenIssue(ctx, s.deps.Store.Pool, issue)
 	}
 	for i := range changed {
 		entry := &changed[i]
 		fields = append(fields, &entry.Parent)
 		if entry.Issue != nil {
-			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
+			projectWrittenIssue(ctx, s.deps.Store.Pool, entry.Issue)
 		}
 	}
 	projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
+	return changed
 }
 
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
-	s.projectStatusChangeKeys(r.Context(), nil, changed)
+	changed = s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}

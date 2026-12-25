@@ -351,13 +351,12 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	var credential model.Actor
 	if wantReply || after != nil {
-		var err error
-		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
+		credential, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
+		ctx = withRequestViewer(ctx, credential)
 	}
 
 	login := model.CanonicalLogin(caller.ID)
@@ -375,7 +374,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var visibility []byte
 	if wantReply || after != nil {
-		viewer, err := access.Resolve(ctx, tx, credential)
+		_, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}

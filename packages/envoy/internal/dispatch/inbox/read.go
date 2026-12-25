@@ -114,7 +114,10 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return err
 		}
-		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		importer, err := pool.BeginTx(importCtx, pgx.TxOptions{
+			IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+			BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot '` + snapshot + `'`,
+		})
 		if !importState.CompareAndSwap(importPending, importHeld) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
@@ -126,11 +129,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
 		done()
-		if err != nil {
-			return fmt.Errorf("import the inbox read's snapshot: %w", err)
-		}
 		threadPage, err = readHalf(importCtx, importer, threads)
 		return err
 	}, func(context.Context) error {
