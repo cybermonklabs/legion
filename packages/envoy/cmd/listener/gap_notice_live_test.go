@@ -24,6 +24,7 @@ import (
 )
 
 type pacedBeat struct {
+	t     *testing.T
 	mu    sync.Mutex
 	beats map[string]pacedRegistration
 	done  chan struct{}
@@ -38,7 +39,7 @@ type pacedRegistration struct {
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
 	ctx, stop := context.WithCancel(testwait.Context(t))
-	b := &pacedBeat{beats: map[string]pacedRegistration{}, done: make(chan struct{})}
+	b := &pacedBeat{t: t, beats: map[string]pacedRegistration{}, done: make(chan struct{})}
 	b.end = sync.OnceFunc(func() {
 		stop()
 		testwait.Receive(t, "the paced heartbeats to end", b.done)
@@ -67,20 +68,15 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	return b
 }
 
-// endFirst ends the beat before each cleanup that t holds now, such as the stop of a listener started
-// after the beat, which would otherwise run first while the beat still posts to that listener.
-func (b *pacedBeat) endFirst(t *testing.T) {
-	t.Cleanup(b.end)
+func (b *pacedBeat) endFirst() {
+	b.t.Cleanup(b.end)
 }
 
-// A paced beat still running when a listener started after it stops posts to that listener while it
-// stops, and reports the answer as a failure, as the outcomes rig's beat did at its cleanup to the
-// listeners its later steps start. endFirst, called for such a listener, ends the beat before that
-// listener's stop. The listener here is a server whose stop refuses each post from then on and holds
-// until the beat's second post since, which the beat sends only after it handled the first, or its
-// end, whichever comes first, so a beat that still runs in the stop is caught every time. Control: an
-// endFirst that registers nothing leaves the beat running in the stop, and the beat reports the
-// refused post.
+// A listener stops before whatever was registered ahead of its start, so a beat started before a
+// listener ends first only because set and move register its end again, after that listener's stop.
+// The listener here is a server whose stop refuses each post from then on and holds until the
+// beat's second post since, which the beat sends only after it handled the first, or its end,
+// whichever comes first, so a beat that still runs in the stop reports the refused post every time.
 func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
 	t.Parallel()
 	beat := startPacedBeat(t, 10*time.Millisecond)
@@ -109,18 +105,19 @@ func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
 		}
 		server.Close()
 	})
-	beat.endFirst(t)
 	beat.set("ses_paced_beat", server.Listener.Addr().(*net.TCPAddr).Port, consumerRegistration("ses_paced_beat", "epoch-1"))
 	testwait.Receive(t, "the paced beat's first answered post", answered)
 }
 
 func (b *pacedBeat) set(sessionID string, port int, body string) {
+	b.endFirst()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.beats[sessionID] = pacedRegistration{port: port, body: body}
 }
 
 func (b *pacedBeat) move(from, to int) {
+	b.endFirst()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for sessionID, beat := range b.beats {
@@ -248,13 +245,15 @@ func (c *gapCase) next(t *testing.T) listenertest.Frame {
 	return frame
 }
 
-func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, streamID string) {
+func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, streamID string, beat *pacedBeat) {
 	t.Helper()
 	c.standIn.Close()
 	c.standIn = listenertest.StartStandIn(t, testnats.Connect(t, uri), c.id, listenertest.Done)
 	gaps := processSeries(t, listener, outcomeSeries(outcomeGap))
 	sent := processSeries(t, listener, outcomeSeries(outcomeSent))
-	answer := registerAnswer(t, listener.Port, c.body(streamID))
+	body := c.body(streamID)
+	answer := registerAnswer(t, listener.Port, body)
+	beat.set(c.id, listener.Port, body)
 	if *answer.Delivery.Gap != c.answer {
 		t.Errorf("%s: the answer to %s's registration carries delivery.gap %t, want %t: %s", c.name, c.id, *answer.Delivery.Gap, c.answer, answer.raw)
 	}
@@ -356,7 +355,10 @@ func gapPresenceCycle(t *testing.T, listener *listenertest.Listener) {
 //
 // G4 deletes d2 and comes back first, while the stream still holds its resume point. A purge up
 // to P then stores every consumer's floor at the stream's first sequence less 1, and G1, G2 and
-// G6 come back.
+// G6 come back. A session that comes back beats again, so its record, and the resume point that
+// the record says it was told, outlive the reads of its case. G4 beats no more once its case is
+// read, since the purge puts the resume point its heartbeats carry behind the stream's first
+// sequence.
 //
 // Each case records its answer's delivery.gap, its first frame's Envoy-Gap and the gap count's
 // growth apart; then one presence cycle runs on the controlled clock, and no removed message
@@ -392,7 +394,8 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForAPurgeAndAnInteri
 	if first := streamFirstSeq(t, publisher); g4.wrote+1 < first {
 		t.Fatalf("UNKNOWN: the stream's first sequence is %d, past G4's resume point %d", first, g4.wrote)
 	}
-	g4.comesBack(t, listener, uri, streamID)
+	g4.comesBack(t, listener, uri, streamID, beat)
+	beat.drop(g4.id)
 
 	js, err := jetstream.New(publisher.Conn)
 	if err != nil {
@@ -411,11 +414,11 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForAPurgeAndAnInteri
 	for _, c := range []*gapCase{g1, g2, g6} {
 		c.awaitFloor(t, publisher, purgeTo-1)
 	}
-	g1.comesBack(t, listener, uri, streamID)
-	g2.comesBack(t, listener, uri, streamID)
-	g6.comesBack(t, listener, uri, streamID)
+	g1.comesBack(t, listener, uri, streamID, beat)
+	g2.comesBack(t, listener, uri, streamID, beat)
+	g6.comesBack(t, listener, uri, streamID, beat)
 	g6.answer, g6.count = false, 0
-	g6.comesBack(t, listener, uri, streamID)
+	g6.comesBack(t, listener, uri, streamID, beat)
 
 	gapPresenceCycle(t, listener)
 	if frames := g6.standIn.Frames(); frames != 0 {
@@ -431,7 +434,7 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForAPurgeAndAnInteri
 // DeleteMsg removes every sequence from the stream's first through e1, their completed messages
 // among them, fewer than 50 beyond the floor each consumer reports (so the server's own
 // correction of a floor 50 behind does not apply), which leaves each floor below the stream's
-// first sequence less 1; then G3 and G5 come back.
+// first sequence less 1; then G3 and G5 come back and beat again.
 //
 // Each case records its answer's delivery.gap, its first frame's Envoy-Gap and the gap count's
 // growth apart; then one presence cycle runs on the controlled clock, and no removed message
@@ -470,8 +473,8 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHasForDeletesPastTheFlo
 			t.Fatalf("UNKNOWN: after the deletes %s's consumer reports its floor at %d, not below the stream's first sequence %d less 1", c.id, floor, first)
 		}
 	}
-	g3.comesBack(t, listener, uri, streamID)
-	g5.comesBack(t, listener, uri, streamID)
+	g3.comesBack(t, listener, uri, streamID, beat)
+	g5.comesBack(t, listener, uri, streamID, beat)
 
 	gapPresenceCycle(t, listener)
 }

@@ -80,9 +80,6 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 			p.t.Logf("listener %s on port %d:\n%s", machine, l.Port, l.Output.String())
 		}
 	})
-	if p.beat != nil {
-		p.beat.endFirst(p.t)
-	}
 	return l
 }
 
@@ -577,13 +574,13 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	const id = "ses_outcomes_o4"
 	var answer atomic.Bool
 	stand, boundary := p.session(t, id, answerWhen(&answer))
-	p.beat.drop(id)
 	before := outcomeSnapshot(t, p.a)
 	mark := p.a.Control.Seq(t)
 	owed := p.owedFrames(t, stand, id, "O4 owed 1", "O4 owed 2")
 	if owed[0] <= boundary {
 		t.Fatalf("UNKNOWN: O4's messages from %d are not above A's recorded H %d", owed[0], boundary)
 	}
+	p.beat.drop(id)
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
@@ -1051,10 +1048,13 @@ func (p *outcomesProof) overlapKept(t *testing.T) {
 	p.registerAt(t, p.b, id, "epoch-1")
 	p.a.Control.AwaitReached(t, mark, heard)
 	p.b.Control.AwaitReached(t, 0, bPull)
+	aBefore := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.AwaitReached(t, mark, aBefore)
 	uSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7d U")
+	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.Release(t, aBefore.ID)
 	atA := nextOf(t, stand, "O7d U")
 	awaitAtLeast(t, p.a, outcomeSeries(outcomeReceived), beforeA[outcomeSeries(outcomeReceived)]+1)
-	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
 	p.a.Control.AwaitReached(t, mark, aPull)
 	p.b.Control.Release(t, bPull.ID)
 	atB := movedFrame(t, stand, "O7d U", relayInbox(atA), "2")
@@ -1330,11 +1330,12 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfStopsRea
 }
 
 // The named step is the D12 case of an overlap of two listeners with a recreation, on the build
-// whose session consumers' ack wait and pull expiry are short, driven through the processes' own
-// routes and barriers.
+// whose session consumers' pull expiry is short and whose ack wait ends in no test, since the step
+// waits for no redelivery of the server's own, driven through the processes' own routes and
+// barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithARecreation(t *testing.T) {
 	t.Parallel()
-	p := newOutcomesProof(t, pacedMoveListenerBinary(t), outcomesRecordAge)
+	p := newOutcomesProof(t, pacedPullListenerBinary(t), outcomesRecordAge)
 	t.Run("O7c an overlap with a recreation", p.overlapRecreation)
 }
 

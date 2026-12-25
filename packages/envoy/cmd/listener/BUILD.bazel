@@ -399,6 +399,11 @@ _OBSERVATION_DEFS = {
         ("main.sessionAckWaitBuild", "12s"),
         ("main.sessionPullExpiresBuild", "6s"),
     ],
+    "observation_paced_pulls": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.sessionAckWaitBuild", "1h"),
+        ("main.sessionPullExpiresBuild", "6s"),
+    ],
 }
 
 # keep
@@ -427,6 +432,15 @@ go_binary(
     gotags = ["envoy_observation_test"],
     race = "off",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_paced_pulls",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_pulls"]},
 )
 
 # keep
@@ -479,6 +493,7 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
     ":listener_test_observation_paced_moves",
+    ":listener_test_observation_paced_pulls",
     ":listener_test_observation_role_keep",
     ":listener_test_prompt",
     ":listener_test_short_budget",
