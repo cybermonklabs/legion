@@ -52,30 +52,37 @@ func TestCensusGatePreviewsAndDiffReadNothing(t *testing.T) {
 		"brokerUrl": property.New(api.URL), "credentialsFile": property.New("/does-not-exist/credentials.json"),
 		"readerServiceAccount": property.New("reader@example.iam.gserviceaccount.com"), "brokerAudience": property.New("example-broker"),
 	}))
-	for _, inputs := range []property.Map{
-		censusOutputInputs("not JSON").Delete("runId", "attempt", "commit"),
-		property.NewMap(map[string]property.Value{"source": property.New("live"), "dropUsers": censusStrings("members"), "live": live}),
+	for _, row := range []struct {
+		name   string
+		inputs property.Map
+	}{
+		{"given, with this run's provenance and no output", censusOutputInputs("")},
+		{"given, with this run's provenance and output that is not JSON", censusOutputInputs("not JSON")},
+		{"given, with no provenance", censusOutputInputs("not JSON").Delete("runId", "attempt", "commit")},
+		{"direct", property.NewMap(map[string]property.Value{"source": property.New("live"), "dropUsers": censusStrings("members"), "live": live})},
 	} {
-		server := censusServer(t)
-		checked, err := server.Check(p.CheckRequest{Urn: censusGateURN, Inputs: inputs})
-		require.NoError(t, err)
-		require.Empty(t, checked.Failures)
-		created, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: checked.Inputs, DryRun: true})
-		require.NoError(t, err)
-		assertCensusState(t, created.Properties)
-		for range 2 {
-			diff, err := server.Diff(p.DiffRequest{ID: "drop-members", Urn: censusGateURN, State: created.Properties, Inputs: checked.Inputs, OldInputs: checked.Inputs})
+		t.Run(row.name, func(t *testing.T) {
+			server := censusServer(t)
+			checked, err := server.Check(p.CheckRequest{Urn: censusGateURN, Inputs: row.inputs})
 			require.NoError(t, err)
-			require.True(t, diff.HasChanges)
-			require.False(t, diff.DeleteBeforeReplace)
-			for _, detail := range diff.DetailedDiff {
-				require.NotContains(t, string(detail.Kind), "replace")
+			require.Empty(t, checked.Failures)
+			created, err := server.Create(p.CreateRequest{Urn: censusGateURN, Properties: checked.Inputs, DryRun: true})
+			require.NoError(t, err)
+			assertCensusState(t, created.Properties)
+			for range 2 {
+				diff, err := server.Diff(p.DiffRequest{ID: "drop-members", Urn: censusGateURN, State: created.Properties, Inputs: checked.Inputs, OldInputs: checked.Inputs})
+				require.NoError(t, err)
+				require.True(t, diff.HasChanges)
+				require.False(t, diff.DeleteBeforeReplace)
+				for _, detail := range diff.DetailedDiff {
+					require.NotContains(t, string(detail.Kind), "replace")
+				}
+				updated, err := server.Update(p.UpdateRequest{ID: "drop-members", Urn: censusGateURN, State: created.Properties, Inputs: checked.Inputs, OldInputs: checked.Inputs, DryRun: true})
+				require.NoError(t, err)
+				assertCensusState(t, updated.Properties)
 			}
-			updated, err := server.Update(p.UpdateRequest{ID: "drop-members", Urn: censusGateURN, State: created.Properties, Inputs: checked.Inputs, OldInputs: checked.Inputs, DryRun: true})
-			require.NoError(t, err)
-			assertCensusState(t, updated.Properties)
-		}
-		require.NoError(t, server.Delete(p.DeleteRequest{ID: "drop-members", Urn: censusGateURN, Properties: created.Properties, OldInputs: checked.Inputs}))
+			require.NoError(t, server.Delete(p.DeleteRequest{ID: "drop-members", Urn: censusGateURN, Properties: created.Properties, OldInputs: checked.Inputs}))
+		})
 	}
 	require.Zero(t, requests.Load())
 }

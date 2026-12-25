@@ -295,6 +295,12 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, fixture.Effects())
 	assertCensusCheckpoint(t, &stack, "output")
+	for _, output := range []string{"", "not JSON"} {
+		stack.Workspace().SetProgram(censusAutomationProgram(censusAutomationProperties(fixture, "output", output)))
+		_, err = stack.Preview(t.Context(), optpreview.Parallel(1))
+		require.NoError(t, err, "a preview of the existing given gate with output %q judges nothing", output)
+		require.Equal(t, before, fixture.Effects())
+	}
 }
 
 func TestUntaggedCensusPluginIgnoresFixtureBuildRule(t *testing.T) {
