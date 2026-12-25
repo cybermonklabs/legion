@@ -1,6 +1,23 @@
 {
   "properties": {
+    "agent_key": {
+      "type": "string"
+    },
     "binding_id": {
+      "type": "string"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
       "type": "string"
     },
     "session": {
@@ -10,11 +27,12 @@
       "format": "int64",
       "minimum": 1,
       "type": "integer"
+    },
+    "team_run": {
+      "type": "string"
     }
   },
   "required": [
-    "session",
-    "start",
     "binding_id"
   ],
   "type": "object"

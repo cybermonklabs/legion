@@ -1,0 +1,78 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "archive": {
+      "$ref": "#/components/schemas/TaskArchive"
+    },
+    "attempt": {
+      "type": "string"
+    },
+    "cancelled": {
+      "type": "boolean"
+    },
+    "child": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskChild"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "launch_ready": {
+      "type": "boolean"
+    },
+    "merge_occurrence": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "serves": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "key",
+    "readiness_revision",
+    "cancelled",
+    "ready",
+    "launch_ready",
+    "role",
+    "serves",
+    "merge_occurrence",
+    "child"
+  ],
+  "type": "object"
+}

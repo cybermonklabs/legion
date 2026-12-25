@@ -154,6 +154,7 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_state_check": reserving(
 		words("store.WordQuestionStates", goWords(&store.WordQuestionStates), false),
 		"Migration 20261119050003 reserves pending and failed for event classification; RecordDefineUse is the only writer and writes done.", "pending", "failed"),
+	"workflow_run_reports.workflow_run_reports_state_check": words("report.Receipt.Status", enumWords[report.Receipt]("Status"), false),
 	"writing_check_events.writing_check_events_outcome_check": reserving(
 		words("store.WritingCheckOutcomes", goWords(&store.WritingCheckOutcomes), false),
 		"Migrations 20261119050001 and 20261119050002 reserve writing-check and automated-reviewer outcomes; only Rewrite requests have a writer.",
@@ -453,12 +454,10 @@ var checkKinds = map[string]checkClass{
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
 	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
 	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
-	"workflow_run_launches.workflow_run_launches_session_check":                       canonicalText,
 	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
 	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
 	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
 	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
-	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

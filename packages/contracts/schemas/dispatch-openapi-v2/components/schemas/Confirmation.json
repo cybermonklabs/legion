@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "placement": {
+      "$ref": "#/components/schemas/Placement"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "type": "object"
+}

@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "team_run",
+    "attempt"
+  ],
+  "type": "object"
+}
