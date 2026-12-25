@@ -70,7 +70,6 @@ func TestIntakeImageHelpDoesNotNeedServiceSettings(t *testing.T) {
 	if image == "" {
 		t.Fatal("run this test with Bazel: the receiver needs a declared image")
 	}
-	testbridge.RequireReaperOff(t)
 	help, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"intake"}, intakeNetwork(t)),
 		testcontainers.WithCmd("--help"),
@@ -109,7 +108,6 @@ func TestIntakeImageStartsAndServesReadiness(t *testing.T) {
 	if image == "" || natsImage == "" {
 		t.Fatal("run this test with Bazel: the receiver and NATS need declared images")
 	}
-	testbridge.RequireReaperOff(t)
 	bridge := intakeNetwork(t)
 	capContainer := testcontainers.WithHostConfigModifier(func(config *container.HostConfig) {
 		config.NanoCPUs = 1_000_000_000

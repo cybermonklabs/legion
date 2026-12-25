@@ -83,7 +83,6 @@ go_test(
         "tokens_test.go",
     ],
     embed = [":natscallout"],
-    env = {"TESTCONTAINERS_RYUK_DISABLED": "true"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
@@ -542,7 +541,7 @@ go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
     deadline = 60,
-    env = {"TESTCONTAINERS_RYUK_DISABLED": "true"},
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     services = [],
     tag = "natslive",
     tags = [
