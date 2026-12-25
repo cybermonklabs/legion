@@ -52,6 +52,7 @@ jobs:
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_HEAD: ${{ github.event.after }}
         run: |
           set -euo pipefail
@@ -65,6 +66,14 @@ jobs:
             base=$(git merge-base HEAD "$PR_BASE")
             kind=pull-request
             registry_mode='head'
+            # The merge bot ties a run that stopped at its limit to the pull request whose event
+            # started it by this record (INFRA-7964's R16). GitHub's pull_requests field of a run
+            # can name another pull request of the same head branch.
+            mkdir -p -- "$RUNNER_TEMP/bazel-bep"
+            jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$PR_BASE" \
+              --arg head_sha "$head" --arg kind "$kind" --arg base "$base" \
+              '{pull_request: $pull_request, base_ref: $base_ref, base_sha: $base_sha, head_sha: $head_sha, kind: $kind, base: $base}' \
+              > "$RUNNER_TEMP/bazel-bep/event.json"
           else
             if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
                   ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
