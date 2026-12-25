@@ -412,7 +412,9 @@ test("an explicit retry rechecks the mode before it sends another Delete", async
     });
     expect(remove).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledTimes(4);
-    expect(dialog).toHaveTextContent(/\bfirst request may have reached Dispatch\b/i);
+    expect(dialog).toHaveTextContent(
+      /\bmay\b[^.!?]*\b(?:reach\w*|receiv\w*)\b[^.!?]*\bDispatch\b/iu
+    );
   } finally {
     view.unmount();
     restore();
@@ -881,9 +883,11 @@ test.each([
       expect(notice?.status === "refused" && notice.refusal).toBeInstanceOf(
         DocumentDeleteUnconfirmed
       );
-      expect(notice?.status === "refused" && notice.refusal.message).toMatch(
-        /could not confirm the document was deleted/i
+      if (notice?.status !== "refused") throw new Error("Delete must remain unresolved.");
+      expect(notice.refusal.message).toMatch(
+        /\b(?:could not|cannot|unable to)\b.*\b(?:confirm|verify)\b[^.!?]*\bdelet\w*/iu
       );
+      expect(notice.refusal.message).toMatch(/\bcheck\b[^.!?]*\b(?:artifacts|documents)\b/iu);
       return;
     }
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));

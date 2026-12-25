@@ -1522,7 +1522,7 @@ test.each(legacyDeletes)(
       const approval = { recoverable: false, deleteCount: null };
       if (comparison === "stopped") {
         expect(requests).toEqual([]);
-        expect(tab.kept(key)).toMatchObject({ phase: "X", revoked: "stop" });
+        expect(tab.kept(key)).toMatchObject({ phase: "X", revoked: "stop", approval });
       } else {
         expect(requests).toEqual([readText]);
         expect(tab.kept(key)).toMatchObject({

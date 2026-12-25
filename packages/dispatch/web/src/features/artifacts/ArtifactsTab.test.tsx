@@ -1440,7 +1440,9 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     expect(alert).toHaveTextContent(
       /\bDispatch\s+(?:(?:is\s+)?unreachable|(?:cannot|could not|unable to|failed to)\s+(?:be\s+)?reach\w*)\b/iu
     );
-    expect(alert).not.toHaveTextContent(/could not (delete|remove)/iu);
+    expect(alert).not.toHaveTextContent(
+      /\b(?:could not|cannot|unable to|failed to)\s+(?:delete|remove)\b|\b(?:delete|removal)\s+(?:failed|was refused)\b/iu
+    );
 
     act(() => onlineManager.setOnline(true));
     await tick(0);

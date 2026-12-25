@@ -726,9 +726,15 @@ test("the zero-Delete assertion detects a fetch with no saved permit", () =>
     }
   }));
 
-test.each(["/api/v1/artifacts/test-notes", "/api/v2/artifacts/test-notes"])(
-  "queued version-one plain DELETE %s waits for deliberate Retry and refuses a recoverable mode",
-  (path) =>
+const queuedLegacyDeletes = ["v1", "v2"].flatMap((version) =>
+  (["write", "document-delete"] as const).flatMap((kind) =>
+    (["permanent", "recoverable"] as const).map((liveMode) => ({ version, kind, liveMode }))
+  )
+);
+
+test.each(queuedLegacyDeletes)(
+  "queued version-one $kind DELETE on $version waits for deliberate Retry in $liveMode mode",
+  ({ version, kind, liveMode }) =>
     onFakeClock(async () => {
       const h = harness();
       const key = "legacy-queued-delete";
@@ -736,15 +742,15 @@ test.each(["/api/v1/artifacts/test-notes", "/api/v2/artifacts/test-notes"])(
         const raw = JSON.stringify({
           version: 1,
           key,
-          kind: "write",
-          detail: null,
+          kind,
+          detail: kind === "write" ? null : { id: doc.id, recoverable: false },
           login: "alice",
           label: "Delete Test notes",
           presentation: "indicator",
           target: null,
           pressedAt: Date.now(),
           sent: false,
-          request: { method: "DELETE", path },
+          request: { method: "DELETE", path: `/api/${version}/artifacts/${doc.id}` },
           state: { status: "queued" },
         });
         await h.coldLoad([[`dispatch.write:${key}`, raw]]);
@@ -770,8 +776,24 @@ test.each(["/api/v1/artifacts/test-notes", "/api/v2/artifacts/test-notes"])(
         ]);
         expect(h.hasHeldCheck()).toBe(true);
         expect(h.deletes()).toEqual([]);
-        h.releaseCheck(mode(true, 9));
+        h.releaseCheck(mode(liveMode === "recoverable", 9));
         await h.drain();
+        if (liveMode === "permanent") {
+          expect(h.deletes()).toHaveLength(1);
+          const [wire] = h.deletes();
+          if (wire === undefined) throw new Error("Expected the guarded Delete.");
+          expect(wire.path).toBe(target);
+          expect(savedRecord(key, wire.records)).toMatchObject({
+            approval: { recoverable: false, deleteCount: null },
+            key,
+            phase: "S",
+            attempts: 1,
+            wireRevision: 1,
+          });
+          await h.answer(new Response(null, { status: 204 }));
+          expectCommitted(h, key, false);
+          return;
+        }
         expect(h.deletes()).toEqual([]);
         expectRefusal(h, "R", "indicator", /confirm Delete again/i, false);
         expect(h.row()?.key).toBe(key);
@@ -780,7 +802,7 @@ test.each(["/api/v1/artifacts/test-notes", "/api/v2/artifacts/test-notes"])(
           outcome: { kind: "changed", observed: { recoverable: true, deleteCount: 9 } },
         });
       } finally {
-        await h.dispose(false);
+        await h.dispose();
       }
     })
 );
@@ -896,7 +918,7 @@ function expectSavedRows(h: Harness, ...phases: readonly Phase[]) {
 }
 
 function expectDeleteMeaning(box: HTMLElement, recoverable: boolean) {
-  const canRecover = /\brestore\b[^.]*\bbrings? (?:it|the document) back\b/i;
+  const canRecover = /\brestore\s+(?:(?:can|will)\s+)?brings? (?:it|the document) back\b/i;
   const cannotRecover = /\bnothing brings it back\b/i;
   const noCopy = /\bkeeps no copy\b/i;
   if (recoverable) {
@@ -1845,6 +1867,11 @@ test("canceling a held same-key Retry preserves the first DELETE's coded 409 acr
       expect(h.holdGeneration()).toBeGreaterThan(0);
       expect(snapshotRows()).toEqual(crashBytes);
       expect(h.deletes()).toEqual(sent);
+      expect(h.row()).toMatchObject({ key, status: "refused", sent: true, claimed: false });
+      const heldNotice = pendingRow(h.row()?.id);
+      expect(heldNotice).toBeVisible();
+      expect(heldNotice).toHaveTextContent(doc.name);
+      expect(heldNotice).toHaveTextContent(refused);
       const beforeRelease = h.requestCount();
       await h.verifyRelease();
       expect(h.managedHold()).toBeUndefined();
