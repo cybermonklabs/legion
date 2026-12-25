@@ -86,7 +86,8 @@ The build farm's heavy-work procedure, which the deployment repository documents
   A volume in memory is no substitute: the kernel counts its pages in `memory.current` and `memory.stat`, which R4 reads.
   The volume is sized for its rates, not its room.
   A Hyperdisk Balanced volume gets 3,000 operations a second and 6 more for each GiB, so 265 GiB gets 4,590, the most that the machine type of production's servers lets their own disks do.
-  Its 538 MiB/s is above that machine type's 245 MiB/s.
+  Its 538 MiB/s is above that machine type's 245 MiB/s, so production's servers might not carry a step in which a server here passed 245 MiB/s.
+  A stepped run's report gives each server's peak operations and MiB a second in each step, from the counts in its process samples, and marks such a step.
   Three such volumes written at the same time by three containers of one node each did 4,607 writes of 16 KiB a second, and 534 to 538 MiB/s in writes of 1 MiB.
   The record's `cluster.store_volume` holds the volume's class, size and both rates, and each step holds what each server used of them ("Step reads").
   The volumes last as long as the Job's pod object: delete the Job once its record is saved.
