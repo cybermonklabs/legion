@@ -358,7 +358,7 @@ func givenUpNoteLine(note givenUpNote) string {
 	line := fmt.Sprintf("- Envoy gave up the copies on the role's %s stored %s unread: they lay too far back in the stream to read without stalling it.", lane, span)
 	switch {
 	case note.replaced:
-		line = fmt.Sprintf("- Envoy gave up the copies on the role's %s at %s of the stream that held them before this one: that stream was replaced, and its copies went with it when it was replaced, so none of them was delivered.", lane, span)
+		line = fmt.Sprintf("- Envoy gave up the copies on the role's %s at %s of `%s`, the stream that held them before this one: that stream was replaced, and its copies went with it when it was replaced, so none of them was delivered.", lane, span, note.stream)
 	case note.reason != bus.KeptGivenUpBelowFloor:
 		line = fmt.Sprintf("- Envoy gave up the role's %s stored %s unread: it cannot tell whether the lane held copies there, so it may have held some that were never delivered, or none.", lane, span)
 	}
