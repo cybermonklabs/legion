@@ -27,6 +27,7 @@ It gives each reader its own `--servers`, `--service-token-file` and `--listen`,
 Each reader connects to a server of its own first, and can read on through the others.
 Before the measured requests, and after each server restart, the hub waits for its reply wildcards on every peer's system-account route.
 A restricted internal identity initializes those wildcards with `$SYS.REQ.USER.INFO`, which produces no JetStream audit event.
+It also waits for the JetStream leader's statistics-backed online peer view to include every running server.
 
 1. It waits until both readers are ready.
 

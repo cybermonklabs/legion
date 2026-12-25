@@ -171,7 +171,8 @@ cluster {
 }
 
 // StartServers starts the servers of the indexes in which, together, and waits for the clients,
-// route pools, reply interests and JetStream leader that the hub's requests need.
+// route pools, reply interests and JetStream leader that the hub's requests need. Being current
+// with Raft does not establish the leader's statistics-backed view of its running peers.
 func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 	poolSize := natsserver.DEFAULT_ROUTE_POOL_SIZE
 	for _, i := range which {
@@ -197,7 +198,7 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 		h.mu.Unlock()
 		go server.Start()
 	}
-	err := h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader", func() bool {
+	err := h.until(ctx, "the hub's full route pools and system routes, clients, and one current JetStream leader whose online peer view includes every running server", func() bool {
 		leaders, running := 0, h.running()
 		for _, server := range running {
 			if !server.ReadyForConnections(poll) || !server.JetStreamIsCurrent() {
@@ -229,6 +230,10 @@ func (h *Hub) StartServers(ctx context.Context, which ...int) error {
 			}
 			if server.JetStreamIsLeader() {
 				leaders++
+				online := server.JetStreamClusterPeers()
+				if slices.ContainsFunc(running, func(peer *natsserver.Server) bool { return !slices.Contains(online, peer.Name()) }) {
+					return false
+				}
 			}
 		}
 		return leaders == 1 && len(running) > Servers/2
