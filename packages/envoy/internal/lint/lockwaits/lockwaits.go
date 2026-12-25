@@ -339,7 +339,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_queue.go": {
-		"queueReadSuperseded": {{"select started > $2 from merge_window_queue_reads where repo = $1 for share", rowLockReadsItsAnswer}}},
+		"execUnlessSuperseded": {{"select started > $2 from merge_window_queue_reads where repo = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_repair.go": {
 		"finishWindowEvents":      {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
 		"markWindowLostBaseMove":  {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},

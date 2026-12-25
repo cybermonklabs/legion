@@ -244,7 +244,11 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 		t.Fatal(err)
 	}
 	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, Draft: true}
-	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+	factsAt, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.headRow(ctx, windowRepo, next, true, true, factsAt, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	check(true, "")
@@ -254,7 +258,10 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	fake.mu.Lock()
 	fake.restRefused = true
 	fake.mu.Unlock()
-	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+	if factsAt, err = r.windowClock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.headRow(ctx, windowRepo, next, true, true, factsAt, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	check(false, "")
@@ -301,7 +308,11 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 		t.Fatal(err)
 	}
 	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited}
-	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
+	factsAt, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.headRow(ctx, windowRepo, next, true, true, factsAt, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	s, err := a.LoadEveryWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool))

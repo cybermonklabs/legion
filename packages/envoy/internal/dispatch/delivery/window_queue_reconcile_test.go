@@ -219,6 +219,129 @@ func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *test
 	}
 }
 
+// A refused queue read that a pull request event without a queue move landed during still marks
+// the queued head's place unread: the event's write of the facts row says nothing of the queue.
+func TestARefusedQueueReadAcrossALabelEventLeavesTheQueuedHeadUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.queue = []any{queueEntryOf(7, "group-7")}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !facts.Queued || slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+		t.Fatalf("control: #7 after the first pass is queued %t, unread %q; want it queued and its place read", facts.Queued, facts.Unread)
+	}
+	fake.mu.Lock()
+	fake.queueRefused = true
+	fake.beforeQueue = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose queue read GitHub refused answered no failure")
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+		t.Fatalf("#7 after the refused queue read is queued %t, unread %q; want its queue place unread", facts.Queued, facts.Unread)
+	}
+}
+
+// A failed later page of a pull request's reviews, read while a pull request event without a review
+// landed, still marks the reviews unread, though every approval the pull request holds is confirmed.
+func TestAFailedReviewPageAcrossALabelEventLeavesTheReviewsUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	var unconfirmed int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews r where r.repo = 'acme/widgets' and r.number = 7 and `+unconfirmedReview).Scan(&unconfirmed); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowReviewLines(t, r); !slices.Equal(got, []string{"#7 alice APPROVED"}) || unconfirmed != 0 {
+		t.Fatalf("control: #7's reviews after the first pass = %q with %d unconfirmed, want alice's approval alone, confirmed", got, unconfirmed)
+	}
+	fake.mu.Lock()
+	fake.pulls[0]["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
+	fake.reviewsRefused = true
+	fake.beforeReviews = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose second page of #7's reviews GitHub refused answered no failure")
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !slices.Contains(facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7 after the refused second page of its reviews is unread %q, want its reviews unread", facts.Unread)
+	}
+}
+
+// A former holder's read of a pull request's head row that answers after its successor marked the
+// pull request's state unread leaves that mark: the read clears only a mark no newer than its own
+// write of the facts row.
+func TestALateHeadRowReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsStateMark(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	var held atomic.Bool
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
+	fake.rest[7] = windowRESTPullAt(7, "an approved change", "main", "head-7b")
+	fake.beforeREST = func() {
+		if held.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	fake.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- r.Pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		answer()
+		if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel the former holder's pass: %v", err)
+		}
+	}()
+	testwait.Receive(t, "the former holder's read of #7's head row", entered)
+
+	recordWindowApproval(t, r, "bob", 7, 70)
+	successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+	successor.clock = clocktest.New(windowTestStart)
+	_ = successor.Refresh(ctx)
+	marked := func() bool {
+		t.Helper()
+		return slices.Contains(windowFactsOf(t, r, 7).Facts.Unread, mergewindow.UnreadState)
+	}
+	if !marked() {
+		t.Fatal("control: the successor's refresh, which GitHub answered no pull request #7, left #7's state read")
+	}
+
+	answer()
+	if err := testwait.Receive(t, "the former holder's pass", done); err != nil {
+		t.Fatalf("the former holder's pass: %v", err)
+	}
+	if !marked() {
+		t.Fatal("the former holder's late head row read cleared the state mark its successor's later read left")
+	}
+}
+
 func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -265,7 +388,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
+				wrote, _, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
 				}, true, started, nil, false)
 				if err != nil || !wrote {
