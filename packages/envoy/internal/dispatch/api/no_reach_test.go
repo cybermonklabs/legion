@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -246,10 +248,11 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	broker := newBrokerTokenRigOn(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
+	handler, database, served := broker.handler, broker.database, broker.served
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
@@ -343,21 +346,45 @@ func threeBadRequests(t *testing.T) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
+	taskIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An exact task launch for the traversal probe", "force": true}, "alice"))
+	taskRig := taskReportReadRig(t, broker, taskIssue.Key)
+	worker := taskRig.worker(t, "session-no-reach-worker")
+	receipt := seedTaskReportRead(t, taskRig, worker)
+	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
+	signedReads := map[string]string{
+		taskLaunchReadRow: run + "/launches/1",
+		runReportReadRow:  run + "/report",
+		receiptReadRow:    run + "/reports/" + receipt.ID,
+	}
+
 	if _, err := served.horizon().Await(t.Context()); err != nil {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
+	queries[taskLaunchReadRow] = url.Values{"task": {readProbeTask}}.Encode()
 	answered := 0
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		target := seededProbePath(route.Pattern, owned)
+		target, signed := signedReads[name]
+		if signed {
+			delete(signedReads, name)
+		} else {
+			target = seededProbePath(route.Pattern, owned)
+		}
 		if query, held := queries[name]; held {
 			target += "?" + query
 		}
-		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		send := func(path string) *httptest.ResponseRecorder {
+			if signed {
+				return broker.serve(worker.Broker.presenting(t, route.Method, path, worker.Token, nil))
+			}
+			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
+		}
+		plain := send(target)
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -372,17 +399,20 @@ func threeBadRequests(t *testing.T) {
 		if _, held := queries[name]; held {
 			walkedTarget = target + "&" + walk
 		}
-		walked := dispatchRequest(t, handler, route.Method, walkedTarget, nil, "alice")
+		walked := send(walkedTarget)
 		if reason, exempt := routesNoSeedAnswers[name]; exempt {
 			if plain.Code < 400 {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
 					name, plain.Code, target, reason)
 			}
-		} else if plain.Code >= 400 {
+		} else if plain.Code >= 400 || signed && plain.Code != http.StatusOK {
 			t.Errorf("%s answers %d at %s on its own, so its traversal probe reads no row: %s",
 				name, plain.Code, target, firstLine(plain.Body.String()))
 		} else {
 			answered++
+			if signed {
+				checkSignedTaskRead(t, name, plain, receipt)
+			}
 		}
 		if route.decoded() {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
@@ -406,10 +436,28 @@ func threeBadRequests(t *testing.T) {
 				name, before, target, after)
 		}
 	}
+	if len(signedReads) != 0 {
+		t.Errorf("the route table did not send the seeded traversal probes for %v", slices.Sorted(maps.Keys(signedReads)))
+	}
 	if answered < 60 {
 		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
 	}
 	t.Logf("%d reads answered a row for the traversal probe", answered)
+}
+
+func checkSignedTaskRead(t *testing.T, name string, answer *httptest.ResponseRecorder, receipt report.Receipt) {
+	t.Helper()
+	if name == taskLaunchReadRow {
+		var got taskLaunchEligibility
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !got.Eligible {
+			t.Errorf("%s answered %s, want the seeded launch to be eligible", name, firstLine(answer.Body.String()))
+		}
+		return
+	}
+	var got report.Receipt
+	if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, receipt) {
+		t.Errorf("%s answered %s, want the seeded receipt %+v", name, firstLine(answer.Body.String()), receipt)
+	}
 }
 
 var routesNoSeedAnswers = map[string]string{

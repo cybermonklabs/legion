@@ -4571,7 +4571,6 @@ type Event struct {
 	CreatedAt          time.Time                  `json:"created_at"`
 	Payload            any                        `json:"payload"`
 	Trees              map[string]json.RawMessage `json:"trees,omitempty"`
-	PlanSubjectProject *string                    `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the
