@@ -882,10 +882,14 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 
 // TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions holds comments.sql's reading of a
 // recorded subject to model.DispatchFormSessionSQL's, and that to the Go grammar
-// (native.ParseDispatchAgentSubject): each comment's delivery to its claimant is recorded on one
-// subject, Dispatch's form or a malformed one, a session at the byte bound and one past it among
-// them, and the comment is addressed to the session the builder reads from that subject alone.
+// (native.ParseDispatchAgentSubject): comments.sql holds the builder's expression for d.subject,
+// each comment's delivery to its claimant is recorded on one subject, Dispatch's form or a
+// malformed one, a session with a slash, a session at the byte bound and one past it among them,
+// and the comment is addressed to the session the builder reads from that subject alone.
 func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
+	if expression := model.DispatchFormSessionSQL("d.subject"); !strings.Contains(deliveryaudit.CommentsSQL, expression) {
+		t.Errorf("comments.sql does not hold %s, model.DispatchFormSessionSQL's expression for d.subject", expression)
+	}
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
@@ -906,6 +910,7 @@ func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
 		{form(contracts.NoProject, "s-claimant"), "s-claimant"},
 		{form("ACME", "s-claimant"), "s-claimant"},
 		{form("ACME", atTheBound), atTheBound},
+		{form("ACME", "s/claimant"), "s/claimant"},
 		{"notifications.dispatch.agent.acme.s-claimant", ""},
 		{"notifications.dispatch.agent.A.s-claimant", ""},
 		{"notifications.dispatch.agent.ABCDEFGHIJK.s-claimant", ""},
