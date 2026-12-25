@@ -38,17 +38,18 @@ jobs:
               main_sources = [f.path for f in files if f.is_source and not f.short_path.startswith("../")]
               generated = len(files) - len(external) - len(main_sources)
               links = len(runfiles.symlinks.to_list()) + len(runfiles.root_symlinks.to_list())
-              executable = info.files_to_run.executable
-              exe = executable.short_path if executable else ""
+              directories = len([f for f in files if f.is_directory])
               copied = "|".join(main_sources) if "bazel/sh/harness.sh" in main_sources else ""
-              return "\t".join([str(target.label), str(len(files)), str(links), str(len(main_sources)), str(generated), str(len(external)), exe, copied])
+              return "\t".join([str(target.label), str(len(files)), str(links), str(len(main_sources)), str(generated), str(len(external)), str(directories), copied])
           EOF
-          bazel cquery --config=ci 'tests(//...)' --output=starlark --starlark:file="$out/sizes.cquery" > "$out/tests.tsv"
+          bazel --host_jvm_args=-Xmx6g cquery --config=ci 'tests(//...)' --output=starlark --starlark:file="$out/sizes.cquery" > "$out/tests.tsv"
           echo "cquery exited $?; $(wc -l < "$out/tests.tsv") tests"
-          echo "== the 30 tests with the most runfiles: files, symlinks, main sources, main generated, external, executable"
+          echo "== the 30 tests with the most runfiles: files, symlinks, main sources, main generated, external, directory artifacts (each staged as many links)"
           sort -t$'\t' -k2,2 -n -r "$out/tests.tsv" | head -30 | cut -f1-7
+          echo "== tests whose runfiles hold directory artifacts, whose staged links the file count above leaves out"
+          awk -F'\t' '$7 > 0' "$out/tests.tsv" | sort -t$'\t' -k7,7 -n -r | head -15 | cut -f1-7
           echo "== tests that hold bazel/sh/harness.sh: main-source bytes it copies into TEST_TMPDIR"
-          while IFS=$'\t' read -r label files links sources generated external exe copied; do
+          while IFS=$'\t' read -r label files links sources generated external directories copied; do
             [ -n "$copied" ] || continue
             bytes=$(tr '|' '\0' <<< "$copied" | xargs -0 -r du -cbL 2> /dev/null | tail -1 | cut -f1)
             printf '%s\t%s\t%s\n' "${bytes:-0}" "$sources" "$label"
