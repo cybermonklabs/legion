@@ -739,10 +739,11 @@ func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
 // the answer's attempt (the newest attempt held where the answer names none, attempt 0's stub where
 // it holds none), and a status context, by its repository, commit and context, where the record
 // holds it. A newer read already recorded stays. It writes nothing for a replay, which reads
-// nothing, or for a kind with no table in this build.
+// nothing, for a kind with no table in this build, or for an answer that names no commit, whose
+// head no hold lock can cover before the write (ApplyBatch).
 func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
 	r := msg.Repair
-	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) {
+	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) || clean(r.HeadSHA) == "" {
 		return nil
 	}
 	readAt := r.ReadAt

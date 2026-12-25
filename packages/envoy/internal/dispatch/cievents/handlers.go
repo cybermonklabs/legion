@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -82,13 +83,28 @@ type headKey struct {
 
 func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Message) error {
 	var heads []headKey
+	add := func(repo string, repoID int64, sha string) {
+		if repo = clean(repo); repo != "" && clean(sha) != "" {
+			heads = append(heads, headKey{repo: repo, repoID: repoID, sha: clean(sha)})
+		}
+	}
 	for _, msg := range msgs {
+		if r := msg.Receipt; r != nil {
+			id := int64(0)
+			if r.Repository.ID <= math.MaxInt64 {
+				id = int64(r.Repository.ID)
+			}
+			add(r.Repository.FullName, id, r.HeadSHA)
+		}
+		if r := msg.Repair; r != nil {
+			add(r.Repo, 0, r.HeadSHA)
+		}
 		for _, handler := range registry.Handlers(msg.Kind) {
 			if handler.Head == nil {
 				continue
 			}
-			if repo, repoID, sha, ok := handler.Head(msg); ok && repo != "" && sha != "" {
-				heads = append(heads, headKey{repo: repo, repoID: repoID, sha: sha})
+			if repo, repoID, sha, ok := handler.Head(msg); ok {
+				add(repo, repoID, sha)
 			}
 		}
 	}
@@ -335,12 +351,10 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 	}
 	outcome.Rows = len(parked)
 	messages := make([]decoded, len(parked))
-	msgs := make([]Message, 0, len(parked))
+	msgs := make([]Message, len(parked))
 	for i, row := range parked {
 		messages[i] = decodeRaw(row.raw())
-		if messages[i].err == nil {
-			msgs = append(msgs, messages[i].msg)
-		}
+		msgs[i] = messages[i].msg
 	}
 	if err := lockHeads(ctx, tx, r.registry, msgs); err != nil {
 		return outcome, err
