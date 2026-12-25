@@ -257,15 +257,23 @@ func TestMarksVOwner10(t *testing.T) {
 	second := forged("restore_second", 8, expected+"\r\n", false, true, endB)
 	time.Sleep(unanswered)
 	requireWithheld(t, r, "the second withheld key before the restore", second)
+	// The owner stand-in stops first: at the restore wake it puts the end key of each session it
+	// ended again, and that put of restore_answered's key would replace the one at the remembered
+	// sequence. The owner's user puts that key instead.
+	r.Owner.Stop()
 	identity := id.New()
 	fanouttest.RestoreBucket(t, r.Ops, native.EndsBucket, snap, 1, identity, "restore-ends-"+identity)
 	answeredKey := ownerKeyOf(t, sids["restore_answered"], false)
-	put, err := r.Owner.End(ctx, sids["restore_answered"], native.MarkEndCaseA, 1, 1)
+	owner, err := jetstream.New(r.Rig.Connect(t, 0, r.Rig.Owner))
+	if err != nil {
+		t.Fatalf("open the owner's JetStream: %v", err)
+	}
+	put, err := owner.PublishMsg(ctx, &natsgo.Msg{Subject: endKeySubject(answeredKey), Data: value, Header: natsgo.Header{jetstream.MsgIDHeader: []string{fmt.Sprintf("%032x", 0xe1a)}}})
 	if err != nil {
 		t.Fatalf("the owner's end of %s after the restore: %v", sids["restore_answered"], err)
 	}
-	if put.Seq != second.seq {
-		t.Fatalf("the owner's end key put after the restore is at %d, want %d, the second withheld key's remembered sequence", put.Seq, second.seq)
+	if put.Sequence != second.seq {
+		t.Fatalf("the owner's end key put after the restore is at %d, want %d, the second withheld key's remembered sequence", put.Sequence, second.seq)
 	}
 	answer := testwait.Until(t, "the answer to the key at the remembered sequence", func() (LaneMessage, bool) {
 		got := endAnswersTo(t, r, sids["restore_answered"], answeredKey)
