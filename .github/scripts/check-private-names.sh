@@ -33,24 +33,6 @@
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
 #      a namespace share, so a host written that way passes with it. So does Lean's own option
 #      `internal.cmdlineSnapshots` under its `Lean` namespace, and no near name.
-#      A run with PRIVATE_NAME_BARE_HOSTS=yes also refuses a host that ends in `.internal`.
-#      Each label of such a host starts with a letter or a digit. `.internal` ends it if the
-#      next character is not a letter, a digit, a `.` or a `_` (a port's `:`, a path's `/`, a blank,
-#      a quote, a bracket, a hyphen), a full stop with no letter or digit after it, one `_` with
-#      no letter or digit after it or two or more `_` whatever follows, or the end of the line. So
-#      `nats.internal_url` passes and `db.internal__url` is refused. The namespace above passes
-#      there too, with one label in front and its full stop (`Std.Internal.`); with no full stop
-#      after it, or with two or more labels in front at a sentence's end, it is refused there.
-#      Only the GCE metadata server's and Docker's host name of that shape pass, with no label
-#      joined in front: a letter or digit then a `-` joins one, so `x-metadata.google.internal`
-#      is refused, while a `-` after no letter or digit, and any `_`, leave them whole
-#      (`-metadata.google.internal:80` and `x_metadata.google.internal` pass; no DNS name holds a
-#      `_`). A run over a tree reads no such ending: the tree holds those two names and its tests'
-#      own hosts of that shape, which name no private network. The bare reading is the CI check's
-#      alone, on purpose: this script's port, .github/private-names.toml, which runs where
-#      something names it (the port harness, release-push.sh's leak guard, and a deployment that
-#      names it as its leak guard's rule file), does not read it, since it would refuse agents'
-#      own writes;
 #   4. a term of PRIVATE_NAME_TERMS: the names of the private deployment that this public file
 #      cannot spell, kept in the Actions secret of that name. The variable holds one term a line,
 #      each with the blanks around it (a carriage return among them) dropped, and a line left
@@ -72,9 +54,7 @@
 # The jobs that run this script with that secret run no dependency code and no code a pull request
 # can change: each checks out the repository, or downloads what another job built, and runs this
 # script and system tools alone, and each reads the list from a GitHub Environment that admits runs
-# from main only (`release` for release workflows, and `private-names` for the site scan and for
-# .github/workflows/private-names.yaml, which checks a same-repository pull request's head and text
-# with main's copy of this script).
+# from main only (`release` for release workflows and `private-names` for the published site scan).
 # A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, keeps their exit, and fails with exit 2 if it was
@@ -87,7 +67,7 @@
 # fork's pull request, and with no event at all (a run outside Actions), the check prints a warning
 # that only the first three rules ran, says on stdout beside its verdict that the list was not
 # checked (outside Actions, ending with the command below that reads it), and keeps their exit.
-# On any other event (a pull_request_target, a merge_group, a push, a workflow_dispatch), it fails
+# On any other event (such as merge_group, push or workflow_dispatch), it fails
 # with exit 2 before it scans anything: a job there that means to check the list and maps none
 # would pass unread.
 #
@@ -118,10 +98,10 @@
 # one <name>; a path that still holds a term after that is printed as <name> whole. Every other
 # line that carries a path, a named target or another command's message is masked the same way,
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
-# escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
-# only non-zero exits are named hits (1), and a target or search that failed, a term list the
-# event requires and the job did not map, one a public-only run was handed, or a `terms` run with
-# no list or beside a public-only one (2).
+# escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ",").
+# The only non-zero exits are named hits (1), and an invalid setting, a target or search that
+# failed, a term list the event requires and the job did not map, or one a public-only run was
+# handed (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
@@ -134,12 +114,9 @@
 # run outside Actions with no list names this command in its warning and on stdout, and a
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
-# ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
-# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
-# //:check_private_names, which it selects when a pull request changes one, a fork's pull request
-# included. private-names.yaml adds the deployment's list for a
-# same-repository pull request. The release workflows scan their notes and packed plugins, and the
-# docs workflow scans the built site.
+# CI runs the Bazel test //:check_private_names public-only over //:tree.
+# The release workflows scan their notes and packed plugins, and docs-pages.yaml scans the built
+# site with the term list before publishing it.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -263,21 +240,6 @@ repository_label='names the private deployment repository or its Dispatch projec
 company_label='names the company'
 private_host_label='names a private internal host'
 term_label="names a term of the deployment's own list (PRIVATE_NAME_TERMS)"
-# The third rule's reading of a pull request's own text (PRIVATE_NAME_BARE_HOSTS=yes, the header
-# says what it refuses): a host that ends in `.internal`, every label before it included, each
-# starting with a letter or a digit. Its whole matches that name no private host: the two
-# well-known names, with the trailing characters the rule may have captured. Neither is in the
-# variables .github/private-names.toml ports, which read no such text.
-bare_host_rule='([[:alnum:]][[:alnum:]-]*[.])*[[:alnum:]][[:alnum:]-]*[.]internal([^[:alnum:]._]|_+([^[:alnum:]]|$)|[.]([^[:alnum:]]|$)|$)'
-allowed_bare_host='(metadata[.]google|host[.]docker)[.]internal([^[:alnum:].]|[.][^[:alnum:]]?|_+[^[:alnum:]]?)?'
-bare_hosts=${PRIVATE_NAME_BARE_HOSTS:-no}
-case $bare_hosts in
-  yes | no) ;;
-  *)
-    echo "check-private-names: PRIVATE_NAME_BARE_HOSTS must be yes or no" >&2
-    exit 2
-    ;;
-esac
 public_only=${PRIVATE_NAME_PUBLIC_ONLY:-no}
 case $public_only in
   yes | no) ;;
@@ -288,20 +250,14 @@ case $public_only in
 esac
 rules=${PRIVATE_NAME_RULES:-all}
 case $rules in
-  all | names | terms) ;;
+  all | names) ;;
   *)
-    echo "check-private-names: PRIVATE_NAME_RULES must be all, names or terms" >&2
+    echo "check-private-names: PRIVATE_NAME_RULES must be all or names" >&2
     exit 2
     ;;
 esac
 if [ "$rules" = names ]; then
   repository_rule="(^|[^[:alnum:]]|$encoded_byte)agent($separator)c([^[:alnum:]]|\$)"
-fi
-if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes:" \
-    "a terms run applies the deployment's list alone and a public-only run holds none, so the two" \
-    "together apply no rule" >&2
-  exit 2
 fi
 
 include_binary=${PRIVATE_NAME_INCLUDE_BINARY:-no}
@@ -494,22 +450,16 @@ list_unchecked=''
 if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since this run"
   list_unchecked+=" is public-only (PRIVATE_NAME_PUBLIC_ONLY=yes). In Actions, the jobs that hold the"
-  list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
-  list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
-  list_unchecked+=" job over the built site, the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
+  list_unchecked+=" list check it: docs-pages.yaml's site_names job over the built site,"
+  list_unchecked+=" the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
   list_unchecked+=" over their changelog entries, and worker-image.yaml's publish job over the whole packed pi-legion"
   list_unchecked+=" package, the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
   echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
-    "the rules this script spells; the deployment's own list is checked where a pull request" \
-    "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
-elif [ ${#terms[@]} -eq 0 ] && [ "$rules" = terms ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or" \
-    "empty: a terms run applies the deployment's list alone, so with none it would pass over" \
-    "text it never checked" >&2
-  exit 2
+    "the rules this script spells; the deployment's own list is checked by the release and" \
+    "docs-pages jobs, which run no code a pull request can change" >&2
 elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
     '' | pull_request | pull_request_review)
@@ -610,13 +560,11 @@ scan_files() {
 }
 
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
-# example host, one of the two well-known names a pull request's text may hold, the NATS client's
-# property in the Claude plugin's bundle that vendors it, or one of the two Lean names, which are
-# read in the match's own case.
+# example host, the NATS client's property in the Claude plugin's bundle that vendors it, a
+# namespace or the Lean option.
 allowed() {
   local match=${2,,}
   [[ $match =~ ^($allowed_host)$ ]] && return
-  [[ $match =~ ^($allowed_bare_host)$ ]] && return
   [[ $2 =~ ^$namespace_host || $2 =~ ^$lean_option$ ]] && return
   [[ $1 == "$vendored_nats" && $match =~ ^$vendored_property$ ]]
 }
@@ -626,13 +574,13 @@ allowed() {
 # searching every file of $files with one grep per batch xargs makes (an exit of 2 or more from any
 # batch fails the search). Each batch runs under sh with no SHELLOPTS or BASHOPTS, so no option
 # this script's caller exported (xtrace, errexit) reaches it. <rule> names the committed rule
-# (repository_rule, company_rule, proper_noun_rule, private_host_rule or bare_host_rule), or is
+# (repository_rule, company_rule, proper_noun_rule or private_host_rule), or is
 # `term` for the fourth rule. A committed rule can drop one whole match without dropping
 # other matches on the same line. A term has no such exception.
 search() {
   local label=$1 rule=$2 file rest mode=$file_mode
   shift 2
-  case $rule in private_host_rule | bare_host_rule | proper_noun_rule) mode=-I ;; esac
+  case $rule in private_host_rule | proper_noun_rule) mode=-I ;; esac
   : > "$matches"
   scan_files "$mode" -n -o -H -Z "$@"
   while IFS= read -r -d '' file && IFS= read -r rest; do
@@ -654,37 +602,31 @@ search_paths() {
   done < "$matches" >> "$hits"
 }
 
-if [ "$rules" != terms ]; then
-  if [ "$public_only" = yes ]; then
-    : > "$matches"
-    folded=(-e "$repository_rule" -e "$company_rule")
-    if [ "$rules" = all ]; then
-      hosts=(-e "$private_host_rule")
-      if [ "$bare_hosts" = yes ]; then hosts+=(-e "$bare_host_rule"); fi
-      if [ "$include_binary" = yes ]; then
-        scan_files -a -l -Z -E -i "${folded[@]}"
-      else
-        hosts+=("${folded[@]}")
-      fi
-      scan_files -I -l -Z -E -i "${hosts[@]}"
-      scan_files -I -l -Z -E -e "$proper_noun_rule"
-    else
-      scan_files "$file_mode" -l -Z -E -i "${folded[@]}"
-    fi
-    LC_ALL=C sort -z -u "$matches" > "$files"
-  fi
-  search "$repository_label" repository_rule -E -i -e "$repository_rule"
-  search "$company_label" company_rule -E -i -e "$company_rule"
-  search_paths "$repository_label" -E -i -e "$repository_rule"
-  search_paths "$company_label" -E -i -e "$company_rule"
+if [ "$public_only" = yes ]; then
+  : > "$matches"
+  folded=(-e "$repository_rule" -e "$company_rule")
   if [ "$rules" = all ]; then
-    search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
-    search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
-    if [ "$bare_hosts" = yes ]; then
-      search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
+    hosts=(-e "$private_host_rule")
+    if [ "$include_binary" = yes ]; then
+      scan_files -a -l -Z -E -i "${folded[@]}"
+    else
+      hosts+=("${folded[@]}")
     fi
-    search_paths "$company_label" -E -e "$proper_noun_rule"
+    scan_files -I -l -Z -E -i "${hosts[@]}"
+    scan_files -I -l -Z -E -e "$proper_noun_rule"
+  else
+    scan_files "$file_mode" -l -Z -E -i "${folded[@]}"
   fi
+  LC_ALL=C sort -z -u "$matches" > "$files"
+fi
+search "$repository_label" repository_rule -E -i -e "$repository_rule"
+search "$company_label" company_rule -E -i -e "$company_rule"
+search_paths "$repository_label" -E -i -e "$repository_rule"
+search_paths "$company_label" -E -i -e "$company_rule"
+if [ "$rules" = all ]; then
+  search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
+  search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
+  search_paths "$company_label" -E -e "$proper_noun_rule"
 fi
 if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
@@ -743,11 +685,6 @@ if [ -s "$hits" ]; then
   exit 1
 fi
 
-if [ "$rules" = terms ]; then
-  echo "check-private-names: no file or path names a term of PRIVATE_NAME_TERMS (${#terms[@]} terms)," \
-    "the one rule a terms run applies ($scanned)"
-  exit 0
-fi
 named="the private deployment repository or the company"
 if [ ${#terms[@]} -gt 0 ]; then
   named="the private deployment repository, the company or a term of PRIVATE_NAME_TERMS"

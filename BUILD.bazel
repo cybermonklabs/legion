@@ -77,18 +77,12 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-private-names-terms.test.sh",
     data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
         ".github/scripts/check-private-names.sh",
         ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = [
-        "git",
-        "jq",
-    ],
+    tools = ["git"],
 )
 
 # The public-only private-name scan over every file of //:tree. The case-cap files (bazel/casecap/
@@ -163,63 +157,6 @@ tool_harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["git"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_text_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-text.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_lists_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-lists.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
-
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_reads_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-reads.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
 )
 
 # keep
