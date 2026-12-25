@@ -119,6 +119,13 @@ func New(cfg Config) (*Client, error) {
 	return &Client{cfg: cfg}, nil
 }
 
+// SetPausedConsumersGate puts gate in place of the configuration's (Config.PausedConsumersGate), for
+// a command that opens its client before it has read what the gate needs. A caller sets it before
+// the client moves a row.
+func (c *Client) SetPausedConsumersGate(gate func(context.Context) error) {
+	c.cfg.PausedConsumersGate = gate
+}
+
 func (c *Client) VerifyKeys() []ed25519.PublicKey {
 	out := make([]ed25519.PublicKey, len(c.cfg.VerifyKeys))
 	for i, key := range c.cfg.VerifyKeys {

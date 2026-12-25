@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -120,7 +121,8 @@ func lowersToRow(*topology.Store) {}
 // lowers a bucket to its row's byte limit, keeping every record, and ENVOY_NOTIFICATIONS to its
 // row's max_msg_size, reads the bucket at or above its own barrier, and leaves the row released, the
 // barrier key gone and every store's limits on record, so a later `streams update` alone lowers
-// nothing and is done. The copies and the byte limit are the rows', whatever the environment says.
+// nothing and is done. The journal dates that first max_msg_size by the broker's clock, and says that
+// the stream had no context source to drain. The copies and the byte limit are the rows', whatever the environment says.
 //
 // The refusals end the hold too, by abort, with every store as it was: a bucket that holds more than
 // its row's limit; a count lowering of ENVOY_INTAKE_DELIVERIES, on which the hold puts no barrier,
@@ -136,6 +138,7 @@ func TestHeldLowerRoute(t *testing.T) {
 		h := lowerStack(t, lowersToRow)
 		before := h.streamInfo(loweredStore)
 		row := before.Config.MaxBytes / 2
+		began := time.Now()
 
 		code, stdout, _ := h.streamsRun(nil, "lower")
 		require.Zero(t, code, "streams lower")
@@ -160,11 +163,19 @@ func TestHeldLowerRoute(t *testing.T) {
 		ledger := h.journal(held.HoldID).Limits
 		require.Equal(t, finite(streams.LimitsOf(after.Config)), finite(ledger[loweredStore].Last()))
 		require.Equal(t, finite(streams.LimitsOf(notifications)), finite(ledger[bus.Stream].Last()))
+		since := ledger[bus.Stream].MaxMsgSizeSince
+		require.NotNil(t, since, "the journal does not date the first max_msg_size of %s", bus.Stream)
+		// An HTTP date is to the second.
+		require.WithinRange(t, *since, began.Truncate(time.Second), time.Now().Add(time.Second))
+		done, _ := h.journal(held.HoldID).Latest(CommandStreamsLower, holdrecord.StateDone)
+		require.JSONEq(t, `{"skipped":"ENVOY_NOTIFICATIONS has no context source"}`, done.Outputs[contextDrainKey])
+		require.Contains(t, stdout, "NOT DRAINED: "+bus.Stream+" has no context source")
 
 		next := h.prepared(holdrecord.WorkflowStreamsUpdate)
 		h.heldWithoutTheSteps(next)
 		code, _, _ = h.streamsRun(nil, "update", "--hold", next)
 		require.Zero(t, code, "a later update alone, whose hold copies the ledger")
+		require.Equal(t, since, h.journal(next).Limits[bus.Stream].MaxMsgSizeSince, "a later hold moved the first lowering's time")
 	})
 
 	for _, c := range []struct {
@@ -401,7 +412,8 @@ func TestHoldAnInterruptedLowerRouteEndsItsHold(t *testing.T) {
 func TestHoldTheFirstHoldOfAHubWithNoJournaledLimit(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	h.d.BarrierDeny = func(context.Context) error { return nil }
+	h.d.BarrierDeny = func(context.Context, HubFlags, string) error { return nil }
+	h.d.AuthBuilds = authAt(floorCommit)
 	firstHold := func() (string, nats.StreamConfig) {
 		h.asOperatorWithoutTheSteps(func(ctx context.Context, nc *nats.Conn) {
 			h.update(ctx, nc, bus.Stream, func(config *jetstream.StreamConfig) {
