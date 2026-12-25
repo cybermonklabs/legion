@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"reflect"
 	"testing"
 	"time"
 
@@ -101,9 +102,21 @@ func TestFlowStateEventsCarryEveryEntrySinceTheLast(t *testing.T) {
 	r.apply(t, "flow-proof", "first-pass", intake.ProjectResumed{})
 	r.apply(t, "flow-proof", "same-hold", intake.ProjectResumed{})
 	r.drain(t)
-	entries := publishedFlowEntries(t, r)
-	if len(entries) != 2 || entries[0].Issue != first || entries[0].Kind != "start" || entries[1].Issue != second || entries[1].Kind != "hold" {
-		t.Fatalf("published decisions: got %+v, want one start for %s and one first hold for %s", entries, first, second)
+	written := flowEntriesByTransaction(t, r)
+	if len(written) != 1 || len(written[0]) != 2 || written[0][0].Kind != "start" || written[0][0].Issue != first ||
+		written[0][1].Kind != "hold" || written[0][1].Issue != second {
+		t.Fatalf("flow entries by the transaction that wrote them: got %+v, want one pass's transaction with a start for %s and a first hold for %s",
+			written, first, second)
+	}
+	var carried [][]flowEntryProof
+	for _, entries := range publishedFlowEntriesByState(t, r) {
+		if len(entries) != 0 {
+			carried = append(carried, entries)
+		}
+	}
+	if !reflect.DeepEqual(carried, written) {
+		t.Fatalf("flow entries of each published state that carries any: got %+v, want each to carry the entries written since the state before, %+v",
+			carried, written)
 	}
 }
 
@@ -194,4 +207,51 @@ func publishedFlowEntries(t *testing.T, r *admissionStateRig) []flowEntryProof {
 		all = append(all, value.FlowEntries...)
 	}
 	return all
+}
+
+func publishedFlowEntriesByState(t *testing.T, r *admissionStateRig) [][]flowEntryProof {
+	t.Helper()
+	var states [][]flowEntryProof
+	for _, state := range statesPublished(t, r.publisher, 0) {
+		var carried []flowEntryProof
+		for _, event := range state.events {
+			if event.Kind != "admission" {
+				continue
+			}
+			var value struct{ FlowEntries []flowEntryProof }
+			if err := json.Unmarshal(event.Admission, &value); err != nil {
+				t.Fatal(err)
+			}
+			carried = append(carried, value.FlowEntries...)
+		}
+		states = append(states, carried)
+	}
+	return states
+}
+
+func flowEntriesByTransaction(t *testing.T, r *admissionStateRig) [][]flowEntryProof {
+	t.Helper()
+	rows, err := r.pool.Query(t.Context(), `select xmin::text, kind, issue, in_flight, delivered, coalesce(flow_limit,'')
+		from admission_flow_entries where project='LEGION' order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var written [][]flowEntryProof
+	var last string
+	for rows.Next() {
+		var xmin string
+		var entry flowEntryProof
+		if err := rows.Scan(&xmin, &entry.Kind, &entry.Issue, &entry.InFlight, &entry.Delivered, &entry.Limit); err != nil {
+			t.Fatal(err)
+		}
+		if len(written) == 0 || xmin != last {
+			written, last = append(written, nil), xmin
+		}
+		written[len(written)-1] = append(written[len(written)-1], entry)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return written
 }
