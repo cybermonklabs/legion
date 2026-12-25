@@ -448,139 +448,133 @@ describe.skipIf(!envoyStackEnabled)(
       });
     }, 300_000);
 
-    const RECONNECT_ROW_MS = 180_000;
-
-    test(
-      "reconnects after token expiry without sending a credentialless CONNECT",
-      async () => {
-        const rowDeadline = Date.now() + RECONNECT_ROW_MS - ROW_ROOM_MS;
-        let echoed = "";
-        const broker = stubBroker(5, (form) => {
-          echoed = form.get("subject_token") ?? "";
-          return Response.json(
-            {
-              code: "ISSUER_UNAVAILABLE",
-              error: "temporarily_unavailable",
-              error_description: `broker outage: ${echoed}`,
-            },
-            { status: 503 }
-          );
-        });
-        const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
-        let proxy: StallProxy | undefined;
-        let connection: NatsConnection | undefined;
-        let stopKeeping = () => {};
-        const realNow = Date.now;
-        const clock = jest.spyOn(Date, "now");
-        try {
-          const sent: number[] = [];
-          const missing = Promise.withResolvers<{ kind: "credentialless CONNECT" }>();
-          proxy = await startStallProxy(new URL(hub.natsUrl).host, (client) => {
-            let partial = "";
-            const firstCommand = (chunk: Buffer) => {
-              partial += chunk.toString("utf8");
-              const end = partial.indexOf("\r\n");
-              if (end < 0) return;
-              client.off("data", firstCommand);
-              if (!partial.startsWith("CONNECT ")) return;
-              const frame = JSON.parse(partial.slice("CONNECT ".length, end)) as {
-                auth_token?: string;
-              };
-              if (!frame.auth_token) missing.resolve({ kind: "credentialless CONNECT" });
-              sent.push(broker.state.minted.findIndex((one) => one.value === frame.auth_token));
+    test("reconnects after token expiry without sending a credentialless CONNECT", async () => {
+      const rowDeadline = Date.now() + 60_000 - ROW_ROOM_MS;
+      let echoed = "";
+      const broker = stubBroker(5, (form) => {
+        echoed = form.get("subject_token") ?? "";
+        return Response.json(
+          {
+            code: "ISSUER_UNAVAILABLE",
+            error: "temporarily_unavailable",
+            error_description: `broker outage: ${echoed}`,
+          },
+          { status: 503 }
+        );
+      });
+      const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
+      let proxy: StallProxy | undefined;
+      let connection: NatsConnection | undefined;
+      let stopKeeping = () => {};
+      const realNow = Date.now;
+      const clock = jest.spyOn(Date, "now");
+      try {
+        const sent: number[] = [];
+        const missing = Promise.withResolvers<{ kind: "credentialless CONNECT" }>();
+        proxy = await startStallProxy(new URL(hub.natsUrl).host, (client) => {
+          let partial = "";
+          const firstCommand = (chunk: Buffer) => {
+            partial += chunk.toString("utf8");
+            const end = partial.indexOf("\r\n");
+            if (end < 0) return;
+            client.off("data", firstCommand);
+            if (!partial.startsWith("CONNECT ")) return;
+            const frame = JSON.parse(partial.slice("CONNECT ".length, end)) as {
+              auth_token?: string;
             };
-            client.on("data", firstCommand);
-          });
-          const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_e2e");
-          await credential.ready({ boundMs: rowDeadline - Date.now() });
-          const failedTrade = Promise.withResolvers<{ kind: "failed trade"; error: unknown }>();
-          const opened = await byDeadline(
-            connect({
-              ...natsConnectionOptions({
-                servers: [proxy.url],
-                name: "nats-credential-expiry",
-                credential: { kind: "broker", broker: credential },
-              }),
-              reconnectDelayHandler: () => 100,
-              authenticator: (nonce?: string) => {
-                try {
-                  return credential.authenticator(nonce);
-                } catch (error) {
-                  if (error instanceof Error && error.message.includes("HTTP 503"))
-                    failedTrade.resolve({ kind: "failed trade", error });
-                  throw error;
-                }
-              },
+            if (!frame.auth_token) missing.resolve({ kind: "credentialless CONNECT" });
+            sent.push(broker.state.minted.findIndex((one) => one.value === frame.auth_token));
+          };
+          client.on("data", firstCommand);
+        });
+        const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_e2e");
+        await credential.ready({ boundMs: rowDeadline - Date.now() });
+        const failedTrade = Promise.withResolvers<{ kind: "failed trade"; error: unknown }>();
+        const opened = await byDeadline(
+          connect({
+            ...natsConnectionOptions({
+              servers: [proxy.url],
+              name: "nats-credential-expiry",
+              credential: { kind: "broker", broker: credential },
             }),
-            rowDeadline,
-            "natsd's answer to the first connect",
-            (late) => void late.close()
-          );
-          connection = opened;
-          const subscription = opened.subscribe("notifications.envoy.deliver.ses_e2e");
-          await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the subscription flush");
-          const reconnected = Promise.withResolvers<void>();
-          const statuses = opened.status();
-          void (async () => {
-            for await (const status of statuses) {
-              if (status.type === Events.Reconnect) {
-                reconnected.resolve();
-                break;
+            reconnectDelayHandler: () => 100,
+            authenticator: (nonce?: string) => {
+              try {
+                return credential.authenticator(nonce);
+              } catch (error) {
+                if (error instanceof Error && error.message.includes("HTTP 503"))
+                  failedTrade.resolve({ kind: "failed trade", error });
+                throw error;
               }
+            },
+          }),
+          rowDeadline,
+          "natsd's answer to the first connect",
+          (late) => void late.close()
+        );
+        connection = opened;
+        const subscription = opened.subscribe("notifications.envoy.deliver.ses_e2e");
+        await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the subscription flush");
+        const reconnected = Promise.withResolvers<void>();
+        const statuses = opened.status();
+        void (async () => {
+          for await (const status of statuses) {
+            if (status.type === Events.Reconnect) {
+              reconnected.resolve();
+              break;
             }
-          })();
-          const warned = Promise.withResolvers<string>();
-          stopKeeping = keepNatsCredential(opened, credential, (text) => {
-            if (text.startsWith("NATS_AUTH is broker,") && text.includes("HTTP 503"))
-              warned.resolve(text);
-          });
-          expect(sent).toEqual([0]);
+          }
+        })();
+        const warned = Promise.withResolvers<string>();
+        stopKeeping = keepNatsCredential(opened, credential, (text) => {
+          if (text.startsWith("NATS_AUTH is broker,") && text.includes("HTTP 503"))
+            warned.resolve(text);
+        });
+        expect(sent).toEqual([0]);
 
-          broker.state.down = true;
-          const expiry = credential.expiresAt().getTime();
-          const advanceBy = Math.max(0, expiry - realNow() + 1);
-          clock.mockImplementation(() => realNow() + advanceBy);
-          expect(credential.expiresAt().getTime()).toBeLessThanOrEqual(Date.now());
-          const redial = opened.reconnect();
-          void redial.catch(() => {});
-          const outage = await byDeadline(
-            Promise.race([missing.promise, failedTrade.promise]),
-            rowDeadline,
-            "the expired-token redial to reject the handshake locally or send a credentialless CONNECT"
-          );
-          expect(outage.kind).toBe("failed trade");
-          if (outage.kind !== "failed trade") throw new Error(outage.kind);
-          expect(outage.error).toBeInstanceOf(LoggableError);
-          expect(echoed.length).toBeGreaterThan(0);
-          expect(String(outage.error)).toContain("HTTP 503 temporarily_unavailable");
-          expect(String(outage.error).includes(echoed)).toBe(false);
-          expect(sent).toEqual([0]);
-          expect(opened.isClosed()).toBe(false);
-          const warning = await byDeadline(
-            warned.promise,
-            rowDeadline,
-            "the keeper to report the failed trade"
-          );
-          expect(warning.includes(echoed)).toBe(false);
+        broker.state.down = true;
+        const expiry = credential.expiresAt().getTime();
+        const advanceBy = Math.max(0, expiry - realNow() + 1);
+        clock.mockImplementation(() => realNow() + advanceBy);
+        expect(credential.expiresAt().getTime()).toBeLessThanOrEqual(Date.now());
+        const redial = opened.reconnect();
+        void redial.catch(() => {});
+        const outage = await byDeadline(
+          Promise.race([missing.promise, failedTrade.promise]),
+          rowDeadline,
+          "the expired-token redial to reject the handshake locally or send a credentialless CONNECT"
+        );
+        expect(outage.kind).toBe("failed trade");
+        if (outage.kind !== "failed trade") throw new Error(outage.kind);
+        expect(outage.error).toBeInstanceOf(LoggableError);
+        expect(echoed.length).toBeGreaterThan(0);
+        expect(String(outage.error)).toContain("HTTP 503 temporarily_unavailable");
+        expect(String(outage.error).includes(echoed)).toBe(false);
+        expect(sent).toEqual([0]);
+        expect(opened.isClosed()).toBe(false);
+        const warning = await byDeadline(
+          warned.promise,
+          rowDeadline,
+          "the keeper to report the failed trade"
+        );
+        expect(warning.includes(echoed)).toBe(false);
 
-          broker.state.seconds = 900;
-          broker.state.down = false;
-          await byDeadline(reconnected.promise, rowDeadline, "the connection to recover");
-          await byDeadline(redial, rowDeadline, "the forced redial to finish");
-          expect(sent).toEqual([0, 1]);
-          expect(opened.isClosed()).toBe(false);
-          expect(subscription.isClosed()).toBe(false);
-          await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to a round trip");
-        } finally {
-          clock.mockRestore();
-          stopKeeping();
-          await closeWithin(connection);
-          await proxy?.close();
-          await hub.stop();
-        }
-      },
-      RECONNECT_ROW_MS
-    );
+        broker.state.seconds = 900;
+        broker.state.down = false;
+        await byDeadline(reconnected.promise, rowDeadline, "the connection to recover");
+        await byDeadline(redial, rowDeadline, "the forced redial to finish");
+        expect(sent).toEqual([0, 1]);
+        expect(opened.isClosed()).toBe(false);
+        expect(subscription.isClosed()).toBe(false);
+        await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to a round trip");
+      } finally {
+        clock.mockRestore();
+        stopKeeping();
+        await closeWithin(connection);
+        await proxy?.close();
+        await hub.stop();
+      }
+    }, 60_000);
 
     const REVOKED_ROW_MS = 120_000;
 
