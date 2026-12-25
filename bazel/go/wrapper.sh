@@ -159,6 +159,11 @@ run_inner() {
   fi
 }
 
+(while kill -0 $$ 2>/dev/null; do
+  echo "SAMPLE $(date +%s) shm=$(df -B1 --output=used /dev/shm | tail -1 | tr -d ' ') mem=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) testnats=$(ls -d /dev/shm/testnats* 2>/dev/null | wc -l)" >&2
+  sleep 1
+done) &
+
 if [ -z "$check" ]; then
   run_inner "$@" || exit "$?"
   exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
