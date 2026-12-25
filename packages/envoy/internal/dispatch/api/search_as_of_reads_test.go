@@ -55,7 +55,7 @@ const cutReadsWindowStream = 3 << 32
 
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := newCutReadsCorpus(t, cutReadsCounts)
 	database, cut, project := built.database, built.cut, built.project
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
@@ -140,7 +140,7 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	built := newUnsharedCutReadsCorpus(t, cutReadsSharedIssuesCounts)
+	built := newCutReadsCorpus(t, cutReadsSharedIssuesCounts)
 	database, cut, project, issues := built.database, built.cut, built.project, built.issues
 	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
 		t.Fatalf("set every issue's updated_at after the cut: %v", err)
@@ -445,13 +445,26 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if before != 0 {
 		t.Fatalf("embeddings holds %d rows before the load of the windows, want none, so that truncating it drops nothing", before)
 	}
+	var labelTrigger string
 	if !compact {
 		if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
 			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 		}
+		if err := tx.QueryRow(ctx, `select pg_get_triggerdef(oid) from pg_trigger
+			where tgrelid = 'public.embeddings'::regclass and tgname = 'embeddings_project_key_label' and tgenabled = 'O'`).Scan(&labelTrigger); err != nil {
+			t.Fatalf("read the project-key label trigger: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `drop trigger embeddings_project_key_label on public.embeddings`); err != nil {
+			t.Fatalf("remove the project-key label trigger before copying labeled fixture rows: %v", err)
+		}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
+	}
+	if !compact {
+		if _, err := tx.Exec(ctx, labelTrigger); err != nil {
+			t.Fatalf("restore the project-key label trigger after copying fixture rows: %v", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
@@ -470,25 +483,11 @@ type cutReadsCorpus struct {
 	issues   int
 }
 
-func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
-	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
-}
-
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
-	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
-		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties})
-			return nil
-		},
-	}
-}
-
-func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
+func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{})
+	cut := buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{})
+	finishCutReadsCorpus(t, database, cut)
 	return readCutReadsCorpus(t, database)
 }
 
@@ -509,7 +508,7 @@ type cutReadsCorpusOptions struct {
 	ties, compact bool
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -524,6 +523,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	if !options.compact {
 		dropAsOfSyntheticVectorIndexes(t, database)
+		if _, err := database.Pool.Exec(ctx, `alter table public.embeddings set unlogged`); err != nil {
+			t.Fatalf("set the fixture's embeddings table unlogged: %v", err)
+		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity(), options.compact)
@@ -539,8 +541,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	if !options.compact {
-		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
-		fillTextVersionsPast(t, database, cut)
 		asOfSyntheticFinish(t, database, "128MB", 0)
 	}
 	recordEmbeddingProjectKeyFill(t, database, true)
@@ -549,7 +549,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			r record;
 		begin
 			for r in select c.oid::regclass as rel from pg_class c
-				where c.relkind = 'r' and c.relpersistence = 'p'
+				where c.relkind = 'r' and c.relpersistence in ('p', 'u')
 				  and c.relnamespace::regnamespace::text !~ '^pg_' and c.relnamespace <> 'information_schema'::regnamespace
 			loop
 				execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', r.rel);
@@ -557,10 +557,14 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if !options.compact {
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
-			t.Fatalf("vacuum the corpus database: %v", err)
-		}
+	return asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
+}
+
+func finishCutReadsCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	fillTextVersionsPastUnpaced(t, database, cut)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -716,6 +720,11 @@ const explainOneBlockReads = "set local io_combine_limit = 1"
 
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
+	return explainSearchSamplesWithLock(t, database, statement, scan, options, what, warmups, countedRuns, false)
+}
+
+func explainSearchSamplesWithLock(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, shared bool) (json.RawMessage, []int64) {
+	t.Helper()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -745,7 +754,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 		}
 	}
 	if countedRuns > 1 {
-		explainHoldPlannerInputs(t, tx, what)
+		explainHoldPlannerInputs(t, tx, what, shared)
 	}
 	var fence explainFence
 	if fenced {
@@ -913,13 +922,18 @@ func explainCatalogBlocks(t *testing.T, result *pgconn.Result, what string) int6
 	return blocks
 }
 
-func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
+func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string, shared bool) {
 	t.Helper()
 	ctx := t.Context()
+	filter, mode := "", "share update exclusive"
+	if shared {
+		filter = ` and c.oid is distinct from to_regclass('public.search_records')`
+		mode = "share"
+	}
 	rows, err := tx.Query(ctx, `
 		select c.oid::regclass::text
 		  from pg_class c
-		 where `+explainOwnTables+`
+		 where `+explainOwnTables+filter+`
 		   and has_schema_privilege(c.relnamespace, 'USAGE') and has_table_privilege(c.oid, 'UPDATE')
 		 order by c.oid`)
 	if err != nil {
@@ -932,7 +946,7 @@ func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
 	if len(tables) == 0 {
 		t.Fatalf("the transaction the %s is explained in may lock no table, so nothing holds its statistics still between the counted runs", what)
 	}
-	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share update exclusive mode"); err != nil {
+	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in "+mode+" mode"); err != nil {
 		t.Fatalf("hold the tables still for the counted runs of the %s: %v", what, err)
 	}
 }
@@ -958,7 +972,7 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
 	const warmups, countedRuns = 1, 2
-	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns)
+	plan, catalogReads := explainSearchSamplesWithLock(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, true)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

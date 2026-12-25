@@ -193,7 +193,9 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	counts := cutReadsCounts
+	counts.documentWindows, counts.commentWindows = 320, 320
+	built := newCutReadsCorpus(t, counts)
 	database, cut := built.database, built.cut
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
@@ -210,7 +212,15 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
-		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
+		arms := cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
+		for kind, arm := range arms {
+			capped := !c.few && (kind == "issue" || c.every != 2) ||
+				c.few && kind == "issue" && c.every != 2
+			if n := len(arm.main.rows); n == 0 || (n == arm.limit) != capped {
+				t.Errorf("%s: main's %s walk kept %d windows, want a nonempty walk; reaches the limit of %d: %t",
+					label, kind, n, arm.limit, capped)
+			}
+		}
 		headReads, mainReads := cutReadsHold(t, database, live, main, label)
 		if c.every == 0 && !c.few {
 			cutControlReadsMainAsHead(t, database, main, mainReads, label)
@@ -234,7 +244,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // window and fails unless that arm then reads more blocks than under the head's own statement
 // (cutControlReadsDoubledCheck).
 //
-// It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
+// It runs two scenarios: original, whose forty tied windows of each
 // kind stand at the front of each arm's list, and one_message_crosses_cap, where one message holds
 // more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
 // no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
@@ -553,9 +563,9 @@ func cutScenarioCounts() asOfSyntheticCounts {
 }
 
 func cutScenarioFilled(t *testing.T) storetest.Filled {
-	corpus := cutReadsCorpusFilled(t, cutScenarioCounts(), true)
-	return storetest.Filled{Key: corpus.Key + ", original (cutScenarioFilled)", From: &corpus,
+	return storetest.Filled{Key: "original search at a cut (cutScenarioFilled)",
 		Fill: func(_ context.Context, database *store.Store) error {
+			buildCutReadsCorpus(t, database, cutScenarioCounts(), cutReadsCorpusOptions{ties: true})
 			fillCutScenario(t, database, false, 0)
 			return nil
 		}}
@@ -572,7 +582,8 @@ func fillCutScenario(t *testing.T, database *store.Store, crossing bool, every i
 		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, every)
 	} else {
 		written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
-		written.cut = cutReadsCutNow(t, database)
+		written.cut = databaseCut(t, database)
+		finishCutReadsCorpus(t, database, written.cut)
 	}
 	stop()
 	recordCutScenario(t, database, written)
@@ -1307,14 +1318,18 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		page := cutRoutedPage{stage: fmt.Sprintf("routed page at offset %d", offset)}
 		capture.last = nil
 		routes.scans.reset()
+		var answered displaymodel.SearchResponse
+		check := cutRoutedPageCheck(offset)
 		routed := searchStatementSent(t, routes.statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
-			cutRoutedPageCheck(offset))
+			func(response displaymodel.SearchResponse) string {
+				answered = response
+				return check(response)
+			})
 		if capture.last == nil {
 			t.Fatalf("%s %s: the routed answer was not recorded", label, page.stage)
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
-		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
 		cutHitsVisible(t, database, answered.Results, routed.Args[searchMeaningSeenParam-1], label+" "+page.stage)
 		page.head = routes.scans.one(t, label+" "+page.stage)
 		page.main = cutPageOf(mainRows, offset, pageSize)
@@ -1530,7 +1545,8 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 		t.Fatalf("message %s of two paragraphs has %d blocks, want 2: its windows cover real blocks", message.ID, len(blocks))
 	}
 	seedCutMessageWindows(t, database, embedder, message.ID, project, blocks[:2], searchWindowCandidates+3, 0.999)
-	cut := cutReadsCutNow(t, database)
+	cut := databaseCut(t, database)
+	finishCutReadsCorpus(t, database, cut)
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
 		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
 	return cut, message.ID

@@ -73,6 +73,13 @@ const (
 
 func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	t.Helper()
+	fixture := newDocumentSearchFixtureWithSheets(t, 2000, "")
+	drainThenAnalyze(t, context.Background(), fixture.database, "analyze")
+	return fixture
+}
+
+func newDocumentSearchFixtureWithSheets(t *testing.T, sheetCount int, sheetMarkdown string) documentSearchFixture {
+	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(documentSearchTitle, documentSearchSpec): angledVector(0.9, 2),
 		documentSearchNotesNew: angledVector(0.8, 3),
@@ -105,25 +112,28 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	createProjectDocument(t, handler, "OPS", "range-log.md", "# Range log\n\nZebra sightings on the plateau.\n")
 
 	ctx := context.Background()
-	for _, bulk := range []struct{ what, statement string }{
+	for _, bulk := range []struct {
+		what, statement string
+		arg             any
+	}{
 		{"the other documents", `
 			insert into artifacts (project_key, slug, name, kind, created_by)
 			select 'DOCS', 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, 2000) n
-		`},
+			from generate_series(1, $1::integer) n
+		`, sheetCount},
 		{"their versions", `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select a.id, 1, '# ' || a.name || chr(10) || chr(10) || 'Routine survey notes for the northern sector, sheet ' || a.slug || '.' || chr(10), '[]'
+			select a.id, 1, coalesce(nullif($1::text, ''),
+				'# ' || a.name || chr(10) || chr(10) || 'Routine survey notes for the northern sector, sheet ' || a.slug || '.' || chr(10)), '[]'
 			from artifacts a where a.slug like 'sheet-%'
-		`},
+		`, sheetMarkdown},
 	} {
-		if _, err := database.Pool.Exec(ctx, bulk.statement); err != nil {
+		if _, err := database.Pool.Exec(ctx, bulk.statement, bulk.arg); err != nil {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
 
 	processAllPending(t, database, embedder)
-	drainThenAnalyze(t, ctx, database, "analyze")
 	return documentSearchFixture{
 		handler: handler, database: database, embedder: embedder,
 		project: "DOCS", issueKey: issue.Key, spec: issue.PrimaryArtifactID, notes: notes.ID, atlas: atlas.ID,
