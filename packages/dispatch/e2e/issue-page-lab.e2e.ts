@@ -6,15 +6,29 @@
  * "Row 4's older-page act and Row 7's anchoring case"): scrolled to the oldest drawn thread until
  * the older page draws, with its three limits of 200 ms, and the thread in view kept at its place.
  */
-import { type Browser, expect, type Page, type TestInfo, test } from "@playwright/test";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  type Browser,
+  type Cookie,
+  devices,
+  expect,
+  type Page,
+  type TestInfo,
+  test,
+} from "@playwright/test";
 
 import { baseUrl } from "./api";
 import {
   type FirstLoadPlan,
+  installObservers,
   judgeReading,
   LOADS,
-  PRESS_BOUND_MS,
   type PageReading,
+  PRESS_BOUND_MS,
   readFirstLoad,
 } from "./page-reads";
 import { SEED_READER, seedIssue1196Workload, seedProjectInfraShape } from "./page-reads-seed";
@@ -262,7 +276,9 @@ test("Row 4 and 7 for Conversation's older page: scrolled to the oldest drawn th
                 start: Math.round(entry.startTime),
               })),
             record: window.__olderPage,
-            status: button?.parentElement?.querySelector('[role="status"], [role="alert"]')?.textContent ?? null,
+            status:
+              button?.parentElement?.querySelector('[role="status"], [role="alert"]')
+                ?.textContent ?? null,
             turns: list?.childElementCount ?? null,
             viewport: { height: window.innerHeight, scrollY: window.scrollY },
           };
@@ -288,8 +304,7 @@ test("Row 4 and 7 for Conversation's older page: scrolled to the oldest drawn th
       await context.close();
     }
   }
-  const of = (figure: (record: OlderPageRecord) => number | null) =>
-    ranked(loads.map(figure), 4);
+  const of = (figure: (record: OlderPageRecord) => number | null) => ranked(loads.map(figure), 4);
   const control = of((record) =>
     record.statusAt === undefined || record.edgeAt === undefined
       ? null
@@ -314,8 +329,339 @@ test("Row 4 and 7 for Conversation's older page: scrolled to the oldest drawn th
   console.log(
     `page-reads view=conversation-older-page width=${widthOf(testInfo)} control_ms=${shown(control)} read_start_ms=${shown(readStarts)} drawn_after_answer_ms=${shown(drawn)} anchor_moved_px=${shown(moved)}`
   );
-  expect.soft(control ?? Number.POSITIVE_INFINITY, "the control shows it took the act").toBeLessThanOrEqual(PRESS_BOUND_MS);
-  expect.soft(readStarts ?? Number.POSITIVE_INFINITY, "the read starts").toBeLessThanOrEqual(PRESS_BOUND_MS);
-  expect.soft(drawn ?? Number.POSITIVE_INFINITY, "the answer is drawn").toBeLessThanOrEqual(PRESS_BOUND_MS);
-  expect.soft(moved ?? Number.POSITIVE_INFINITY, "the thread in view keeps its place").toBeLessThanOrEqual(1);
+  expect
+    .soft(control ?? Number.POSITIVE_INFINITY, "the control shows it took the act")
+    .toBeLessThanOrEqual(PRESS_BOUND_MS);
+  expect
+    .soft(readStarts ?? Number.POSITIVE_INFINITY, "the read starts")
+    .toBeLessThanOrEqual(PRESS_BOUND_MS);
+  expect
+    .soft(drawn ?? Number.POSITIVE_INFINITY, "the answer is drawn")
+    .toBeLessThanOrEqual(PRESS_BOUND_MS);
+  expect
+    .soft(moved ?? Number.POSITIVE_INFINITY, "the thread in view keeps its place")
+    .toBeLessThanOrEqual(1);
+});
+
+type CdpMessage = {
+  id?: number;
+  method?: string;
+  params?: Record<string, unknown>;
+  sessionId?: string;
+  result?: unknown;
+  error?: unknown;
+};
+
+class BareCdp {
+  readonly #ws: WebSocket;
+  #id = 0;
+  readonly #pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  readonly #listeners = new Set<(message: CdpMessage) => void>();
+
+  static async open(url: string): Promise<BareCdp> {
+    const ws = new WebSocket(url);
+    const opened = Promise.withResolvers<void>();
+    ws.onopen = () => opened.resolve();
+    ws.onerror = () => opened.reject(new Error(`no DevTools socket at ${url}`));
+    await opened.promise;
+    return new BareCdp(ws);
+  }
+
+  constructor(ws: WebSocket) {
+    this.#ws = ws;
+    ws.onmessage = (event) => {
+      const message = JSON.parse(String(event.data)) as CdpMessage;
+      if (message.id !== undefined) {
+        const waiting = this.#pending.get(message.id);
+        this.#pending.delete(message.id);
+        if (message.error !== undefined) waiting?.reject(new Error(JSON.stringify(message.error)));
+        else waiting?.resolve(message.result);
+        return;
+      }
+      for (const listener of this.#listeners) listener(message);
+    };
+  }
+
+  send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string
+  ): Promise<T> {
+    this.#id += 1;
+    const id = this.#id;
+    this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
+    const answer = Promise.withResolvers<T>();
+    this.#pending.set(id, {
+      reject: answer.reject,
+      resolve: (value) => answer.resolve(value as T),
+    });
+    return answer.promise;
+  }
+
+  next(method: string, sessionId: string, timeoutMs: number): Promise<void> {
+    const seen = Promise.withResolvers<void>();
+    const listener = (message: CdpMessage) => {
+      if (message.method !== method || message.sessionId !== sessionId) return;
+      clearTimeout(timer);
+      this.#listeners.delete(listener);
+      seen.resolve();
+    };
+    const timer = setTimeout(() => {
+      this.#listeners.delete(listener);
+      seen.reject(new Error(`no ${method} within ${timeoutMs} ms`));
+    }, timeoutMs);
+    this.#listeners.add(listener);
+    return seen.promise;
+  }
+
+  close(): void {
+    this.#ws.close();
+  }
+}
+
+function headlessShell(): string {
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), ".cache", "ms-playwright");
+  const dir = readdirSync(root).find((name) => name.startsWith("chromium_headless_shell-"));
+  if (dir === undefined) throw new Error(`no chromium headless shell under ${root}`);
+  return join(root, dir, "chrome-headless-shell-linux64", "chrome-headless-shell");
+}
+
+async function launchBare(): Promise<{ cdp: BareCdp; stop: () => void }> {
+  const profile = mkdtempSync(join(tmpdir(), "bare-chrome-"));
+  const child = spawn(
+    headlessShell(),
+    [
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--no-sandbox",
+      "--disable-background-timer-throttling",
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] }
+  );
+  const listening = Promise.withResolvers<string>();
+  let text = "";
+  child.stderr?.on("data", (data: Buffer) => {
+    text += data.toString();
+    const found = text.match(/DevTools listening on (ws:\/\/\S+)/);
+    if (found?.[1] !== undefined) listening.resolve(found[1]);
+  });
+  child.on("exit", (code) =>
+    listening.reject(new Error(`the headless shell exited ${code}: ${text}`))
+  );
+  const url = await listening.promise;
+  const cdp = await BareCdp.open(url);
+  return {
+    cdp,
+    stop: () => {
+      cdp.close();
+      child.kill("SIGKILL");
+    },
+  };
+}
+
+interface BareLoad {
+  url: string;
+  phone: boolean;
+  cpuRate: number;
+  agents: number;
+  duringLoad: boolean;
+  cookies: Cookie[];
+}
+
+async function barePress(cdp: BareCdp, load: BareLoad): Promise<number | null> {
+  const { browserContextId } = await cdp.send<{ browserContextId: string }>(
+    "Target.createBrowserContext",
+    { disposeOnDetach: true }
+  );
+  try {
+    await cdp.send("Storage.setCookies", {
+      browserContextId,
+      cookies: load.cookies.map(
+        ({ domain, expires, httpOnly, name, path, sameSite, secure, value }) => ({
+          domain,
+          ...(expires > 0 ? { expires } : {}),
+          httpOnly,
+          name,
+          path,
+          sameSite,
+          secure,
+          value,
+        })
+      ),
+    });
+    const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+      browserContextId,
+      url: "about:blank",
+    });
+    const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+      flatten: true,
+      targetId,
+    });
+    const page = <T = Record<string, unknown>>(
+      method: string,
+      params: Record<string, unknown> = {}
+    ) => cdp.send<T>(method, params, sessionId);
+    for (let agent = 0; agent < load.agents; agent += 1) {
+      const extra = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+        flatten: true,
+        targetId,
+      });
+      await cdp.send("Network.enable", {}, extra.sessionId);
+    }
+    await page("Page.enable");
+    await page("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(${installObservers.toString()})()`,
+    });
+    if (load.phone) {
+      await page("Emulation.setDeviceMetricsOverride", {
+        deviceScaleFactor: 3,
+        height: 844,
+        mobile: true,
+        width: 390,
+      });
+      await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await page("Emulation.setUserAgentOverride", { userAgent: devices["iPhone 13"].userAgent });
+    } else {
+      await page("Emulation.setDeviceMetricsOverride", {
+        deviceScaleFactor: 1,
+        height: 900,
+        mobile: false,
+        width: 1440,
+      });
+    }
+    await page("Emulation.setCPUThrottlingRate", { rate: load.cpuRate });
+    const loaded = cdp.next("Page.loadEventFired", sessionId, 60_000);
+    await page("Page.navigate", { url: load.url });
+    await loaded;
+    if (!load.duringLoad) await new Promise((resolve) => setTimeout(resolve, 10_000));
+    const evaluate = async <T>(expression: string): Promise<T> =>
+      (
+        await page<{ result: { value: T } }>("Runtime.evaluate", {
+          expression,
+          returnByValue: true,
+        })
+      ).result.value;
+    let box: { x: number; y: number } | null = null;
+    for (let waited = 0; box === null && waited < 15_000; waited += 20) {
+      box = await evaluate<{ x: number; y: number } | null>(`(() => {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find((element) => (element.getAttribute("aria-label") ?? element.textContent ?? "").trim() === "Conversation");
+        if (tab === undefined) return null;
+        const rect = tab.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return null;
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      })()`);
+      if (box === null) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    if (box === null) return null;
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x, y: box.y });
+    await page("Input.dispatchMouseEvent", {
+      button: "left",
+      clickCount: 1,
+      type: "mousePressed",
+      x: box.x,
+      y: box.y,
+    });
+    await page("Input.dispatchMouseEvent", {
+      button: "left",
+      clickCount: 1,
+      type: "mouseReleased",
+      x: box.x,
+      y: box.y,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    return await evaluate<number | null>(`(() => {
+      const side = window.__pageReads;
+      if (side === undefined || side.lastPress === undefined) return null;
+      const durations = side.events.filter((event) => event.at >= side.lastPress - 1).map((event) => event.duration);
+      return durations.length === 0 ? null : Math.max(...durations);
+    })()`);
+  } finally {
+    await cdp.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
+  }
+}
+
+test("the Conversation press with no DevTools network agent, against 1 and 3 agents (the lab attaches 3 during its press)", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(3_600_000);
+  const phone = widthOf(testInfo) < 800;
+  const context = await browser.newContext(testInfo.project.use);
+  await signIn(context, SEED_READER);
+  await context.request.get(issueUrl("dashboard"));
+  const cookies = await context.cookies();
+  await context.close();
+  const bare = await launchBare();
+  try {
+    for (const duringLoad of [true, false]) {
+      for (const agents of [0, 1, 3]) {
+        const readings: (number | null)[] = [];
+        for (let load = 0; load < LOADS; load += 1) {
+          readings.push(
+            await barePress(bare.cdp, {
+              agents,
+              cookies,
+              cpuRate: cpuRateOf(testInfo),
+              duringLoad,
+              phone,
+              url: issueUrl("dashboard"),
+            })
+          );
+        }
+        const shown = readings
+          .map((value) => (value === null ? "none" : String(Math.round(value))))
+          .join(",");
+        const fourth = ranked(readings, 4);
+        console.log(
+          `page-reads bare view=${duringLoad ? "conversation-press-loading" : "conversation-press"} width=${widthOf(testInfo)} network_agents=${agents} inp_ms=${fourth === null ? "none" : Math.round(fourth)} loads=${shown}`
+        );
+      }
+    }
+  } finally {
+    bare.stop();
+  }
+  for (const duringLoad of [true, false]) {
+    const readings: (number | null)[] = [];
+    for (let load = 0; load < LOADS; load += 1) {
+      const own = await browser.newContext(testInfo.project.use);
+      try {
+        await signIn(own, SEED_READER);
+        await own.addInitScript(installObservers);
+        const page = await own.newPage();
+        const throttle = await own.newCDPSession(page);
+        await throttle.send("Emulation.setCPUThrottlingRate", { rate: cpuRateOf(testInfo) });
+        await page.goto(issueUrl("dashboard"));
+        if (!duringLoad) await page.waitForTimeout(10_000);
+        await pressConversation(page);
+        await page.waitForTimeout(3_000);
+        readings.push(
+          await page.evaluate(() => {
+            const side = window.__pageReads;
+            if (side === undefined || side.lastPress === undefined) return null;
+            const last = side.lastPress;
+            const durations = side.events
+              .filter((event) => event.at >= last - 1)
+              .map((event) => event.duration);
+            return durations.length === 0 ? null : Math.max(...durations);
+          })
+        );
+      } finally {
+        await own.close();
+      }
+    }
+    const shown = readings
+      .map((value) => (value === null ? "none" : String(Math.round(value))))
+      .join(",");
+    const fourth = ranked(readings, 4);
+    console.log(
+      `page-reads playwright-only view=${duringLoad ? "conversation-press-loading" : "conversation-press"} width=${widthOf(testInfo)} inp_ms=${fourth === null ? "none" : Math.round(fourth)} loads=${shown}`
+    );
+  }
 });
