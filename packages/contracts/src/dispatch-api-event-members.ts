@@ -67,6 +67,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "project.controller_changed": true,
   "project.created": true,
   "project.updated": true,
+  "pull_request.finalized": true,
   "references.published": true,
   "result.recorded": true,
   "result.retracted": true,

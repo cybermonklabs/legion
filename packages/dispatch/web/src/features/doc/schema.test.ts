@@ -122,7 +122,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 28 }, () => 24)
+    Array.from({ length: 29 }, () => 24)
   );
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);

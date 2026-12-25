@@ -223,6 +223,11 @@
           "choices": ["issue", "worktree", "pod"],
           "since": 22,
           "creatable_since": 24
+        },
+        "fixes_defect": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
         }
       },
       "since": 3,

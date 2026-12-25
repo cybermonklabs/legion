@@ -2523,6 +2523,23 @@ type IssueEventPayload struct {
 	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
 	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
 	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	Close                    *IssueCloseMark  `json:"close,omitempty"`
+}
+
+// IssueCloseVerified and IssueCloseOrdinary are the dispositions of an issue.closed event's Close.
+const (
+	IssueCloseVerified = "verified"
+	IssueCloseOrdinary = "ordinary"
+)
+
+// IssueCloseMark is the close member of an issue.closed event: Disposition is IssueCloseVerified
+// for a close the verified close route (POST /api/v2/issues/{key}/close) committed, with RequestID
+// the request that committed it, and IssueCloseOrdinary for any other done write, with no
+// RequestID. Actor is the close's actor.
+type IssueCloseMark struct {
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -4133,6 +4150,7 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty" format:"uuid"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,

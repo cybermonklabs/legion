@@ -2401,6 +2401,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     comment_id: 123,
     comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
   }),
+  "pull_request.finalized": event("pull_request.finalized", {
+    repository: "acme/widgets",
+    number: 42,
+    head: "1111111111111111111111111111111111111111",
+    merge: "2222222222222222222222222222222222222222",
+    state: "merged",
+    base: "main",
+    protected: true,
+  }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(
     "settings.architecture_source.updated",

@@ -1,0 +1,577 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const closeRepo = "acme/widgets"
+
+type closeRig struct {
+	*routeTour
+	project string
+	issue   string
+	daemon  tourCaller
+}
+
+func newCloseRig(t *testing.T, project string) closeRig {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	options := resultsGitHubOptions(t, map[string]bool{closeRepo: true}, nil, "main", func(base, head string) (int, string) {
+		if base == "main" && head == mergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	options.brokerTokens = stubBrokerTokens(t, broker)
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	tour := &routeTour{handler: handler, database: database, served: served, brokerTokens: broker}
+	issue := issueInRepository(t, handler, project, closeRepo, "A verified close")
+	seedExec(t, database, "the default branch of "+closeRepo,
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, closeRepo)
+	caller := newBrokerCaller(t)
+	token := "a-close-daemon-token-" + project
+	tour.brokerSays(token, liveDaemonTokenOf(caller.jkt, project))
+	return closeRig{routeTour: tour, project: project, issue: issue.Key, daemon: tourCaller{Token: token, Broker: caller}}
+}
+
+func (rig closeRig) close(t *testing.T, caller tourCaller, request string, revision int) *httptest.ResponseRecorder {
+	t.Helper()
+	route := apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
+	return rig.serve(rig.request(t, route, tourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, ""))
+}
+
+func (rig closeRig) revision(t *testing.T) int {
+	t.Helper()
+	return readMarkedIssueState(t, rig.database, rig.issue).lastSeq
+}
+
+func (rig closeRig) protectedMerge(t *testing.T, number int) {
+	t.Helper()
+	writeKnownMergeOnBase(t, rig.database, closeRepo, number, headCommit, rig.issue, "main", mergeCommit)
+}
+
+func (rig closeRig) verification(t *testing.T, content string) {
+	t.Helper()
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "verification.md", content)
+}
+
+func (rig closeRig) record(t *testing.T, check, verdict, commit string) {
+	t.Helper()
+	if response := recordResult(t, rig.handler, rig.issue, resultBody(check, verdict, commit, nil)); response.Code != http.StatusCreated {
+		t.Fatalf("record a %s of %s at %s: %d %s", verdict, check, commit, response.Code, response.Body.String())
+	}
+}
+
+func (rig closeRig) passStands(t *testing.T, check, answer string) {
+	t.Helper()
+	if got := checkOf(t, readResults(t, rig.handler, rig.issue), check).PassStands; got.Answer != answer {
+		t.Fatalf("before the close %s answers pass_stands %+v, want %s", check, got, answer)
+	}
+}
+
+func (rig closeRig) events(t *testing.T, eventType string) int {
+	t.Helper()
+	return rig.eventCount(t, rig.issue, eventType)
+}
+
+func (rig closeRig) closeRecords(t *testing.T) int {
+	t.Helper()
+	var count int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issue_close_requests where issue_key = $1`, rig.issue).Scan(&count); err != nil {
+		t.Fatalf("count the close answers of %s: %v", rig.issue, err)
+	}
+	return count
+}
+
+func wantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome string) issueCloseRecord {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("the close answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	record := decodeBody[issueCloseRecord](t, response)
+	if record.Outcome != outcome || record.Code != nil || record.RequestID == "" || record.AnsweredAt.IsZero() {
+		t.Fatalf("the close answered %+v, want outcome %s, no code, its request_id and when it answered", record, outcome)
+	}
+	return record
+}
+
+func wantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) issueCloseRefusalBody {
+	t.Helper()
+	body := decodeBody[issueCloseRefusalBody](t, response)
+	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != closeOutcomeRefused ||
+		body.Reason == "" || body.Error != body.Reason {
+		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
+	}
+	for _, name := range names {
+		if !strings.Contains(body.Reason, name) {
+			t.Fatalf("the refusal's reason %q names no %q", body.Reason, name)
+		}
+	}
+	return body
+}
+
+func wantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
+	t.Helper()
+	body := decodeBody[errorBody](t, response)
+	if response.Code != code.Status() || body.Code != code.Name() {
+		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
+	}
+}
+
+func sameCloseRecord(t *testing.T, again, first *httptest.ResponseRecorder) bool {
+	t.Helper()
+	read := func(response *httptest.ResponseRecorder) issueCloseRefusalBody {
+		return decodeBody[issueCloseRefusalBody](t, response)
+	}
+	a, b := read(again), read(first)
+	return a.AnsweredAt.Equal(b.AnsweredAt) && a.Issue == b.Issue && a.RequestID == b.RequestID && a.ExpectedRevision == b.ExpectedRevision &&
+		a.Actor == b.Actor && a.Outcome == b.Outcome && (a.Code == nil) == (b.Code == nil) && (a.Code == nil || *a.Code == *b.Code) &&
+		a.Reason == b.Reason && a.Revision == b.Revision && a.Error == b.Error
+}
+
+func (rig closeRig) status(t *testing.T) string {
+	t.Helper()
+	return readMarkedIssueState(t, rig.database, rig.issue).status
+}
+
+func (rig closeRig) closeState(t *testing.T, caller tourCaller) issueCloseState {
+	t.Helper()
+	route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
+	return decodeBody[issueCloseState](t, wantStatus(t, "read the close state", rig.serve(rig.request(t, route, tourRequest{As: caller}, "")), http.StatusOK))
+}
+
+func (rig closeRig) closedMark(t *testing.T) *model.IssueCloseMark {
+	t.Helper()
+	var mark *model.IssueCloseMark
+	if err := rig.database.Pool.QueryRow(t.Context(), `select payload->'close' from events where issue_key = $1 and type = 'issue.closed'
+		order by seq desc limit 1`, rig.issue).Scan(&mark); err != nil {
+		t.Fatalf("read the issue.closed of %s: %v", rig.issue, err)
+	}
+	return mark
+}
+
+func (rig closeRig) patchDone(t *testing.T, key string) {
+	t.Helper()
+	if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
+	}
+}
+
+func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLA")
+	rig.verification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+	rig.protectedMerge(t, 70)
+	rig.record(t, "k1", "pass", headCommit)
+	rig.passStands(t, "k1", model.PassStandsYes)
+	request := uuid.NewString()
+	expected := rig.revision(t)
+	first := rig.close(t, rig.daemon, request, expected)
+	answer := wantClosed(t, first, closeOutcomeClosed)
+	if status := rig.status(t); status != "done" {
+		t.Fatalf("after the close %s is %s, want done", rig.issue, status)
+	}
+	if revision := rig.revision(t); answer.Revision != int64(revision) || answer.ExpectedRevision != int64(expected) || answer.Issue != rig.issue ||
+		answer.RequestID != request || answer.Actor.ID != legionDaemonSessionPrefix+rig.project {
+		t.Fatalf("the close answered %+v, want the issue, the request, the revision %d after it and the daemon as actor", answer, revision)
+	}
+	if closed := rig.events(t, "issue.closed"); closed != 1 {
+		t.Fatalf("%s holds %d issue.closed events, want 1", rig.issue, closed)
+	}
+
+	t.Run("the issue.closed event names the verified close", func(t *testing.T) {
+		mark := rig.closedMark(t)
+		if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request ||
+			mark.Actor.ID != answer.Actor.ID {
+			t.Fatalf("the issue.closed marks %+v, want verified by request %s of %s", mark, request, answer.Actor.ID)
+		}
+	})
+
+	t.Run("the same request_id answers the first answer and writes nothing", func(t *testing.T) {
+		before := rig.eventsBesideReceipts(t)
+		again := rig.close(t, rig.daemon, request, expected)
+		if again.Code != http.StatusOK || !sameCloseRecord(t, again, first) {
+			t.Fatalf("the repeated close answered %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+		}
+		if after := rig.eventsBesideReceipts(t); after != before || rig.events(t, "issue.closed") != 1 {
+			t.Fatalf("the repeated close moved the event log from %d to %d", before, after)
+		}
+	})
+
+	t.Run("a lost reply's retry after the revision moved answers the first answer", func(t *testing.T) {
+		comment := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": "After the close."}, "alice")
+		if comment.Code != http.StatusCreated {
+			t.Fatalf("comment on the closed issue: %d %s", comment.Code, comment.Body.String())
+		}
+		if moved := rig.revision(t); int64(moved) == answer.Revision {
+			t.Fatalf("the comment left %s at revision %d", rig.issue, moved)
+		}
+		if again := rig.close(t, rig.daemon, request, expected); again.Code != http.StatusOK || !sameCloseRecord(t, again, first) {
+			t.Fatalf("the retry answered %s, want the first answer %s", again.Body.String(), first.Body.String())
+		}
+	})
+
+	t.Run("a new request_id on the closed issue is answered already_closed and recorded", func(t *testing.T) {
+		before, records := rig.eventsBesideReceipts(t), rig.closeRecords(t)
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeAlreadyClosed)
+		if after := rig.eventsBesideReceipts(t); after != before || rig.closeRecords(t) != records+1 {
+			t.Fatalf("closing a closed issue moved the event log from %d to %d and the records from %d to %d", before, after, records, rig.closeRecords(t))
+		}
+	})
+
+	t.Run("the close state names the verified close and its newest request", func(t *testing.T) {
+		state := rig.closeState(t, tourPerson("alice"))
+		if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseVerified || len(state.Blockers) != 0 ||
+			state.Request == nil || state.Request.Outcome != closeOutcomeAlreadyClosed {
+			t.Fatalf("the close state is %+v, want closed, verified, no blocker and the already_closed request", state)
+		}
+	})
+}
+
+func TestAVerifiedCloseRefusesACallerThatIsNeitherTheDaemonNorAPerson(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLC")
+	rig.protectedMerge(t, 70)
+	agent := newBrokerCaller(t)
+	answer := liveNamedToken(agent.jkt)
+	answer.Projects, answer.Session = []string{rig.project}, "session-close-agent"
+	rig.brokerSays("a-close-agent-token", answer)
+	before := rig.eventsBesideReceipts(t)
+	wantCloseError(t, rig.close(t, tourCaller{Token: "a-close-agent-token", Broker: agent}, uuid.NewString(), rig.revision(t)), apicode.CloseCallerForbidden)
+	if rig.status(t) == "done" || rig.eventsBesideReceipts(t) != before || rig.closeRecords(t) != 0 {
+		t.Fatalf("the refused close wrote: status %s, records %d", rig.status(t), rig.closeRecords(t))
+	}
+	wantClosed(t, rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+}
+
+func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLR")
+	rig.protectedMerge(t, 70)
+	request := uuid.NewString()
+	current := rig.revision(t)
+	first := rig.close(t, rig.daemon, request, current-1)
+	wantCloseRefused(t, first, apicode.CloseRevisionStale, "revision is "+strconv.Itoa(current))
+	if records := rig.closeRecords(t); records != 1 || rig.status(t) == "done" {
+		t.Fatalf("the stale close left %d records and status %s, want its one record and the issue open", records, rig.status(t))
+	}
+	if again := rig.close(t, rig.daemon, request, current-1); again.Code != http.StatusConflict || !sameCloseRecord(t, again, first) {
+		t.Fatalf("the repeated stale close answered %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
+	}
+	wantCloseError(t, rig.close(t, rig.daemon, request, current), apicode.CloseRequestReused)
+	wantCloseError(t, rig.close(t, tourPerson("alice"), request, current-1), apicode.CloseRequestReused)
+	if records := rig.closeRecords(t); records != 1 || rig.status(t) == "done" {
+		t.Fatalf("the changed repeats left %d records and status %s, want one record and the issue open", records, rig.status(t))
+	}
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), current), closeOutcomeClosed)
+}
+
+func TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLK")
+	rig.protectedMerge(t, 70)
+	child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
+	request := uuid.NewString()
+	expected := rig.revision(t)
+	first := rig.close(t, rig.daemon, request, expected)
+	wantCloseRefused(t, first, apicode.CloseChildOpen, child.Key)
+	if records := rig.closeRecords(t); records != 1 {
+		t.Fatalf("the refusal left %d records, want 1", records)
+	}
+	rig.patchDone(t, child.Key)
+	rig.patchDone(t, rig.issue)
+	before := rig.eventsBesideReceipts(t)
+	if again := rig.close(t, rig.daemon, request, expected); again.Code != http.StatusConflict || !sameCloseRecord(t, again, first) ||
+		rig.eventsBesideReceipts(t) != before || rig.closeRecords(t) != 1 {
+		t.Fatalf("the repeated request answered %d %s, want the first refusal %s and no write", again.Code, again.Body.String(), first.Body.String())
+	}
+	if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseOrdinary || mark.RequestID != nil || mark.Actor.ID != "alice" {
+		t.Fatalf("a PATCH close marks %+v, want ordinary, no request, alice", mark)
+	}
+	if state := rig.closeState(t, tourPerson("alice")); state.Disposition == nil || *state.Disposition != model.IssueCloseOrdinary {
+		t.Fatalf("the close state of a PATCH close is %+v, want ordinary", state)
+	}
+}
+
+func TestAVerifiedCloseNamesOnlyTheChildrenItsCallerMayRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLV")
+	rig.protectedMerge(t, 70)
+	own := createChildIssue(t, rig.handler, rig.project, rig.issue, "An own child\n")
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VCLW", "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project VCLW: %d %s", response.Code, response.Body.String())
+	}
+	foreign := createChildIssue(t, rig.handler, "VCLW", rig.issue, "A child of another project\n")
+	seedExec(t, rig.database, "make VCLW private", `update projects set visibility = 'private' where key = 'VCLW'`)
+	refusal := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseChildOpen, own.Key, "1 more it cannot name")
+	if strings.Contains(refusal.Reason, foreign.Key) {
+		t.Fatalf("the reason %q names %s, which the daemon of %s may not read", refusal.Reason, foreign.Key, rig.project)
+	}
+	state := rig.closeState(t, rig.daemon)
+	if len(state.Blockers) == 0 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() || state.Blockers[0].Count != 2 ||
+		len(state.Blockers[0].Keys) != 1 || state.Blockers[0].Keys[0] != own.Key {
+		t.Fatalf("the daemon reads blockers %+v, want the child rule naming %s alone and counting 2", state.Blockers, own.Key)
+	}
+}
+
+func TestTheCloseStateNamesARefusalsChildrenOnlyAsItsReaderMayRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLG")
+	rig.protectedMerge(t, 70)
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VCLH", "name": "Private"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project VCLH: %d %s", response.Code, response.Body.String())
+	}
+	private := createChildIssue(t, rig.handler, "VCLH", rig.issue, "A child of a private project\n")
+	seedExec(t, rig.database, "make VCLH private", `update projects set visibility = 'private' where key = 'VCLH'`)
+	wantCloseRefused(t, rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t)), apicode.CloseChildOpen, private.Key)
+	if state := rig.closeState(t, tourPerson("alice")); state.Request == nil || !strings.Contains(state.Request.Reason, private.Key) {
+		t.Fatalf("alice reads the newest request %+v, want its reason naming %s", state.Request, private.Key)
+	}
+	state := rig.closeState(t, rig.daemon)
+	if state.Request == nil || strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
+		t.Fatalf("the daemon of %s reads the newest request %+v, want its reason counting %s and naming it not", rig.project, state.Request, private.Key)
+	}
+}
+
+func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLB")
+	child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
+	writeHead(t, rig.database, closeRepo, 71, newHeadCommit, "open", rig.issue)
+	state := rig.closeState(t, tourPerson("alice"))
+	var rules []string
+	for _, blocker := range state.Blockers {
+		rules = append(rules, blocker.Rule)
+	}
+	want := []string{apicode.CloseChildOpen.Name(), apicode.ClosePullRequestOpen.Name(), apicode.CloseDeliveryMissing.Name()}
+	if state.State != "open" || state.Disposition != nil || state.Request != nil || strings.Join(rules, ",") != strings.Join(want, ",") ||
+		state.Blockers[0].Keys[0] != child.Key || state.Blockers[1].Keys[0] != closeRepo+"#71" || state.Revision != int64(rig.revision(t)) {
+		t.Fatalf("the close state is %+v, want open with the rules %v naming %s and %s#71", state, want, child.Key, closeRepo)
+	}
+}
+
+func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLP")
+	rig.protectedMerge(t, 70)
+	writeHead(t, rig.database, closeRepo, 71, newHeadCommit, "open", rig.issue)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.ClosePullRequestOpen, closeRepo+"#71")
+	if rig.status(t) == "done" {
+		t.Fatalf("the refused close closed %s", rig.issue)
+	}
+}
+
+func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
+	t.Parallel()
+	t.Run("nothing merged and no check", func(t *testing.T) {
+		t.Parallel()
+		rig := newCloseRig(t, "VCLD")
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "default branch")
+	})
+	t.Run("a merge into another branch", func(t *testing.T) {
+		t.Parallel()
+		rig := newCloseRig(t, "VCLI")
+		writeKnownMergeOnBase(t, rig.database, closeRepo, 72, headCommit, rig.issue, "integration/x", integrationCommit)
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, closeRepo+"#72")
+	})
+}
+
+func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLF")
+	rig.verification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+	rig.protectedMerge(t, 70)
+	rig.record(t, "k1", "fail", headCommit)
+	rig.passStands(t, "k1", model.PassStandsNo)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckFailed, "k1")
+}
+
+func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLN")
+	rig.verification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+	rig.protectedMerge(t, 70)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "k1")
+}
+
+const closeDocumentCheck = ":::check{#d1 when=\"default_branch\"}\nThe trunk carries the document.\n:::\n"
+
+func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
+	t.Parallel()
+	t.Run("every check passes", func(t *testing.T) {
+		t.Parallel()
+		rig := newCloseRig(t, "VCLO")
+		rig.verification(t, closeDocumentCheck)
+		rig.record(t, "d1", "pass", mergeCommit)
+		rig.passStands(t, "d1", model.PassStandsYes)
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
+	t.Run("one check has no result", func(t *testing.T) {
+		t.Parallel()
+		rig := newCloseRig(t, "VCLQ")
+		rig.verification(t, closeDocumentCheck+"\n:::check{#d2 when=\"default_branch\"}\nThe trunk renders the document.\n:::\n")
+		rig.record(t, "d1", "pass", mergeCommit)
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "d2")
+	})
+}
+
+func TestAVerifiedCloseRefusesAnOpenAsk(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLQA")
+	rig.protectedMerge(t, 70)
+	asked := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"question": "Which way does the close go?", "actor": map[string]any{"kind": "session", "id": tourSession},
+	})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("open an ask: %d %s", asked.Code, asked.Body.String())
+	}
+	ask := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, asked).ID
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseAskOpen, ask)
+	if rig.status(t) == "done" {
+		t.Fatalf("the refused close closed %s", rig.issue)
+	}
+}
+
+func (rig closeRig) putPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body["source"], body["generation"] = "default", 1
+	route := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.issue + "/plans/" + id}}
+	return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
+}
+
+func closeTask(id string, fields map[string]any) map[string]any {
+	task := map[string]any{"id": id, "role": "implementer"}
+	for name, value := range fields {
+		task[name] = value
+	}
+	return task
+}
+
+func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
+	t.Helper()
+	key := "default/" + task
+	for _, step := range []struct {
+		what, query string
+		args        []any
+	}{
+		{"the task's slot", `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $3) on conflict do nothing`,
+			[]any{rig.issue, key, task}},
+		{"the attempt", `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, $4, gen_random_uuid(), $5, 'plan', 1, jsonb_build_object('id', $4::text, 'role', 'implementer'))`,
+			[]any{rig.issue, attempt, key, task, rig.project}},
+		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2, 1, $3, 'task', 0, 1, 'session-' || $3, gen_random_uuid())`, []any{rig.issue, attempt, task}},
+		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
+			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb)`, []any{rig.issue, attempt, receipt, headCommit, pullRequest}},
+		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.issue, key, attempt}},
+	} {
+		seedExec(t, rig.database, step.what, step.query, step.args...)
+	}
+}
+
+func (rig closeRig) seedDefect(t *testing.T) string {
+	t.Helper()
+	wantStatus(t, "register a task plan", rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": []any{closeTask("work", nil)}}), http.StatusOK)
+	attempt, receipt := uuid.NewString(), uuid.NewString()
+	rig.seedAttempt(t, "work", attempt, receipt, `{"repository":"`+closeRepo+`","number":70}`)
+	seedExec(t, rig.database, "the defect", `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3)`, rig.issue, attempt, receipt)
+	return receipt
+}
+
+func TestAVerifiedCloseRefusesARecordedDefect(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLE")
+	rig.protectedMerge(t, 70)
+	receipt := rig.seedDefect(t)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDefectOpen, receipt)
+}
+
+func TestAPlanTaskFixesOnlyADefectRecordedOnItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLU")
+	rig.seedDefect(t)
+	response := rig.putPlan(t, uuid.NewString(), map[string]any{"tasks": []any{closeTask("work", nil),
+		closeTask("fix", map[string]any{"fixes_defect": uuid.NewString()})}})
+	if body := decodeBody[errorBody](t, response); response.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() ||
+		!strings.Contains(body.Error, "no defect report recorded") {
+		t.Fatalf("a plan task fixing an unknown defect answered %d %s, want 400 %s", response.Code, response.Body.String(), apicode.PlanInput.Name())
+	}
+}
+
+func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLY")
+	rig.protectedMerge(t, 70)
+	receipt := rig.seedDefect(t)
+	plan := uuid.NewString()
+	wantStatus(t, "plan the fix", rig.putPlan(t, plan, map[string]any{"tasks": []any{closeTask("work", nil),
+		closeTask("fix", map[string]any{"fixes_defect": receipt})}}), http.StatusOK)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDefectOpen, receipt)
+	rig.seedAttempt(t, "fix", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":70}`)
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+}
+
+type closeSnapshotTasks struct {
+	Tasks []struct {
+		ID           string  `json:"id"`
+		Cancelled    bool    `json:"cancelled"`
+		CancelReason *string `json:"cancel_reason"`
+	} `json:"tasks"`
+}
+
+func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, project, reason string
+	}{{"with a reason", "VCLX", "The defect is outside this issue's scope."}, {"without a reason", "VCLZ", ""}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, test.project)
+			rig.protectedMerge(t, 70)
+			receipt := rig.seedDefect(t)
+			plan := uuid.NewString()
+			wantStatus(t, "plan the fix", rig.putPlan(t, plan, map[string]any{"tasks": []any{closeTask("work", nil),
+				closeTask("fix", map[string]any{"fixes_defect": receipt})}}), http.StatusOK)
+			refused := rig.putPlan(t, plan, map[string]any{"tasks": []any{closeTask("work", nil), closeTask("fix", map[string]any{"fixes_defect": receipt})},
+				"cancellations": []any{map[string]any{"task": "work", "reason": "Not removed."}}})
+			if body := decodeBody[errorBody](t, refused); refused.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() {
+				t.Fatalf("a cancellation of a kept task answered %d %s, want 400 %s", refused.Code, refused.Body.String(), apicode.PlanInput.Name())
+			}
+			removal := map[string]any{"tasks": []any{closeTask("work", nil)}}
+			if test.reason != "" {
+				removal["cancellations"] = []any{map[string]any{"task": "fix", "reason": test.reason}}
+			}
+			wantStatus(t, "cancel the fix", rig.putPlan(t, plan, removal), http.StatusOK)
+			route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.issue + "/workflow"}}
+			snapshot := decodeBody[closeSnapshotTasks](t, wantStatus(t, "read the workflow", rig.serve(rig.request(t, route, tourRequest{As: tourPerson("alice")}, "")), http.StatusOK))
+			var stored *string
+			for _, task := range snapshot.Tasks {
+				if task.ID == "fix" && task.Cancelled {
+					stored = task.CancelReason
+				}
+			}
+			if (stored == nil) != (test.reason == "") || stored != nil && *stored != test.reason {
+				t.Fatalf("the cancelled fix holds cancel_reason %v, want %q", stored, test.reason)
+			}
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if test.reason == "" {
+				wantCloseRefused(t, response, apicode.CloseDefectOpen, receipt)
+				return
+			}
+			wantClosed(t, response, closeOutcomeClosed)
+		})
+	}
+}

@@ -1024,6 +1024,39 @@ var (
 	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
 	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 
+	// CloseInput is a verified close (POST /api/v2/issues/{key}/close) whose body names no UUID
+	// request_id or no expected_revision of zero or more.
+	CloseInput = v2Only("CLOSE_INPUT", http.StatusBadRequest)
+	// CloseCallerForbidden is a verified close by a caller that is neither the issue's proven
+	// project daemon nor a person.
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)
+	// CloseRevisionStale is a verified close whose expected_revision is not the issue's revision
+	// (its last_seq) under the issue's lock.
+	CloseRevisionStale = v2Only("CLOSE_REVISION_STALE", http.StatusConflict)
+	// CloseChildOpen is a verified close of an issue with a child that is not done.
+	CloseChildOpen = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict)
+	// ClosePullRequestOpen is a verified close of an issue with an attributed pull request that is
+	// still open.
+	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict)
+	// CloseDeliveryMissing is a verified close of an issue with no attributed pull request merged
+	// into its repository's default branch, and no approved check to deliver document-only work.
+	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict)
+	// CloseCheckFailed is a verified close of an issue one of whose current checks stands failed.
+	CloseCheckFailed = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict)
+	// CloseCheckPending is a verified close of an issue one of whose current checks has no
+	// standing pass and no standing fail.
+	CloseCheckPending = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict)
+	// CloseDefectOpen is a verified close of an issue with an open defect: a defect recorded
+	// against its delivered work whose task is neither delivered nor cancelled with a recorded
+	// reason, a defect no task names yet included.
+	CloseDefectOpen = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict)
+	// CloseAskOpen is a verified close of an issue with an ask that is neither answered nor
+	// resolved.
+	CloseAskOpen = v2Only("CLOSE_ASK_OPEN", http.StatusConflict)
+	// CloseRequestReused is a verified close whose request_id the issue already recorded with
+	// another expected_revision or another actor: a repeated id cannot change its request.
+	CloseRequestReused = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict)
+
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)

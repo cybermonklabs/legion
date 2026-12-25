@@ -522,6 +522,7 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",

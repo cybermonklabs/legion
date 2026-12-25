@@ -113,6 +113,7 @@ type issueWriteCall struct {
 	comment        *issueComment
 	step           *issueWriteCallStep
 	outageEnd      *outageEndWrite
+	close          *issueCloseRequest
 	writeID        string
 	rankVisibility []byte
 }
@@ -428,6 +429,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
+	}
+	if call.close != nil {
+		answered, err := call.close.judge(ctx, tx, before)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if answered {
+			return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
+		}
 	}
 	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
@@ -820,6 +830,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 	payload.ClosedByPerson = closing && call.writer.credential.IsPerson()
+	if eventType == "issue.closed" {
+		payload.Close = call.close.mark(actor)
+	}
 	var movedAssignees []string
 	if slices.Contains(changedFields, "assignee") {
 		reached := func(side *string) string {
@@ -991,6 +1004,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if call.outageEnd != nil {
 		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 			return call.outageEnd.queue(ctx, b)
+		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if call.close != nil {
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+			call.close.queueClosed(b, key)
+			return nil
 		}); err != nil {
 			return issueWriteResult{}, err
 		}

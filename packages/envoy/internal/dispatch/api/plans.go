@@ -21,14 +21,15 @@ import (
 )
 
 type planRecordInput struct {
-	Actor      *model.Actor                `json:"actor"`
-	Generation *int64                      `json:"generation" required:"true"`
-	Source     *string                     `json:"source" enum:"default,owner" required:"true"`
-	ArtifactID *string                     `json:"artifact_id"`
-	Version    *int                        `json:"version"`
-	Tasks      []planTaskInput             `json:"tasks" required:"true"`
-	Archives   []workflowstore.TaskArchive `json:"archives,omitempty"`
-	PlanGroup  string                      `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	Actor         *model.Actor                `json:"actor"`
+	Generation    *int64                      `json:"generation" required:"true"`
+	Source        *string                     `json:"source" enum:"default,owner" required:"true"`
+	ArtifactID    *string                     `json:"artifact_id"`
+	Version       *int                        `json:"version"`
+	Tasks         []planTaskInput             `json:"tasks" required:"true"`
+	Archives      []workflowstore.TaskArchive `json:"archives,omitempty"`
+	PlanGroup     string                      `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	Cancellations []planTaskCancellation      `json:"cancellations,omitempty"`
 }
 
 type planTaskInput struct {
@@ -46,6 +47,12 @@ type planTaskInput struct {
 	Merges      *bool                 `json:"merges,omitempty"`
 	Repository  string                `json:"repository,omitempty"`
 	PullRequest int                   `json:"pull_request,omitempty"`
+	FixesDefect string                `json:"fixes_defect,omitempty" format:"uuid"`
+}
+
+type planTaskCancellation struct {
+	Task   string `json:"task" required:"true"`
+	Reason string `json:"reason" required:"true"`
 }
 
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +150,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	document := input.document()
 	var previous *workflowstore.Plan
+	var reasons map[string]string
+	if !taskForm && len(input.Cancellations) > 0 {
+		writeError(w, r, apicode.PlanInput, "cancellations go only with a plan of tasks")
+		return
+	}
 	if taskForm {
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -150,6 +162,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		previous, err = workflowstore.NewestPlan(ctx, tx, key)
 		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if reasons, err = refusePlanDefectsAndCancellations(ctx, tx, key, previous, tasks, input.Cancellations); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -189,7 +205,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			err = guardRemovedTasks(ctx, tx, key, previous, selected, archives)
 		}
 		if err == nil && selected != nil && selected.ID == written.ID {
-			err = workflowstore.SyncTaskPlan(ctx, tx, key, previous, selected)
+			err = workflowstore.SyncTaskPlan(ctx, tx, key, previous, selected, reasons)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -406,4 +422,63 @@ func planRecord(plan workflowstore.Plan) model.PlanRecord {
 		record.Tasks[index] = model.PlanTask(task)
 	}
 	return record
+}
+
+func refusePlanDefectsAndCancellations(
+	ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, tasks []workflowstore.PlanTask, cancellations []planTaskCancellation,
+) (map[string]string, error) {
+	var named []string
+	for _, task := range tasks {
+		if task.FixesDefect == "" {
+			continue
+		}
+		if !isWriteID(task.FixesDefect) {
+			return nil, errorf(apicode.PlanInput, "task %s names fixes_defect %q, which is no UUID of a defect report", task.ID, task.FixesDefect)
+		}
+		named = append(named, task.FixesDefect)
+	}
+	if len(named) > 0 {
+		rows, err := tx.Query(ctx, `select receipt::text from workflow_task_defects where issue_key = $1 and receipt = any($2::uuid[])`, issue, named)
+		if err != nil {
+			return nil, err
+		}
+		recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		for _, task := range tasks {
+			if task.FixesDefect != "" && !slices.Contains(recorded, strings.ToLower(task.FixesDefect)) {
+				return nil, errorf(apicode.PlanInput, "task %s names fixes_defect %s, which is no defect report recorded on %s", task.ID, task.FixesDefect, issue)
+			}
+		}
+	}
+	if len(cancellations) == 0 {
+		return nil, nil
+	}
+	kept := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		kept[task.TaskKey()] = true
+	}
+	removed := map[string]bool{}
+	if previous.TaskForm() {
+		for _, task := range previous.Tasks {
+			if !kept[task.TaskKey()] {
+				removed[task.ID] = true
+			}
+		}
+	}
+	reasons := make(map[string]string, len(cancellations))
+	for _, cancellation := range cancellations {
+		_, repeated := reasons[cancellation.Task]
+		switch {
+		case strings.TrimSpace(cancellation.Reason) == "":
+			return nil, errorf(apicode.PlanInput, "the cancellation of task %s names no reason", cancellation.Task)
+		case !removed[cancellation.Task]:
+			return nil, errorf(apicode.PlanInput, "cancellations name task %s, which this plan version does not remove", cancellation.Task)
+		case repeated:
+			return nil, errorf(apicode.PlanInput, "cancellations name task %s twice", cancellation.Task)
+		}
+		reasons[cancellation.Task] = cancellation.Reason
+	}
+	return reasons, nil
 }
