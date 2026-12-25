@@ -213,10 +213,8 @@ type routeHandler struct {
 // context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
 // and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
 // which writes no line and is counted cancelled. Each bound and the callers it sits below are
-// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline), and
-// TestEachBoundedRouteEndsBeforeItsCallersGiveUp holds each listed route below its callers'
-// timeouts. A row wraps its adapter in it, bounded(bound, adapter(…)), which is the one wrapper
-// cmd/cipher-refgen reads the adapter out of.
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline). A row wraps its adapter in it,
+// bounded(bound, adapter(…)), which is the one wrapper cmd/cipher-refgen reads the adapter out of.
 func bounded(bound time.Duration, h routeHandler) routeHandler {
 	h.bound = bound
 	return h
