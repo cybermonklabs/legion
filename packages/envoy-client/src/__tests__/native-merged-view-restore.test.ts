@@ -516,29 +516,40 @@ describe.skipIf(!takesStandInRows)("activation after a restore", () => {
     expect(called(n.host, OMITTED, from)).toEqual([b1.digest, a2.digest]);
   });
 
-  test("(5) second run: the tail answer for the new identity names restored_through 0 and the new stream holds no registration marker of N, but an owed sibling copy and then a rebuild_complete: N gets the sibling copy through its merged view, activates at the rebuild_complete and takes a later copy of its own subject live by its predecessor", async () => {
+  test("(5) second run: the tail answer for the new identity names restored_through 0, and fan-out stores the owed sibling copy, N's registration marker again, a copy of N's own subject and then a rebuild_complete: N gets the sibling copy and its own copy, activates at the re-stored marker and takes a later copy of its own subject live by its predecessor", async () => {
     const n = await begin(N5Z);
     await storeMarker(N5Z);
     const a1 = await storeCopy(cluster, harness, N5Z.user, direct(ZERO, ALPHA, "A1"));
     await positionWhen(harness, N5Z.user, "A1 durable", (p) => p.mailbox_seq === a1.seq);
     const seen = await observe(cluster, open, N5Z.user);
-    catchup.hold("tail");
-    const identity = await restore(0);
-    const from = n.host.events().length;
-    const b1 = await storeCopy(cluster, harness, W5Z.user, direct(ZERO, BRAVO, "B1"));
-    const rebuilt = await rebuildComplete(N5Z);
-    expect(rebuilt).toBeGreaterThan(b1.seq);
-    await decideLive(N5Z, n, seen, [rebuilt]);
-    await until("B1 handled", () => called(n.host, ZERO, from).includes(b1.digest));
-    await positionWhen(
-      harness,
-      N5Z.user,
-      "N's merged read through its rebuild_complete",
-      (p) => p.mailbox_stream_id === identity && p.read_seq === rebuilt
-    );
-    const a2 = await takenLive(N5Z, n, direct(ZERO, ALPHA, "A2"));
-    expect(a2.previous).toBe(rebuilt);
-    expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest]);
+    const watch = await watchPosition(harness, N5Z.user);
+    try {
+      catchup.hold("tail");
+      const identity = await restore(0);
+      const from = n.host.events().length;
+      const b1 = await storeCopy(cluster, harness, W5Z.user, direct(ZERO, BRAVO, "B1"));
+      const marker = await storeMarker(N5Z);
+      const a2 = await storeCopy(cluster, harness, N5Z.user, direct(ZERO, ALPHA, "A2"));
+      const rebuilt = await rebuildComplete(N5Z);
+      expect([b1.seq < marker, marker < a2.seq, a2.seq < rebuilt]).toEqual([true, true, true]);
+      await decideLive(N5Z, n, seen, [marker, a2.seq, rebuilt]);
+      await until("A2 handled", () => called(n.host, ZERO, from).includes(a2.digest));
+      expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest]);
+      await until("A2's position written", () =>
+        watch.writes.some(
+          (write) => write.mailbox_stream_id === identity && write.read_seq >= a2.seq
+        )
+      );
+      const atMarker = watch.writes.find(
+        (write) => write.mailbox_stream_id === identity && write.read_seq === marker
+      );
+      expect(atMarker).toMatchObject({ mailbox_seq: marker, outcome: "accounted" });
+      const a3 = await takenLive(N5Z, n, direct(ZERO, ALPHA, "A3"));
+      expect(a3.previous).toBe(rebuilt);
+      expect(called(n.host, ZERO, from)).toEqual([b1.digest, a2.digest, a3.digest]);
+    } finally {
+      watch.stop();
+    }
   });
 
   test("(6) the first tail answer for the new identity is unavailable, as catch-up answers a failed recovery-metadata read: it establishes no identity, writes no position, activates nothing and hands the host nothing, the library asks again, and after the successful answer naming restored_through the outcomes of case 4's second run hold", async () => {
