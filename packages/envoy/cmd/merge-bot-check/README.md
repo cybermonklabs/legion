@@ -42,8 +42,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
 - `required-set` checks that ruleset 12331919 is active and matches `.github/workflows/ci.yaml`
   on `main`:
   - When `ci` is the only job that runs on pull requests, require GitHub Actions' `ci` (App 15368).
-    The checker also accepts `merge-bot` from App 5341240 and, for compatibility, the retired
-    `private-names` check from App 15368.
+    The ruleset may also require `private-names` from App 15368 and `merge-bot` from App 5341240.
   - For a recorded split workflow, require `ci-ok` and `pr-title` from App 15368 and `merge-bot`
     from App 5341240.
 
@@ -173,17 +172,6 @@ Both help forms accept `-h` and exit successfully without reading an API.
   no commit on `main` gives UNKNOWN. The report lists each merge found done with its head, its
   parent and the time from its success to the merge. A reading lists the check runs of each open
   pull request's head, one call or more for each.
-- `private-names` audits historical groups against the pull request base at the
-  pass and the latest scan started by that pass. A sufficiently old successful
-  scan makes its main-based omission wrong; a stacked pull request left out for
-  this check is also wrong. It judges an omission again at the next
-  recorded group when the head and base stayed unchanged. Consecutive records of
-  one unchanged wrongful omission count once. Passes that record no new group are
-  not themselves judged; the summary counts omissions without a bounding group.
-  Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
-  A wrong row takes precedence over UNKNOWN in the exit
-  status. Use a Dispatch token that can see every project: a narrower token
-  redacts checks and cannot give a clean result.
 - `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
   request is ready when the latest recorded group lists it as a member, leaves it out

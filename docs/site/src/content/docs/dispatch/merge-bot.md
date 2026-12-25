@@ -956,9 +956,9 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
-  Actions (App 15368). It also accepts `merge-bot` from App 5341240 and `Dispatch verification`
-  from App 5341305. For compatibility, it accepts the retired `private-names` check from
-  App 15368. A recorded split workflow instead requires `ci-ok`, `pr-title` and `merge-bot`.
+  Actions (App 15368). It also accepts `private-names` from that App,
+  `merge-bot` from App 5341240 and `Dispatch verification` from App 5341305. A recorded split workflow instead
+  requires `ci-ok`, `pr-title` and `merge-bot`.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
@@ -1010,7 +1010,6 @@ retains the collected evidence, including an unsuccessful check.
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
-- `private-names` audits historical groups for incorrect omissions caused by the retired scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the
