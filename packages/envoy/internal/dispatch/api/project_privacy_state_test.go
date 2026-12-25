@@ -134,6 +134,7 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), privacyStores: privacyTestStores()})
 	f.project(t, "OPEN")
 	f.project(t, "OTHER")
+	f.makePrivate(t, "OTHER")
 	listed := privacyTestToken(t, issuer, privacyTestStoreSubject)
 	ack := func(version, project, store, held string, revision int64) *httptest.ResponseRecorder {
 		return agentRequest(t, f.handler, http.MethodPut, version+"/projects/"+project+"/privacy-state/acks/"+store,

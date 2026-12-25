@@ -64,6 +64,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathHandoff:
+		return s.projectOfHandoff, true
 	case projectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
 	}
@@ -78,11 +80,11 @@ func projectPathOf(pattern string) projectPath {
 		}
 	}
 	switch {
-	case addresses(pattern, "/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"), addresses(pattern, "/me/issues/{key}"):
 		return projectPathIssue
 	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"), addresses(pattern, "/me/documents/{id}/read"):
 		return projectPathArtifact
 	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
@@ -92,8 +94,10 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
+	case addresses(pattern, "/handoffs/{id}"):
+		return projectPathHandoff
+	case addresses(pattern, "/broadcasts/{id}"):
+		return projectPathBroadcast
 	}
 	return projectPathNone
 }
@@ -233,6 +237,16 @@ func messageProject(ctx context.Context, q store.Queryer, id string) (string, bo
 	`, id))
 }
 
+func (s *server) projectOfHandoff(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
+	return scanProjectKey(q.QueryRow(ctx, `
+		select i.project_key, p.visibility = 'private'
+		from handoffs h
+		join issues i on i.key = h.issue_key
+		join projects p on p.key = i.project_key
+		where h.id = $1
+	`, r.PathValue("id")))
+}
+
 func (s *server) projectOfCheckResult(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
@@ -320,11 +334,12 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
-			belongsTo, private, err := resolveProjectScope(r.Context(), s.deps.Store.Pool, r, resolve)
+			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
@@ -334,7 +349,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if second != nil {
-				checkProject, checkPrivate, err := resolveProjectScope(r.Context(), s.deps.Store.Pool, r, second)
+				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return
@@ -358,15 +373,20 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				covers, route.Method, route.Pattern))
 		}
 	default:
+		// withinSessionScope), the issue create and the going request, whose project each
 		return handler
 	}
 }
 
+// name and an invented one would say something about what exists. withinProjectScope answers it
+// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
+// whose project turned private after withinProjectScope, so each answers as for a target that does
 func outsideProjectScopeError(covers string) *apiError {
 	return errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }
 
+// withinSessionScope runs the session check in front of one mutating route's handler. A row
 func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if !addressesOneSession(route) {
 		return handler

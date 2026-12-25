@@ -234,7 +234,12 @@ func commentsShadow(cut string) string {
 		c.deleted_at as deleted_at,
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
-		c.replies_to_occurrence as replies_to_occurrence
+		c.replies_to_occurrence as replies_to_occurrence,
+		c.project_key, c.owner, c.parties, c.target_project_keys,
+		c.reader_person, c.target_owner_required, c.target_parties,
+		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
+		c.writer_project, c.writer_person, c.writer_recorded,
+		c.previous_project_key, c.previous_parties
 	from public.comments c
 	cross join lateral (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -285,7 +290,12 @@ func messagesShadow(cut string) string {
 		m.deleted_at as deleted_at,
 		m.deleted_by as deleted_by,
 		m.replies_to_quote as replies_to_quote,
-		m.replies_to_occurrence as replies_to_occurrence
+		m.replies_to_occurrence as replies_to_occurrence,
+		m.project_key, m.owner, m.parties, m.target_project_keys,
+		m.target_owner_required, m.target_parties,
+		m.copied_project_keys, m.copied_owner_required, m.copied_parties,
+		m.writer_project, m.writer_person, m.writer_recorded,
+		m.previous_project_key, m.previous_parties
 	from public.messages m
 	left join lateral (
 		select r.id, r.payload from (` + postEvents("m.id", messageStateList) + `) r
@@ -327,7 +337,10 @@ func commentDeliveriesShadow(cut string) string {
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
-		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
+		d.error_author, d.project_key, d.owner, d.parties,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
@@ -385,7 +398,10 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
+		d.error_author, d.project_key, d.owner, d.parties,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

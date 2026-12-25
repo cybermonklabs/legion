@@ -83,7 +83,7 @@ func (world *compatibilityWorld) unrelatedState(t *testing.T, visibility string)
 			(select count(*) from issues where project_key = p.key) +
 			(select count(*) from artifacts where project_key = p.key) +
 			(select count(*) from project_access where project_key = p.key) +
-			(select count(*) from session_projects where project_key = p.key)
+			(select count(*) from agent_sessions where project_key = p.key or p.key = any(target_project_keys))
 		from projects p where p.key = $1`, compatibilityUnrelated).Scan(&state, &gotVisibility, &dependents)
 	if err != nil || gotVisibility != visibility || dependents != 0 {
 		t.Fatalf("unrelated project: visibility %q, %d dependents, error %v; want %q and no dependents",
@@ -103,7 +103,6 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 			model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
-	seedExec(t, world.tour.database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	world.unrelated = ""
 	world.unrelated = world.unrelatedState(t, model.ProjectPrivate)
 }
@@ -111,7 +110,13 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) {
 	t.Helper()
 	seedExec(t, world.tour.database, "place the addressed session in the admitted project",
-		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, compatibilityAdmitted)
+		`insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
+		values ($1, $2, true, 'alice', array[$2]::text[])
+		on conflict (id) do update set
+			project_key = coalesce(agent_sessions.project_key, excluded.project_key),
+			placed_by_broker = coalesce(agent_sessions.placed_by_broker, excluded.placed_by_broker),
+			target_project_keys = array(select distinct project from unnest(agent_sessions.target_project_keys || excluded.target_project_keys) project order by project)`,
+		session, compatibilityAdmitted)
 	seedExec(t, world.tour.database, "tie the addressed session to its person",
 		`insert into session_owners (session_id, login) values ($1, 'alice') on conflict do nothing`, session)
 }

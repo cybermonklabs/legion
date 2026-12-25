@@ -227,7 +227,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
+func TestALimitedMembersGroupRevocationRemovesItsProjectAccess(t *testing.T) {
 	ctx := context.Background()
 	for _, change := range []string{"remove member", "remove principal", "delete group"} {
 		t.Run(change, func(t *testing.T) {
@@ -235,14 +235,11 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 			broker := events.NewBroker()
 			by := model.Actor{Kind: "user", ID: olga}
 			if _, err := database.Pool.Exec(ctx, `
-				insert into session_owners (session_id, login) values
-					('ses_limited', 'bob@other.example'), ('ses_full', 'dave@example.com'),
-					('ses_retained', 'carol@example.com');
 				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
 				insert into project_access (project_key, principal_kind, principal, added_by)
 					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
 			`); err != nil {
-				t.Fatalf("seed sessions and independently retained access: %v", err)
+				t.Fatalf("seed independently retained access: %v", err)
 			}
 			if viewer, err := Resolve(ctx, database.Pool, cookie(bob)); err != nil || !slices.Equal(viewer.Sees, []string{"OTHER", "PRIV"}) {
 				t.Fatalf("before the revocation: viewer %+v, %v, want OTHER and PRIV", viewer, err)
@@ -263,24 +260,16 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 				t.Fatalf("revoke group access: %v", err)
 			}
 			for _, test := range []struct {
-				session, person string
-				want            []string
+				person string
+				sees   bool
 			}{
-				{"ses_limited", bob, []string{"OTHER"}},
-				{"ses_full", dave, []string{"OTHER"}},
-				{"ses_retained", carol, []string{}},
+				{bob, false},
+				{dave, false},
+				{carol, true},
 			} {
-				var reached []string
-				if err := database.Pool.QueryRow(ctx, `
-					select array(select project_key from session_reached_projects
-						where session_id = $1 order by project_key)
-				`, test.session).Scan(&reached); err != nil || !slices.Equal(reached, test.want) {
-					t.Errorf("%s reached %v, %v, want %v", test.session, reached, err, test.want)
-				}
 				viewer, err := Resolve(ctx, database.Pool, cookie(test.person))
-				wantAccess := test.person == carol
-				if err != nil || slices.Contains(viewer.Sees, "OTHER") != wantAccess {
-					t.Errorf("%s after revocation: viewer %+v, %v, want OTHER visible %t", test.person, viewer, err, wantAccess)
+				if err != nil || slices.Contains(viewer.Sees, "OTHER") != test.sees {
+					t.Errorf("%s after revocation: viewer %+v, %v, want OTHER visible %t", test.person, viewer, err, test.sees)
 				}
 			}
 		})

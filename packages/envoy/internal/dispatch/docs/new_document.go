@@ -22,7 +22,7 @@ import (
 // (migration 20261210055750_artifact_deletions), so every read of an artifact row carries it, and
 // a write that reads the row first sees whether its document is deleted. model.Artifact.Retired
 // independently records whether artifact_retirements holds a row for the document.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+const ArtifactColumns = `artifacts.id::text, artifacts.issue_key, artifacts.project_key, artifacts.session_id, artifacts.ref_key, artifacts.slug, artifacts.name, artifacts.kind, artifacts.is_primary, coalesce(artifacts.role, ''), artifacts.created_by, artifacts.created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
 // ArtifactDeletionJoin joins the artifacts table, named as itself, to the document's row of
 // artifact_deletions, which ArtifactColumns reads the mark from: a statement that selects
@@ -111,9 +111,10 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 // store appends them. Which row the node's live statement names is read from its cause, the
 // artifact.created the caller appends (graphcensus's ownLiveStatement), not from this time.
 //
-// The node is written in the project of the issue or the project that owns the document, or
-// between the parties of the conversation that does, before the row that names it. A ref_key past
-// the store's address bound is no node of it (graphstore.AddressFits), as every writer of the
+// The node is written in the project of the issue or the project that owns the document, before
+// the row that names it. A conversation's file is inserted at once instead, since the node's
+// stored protection is copied from its source row. A ref_key past the store's address bound is
+// no node of it (graphstore.AddressFits), as every writer of the
 // store leaves such an address out, and the node returned is then the zero Uncaused. No row
 // stands at the address, since the slug is free under the owner lock the caller holds, so a node
 // there that is not gone stands behind no row: a document a build before this one removed,
@@ -146,6 +147,15 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	if artifact.CreatedAt, err = graphstore.StatementTime(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, err
 	}
+	const insert = `
+		insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
+		values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10)`
+	values := []any{artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, row.Role, createdBy, artifact.CreatedAt}
+	if row.Session != nil {
+		if _, err := ledger.tx.Exec(ctx, insert, values...); err != nil {
+			return model.Artifact{}, graphstore.Uncaused{}, err
+		}
+	}
 	var documentNode graphstore.Uncaused
 	if graphstore.AddressFits(artifact.RefKey) {
 		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
@@ -176,11 +186,11 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		RefKey: artifact.RefKey, IssueKey: stringOf(row.IssueKey), Ref: refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary),
 		Project: artifact.Project, Session: stringOf(row.Session),
 	})
+	if row.Session != nil {
+		return artifact, documentNode, nil
+	}
 	return artifact, documentNode, ledger.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", `
-			insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10)
-		`, artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, row.Role, createdBy, artifact.CreatedAt)
+		b.Queue("", insert, values...)
 		return nil
 	})
 }
