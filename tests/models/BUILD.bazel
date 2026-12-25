@@ -29,6 +29,8 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
+_BAZEL_FAULT_LISTS = []
+
 # keep
 filegroup(
     name = "delivery_promise_model_reads",
@@ -87,10 +89,11 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _CATALOG_VALIDATION_READS + [
+    data = _CATALOG_VALIDATION_READS + _BAZEL_FAULT_LISTS + [
         "matrix-leg.sh",
         ":quint_pin_row",
     ],
+    env = {"MODELS_BAZEL_FAULTS": " ".join(["$(rlocationpath %s)" % faults for faults in _BAZEL_FAULT_LISTS])},
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
     tools = [

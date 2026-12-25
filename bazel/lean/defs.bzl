@@ -17,6 +17,7 @@ uses, so its objects match the target; an executor of another architecture canno
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//bazel/go:export_data.bzl", "go_export_data")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 
 LakeLibraryInfo = provider(
@@ -285,11 +286,29 @@ lake_fault_control = rule(
 def _rlocation(label):
     return "$(rlocationpath %s)" % label
 
-def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], go_tests = {}, go_faults = {}, controls = {}, data = [], tags = []):
+def _lean_model_faults_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".json")
+    faults = ctx.attr.go_faults + [fault[LakeFaultInfo].fault for fault in ctx.attr.lean_faults]
+    ctx.actions.write(out, json.encode({"model": ctx.attr.model, "faults": sorted(faults)}) + "\n")
+    return [DefaultInfo(files = depset([out]))]
+
+_lean_model_faults = rule(
+    implementation = _lean_model_faults_impl,
+    doc = "The fault names of a Lean model's Bazel fault targets, which `models validate` holds to the manifest's faults.",
+    attrs = {
+        "model": attr.string(mandatory = True),
+        "go_faults": attr.string_list(),
+        "lean_faults": attr.label_list(providers = [LakeFaultInfo]),
+    },
+)
+
+def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], go_tests = {}, go_faults = {}, export_data = {}, controls = {}, data = [], tags = []):
     """One small test for each leg of a Lean model's ci depth, `<name>_<leg>`, running
     `tests/models/matrix-leg.sh run <models> <model>/<leg> ci` with MODELS_DECLARED, which names
     the build graph's Lean verdicts and Go test binaries, so the run compiles nothing and runs no
     lake. Every leg gets every declared verdict and binary; the manifest's leg decides what it runs.
+    `<name>_faults` writes `<name>_faults.json`, the names of the fault targets, for
+    //tests/models:formal_models_validate to hold to the manifest's faults (MODELS_BAZEL_FAULTS).
 
     Args:
       name: the prefix of the tests.
@@ -301,6 +320,9 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
       go_tests: {go_test name: the binary that runs it, a go_tagged_inner}.
       go_faults: {Go fault name: its binary from go_fault_binaries}; for a fault that patches only a
         file the tests read, {"baseline": go_test name, "files": {path: its patched copy}}.
+      export_data: {environment variable: Go library}: each test gets the variable naming the
+        go_export_data map of the library's compiled export data, so a test that reads export data
+        need not run `go list -export`.
       controls: {suffix: {"leg": a leg, "lean_faults": [lake_fault_control targets], "expect": text}}:
         `<name>_<suffix>` runs the leg with the verdicts of lean_faults added, and passes only when the
         run fails and prints expect.
@@ -325,6 +347,19 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
                 "files": {path: _rlocation(copy) for path, copy in given["files"].items()},
             }
             declared_data += given["files"].values()
+    _lean_model_faults(
+        name = name + "_faults",
+        go_faults = go_faults.keys(),
+        lean_faults = lean_faults,
+        model = model,
+        visibility = ["//tests/models:__pkg__"],
+    )
+    env = {}
+    for variable, library_label in export_data.items():
+        exports = "%s_%s_exports" % (name, variable.lower())
+        go_export_data(name = exports, dep = library_label, testonly = True)
+        env[variable] = _rlocation(":" + exports)
+        declared_data.append(":" + exports)
     runs = [(leg, leg, [], None) for leg in legs] + [(suffix, c["leg"], c["lean_faults"], c["expect"]) for suffix, c in controls.items()]
     for suffix, leg, extra, expect in runs:
         command = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)", "%s/%s" % (model, leg), "ci"]
@@ -342,7 +377,7 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
                 "//tests/models:matrix-leg.sh",
                 "//tools/models/cmd/models",
             ]),
-            env = {"MODELS_DECLARED": json.encode(this)},
+            env = dict(env, MODELS_DECLARED = json.encode(this)),
             tags = ["block-network"] + [tag for tag in tags if tag != "block-network"],
             test = "//bazel/sh:checkout.sh",
             tools = ["git", "go_sdk", "jq", "source_tree"],

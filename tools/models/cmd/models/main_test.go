@@ -56,6 +56,38 @@ func TestValidateCommandStatus(t *testing.T) {
 	command(t, root, []string{"validate"}, 2, "", "manifest: expected an object\n")
 }
 
+func TestValidateRefusesBazelFaultTargetsOtherThanTheManifestFaults(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
+	root := runRepo(t, catalog)
+	patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n-module lock { invariant mutex = true }\n+module lock { invariant mutex = false }\n"
+	srcdir := t.TempDir()
+	for name, content := range map[string]string{
+		filepath.Join(root, "model/fault.patch"):  patch,
+		filepath.Join(srcdir, "_main/same.json"):  `{"model": "lock", "faults": ["break-mutex"]}`,
+		filepath.Join(srcdir, "_main/extra.json"): `{"model": "lock", "faults": ["break-mutex", "stale"]}`,
+		filepath.Join(srcdir, "_main/none.json"):  `{"model": "lock", "faults": []}`,
+		filepath.Join(srcdir, "_main/other.json"): `{"model": "other", "faults": []}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TEST_SRCDIR", srcdir)
+	t.Setenv(bazelFaultsKey, "_main/same.json")
+	command(t, root, []string{"validate"}, 0, "manifest: valid (1 models)\n", "")
+	for list, want := range map[string]string{
+		"_main/extra.json": "manifest: models[0] (lock).faults: its Bazel fault targets are [break-mutex, stale] and the manifest's faults are [break-mutex]; give each manifest fault one target and no other\n",
+		"_main/none.json":  "manifest: models[0] (lock).faults: its Bazel fault targets are [] and the manifest's faults are [break-mutex]; give each manifest fault one target and no other\n",
+		"_main/other.json": "manifest: " + filepath.Join(srcdir, "_main/other.json") + " lists the Bazel fault targets of \"other\", a model the manifest does not hold\n",
+	} {
+		t.Setenv(bazelFaultsKey, "_main/same.json "+list)
+		command(t, root, []string{"validate"}, 2, "", want)
+	}
+}
+
 func TestListCommands(t *testing.T) {
 	root := t.TempDir()
 	catalog := lockCatalog
