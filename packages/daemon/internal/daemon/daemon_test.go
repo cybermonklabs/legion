@@ -1581,6 +1581,9 @@ func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored fun
 	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
 		return false
 	}
+	if want == supervise.StateReady && stored == nil && served.LastReady == nil {
+		return false
+	}
 	return stored == nil || stored() == want
 }
 

@@ -957,7 +957,7 @@ func (r *idleWakeRig) diagnose() string {
 }
 
 func idleRigWorking(c api.OperatorClaim) bool {
-	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
+	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil) || claimHeldIn(c, supervise.StateIdle, nil)
 }
 
 func idleRigRunningWord(state string) bool { return state == string(api.ClaimRunning) }
