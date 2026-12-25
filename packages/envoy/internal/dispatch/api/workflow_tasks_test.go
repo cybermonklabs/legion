@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1013,7 +1014,161 @@ func TestTaskConfirmationDoesNotReopenASealedLaunch(t *testing.T) {
 	wantStatus(t, "refuse a delayed task confirmation for the sealed launch", rig.call(t, http.MethodPut,
 		launch, rig.daemon, map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
 			"readiness_revision": rig.launchRevision(t, attempt)}), http.StatusConflict)
+	wantStatus(t, "refuse a skipped launch number without a seal", rig.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/3", rig.daemon, map[string]any{"team_run": team, "session": worker.Token,
+			"binding_id": uuid.NewString(), "readiness_revision": rig.launchRevision(t, attempt)}), http.StatusConflict)
+	next := map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
+		"readiness_revision": rig.launchRevision(t, attempt)}
+	wantStatus(t, "confirm launch two after the first was sealed on this same attempt", rig.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/2", rig.daemon, next), http.StatusOK)
+	wantStatus(t, "replay launch two of the same task attempt", rig.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/2", rig.daemon, next), http.StatusOK)
+	var launches []int64
+	for _, row := range rig.snapshot(t).Attempts {
+		if row.ID == attempt {
+			for _, launch := range row.Launches {
+				launches = append(launches, launch.Number)
+			}
+		}
+	}
+	if !slices.Equal(launches, []int64{2}) {
+		t.Fatalf("the same attempt must retain only its confirmed second launch: %v", launches)
+	}
 	otherTeam := uuid.NewString()
 	other := rig.take(t, "other", otherTeam)
 	rig.confirm(t, other, otherTeam, worker)
+}
+
+func TestWorkflowRecordsExecutionFactsForTheExactTaskLaunch(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const planned = "configured-model"
+	const executed = "anthropic/claude-opus-5-5"
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer", "model": planned},
+		map[string]any{"id": "other", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	worker := rig.worker(t, "session-execution-facts")
+	binding := rig.confirm(t, attempt, team, worker)
+	otherTeam := uuid.NewString()
+	other := rig.take(t, "other", otherTeam)
+	rig.confirm(t, other, otherTeam, rig.worker(t, "session-execution-other"))
+	path := "/runs/" + attempt + "/launches/1/execution"
+	write := func(payload map[string]any, want int) {
+		t.Helper()
+		wantStatus(t, "record execution facts for the exact launch", rig.call(t, http.MethodPut, path, rig.daemon, payload), want)
+	}
+	ended := time.Date(2026, 12, 1, 11, 13, 14, 0, time.UTC)
+	original := rig.snapshot(t)
+	first := map[string]any{"team_run": team, "binding_id": binding, "execution_model": executed}
+	wantStatus(t, "a proven worker cannot add execution observations", rig.call(t, http.MethodPut, path, worker, first), http.StatusForbidden)
+	write(map[string]any{"team_run": team, "binding_id": binding}, http.StatusBadRequest)
+	write(map[string]any{"team_run": otherTeam, "binding_id": binding, "execution_model": executed}, http.StatusConflict)
+	write(first, http.StatusOK)
+	modelRevision := rig.snapshot(t).Revision
+	if modelRevision <= original.Revision {
+		t.Fatalf("the execution observation did not advance the issue snapshot revision: %d to %d", original.Revision, modelRevision)
+	}
+	write(first, http.StatusOK)
+	write(map[string]any{"team_run": team, "binding_id": binding, "execution_model": "different-model"}, http.StatusConflict)
+	write(map[string]any{"team_run": team, "binding_id": uuid.NewString(), "ended_at": ended}, http.StatusConflict)
+	if got := rig.snapshot(t).Revision; got != modelRevision {
+		t.Fatalf("replay or refusal advanced the revision: %d to %d", modelRevision, got)
+	}
+	wantStatus(t, "retire the exact task launch without clearing its observation", rig.call(t,
+		http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", rig.daemon, nil), http.StatusOK)
+	write(map[string]any{"team_run": team, "binding_id": binding, "ended_at": ended}, http.StatusOK)
+	write(map[string]any{"team_run": team, "binding_id": binding, "ended_at": ended.In(time.FixedZone("UTC+1", 3600))}, http.StatusOK)
+	write(map[string]any{"team_run": team, "binding_id": binding, "ended_at": ended.Add(time.Second)}, http.StatusConflict)
+	response := wantStatus(t, "read immutable launch facts from the workflow snapshot", rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)
+	payload := decodeBody[struct {
+		Attempts []struct {
+			ID       string                       `json:"id"`
+			Launches []map[string]json.RawMessage `json:"launches"`
+		} `json:"attempts"`
+	}](t, response)
+	seen := 0
+	for _, row := range payload.Attempts {
+		if len(row.Launches) != 1 {
+			t.Fatalf("expected one launch in attempt %s: %+v", row.ID, row.Launches)
+		}
+		got := row.Launches[0]
+		switch row.ID {
+		case attempt:
+			if string(got["execution_model"]) != fmt.Sprintf("%q", executed) || string(got["ended_at"]) != fmt.Sprintf("%q", ended.Format(time.RFC3339)) {
+				t.Errorf("the exact launch lost its resolved model or end time: %+v", got)
+			}
+			seen++
+		case other:
+			if string(got["execution_model"]) != "null" || string(got["ended_at"]) != "null" {
+				t.Errorf("the unrelated unobserved launch must explicitly lack both facts: %+v", got)
+			}
+			seen++
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("workflow snapshot lost an exact attempt: %s", response.Body)
+	}
+}
+
+func TestTaskRetroReportRetainsItsSignedRating(t *testing.T) {
+	for _, historical := range []bool{false, true} {
+		name := "current launch"
+		if historical {
+			name = "closed launch"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			rig.setPlan(t, map[string]any{"id": "retro", "role": "retro"})
+			team := uuid.NewString()
+			attempt := rig.take(t, "retro", team)
+			worker := rig.worker(t, "session-task-retro-rating")
+			binding := rig.confirm(t, attempt, team, worker)
+			if historical {
+				wantStatus(t, "close the exact task before its report arrives", rig.call(t, http.MethodPost,
+					"/tasks/retro/release/close", rig.daemon, map[string]string{"team_run": team, "attempt": attempt}), http.StatusOK)
+			}
+			path := "/runs/" + attempt + "/report"
+			input := map[string]any{"launch": 1, "binding_id": binding, "summary": "Rated the plan",
+				"rating": 4, "rating_reason": "The documented scope fit the work."}
+			type ratedReceipt struct {
+				ID     string  `json:"id"`
+				Status string  `json:"status"`
+				Rating *int    `json:"rating"`
+				Reason *string `json:"rating_reason"`
+			}
+			check := func(response *httptest.ResponseRecorder, id string) string {
+				t.Helper()
+				got := decodeBody[ratedReceipt](t, wantStatus(t, "retain the signed rating on the exact receipt", response, http.StatusOK))
+				state := "accepted"
+				if historical {
+					state = "historical"
+				}
+				if got.Status != state || got.ID == "" || id != "" && got.ID != id || got.Rating == nil || *got.Rating != 4 ||
+					got.Reason == nil || *got.Reason != input["rating_reason"] {
+					t.Fatalf("wrong signed rating facts on receipt: %+v", got)
+				}
+				return got.ID
+			}
+			id := check(rig.call(t, http.MethodPut, path, worker, input), "")
+			check(rig.call(t, http.MethodPut, path, worker, input), id)
+			check(rig.call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+id, worker, nil), id)
+			wantStatus(t, "refuse a retry with a different rating reason", rig.call(t, http.MethodPut, path, worker,
+				withFields(input, map[string]any{"rating_reason": "A different reason"})), http.StatusConflict)
+			if !historical {
+				response := wantStatus(t, "read the standing signed report through the snapshot", rig.call(t,
+					http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)
+				workflow := decodeBody[struct {
+					Attempts []struct {
+						ID     string        `json:"id"`
+						Report *ratedReceipt `json:"report"`
+					} `json:"attempts"`
+				}](t, response)
+				if len(workflow.Attempts) != 1 || workflow.Attempts[0].ID != attempt || workflow.Attempts[0].Report == nil ||
+					workflow.Attempts[0].Report.Rating == nil || *workflow.Attempts[0].Report.Rating != 4 ||
+					workflow.Attempts[0].Report.Reason == nil || *workflow.Attempts[0].Report.Reason != input["rating_reason"] {
+					t.Fatalf("the workflow omitted its stored retro rating: %s", response.Body)
+				}
+			}
+		})
+	}
 }

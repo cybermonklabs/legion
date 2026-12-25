@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -502,6 +503,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var taskReport *taskReportWrite
 	var role string
+	var legacyRetro bool
 	if launch.Placement == nil {
 		run, err := write.currentRun(launch.Start)
 		if err != nil {
@@ -515,6 +517,10 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, errReportStale
 		}
 		role = run.Role
+		legacyRetro = run.Kind == contracts.StepKindRetro
+		if legacyRetro {
+			role = contracts.StepKindRetro
+		}
 	}
 	if afterReceipt != "" {
 		prior, err := workflowstore.LatestRunReport(ctx, write.tx, write.issue, write.run)
@@ -526,7 +532,10 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 	}
 	if launch.Placement == nil {
-		if refused := report.Validate(role, !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
+		if refused := report.ValidateRating(legacyRetro, input.Facts); refused != nil {
+			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+		}
+		if refused := report.Validate(role, !legacyRetro && !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
 			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
 		}
 	} else {

@@ -4,6 +4,19 @@
     "agent_key": {
       "type": "string"
     },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "execution_model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "number": {
       "format": "int64",
       "type": "integer"
@@ -30,7 +43,9 @@
   },
   "required": [
     "number",
-    "retired"
+    "retired",
+    "execution_model",
+    "ended_at"
   ],
   "type": "object"
 }

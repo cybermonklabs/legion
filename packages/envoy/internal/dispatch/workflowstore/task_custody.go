@@ -440,6 +440,32 @@ func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, numbe
 	return l, err
 }
 
+type TaskLaunchExecution struct {
+	Task, TeamRun, TeamProject, BindingID string
+	Model                                 *string
+	EndedAt                               *time.Time
+}
+
+func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (TaskLaunchExecution, error) {
+	var launch TaskLaunchExecution
+	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.execution_model, l.ended_at
+		from workflow_task_attempts a
+		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
+		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
+		issue, attempt, number).Scan(&launch.Task, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Model, &launch.EndedAt)
+	return launch, err
+}
+
+// RecordTaskLaunchExecution writes only missing observations for an already proven launch.
+// The caller checks the exact binding and any existing values under the issue lock.
+func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, value report.LaunchExecution) error {
+	_, err := tx.Exec(ctx, `update workflow_run_launches
+		set execution_model = coalesce(execution_model, $4), ended_at = coalesce(ended_at, $5)
+		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task'`,
+		issue, attempt, number, value.ExecutionModel, value.EndedAt)
+	return err
+}
+
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) error {
 	if !w.LaunchAllowed(a) {
 		return ErrTaskStale
@@ -456,14 +482,20 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 				return ErrTaskStale
 			}
 		}
-		if launch.Number != want {
+		if launch.Number < want {
 			return ErrTaskStale
 		}
-		sealed, err := RunLaunchSealed(ctx, tx, w.Issue, a.ID, launch.Number)
+		// A seal consumes its exact number. Every number before the requested one must be accounted for.
+		var available bool
+		err := tx.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
+				and not coalesce(bool_or(launch = $4), false)
+			from workflow_run_launch_seals
+			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
+			w.Issue, a.ID, want, launch.Number).Scan(&available)
 		if err != nil {
 			return err
 		}
-		if sealed {
+		if !available {
 			return ErrTaskStale
 		}
 		_, err = tx.Exec(ctx, `insert into workflow_run_launches
