@@ -136,10 +136,13 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
+_CODEX_ADMISSION = "tests/codex-admission.test.ts"
+
 _CODEX_NO_PROC = "tests/codex-no-proc.test.ts"
 
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
+    _CODEX_ADMISSION,
     _CODEX_NO_PROC,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
@@ -223,6 +226,27 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+_CODEX_ADMISSION_SLOW = [
+    ("busy", "a busy claim store costs"),
+    ("unread", "a (sweep|capability check) that cannot read the claim store"),
+    ("reader", "(a hold check that cannot read the claim store|a server reader of the claim store)"),
+]
+
+[
+    bun_test(
+        name = "bun_test_codex_admission_" + part,
+        size = "small",
+        srcs = [_CODEX_ADMISSION],
+        bun_args = ["-t", "\"%s\"" % pattern],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for part, pattern in [("other", "^(?!%s)" % "|".join([p for _, p in _CODEX_ADMISSION_SLOW]))] +
+                         [(part, "^" + prefix) for part, prefix in _CODEX_ADMISSION_SLOW]
+]
 
 _CODEX_NO_PROC_SLOW = [
     ("ps", "the SessionStart hook with no /proc and a ps"),

@@ -19,6 +19,7 @@ import { join } from "node:path"
 import type { RenderInboundResult } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -60,12 +61,13 @@ import { settled, waitFor } from "./channel-session-harness"
 import { codexHostExecutable } from "./codex-server-process"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-const scratch = temporaryDirectories("codex-admission")
+const memory = memoryRoot()
+const scratch = temporaryDirectories("codex-admission", { root: memory })
 const host = { pid: process.pid, started: processStarted(process.pid) ?? "" }
 restoreEnvironment(["CODEX_HOME"])
 afterEach(() => mock.restore())
 
-const nativeDirectory = temporaryDirectory("codex-admission-host")
+const nativeDirectory = temporaryDirectory("codex-admission-host", { root: memory })
 let nativeProcess: Subprocess<"pipe", "ignore", "ignore">
 let nativeHost: { pid: number; started: string }
 beforeAll(() => {
