@@ -1,0 +1,5 @@
+kind: Fixed
+body: New message opens its form the moment a reader presses it, with no loading panel and no second download, on the Inbox page and in the drawer.
+time: 2026-12-25T18:19:00Z
+custom:
+  Issue: INFRA-5939
