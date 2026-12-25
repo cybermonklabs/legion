@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -185,9 +186,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
-	for range phraseBoundFiller {
-		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
-	}
+	phraseSeedFiller(t, w, random)
 	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
 	holds := map[string]phraseBoundHolds{}
 	needles := map[string]bool{}
@@ -260,6 +259,38 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 	if ratio > cutReadsBound {
 		t.Errorf("at the cut the keyword legs, less the %s, read %.2f times the legs at the present, over %v", phraseLegDocumentAfter, ratio, cutReadsBound)
+	}
+}
+
+func phraseSeedFiller(t *testing.T, w *searchAtCutWorld, random *rand.Rand) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	ctx, ledger := w.served.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := lockPatchOwners(ctx, tx, w.issue); err != nil {
+		t.Fatal(err)
+	}
+	alice := model.BrowserActor("alice")
+	for range phraseBoundFiller {
+		body := phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone)
+		if _, _, err := w.served.queueIssueComment(ctx, tx, ledger, w.issue, alice, body); err != nil {
+			t.Fatalf("write a filler comment: %v", err)
+		}
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the filler comments: %v", err)
+	}
+	var count int
+	if err := w.database.Pool.QueryRow(t.Context(), "select count(*) from comments where issue_key = $1", w.issue).Scan(&count); err != nil {
+		t.Fatalf("count the filler comments: %v", err)
+	}
+	if count != phraseBoundFiller {
+		t.Fatalf("wrote %d filler comments, want %d", count, phraseBoundFiller)
 	}
 }
 
