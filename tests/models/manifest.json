@@ -399,6 +399,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "latePassDecidesNothing", "kind": "hold" },
         { "name": "controlLeadsByOnePass", "kind": "hold" },
         { "name": "passChainsDecode", "kind": "hold" },
@@ -547,6 +548,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -566,6 +568,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -603,6 +610,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -622,6 +630,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -659,6 +672,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -673,6 +687,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -710,6 +729,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -723,6 +743,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -760,6 +785,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -769,6 +795,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -806,6 +837,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -835,6 +867,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -872,6 +909,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "latePassDecidesNothing", "kind": "hold" },
         { "name": "controlLeadsByOnePass", "kind": "hold" },
         { "name": "passChainsDecode", "kind": "hold" },
@@ -893,6 +931,11 @@
           "name": "copy-into-restored-stream",
           "patch": "tests/models/delivery-promise/faults/copy-into-restored-stream.patch",
           "violates": "passChainsDecode"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -930,6 +973,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -944,6 +988,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -981,6 +1030,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -995,6 +1045,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1032,6 +1087,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1041,6 +1097,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1078,6 +1139,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1087,6 +1149,11 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1124,6 +1191,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1138,6 +1206,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1175,6 +1248,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1189,6 +1263,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1226,6 +1305,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1240,6 +1320,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1277,6 +1362,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1286,6 +1372,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1323,6 +1414,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1332,6 +1424,11 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1369,6 +1466,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -1383,6 +1481,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1420,6 +1523,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -1433,6 +1537,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {
@@ -1470,6 +1579,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "rebuildProgressStored", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -1483,6 +1593,11 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-commit-past-unstored-write",
+          "patch": "tests/models/delivery-promise/faults/rebuild-commit-past-unstored-write.patch",
+          "violates": "rebuildProgressStored"
         }
       ],
       "depths": {

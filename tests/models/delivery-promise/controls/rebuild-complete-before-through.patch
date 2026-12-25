@@ -11,39 +11,39 @@ deliveryPromise, each by its own command, with the pinned Quint:
 
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -698,7 +698,7 @@
+@@ -715,7 +715,7 @@
+       if (fencedOut) all {
          fanout' = {
            ...restarted(stoppedProc, n, fanout.cp.seq + 1),
-           rebuildAt: min2(fanout.cp.seq + 1, if (mailbox.restoredThrough != NO_RESTORE) rebuildFromCopy(items) else rebuildFrom(items)),
--          rebuildTo: stream.length() + 1,
-+          rebuildTo: fanout.cp.seq + 1,
+-          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: NO_RESTORE, progress: from - 1,
++          rebuildAt: from, rebuildTo: fanout.cp.seq + 1, rebuildKept: NO_RESTORE, progress: from - 1,
          },
          mailbox' = { ...fenced, items: out._1 },
          env' = env, clients' = out._2,
-@@ -807,7 +807,7 @@
-         clients' = written._2,
+@@ -826,7 +826,7 @@
          fanout' = {
            ...fanout, copyFences: copyFences, barredFrom: barredFrom,
--          rebuildAt: rebuildFromCopy(kept), rebuildTo: stream.length() + 1, contextRecordsThrough: stream.length(),
-+          rebuildAt: rebuildFromCopy(kept), rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
+           cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
+-          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1,
++          rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1,
+           progress: from - 1, contextRecordsThrough: stream.length(),
          },
        } else all {
-         mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: kept },
-@@ -837,7 +837,7 @@
-         clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g }) else out._2,
-         fanout' = {
-           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
--          rebuildAt: rebuildFrom(items), rebuildTo: landed.length() + 1, contextRecordsThrough: stream.length(),
-+          rebuildAt: rebuildFrom(items), rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
-         },
-       } else all {
-         mailbox' = mailbox,
 @@ -859,7 +859,7 @@
-       restoreAllowed("fanout"), p.role == "active", fanout.cpRevs.keys().contains(s), s < fanout.cp.seq,
+         fanout' = {
+           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
+           cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
+-          rebuildAt: from, rebuildTo: landed.length() + 1, rebuildKept: boundary(p) - 1,
++          rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1,
+           progress: from - 1, contextRecordsThrough: stream.length(),
+         },
+       } else all {
+@@ -883,7 +883,7 @@
        fanout' = if (key == fanout.owner) {
          ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
--        cp: restored, cpBefore: fanout.cp.seq, rebuildAt: from, rebuildTo: stream.length() + 1, barredFrom: barredFrom,
-+        cp: restored, cpBefore: fanout.cp.seq, rebuildAt: from, rebuildTo: boundary(p), barredFrom: barredFrom,
+         cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev }, cpBefore: fanout.cp.seq,
+-        rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1, progress: from - 1, barredFrom: barredFrom,
++        rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1, progress: from - 1, barredFrom: barredFrom,
        } else {
          ...setProc(t, { ...p, role: "stopped" }),
          owner: key, cp: restored, cpBefore: fanout.cp.seq, barredFrom: barredFrom,

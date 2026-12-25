@@ -29,7 +29,7 @@ module promise {
   type Fanout = {
     owner: OwnerKey, ownerLog: List[OwnerKey], cp: Checkpoint, cpRevs: int -> int, lastOwnerRev: int,
     copyFences: List[Fence], procs: int -> Proc, acked: int,
-    copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int, contextRecordsThrough: int,
+    copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int, rebuildKept: int, progress: int, contextRecordsThrough: int,
     activation: Activation, barredFrom: int, control: List[Src], passing: Src, witness: Witness,
   }
   type Witness = { copy: int, through: int }
@@ -79,7 +79,8 @@ module promise {
   pure val START_FANOUT: Fanout = {
     owner: START_OWNER, ownerLog: [START_OWNER], cp: { seq: 0, applied: Set(), term: 1, rev: 0 }, cpRevs: Map(0 -> 1), lastOwnerRev: 1,
     copyFences: [{ term: 1, at: 0 }],
-    procs: START_PROCS, acked: 0, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0, contextRecordsThrough: NO_RESTORE,
+    procs: START_PROCS, acked: 0, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
+    contextRecordsThrough: NO_RESTORE,
     activation: { term: 1, at: 0, rev: 1 }, barredFrom: NEVER,
     control: [], passing: NO_SRC, witness: { copy: 0, through: 0 },
   }
@@ -366,6 +367,18 @@ module promise {
       env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
     }
 
+  def rebuildCommitEnabled(t: int): bool = stepping(t) and fanout.rebuildTo > 0 and fanout.rebuildAt - 1 > fanout.progress
+
+  def rebuildCheckpoint(t: int, seq: int): Checkpoint =
+    if (fanout.rebuildKept == NO_RESTORE) { seq: seq, applied: proc(t).applied, term: t, rev: checkpointRev }
+    else { ...fanout.cp, rev: checkpointRev }
+
+  action rebuildCommit(t: int): bool = all {
+    rebuildCommitEnabled(t),
+    fanout' = { ...fanout, cp: rebuildCheckpoint(t, fanout.rebuildAt - 1), progress: fanout.rebuildAt - 1 },
+    env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+  }
+
   def acquireEnabled(t: int): bool =
     proc(t).role == "acquiring" and (
       copyFence.term < t or mboxFence.term < t or fanout.owner.rev == proc(t).orev)
@@ -443,7 +456,11 @@ module promise {
       } else all {
         fanout' = if (at < fanout.rebuildTo) {
           ...setProc(t, rebuilt(p, at)), rebuildAt: at + 1, copied: fanout.copied.union(Set(at)),
-        } else { ...fanout, rebuildAt: 0, rebuildTo: 0 },
+        } else {
+          ...fanout, rebuildAt: 0, rebuildTo: 0, rebuildKept: NO_RESTORE, progress: 0,
+          cp: { seq: fanout.rebuildTo - 1, applied: p.applied, term: t, rev: checkpointRev }, acked: max2(fanout.acked, fanout.rebuildTo - 1),
+          cpRevs: if (fanoutRestoreAhead) fanout.cpRevs.put(fanout.rebuildTo - 1, checkpointRev) else fanout.cpRevs,
+        },
         mailbox' = { ...mailbox, items: out._1 },
         clients' = out._2,
       },
@@ -693,12 +710,12 @@ module promise {
     val markers = replacedMarkers(n, fanout.cp.applied, fanout.cp.seq + 1, items, everything.filter(i => src(i).lost), fanout.contextRecordsThrough)
     val out = appendItems(markers)
     val fenced = { ...mailbox, fences: mailbox.fences.append({ term: n, at: items.length() }) }
+    val from = min2(fanout.cp.seq + 1, if (mailbox.restoredThrough != NO_RESTORE) rebuildFromCopy(items) else rebuildFrom(items))
     all {
       if (fencedOut) all {
         fanout' = {
           ...restarted(stoppedProc, n, fanout.cp.seq + 1),
-          rebuildAt: min2(fanout.cp.seq + 1, if (mailbox.restoredThrough != NO_RESTORE) rebuildFromCopy(items) else rebuildFrom(items)),
-          rebuildTo: stream.length() + 1,
+          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: NO_RESTORE, progress: from - 1,
         },
         mailbox' = { ...fenced, items: out._1 },
         env' = env, clients' = out._2,
@@ -798,6 +815,7 @@ module promise {
     val cleared = CONTEXTS.mapBy(c => { ...client(c), live: [] })
     val written = markers.foldl((kept, cleared), (acc, w) =>
       (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
+    val from = rebuildFromCopy(kept)
     all {
       restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
       fenceAllowed(newestFence(fences) == { term: t, at: p.fence }), copyFenceAllowed(copyFence.at <= j), keepAllowed(k),
@@ -807,7 +825,9 @@ module promise {
         clients' = written._2,
         fanout' = {
           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
-          rebuildAt: rebuildFromCopy(kept), rebuildTo: stream.length() + 1, contextRecordsThrough: stream.length(),
+          cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
+          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1,
+          progress: from - 1, contextRecordsThrough: stream.length(),
         },
       } else all {
         mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: kept },
@@ -828,6 +848,7 @@ module promise {
     val g = relanded.length() + 1
     val landed = if (replace) relanded.append({ ...NO_SRC, kind: "register", ctx: "N", topics: topicsOf(everything, "N", stream.length() + 1), rev: g })
       else relanded
+    val from = rebuildFrom(items)
     all {
       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
       not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
@@ -837,7 +858,9 @@ module promise {
         clients' = if (replace) out._2.set("N", { ...out._2.get("N"), reg: g }) else out._2,
         fanout' = {
           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
-          rebuildAt: rebuildFrom(items), rebuildTo: landed.length() + 1, contextRecordsThrough: stream.length(),
+          cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
+          rebuildAt: from, rebuildTo: landed.length() + 1, rebuildKept: boundary(p) - 1,
+          progress: from - 1, contextRecordsThrough: stream.length(),
         },
       } else all {
         mailbox' = mailbox,
@@ -859,7 +882,8 @@ module promise {
       restoreAllowed("fanout"), p.role == "active", fanout.cpRevs.keys().contains(s), s < fanout.cp.seq,
       fanout' = if (key == fanout.owner) {
         ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
-        cp: restored, cpBefore: fanout.cp.seq, rebuildAt: from, rebuildTo: stream.length() + 1, barredFrom: barredFrom,
+        cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev }, cpBefore: fanout.cp.seq,
+        rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1, progress: from - 1, barredFrom: barredFrom,
       } else {
         ...setProc(t, { ...p, role: "stopped" }),
         owner: key, cp: restored, cpBefore: fanout.cp.seq, barredFrom: barredFrom,
@@ -890,7 +914,7 @@ module promise {
   }
 
   action fanoutStep: bool = nondet t = TERMS.oneOf() any {
-    copyStep(t), commitStep(t), acquireStep(t), rebuildStep(t), writerPass(t),
+    copyStep(t), commitStep(t), acquireStep(t), rebuildStep(t), rebuildCommit(t), writerPass(t),
     nondet ok = Set(true, false).oneOf()
     writerCopy(t, ok),
   }
@@ -950,6 +974,8 @@ module promise {
 
   def ackAfterDurableHolds: bool =
     fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
+
+  def rebuildProgressStoredHolds: bool = fanout.rebuildTo > 0 implies fanout.progress < fanout.rebuildAt
 
   def sourceOrderHolds: bool = items.indices().forall(a => items.indices().forall(b =>
     (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
@@ -1014,6 +1040,7 @@ module deliveryPromise {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   invariant latePassDecidesNothing = latePassDecidesNothingHolds
   invariant controlLeadsByOnePass = controlLeadsByOnePassHolds
   invariant passChainsDecode = passChainsDecodeHolds
@@ -1375,6 +1402,7 @@ module restoreStreamsDirectUnregisteredRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1395,6 +1423,7 @@ module restoreStreamsDirectRegisteredRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1415,6 +1444,7 @@ module restoreStreamsTopicRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1435,6 +1465,7 @@ module restoreFanoutRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1454,6 +1485,7 @@ module notificationsRestoreDirectRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1474,6 +1506,7 @@ module notificationsRestoreTopicRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1494,6 +1527,7 @@ module restartRestoreDirectKeptRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1514,6 +1548,7 @@ module restartRestoreDirectOlderUnregisteredRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1534,6 +1569,7 @@ module restartRestoreDirectOlderRegisteredCopyLostRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1554,6 +1590,7 @@ module restartRestoreDirectOlderRegisteredCopyKeptK0Row {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1574,6 +1611,7 @@ module restartRestoreDirectOlderRegisteredCopyKeptK1Row {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1594,6 +1632,7 @@ module restartRestoreDirectOlderRegisteredCopyKeptK2UpRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1614,6 +1653,7 @@ module restartRestoreTopicKeptRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1634,6 +1674,7 @@ module restartRestoreTopicOlderCopyLostRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1654,6 +1695,7 @@ module restartRestoreTopicOlderCopyKeptK0Row {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1674,6 +1716,7 @@ module restartRestoreTopicOlderCopyKeptK1UpRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1694,6 +1737,7 @@ module restartFanoutRestoreDirectRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1713,6 +1757,7 @@ module restartFanoutRestoreTopicRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1732,6 +1777,7 @@ module notificationsRestoreAuthorityRow {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant rebuildProgressStored = rebuildProgressStoredHolds
   invariant latePassDecidesNothing = latePassDecidesNothingHolds
   invariant controlLeadsByOnePass = controlLeadsByOnePassHolds
   invariant passChainsDecode = passChainsDecodeHolds
