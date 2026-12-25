@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "guardforcing_test",
+    size = "small",  # keep
+    srcs = ["forcing_test.go"],
+    deadline = 30,  # keep
+    deps = ["//tools/quality/internal/testgit"],
+)
