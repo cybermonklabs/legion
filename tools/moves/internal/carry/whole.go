@@ -154,12 +154,7 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 }
 
 func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
-	selected, err := manifest.Select(ctx, r, destinations, later.Writes)
-	if err != nil || len(selected) > 0 {
-		return len(selected) > 0, err
-	}
-	selected, err = manifest.Select(ctx, r, later.Writes, paths)
-	return len(selected) > 0, err
+	return false, nil
 }
 
 func boundaryRun(ctx context.Context, r *gitx.Repo, base, target, branch wholeFile) (lo, hi int, decided bool, err error) {
