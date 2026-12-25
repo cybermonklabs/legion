@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"math/big"
 	"slices"
 	"testing"
@@ -35,7 +36,8 @@ func TestFlowRepositoryCorrectionMovesInFlight(t *testing.T) {
 			r, w, branches := newRuntimeCorrectionRig(t)
 			r.admission = admit.New(r.records, r.engine, 8, correctionProject, quietLogger())
 			r.admission.UseClock(func() time.Time { return correctionMoment })
-			r.admission.UseFlowTargets(map[string]*big.Rat{before: big.NewRat(36, 1), after: big.NewRat(36, 1)}, w.flowReadingReasons)
+			targets := map[string]*big.Rat{before: big.NewRat(36, 1), after: big.NewRat(36, 1)}
+			r.admission.UseFlowTargets(targets, w.flowReadingReasons)
 			w.engine, w.admission = r.engine, r.admission
 			if _, err := branches.Named(ctx, ghrepo.MustParse(before)); err != nil {
 				t.Fatal(err)
@@ -91,6 +93,11 @@ func TestFlowRepositoryCorrectionMovesInFlight(t *testing.T) {
 			if flowCorrectionStart(t, r.pool, waiter) != 0 {
 				t.Fatalf("before correction: %s has a run, want it held at A's flow limit of three", waiter)
 			}
+			state := &stateRig{pool: r.pool, records: record.NewStore()}
+			state.records.PublishState(stateTestRun, nil)
+			state.serveState(t, source{runtime: "tmux", admissionCap: 8, startedAt: correctionMoment, now: func() time.Time { return correctionMoment },
+				flowReasons: w.flowReadingReasons, flowTargets: targets, stateRun: stateTestRun})
+			_, _, deliveredBefore, _ := servedCorrectionFlow(t, state)
 			if follow {
 				left, err := w.followListing(ctx, map[string]bool{correctionKey: true})
 				if err != nil || len(left) != 0 {
@@ -111,39 +118,97 @@ func TestFlowRepositoryCorrectionMovesInFlight(t *testing.T) {
 			if started == 0 {
 				t.Fatalf("%s moved %s to B: got no run for %s, want it started in the same transaction without an owed pass", name, correctionKey, waiter)
 			}
-			src := source{project: correctionProject, records: r.records, flowReasons: w.flowReadingReasons}
-			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				flow, err := src.flowState(ctx, tx, correctionMoment)
-				if err != nil {
-					return err
+			entries, inFlight, delivered, rows := servedCorrectionFlow(t, state)
+			var starts []servedFlowEntry
+			for _, entry := range entries {
+				if entry.Kind == "start" && entry.Issue == waiter {
+					starts = append(starts, entry)
 				}
-				inFlight, delivered := map[string][]int64{}, map[string][]int64{}
-				for _, run := range flow.Runs {
-					if run.EndedAt == nil {
-						inFlight[run.Repo] = append(inFlight[run.Repo], run.ID)
-					}
-					if run.DeliveredAt != nil && run.DeliveryRepo != nil {
-						delivered[*run.DeliveryRepo] = append(delivered[*run.DeliveryRepo], run.ID)
-					}
-					if run.ID == ids[correctionKey] && (run.Repo != after || run.DeliveryRepo == nil || *run.DeliveryRepo != before || run.DeliveredAt == nil || !run.DeliveredAt.Equal(at)) {
-						t.Errorf("corrected run's current and delivery repositories: got %+v, want %s and %s at %s", run, after, before, at)
-					}
-				}
-				if want := []int64{ids[otherA], ids[thirdA], started}; !slices.Equal(inFlight[before], want) {
-					t.Errorf("in flight in A: got %v, want %v", inFlight[before], want)
-				}
-				if want := []int64{ids[correctionKey], ids[onlyB]}; !slices.Equal(inFlight[after], want) {
-					t.Errorf("in flight in B: got %v, want %v", inFlight[after], want)
-				}
-				if want := []int64{ids[correctionKey], ids["LEGION-630"]}; !slices.Equal(delivered[before], want) || len(delivered[after]) != 0 {
-					t.Errorf("recorded deliveries after correction: got A=%v B=%v, want A=%v and B empty", delivered[before], delivered[after], want)
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
+			}
+			wantStart := servedFlowEntry{Kind: "start", Issue: waiter, RunID: started, Repo: before, InFlight: 2, Delivered: 2, TargetHours: "36", Limit: "3"}
+			if len(starts) != 1 || starts[0] != wantStart {
+				t.Fatalf("%s's start entry in legion state --json, which records what the correction's pass read before %s started: got %+v, want %+v",
+					waiter, waiter, starts, wantStart)
+			}
+			passInFlightA := slices.DeleteFunc(slices.Clone(inFlight[before]), func(id int64) bool { return id == started })
+			if want := sortedIDs(ids[otherA], ids[thirdA]); !slices.Equal(passInFlightA, want) {
+				t.Errorf("A's in flight at the correction's pass, before %s started (served runs of A in flight without %s's run %d): got %v, want %v",
+					waiter, waiter, started, passInFlightA, want)
+			}
+			if want := sortedIDs(ids[onlyB], ids[correctionKey]); !slices.Equal(inFlight[after], want) {
+				t.Errorf("B's in flight at the correction's pass: got %v, want %v", inFlight[after], want)
+			}
+			if want := sortedIDs(ids["LEGION-630"], ids[correctionKey]); !slices.Equal(delivered[before], want) {
+				t.Errorf("A's delivered at the correction's pass: got %v, want %v", delivered[before], want)
+			}
+			if !slices.Equal(delivered[after], deliveredBefore[after]) {
+				t.Errorf("B's delivered: got %v after the correction, want it unchanged from %v", delivered[after], deliveredBefore[after])
+			}
+			if row := rows[ids[correctionKey]]; row.Repo != after || row.DeliveryRepo != before || !row.DeliveredAt.Equal(at) {
+				t.Errorf("%s's row in legion state --json: got current repository %q, delivery repository %q, delivered at %s; want current %s, delivery %s, delivered at %s",
+					correctionKey, row.Repo, row.DeliveryRepo, row.DeliveredAt, after, before, at)
+			}
+			if want := sortedIDs(ids[otherA], ids[thirdA], started); !slices.Equal(inFlight[before], want) {
+				t.Errorf("A's in flight after %s started at the correction's pass: got %v, want %v", waiter, inFlight[before], want)
 			}
 		})
 	}
+}
+
+type servedFlowEntry struct {
+	Kind        string `json:"kind"`
+	Issue       string `json:"issue"`
+	RunID       int64  `json:"runId"`
+	Repo        string `json:"repo"`
+	InFlight    int    `json:"inFlight"`
+	Delivered   int    `json:"delivered"`
+	TargetHours string `json:"targetHours"`
+	Limit       string `json:"limit"`
+}
+
+type servedFlowRun struct {
+	ID           int64      `json:"id"`
+	Repo         string     `json:"repo"`
+	EndedAt      *time.Time `json:"endedAt"`
+	DeliveredAt  time.Time  `json:"deliveredAt"`
+	DeliveryRepo string     `json:"deliveryRepo"`
+}
+
+func servedCorrectionFlow(t *testing.T, state *stateRig) (entries []servedFlowEntry, inFlight, delivered map[string][]int64, rows map[int64]servedFlowRun) {
+	t.Helper()
+	var served struct {
+		Admission struct {
+			Flow struct {
+				Runs    []servedFlowRun   `json:"runs"`
+				Entries []servedFlowEntry `json:"entries"`
+			} `json:"flow"`
+		} `json:"admission"`
+	}
+	body := state.getState(t)
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode legion state --json %s: %v", body, err)
+	}
+	inFlight, delivered, rows = map[string][]int64{}, map[string][]int64{}, map[int64]servedFlowRun{}
+	for _, run := range served.Admission.Flow.Runs {
+		rows[run.ID] = run
+		if run.EndedAt == nil {
+			inFlight[run.Repo] = append(inFlight[run.Repo], run.ID)
+		}
+		if !run.DeliveredAt.IsZero() && run.DeliveryRepo != "" {
+			delivered[run.DeliveryRepo] = append(delivered[run.DeliveryRepo], run.ID)
+		}
+	}
+	for _, ids := range []map[string][]int64{inFlight, delivered} {
+		for repo := range ids {
+			slices.Sort(ids[repo])
+		}
+	}
+	return served.Admission.Flow.Entries, inFlight, delivered, rows
+}
+
+func sortedIDs(ids ...int64) []int64 {
+	slices.Sort(ids)
+	return ids
 }
 
 func flowCorrectionStart(t *testing.T, db *store.Pool, key string) int64 {
