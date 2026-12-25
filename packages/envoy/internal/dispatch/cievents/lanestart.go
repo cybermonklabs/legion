@@ -164,33 +164,57 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-const lockHeadKeysSQL = `select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), k)
-	from (
-		select hashtext(lower(h.repo) || '@' || h.sha) as k from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)
+const lockHeadKeysSQL = `with named as (
+		select repo, id, sha from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)
 		union
-		select hashtext('id:' || i.id || '@' || i.sha) from (
-			select coalesce(nullif(h.id, 0), case when $4 then ci_evidence_repository_id(h.repo) end) as id, h.sha
-			from unnest($1::text[], $2::bigint[], $3::text[]) as h (repo, id, sha)) i
-		where i.id is not null
+		select r.repo, r.repository_id, r.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+			join ci_check_runs r on o.kind = 'check_run' and r.check_run_id = o.id
+		union
+		select s.repo, s.repository_id, s.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+			join ci_check_suites s on o.kind = 'check_suite' and s.check_suite_id = o.id
+		union
+		select w.repo, 0, w.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+			join ci_workflow_runs w on o.kind = 'workflow_run' and w.run_id = o.id
+		union
+		select j.repo, 0, j.head_sha from unnest($4::text[], $5::bigint[]) as o (kind, id)
+			join ci_workflow_jobs j on o.kind = 'workflow_job' and j.job_id = o.id
+	), heads as (
+		select repo, coalesce(nullif(id, 0), case when $6 then ci_evidence_repository_id(repo) end) as id, sha
+		from named where repo <> '' and sha <> ''
+	)
+	select pg_advisory_xact_lock(hashtext('ci_lane_head_holds'), k)
+	from (
+		select hashtext(lower(repo) || '@' || sha) as k from heads
+		union
+		select hashtext('id:' || id || '@' || sha) from heads where id is not null
 	) keys
 	order by k`
 
-func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey, lookUpIDs bool) error {
-	if len(heads) == 0 {
+type objectKey struct {
+	kind string
+	id   int64
+}
+
+func lockHeadKeys(ctx context.Context, tx pgx.Tx, heads []headKey, objects []objectKey, lookUpIDs bool) error {
+	if len(heads) == 0 && len(objects) == 0 {
 		return nil
 	}
 	repos, ids, shas := make([]string, len(heads)), make([]int64, len(heads)), make([]string, len(heads))
 	for i, head := range heads {
 		repos[i], ids[i], shas[i] = head.repo, head.repoID, head.sha
 	}
-	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, lookUpIDs); err != nil {
-		return fmt.Errorf("cievents: lock the holds of %d heads: %w", len(heads), err)
+	kinds, objectIDs := make([]string, len(objects)), make([]int64, len(objects))
+	for i, object := range objects {
+		kinds[i], objectIDs[i] = object.kind, object.id
+	}
+	if err := store.ExecLockWait(ctx, tx, lockHeadKeysSQL, repos, ids, shas, kinds, objectIDs, lookUpIDs); err != nil {
+		return fmt.Errorf("cievents: lock the holds of %d heads and %d stored objects: %w", len(heads), len(objects), err)
 	}
 	return nil
 }
 
 func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo string, repoID int64, sha string, replaced *time.Time, msg Message) error {
-	if err := lockHeadKeys(ctx, tx, []headKey{{repo: repo, repoID: repoID, sha: sha}}, false); err != nil {
+	if err := lockHeadKeys(ctx, tx, []headKey{{repo: repo, repoID: repoID, sha: sha}}, nil, false); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, holdOnReplace, repo, sha, replaced, msg.Kind, msg.ID)
@@ -293,7 +317,7 @@ func HoldHead(ctx context.Context, pool *store.Pool, hold HeadHold) error {
 	if err := CheckLane(ctx, tx, hold.Activation); err != nil {
 		return err
 	}
-	if err := lockHeadKeys(ctx, tx, []headKey{{repo: hold.Repo, sha: hold.SHA}}, true); err != nil {
+	if err := lockHeadKeys(ctx, tx, []headKey{{repo: hold.Repo, sha: hold.SHA}}, nil, true); err != nil {
 		return err
 	}
 	held, err := tx.Exec(ctx, holdBackfillHead, hold.Activation, hold.Repo, hold.SHA, hold.Kind, hold.Cause, hold.Replaces)

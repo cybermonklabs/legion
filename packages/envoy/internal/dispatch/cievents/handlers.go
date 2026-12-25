@@ -83,6 +83,7 @@ type headKey struct {
 
 func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Message) error {
 	var heads []headKey
+	var objects []objectKey
 	add := func(repo string, repoID int64, sha string) {
 		if repo = clean(repo); repo != "" && clean(sha) != "" {
 			heads = append(heads, headKey{repo: repo, repoID: repoID, sha: clean(sha)})
@@ -98,6 +99,9 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 		}
 		if r := msg.Repair; r != nil {
 			add(r.Repo, 0, r.HeadSHA)
+			if r.ObjectID > 0 {
+				objects = append(objects, objectKey{kind: r.Kind, id: r.ObjectID})
+			}
 		}
 		for _, handler := range registry.Handlers(msg.Kind) {
 			if handler.Head == nil {
@@ -108,7 +112,7 @@ func lockHeads(ctx context.Context, tx pgx.Tx, registry *Registry, msgs []Messag
 			}
 		}
 	}
-	return lockHeadKeys(ctx, tx, heads, true)
+	return lockHeadKeys(ctx, tx, heads, objects, true)
 }
 
 func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decoded) error {

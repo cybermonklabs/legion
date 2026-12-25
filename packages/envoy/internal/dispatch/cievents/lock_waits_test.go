@@ -33,7 +33,7 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 	}
 	receiptObject := func(ctx context.Context, tx pgx.Tx) error { return lockReceiptObject(ctx, tx, "ci-loss:1:wait") }
 	headHolds := func(ctx context.Context, tx pgx.Tx) error {
-		return lockHeadKeys(ctx, tx, []headKey{{repo: run.repo, repoID: testRepoID, sha: run.sha}}, true)
+		return lockHeadKeys(ctx, tx, []headKey{{repo: run.repo, repoID: testRepoID, sha: run.sha}}, nil, true)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a batch's check runs (lockCheckRunRows)", Hold: rows, Wait: rows},
