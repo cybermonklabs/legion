@@ -527,6 +527,13 @@ test("wait and decode use the saved request without a slug and refuse invalid ha
     const slug = requested.stdout.trim();
     expect(slug).not.toBe("");
     const expectedSql = readFileSync(sqlPath, "utf8");
+    expect(expectedSql).toBe(
+      `select 'checkpoint' as kind, artifact_id, ceiling as version, null::bytea as bytes
+from doc_checkpoints where artifact_id in ('${page}'::uuid, '${cli}'::uuid)
+union all
+select 'update', artifact_id, version, update from doc_updates where artifact_id in ('${page}'::uuid, '${cli}'::uuid)
+order by artifact_id, kind, version;\n`
+    );
     refuseWait(wait([`${slug}-wrong`]), "the output slug does not belong");
     refuseWait(
       wait([], { ...env, DISPATCH_URL: "http://127.0.0.1:8778" }),

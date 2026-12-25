@@ -628,7 +628,7 @@ _HOST_BROWSER_TOOLS = [
 
 bun_script_test(
     name = "e2e_production_safe_delete",
-    timeout = "long",
+    size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = _BUILT + [
         "bash",
