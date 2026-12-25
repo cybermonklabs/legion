@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +26,8 @@ func owedEntryStarts(t *testing.T, h *harness, role claim.Role) int {
 	return starts
 }
 
-func TestClaimTaskQueuesAWorkerBehindItsEntryThatEntrysStart(t *testing.T) {
+func testerBehindItsEntry(t *testing.T) (*harness, liveClaim) {
+	t.Helper()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -33,11 +37,22 @@ func TestClaimTaskQueuesAWorkerBehindItsEntryThatEntrysStart(t *testing.T) {
 	if given, run := tester.claimNow(t).GivenEntryOf(claim.RoleTester), entryRunOf(t, h, "LEGION-208", claim.RoleTester); given != 1 || run.Entry.Entry != 2 {
 		t.Fatalf("the tester was given entry %d under a run at entry %d, want 1 under 2: the case's own premise", given, run.Entry.Entry)
 	}
+	return h, tester
+}
+
+func TestClaimTaskQueuesAWorkerBehindItsEntryThatEntrysStart(t *testing.T) {
+	h, tester := testerBehindItsEntry(t)
 	tester.owesNothing(t)
 
+	before := len(statusLines(t, h, claimTaskLogMessage))
 	if got := tester.task(t); got != (taskAnswer{}) {
 		t.Fatalf("the tester behind its entry was answered %+v, want no task: its entry's start comes as a delivery", got)
 	}
+	entries := statusLines(t, h, claimTaskLogMessage)
+	if len(entries) != before+1 {
+		t.Fatalf("the ask wrote %d entries, want one", len(entries)-before)
+	}
+	wantEntry(t, entries[before], tester, "D7", "")
 	_, start := queuedStart(t, h, "LEGION-208", claim.RoleTester)
 	if start.Entry != 2 || start.Task != "work this phase entry" || start.Generation != 1 || start.Phase != phase.Testing {
 		t.Fatalf("the ask queued %+v, want the start of entry 2 with that entry's task", start)
@@ -50,6 +65,62 @@ func TestClaimTaskQueuesAWorkerBehindItsEntryThatEntrysStart(t *testing.T) {
 		t.Fatalf("the tester took entry %d, want 2", entry)
 	}
 	tester.owes(t, "the testing phase of LEGION-208")
+}
+
+func lockWaitsOfAsks(t *testing.T, h *harness) int {
+	t.Helper()
+	var waits int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(distinct l.pid) from pg_locks l
+		join pg_stat_activity a on a.pid = l.pid
+		where not l.granted and a.datname = current_database()
+			and (a.query like '%legion_take_trees%' or a.query like '%issue_claims as materialized%')`).Scan(&waits); err != nil {
+		t.Fatalf("count the asks that wait on a lock: %v", err)
+	}
+	return waits
+}
+
+func TestClaimTaskTwoAsksOfAWorkerBehindItsEntryQueueOneStart(t *testing.T) {
+	h, tester := testerBehindItsEntry(t)
+	ctx := context.Background()
+	held, err := h.store.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the outbox: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `lock table outbox in share mode`); err != nil {
+		t.Fatalf("hold the outbox against writes: %v", err)
+	}
+	codes := make([]int, 2)
+	bodies := make([]string, 2)
+	var asks sync.WaitGroup
+	for i := range codes {
+		asks.Go(func() {
+			recorder := h.requestUnsettled(http.MethodPost, "/legion/v1/claims/task",
+				map[string]string{"claimToken": string(tester.token), "sessionId": tester.session, "secret": tester.secret}, nil)
+			codes[i], bodies[i] = recorder.Code, strings.TrimSpace(recorder.Body.String())
+		})
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for lockWaitsOfAsks(t, h) < 2 {
+		if time.Now().After(deadline) {
+			_ = held.Rollback(ctx)
+			asks.Wait()
+			t.Fatalf("UNKNOWN: the two asks never both waited on a lock (%d do), so the case's premise, both in flight at once, was not reached", lockWaitsOfAsks(t, h))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("let the outbox go: %v", err)
+	}
+	asks.Wait()
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("ask %d = %d %s, want 200", i+1, code, bodies[i])
+		}
+	}
+	if starts := owedEntryStarts(t, h, claim.RoleTester); starts != 1 {
+		t.Fatalf("two asks of one claim behind its entry, in flight at once, queued %d tester starts, want 1", starts)
+	}
 }
 
 func TestClaimTaskQueuesARootArchitectBehindItsEntryThatEntrysStart(t *testing.T) {

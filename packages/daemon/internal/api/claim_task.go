@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ClaimTaskRequest is the body of POST /legion/v1/claims/task: the claim the asking session holds,
@@ -81,12 +82,13 @@ type ClaimTaskReader interface {
 }
 
 const (
-	taskRuleWait     = "D2"
-	taskRulePending  = "D3"
-	taskRuleResume   = "D4"
-	taskRuleOwner    = "D5"
-	taskRuleNoTask   = "D6"
-	claimTaskLogLine = "api: answered a claim's ask for its task"
+	taskRuleWait      = "D2"
+	taskRulePending   = "D3"
+	taskRuleResume    = "D4"
+	taskRuleOwner     = "D5"
+	taskRuleNoTask    = "D6"
+	taskRuleOwedEntry = "D7"
+	claimTaskLogLine  = "api: answered a claim's ask for its task"
 )
 
 func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +189,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.claimTasks != nil {
 		var sent bool
-		err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		err = store.TransactScoped(r.Context(), s.pool, "queue the start of a claim's owed entry", treelock.ForTrees(issue.Tree), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			if architect {
 				sent, err = s.claimTasks.ArchitectOwedEntry(ctx, tx, c.Issue, c.Token)
@@ -205,7 +207,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sent {
-			answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
+			answer(taskRuleOwedEntry, run, "", ClaimTaskResponse{})
 			return
 		}
 	}

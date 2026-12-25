@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -108,6 +109,11 @@ func seedRootArchitect(t *testing.T, pool *pgxpool.Pool, given int64, slotted bo
 	if slotted {
 		seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
 	}
+	return seedRootArchitectClaim(t, pool, given)
+}
+
+func seedRootArchitectClaim(t *testing.T, pool *pgxpool.Pool, given int64) claim.Token {
+	t.Helper()
 	seedArchitectEntryRow(t, pool)
 	token := seedPhaseWorker(t, pool, entryIssue, claim.RoleArchitect, "")
 	seedGivenEntry(t, pool, token, given)
@@ -206,6 +212,47 @@ func TestARootArchitectThatOwesNoEntryOrHoldsNoSlotAsksAndIsQueuedNothing(t *tes
 			}
 			if starts := architectStarts(t, pool); len(starts) != tc.starts {
 				t.Fatalf("a root architect %s asked and its starts are %+v, want %d", tc.name, starts, tc.starts)
+			}
+		})
+	}
+}
+
+func TestARootArchitectHoldingNoSlotIsQueuedItsEntrysStartWhereItsTreeRunsSlotlessOrGaveItsSlotBack(t *testing.T) {
+	t.Parallel()
+	accepting := architectEntryRoot()
+	accepting.Phase = phase.Accepting
+	for _, tc := range []struct {
+		name            string
+		root            record.Issue
+		handedOver      bool
+		releasedForWait bool
+		starts          int
+	}{
+		{name: "in a phase that keeps no slot", root: accepting, handedOver: true, starts: 1},
+		{name: "its slot given back for a wait", root: architectEntryRoot(), releasedForWait: true, starts: 1},
+		{name: "in a phase that keeps a slot, holding none and given back for no wait", root: architectEntryRoot()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedAt(t, pool, tc.root, tc.root.Phase)
+			token := seedRootArchitectClaim(t, pool, seededEntry-1)
+			seedTreeLifecycle(t, pool, entryIssue)
+			if tc.handedOver {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: entryIssue, Generation: tc.root.TreeRun()})
+				})
+			}
+			if tc.releasedForWait {
+				execSQL(t, pool, `update issues set released_for_wait_at = $1 where key = $2`, seededRaisedAt, entryIssue)
+			}
+			sent := askArchitectOwedEntry(t, pool, testEngine(config.DesignGateRootIssues, nil), token)
+			starts := architectStarts(t, pool)
+			if sent != (tc.starts == 1) || len(starts) != tc.starts {
+				t.Fatalf("a root architect behind its entry %s asked: sent %t, starts %+v; want %d start", tc.name, sent, starts, tc.starts)
+			}
+			if tc.starts == 1 && (starts[0].Entry != seededEntry || starts[0].Task == "") {
+				t.Fatalf("a root architect behind its entry %s was queued %+v, want the start of entry %d", tc.name, starts[0], seededEntry)
 			}
 		})
 	}
