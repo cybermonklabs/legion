@@ -794,7 +794,7 @@ function readRecord(r: RecordReader): MarkRecord {
     ["host", "title", "visibility", "prior_ends"]
   );
   const recordOwner = owner(r);
-  return {
+  const record: MarkRecord = {
     owner: recordOwner,
     actor: actor(r),
     binding_generation: r.integer("binding_generation"),
@@ -811,6 +811,10 @@ function readRecord(r: RecordReader): MarkRecord {
     version: n(r, "version"),
     term: term(r),
   };
+  if ("ended" in record.state && record.state.ended.n !== record.n) {
+    r.fail("state.ended.n is not the record's n");
+  }
+  return record;
 }
 
 function readTombstone(r: RecordReader): MarkTombstone {

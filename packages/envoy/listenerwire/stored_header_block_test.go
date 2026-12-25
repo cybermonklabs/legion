@@ -63,9 +63,11 @@ func TestCheckOperatorEndKeyVectors(t *testing.T) {
 	rows := readHeaderBlockVectors(t, "OperatorEndKey").Rows
 	requireBothAnswers(t, "OperatorEndKey", rows)
 	for _, row := range rows {
-		if err := listenerwire.CheckOperatorEndKey([]byte(row.Block)); (err != nil) != row.Refused {
-			t.Errorf("%s: CheckOperatorEndKey(%q) = %v, want refused %t", row.Name, row.Block, err, row.Refused)
-		}
+		t.Run(row.Name, func(t *testing.T) {
+			if err := listenerwire.CheckOperatorEndKey([]byte(row.Block)); (err != nil) != row.Refused {
+				t.Errorf("CheckOperatorEndKey(%q) = %v, want refused %t", row.Block, err, row.Refused)
+			}
+		})
 	}
 }
 

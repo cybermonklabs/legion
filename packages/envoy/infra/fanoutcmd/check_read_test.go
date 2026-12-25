@@ -3,11 +3,18 @@ package fanoutcmd
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 )
@@ -30,15 +38,19 @@ const (
 )
 
 type standIns struct {
-	cluster     int
-	lacks       string
-	deployment  int
-	absent      int
-	absentBody  []byte
-	ownerServes string
-	unlabelled  bool
-	labelKey    string
-	foreignCA   bool
+	cluster          int
+	lacks            string
+	deployment       int
+	absent           int
+	absentBody       []byte
+	ownerServes      string
+	unlabelled       bool
+	labelKey         string
+	foreignCA        bool
+	redirectPath     string
+	redirectStatus   int
+	redirectLocation string
+	redirectRecorder http.Handler
 }
 
 type checkReadVector struct {
@@ -111,8 +123,17 @@ func (s standIns) start(t *testing.T) (string, *atomic.Int64) {
 	requests := new(atomic.Int64)
 	kube := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if s.redirectRecorder != nil && r.URL.Path == "/redirected" {
+			s.redirectRecorder.ServeHTTP(w, r)
+			return
+		}
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+standInToken {
 			answer(w, http.StatusUnauthorized, []byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}`))
+			return
+		}
+		if r.URL.Path == s.redirectPath {
+			w.Header().Set("Location", s.redirectLocation)
+			answer(w, s.redirectStatus, nil)
 			return
 		}
 		switch r.URL.Path {
@@ -453,4 +474,108 @@ func TestTheCheckReadModeExitsByItsSteps(t *testing.T) {
 			t.Errorf("the stand-ins took %d requests, want none", requests.Load())
 		}
 	})
+}
+
+func foreignTLSRecorder(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestCheckReadRefusesKubernetesRedirects(t *testing.T) {
+	t.Parallel()
+	forbidden := readCaptured(t, "deployment-forbidden.json")
+	owner := readCaptured(t, "deployment.json")
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			for _, step := range []struct {
+				name string
+				path string
+				want []map[string]any
+			}{
+				{
+					name: "get_deployment",
+					path: standInOwner,
+					want: []map[string]any{passedStep("get_cluster", 200), {"name": "get_deployment", "ok": false, "http_status": float64(status)}, skippedStep("label"), passedStep("other_refused", 403)},
+				},
+				{
+					name: "other_refused",
+					path: standInAbsent,
+					want: []map[string]any{passedStep("get_cluster", 200), passedStep("get_deployment", 200), passedStep("label", 0), {"name": "other_refused", "ok": false, "http_status": float64(status)}},
+				},
+			} {
+				t.Run(step.name, func(t *testing.T) {
+					for _, destination := range []string{"http", "foreign-tls", "relative"} {
+						t.Run(destination, func(t *testing.T) {
+							var destinationRequests, tokenEgress atomic.Int64
+							recorder := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								destinationRequests.Add(1)
+								if r.Header.Get("Authorization") != "" {
+									tokenEgress.Add(1)
+								}
+								if step.name == "get_deployment" {
+									answer(w, http.StatusOK, owner)
+									return
+								}
+								answer(w, http.StatusForbidden, forbidden)
+							})
+							location := "/redirected"
+							switch destination {
+							case "http":
+								server := httptest.NewServer(recorder)
+								t.Cleanup(server.Close)
+								location = server.URL + location
+							case "foreign-tls":
+								server := foreignTLSRecorder(t, recorder)
+								location = server.URL + location
+							}
+							gke, requests := standIns{
+								cluster:          http.StatusOK,
+								deployment:       http.StatusOK,
+								absent:           http.StatusForbidden,
+								redirectPath:     step.path,
+								redirectStatus:   status,
+								redirectLocation: location,
+								redirectRecorder: recorder,
+							}.start(t)
+							code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
+							report := decodeReport(t, stdout)
+							if code != 1 || report.OK || report.Mode != "check-read" || report.Target != standInTarget || report.Error != nil || !reflect.DeepEqual(report.Steps, step.want) {
+								t.Errorf("exit %d, report %s; want exit 1 with steps %v", code, stdout, step.want)
+							}
+							if got := destinationRequests.Load(); got != 0 {
+								t.Errorf("the redirect destination received %d requests, want none", got)
+							}
+							if got := tokenEgress.Load(); got != 0 {
+								t.Errorf("the redirect destination received %d Authorization headers, want no token egress", got)
+							}
+							if got := requests.Load(); got != 3 {
+								t.Errorf("the stand-ins took %d requests, want only get_cluster and both Kubernetes GETs", got)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
 }

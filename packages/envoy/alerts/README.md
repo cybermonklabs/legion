@@ -28,11 +28,11 @@ The file holds one list, `rules`, and each rule has every one of these fields bu
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
-| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; left out where no owner is named, and never blank |
+| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; an omitted or YAML-null value names no annotation, while an explicitly empty or whitespace-only string is refused |
 
 The file is one YAML document.
 `alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
-It also refuses a parameter named `for` and an `owner` that is present but blank.
+It also refuses a parameter named `for` and an explicitly empty or whitespace-only `owner` string.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.

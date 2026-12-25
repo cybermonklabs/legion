@@ -123,9 +123,10 @@ func Load(path string) (File, error) {
 
 // Parse reads a rules file, one YAML document, and refuses it, naming each problem, where it holds
 // a key the schema does not have, no rule, a rule with a field missing or a name another rule has,
-// an owner that is present but blank, a placeholder that names no parameter of its rule or stack, a
-// parameter no placeholder of its rule uses or that takes a stack placeholder's name, a parameter
-// with no value or with an empty reason, or anything after its one document.
+// an explicitly empty or whitespace-only owner string, a placeholder that names no parameter of
+// its rule or stack, a parameter no placeholder of its rule uses or that takes a stack placeholder's
+// name, a parameter with no value or with an empty reason, or anything after its one document.
+// An omitted or YAML-null owner names no annotation.
 func Parse(data []byte) (File, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
