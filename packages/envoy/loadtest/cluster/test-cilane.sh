@@ -133,6 +133,21 @@ serve=$(awk '$3 == "serve" { print $1; exit }' "$fake/ci-lane-calls")
 backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs")
 { [ -n "$backfill" ] && ((activate < backfill && backfill < serve)); } || fail "the served copy's backfill did not come between its activation and its serve"
 ! grep -q '^replay-mix-lane3 ' "$fake/runner-starts" || fail "replay-mix started its replay with an empty ci_check_runs as its window opened"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the CI lane's runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --ci-lane serve refuses another value before any kubectl call, and tenfold refuses it on a database outside the pod before creating anything; the switch makes the CI copy and receipt streams with their consumers on the copy's NATS, each limited to a hub pod's claim, before the listener copies onto them, then runs ci-lane activate, envoy-dispatch ci-backfill and ci-lane serve in the copy's Dispatch pod, in that order, waits for the database's clock to pass the activation by 10 minutes, reads ci_lane_serving true before its load, and records the lane as restored, the switch, the backfill's start, end, heads written and the build and pod that ran it, and the mode at the window in ci-lane.json, which job-files ships; the backfill alone runs under DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=50ms, after the fake stamps its CI as made and answers a core limit of 250000, which it lowers back to production's once the backfill ends; a false read stops the run before load and puts the listener back off CI copies with ENVOY_CI_VERIFY=on, as before the switch; a copy that serves the lane as restored takes the same path, a suspension first; and a serving copy whose ci_check_runs is empty as its window would open stops before load, naming that gap"
+}
+
+part_ci_lane_failures() {
+
+local fimg lane_args lane activate backfill serve read_at run_at hooked made_at up_at back_at polled streams claim healthz_at bound_at folded_at other
+fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+export "${dsn_sentinel_env[@]}"
+pod_up "$tmp/root-ci-lane-failures" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
+ci_lane_hooked "$commit_ok"
+claim=$(jq -r '.hub_claim_gi // 31' "$run_dir/state.json")
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 
 ci_lane_clear
 base=$(wc -l <"$fake/kubectl.log")
@@ -218,7 +233,7 @@ jq -e --arg run "$run" '.switched == true and .why == "--ci-lane serve, and the 
   "$run_dir/steps/lane13/ci-lane.json" >/dev/null || fail "ci-lane.json does not say the run switched a lane a failed switch left: $(cat "$run_dir/steps/lane13/ci-lane.json" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the CI lane's runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --ci-lane serve refuses another value before any kubectl call, and tenfold refuses it on a database outside the pod before creating anything; the switch makes the CI copy and receipt streams with their consumers on the copy's NATS, each limited to a hub pod's claim, before the listener copies onto them, then runs ci-lane activate, envoy-dispatch ci-backfill and ci-lane serve in the copy's Dispatch pod, in that order, waits for the database's clock to pass the activation by 10 minutes, reads ci_lane_serving true before its load, and records the lane as restored, the switch, the backfill's start, end, heads written and the build and pod that ran it, and the mode at the window in ci-lane.json, which job-files ships; the backfill alone runs under DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=50ms, after the fake stamps its CI as made and answers a core limit of 250000, which it lowers back to production's once the backfill ends, failed or not; a fake that refuses the limit, and streams the copy's NATS refuses, stop the run before the backfill; a false read stops the run before load; a switch that fails puts the listener back off CI copies with ENVOY_CI_VERIFY=on, as before it; a copy that serves the lane as restored takes the same path, a suspension first; a serving copy whose ci_check_runs is empty as its window would open stops before load, naming that gap; a window that reads another mode than the setup chose, serving or legacy, stops before load; a Dispatch pod whose /healthz names another commit than the measured build is refused before anything of the lane changes; the listener's durable listener-ci-repairs must be bound before the activation and must have folded the backfill's answers before the serve, else the switch stops; and a later replay-mix refuses to take a copy that a failed switch left activated as legacy, and switches it again with --ci-lane serve"
+pass "replay-mix --ci-lane serve's switch lowers the fake's core limit back once a backfill that failed ends, and puts the listener back off CI copies with ENVOY_CI_VERIFY=on, as before it; a fake that refuses the limit, and streams the copy's NATS refuses, stop the run before the backfill; a window that reads another mode than the setup chose, serving or legacy, stops before load; a Dispatch pod whose /healthz names another commit than the measured build is refused before anything of the lane changes; the listener's durable listener-ci-repairs must be bound before the activation and must have folded the backfill's answers before the serve, else the switch stops; and a later replay-mix refuses to take a copy that a failed switch left activated as legacy, and switches it again with --ci-lane serve"
 }
 
 ci_lane_commit() {

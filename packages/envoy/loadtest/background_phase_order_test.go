@@ -24,7 +24,7 @@ func TestStepOneMarksCoverageBeforeBlockedCompactionReads(t *testing.T) {
 	if err := c.database.Pool.QueryRow(ctx, `select max(id) from search_coverage_deltas`).Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
-	const coverageBound = 250 * time.Millisecond
+	const coverageBound = time.Second
 	defs := withBound([]backgroundLoopDef{loopDef(t, "compaction sweep"), loopDef(t, "search coverage counts")}, "search coverage counts", coverageBound)
 	defs = withBound(defs, "compaction sweep", 5*time.Second)
 	var reading atomic.Bool

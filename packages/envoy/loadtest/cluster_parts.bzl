@@ -77,6 +77,7 @@ CLUSTER_TEST_PARTS = [
     "apply-render-refusal-fleet",
     "render",
     "ci-lane",
+    "ci-lane-failures",
     "ci-lane-backfill-pod",
     "ci-lane-incluster-check",
     "ci-lane-outside",

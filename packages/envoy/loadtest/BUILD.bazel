@@ -670,6 +670,7 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_dump_test.go
 # gazelle:exclude copy_private_ids_test.go
 # gazelle:exclude copy_private_regression_test.go
 # gazelle:exclude copy_value_tuples_test.go
@@ -679,6 +680,7 @@ go_test(
     name = "loadtest_copy_private_test",
     size = "small",
     srcs = [
+        "copy_dump_test.go",
         "copy_private_ids_test.go",
         "copy_private_regression_test.go",
         "copy_source_test.go",
@@ -706,6 +708,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
@@ -721,6 +724,7 @@ go_test(
     size = "small",
     srcs = [
         "copy_census_test.go",
+        "copy_dump_test.go",
         "copy_owned_test.go",
         "copy_private_text_test.go",
         "copy_repositories_test.go",
