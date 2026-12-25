@@ -1051,6 +1051,53 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 	return e.enqueue(ctx, tx, child.Key, record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation))
 }
 
+// ApplyStop is the one entry every stop of an issue takes, whatever named it. The Dispatch leave of
+// a person's backlog move or a label removal reaches it through leaveSteps, and a stop that another
+// project's issue named reaches it through stopReached. It ends the issue's agents through the
+// release path, leaves its run, and marks it with the key of the issue whose stop it is, so that a
+// later stop of an issue above it finds it already marked and does not reach its agents again.
+//
+// It takes the issue its caller holds rather than reading it again: a caller that has already
+// written the issue's own status, as the controller's park has, would otherwise read a record that
+// is out of the workflow and stop nothing.
+func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) error {
+	status := labelRemovedLeave
+	if in.Cause == record.StopBacklog {
+		if status = issue.Status; !stopsWork(status) {
+			status = "backlog"
+		}
+	}
+	if err := e.leave(ctx, tx, issue, status, in.By); err != nil {
+		return err
+	}
+	marked, err := e.store.MarkStopped(ctx, tx, []string{in.Issue}, in.By)
+	if err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.By,
+		"cause", string(in.Cause), "stopped", marked)
+	return nil
+}
+
+// stopReached takes a stop that an issue of another project named. An issue this daemon does not
+// record is not an error and not a retry: a supplier sends a fact for each issue a stop reaches,
+// and only some of them are this project's.
+func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if issue == nil {
+		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
+			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
+		return intake.Result{}, nil
+	}
+	if !record.InWorkflow(*issue) {
+		return intake.Result{}, nil
+	}
+	return intake.Result{}, e.ApplyStop(ctx, tx, *issue, record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause})
+}
+
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || !issue.Lingers() {
