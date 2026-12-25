@@ -500,6 +500,12 @@ func TestOnlyAPersonOrTheDaemonMovesAStoppedLegionRootOutOfBacklogIceboxOrTriage
 		requireTaken(t, "a session moves an issue Legion does not run", architect.send(t, http.MethodPatch, "/api/v1/issues/"+issue,
 			map[string]any{"status": "todo"}), http.StatusOK)
 	})
+	t.Run("control: a labelled child the controller resumes", func(t *testing.T) {
+		parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+		child := rig.issue(t, []string{"legion"}, parent, "backlog")
+		requireTaken(t, "the controller resumes a child it may resume", controller.send(t, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]any{"status": "todo"}), http.StatusOK)
+	})
 }
 
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
