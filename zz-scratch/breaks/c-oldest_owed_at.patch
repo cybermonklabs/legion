@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1281,7 +1281,7 @@
+ -- shares no SQL with the report's own two reads above, so a report row whose two ages differ
+ -- still shows that one of them is wrong.
+ create function public.issue_backlink_oldest_owed_at(definition text) returns timestamptz
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select least((select pg_catalog.min(q.at) from public.issue_backlink_mark_queue q where q.definition_id = definition),
+     (select pg_catalog.min(i.at) from public.issue_backlink_issue_marks i where i.definition_id = definition))
+ $$;

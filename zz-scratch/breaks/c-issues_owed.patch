@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1238,7 +1238,7 @@
+ -- The issues the definition owes a count, at most batch of them, the oldest issue mark first, then
+ -- by key (refs.BacklinkWorker.Pass).
+ create function public.issue_backlink_issues_owed(definition text, batch integer) returns setof text
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select i.issue_key from public.issue_backlink_issue_marks i
+   where i.definition_id = definition
+   group by i.issue_key order by pg_catalog.min(i.at), i.issue_key limit batch

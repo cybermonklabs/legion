@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker_test.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker_test.go
+@@ -1370,6 +1370,7 @@
+ 		t.Fatal("the write that cites ACME-4 left no raw mark")
+ 	}
+ 	marked := backlinkMarkAt(t, database.Pool, marks[0])
++	time.Sleep(time.Second)
+ 	wake <- struct{}{}
+ 	var woken time.Time
+ 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&woken); err != nil {
+@@ -1423,6 +1424,7 @@
+ 	}
+ 	first := markBacklinkIssue(t, database, "ACME-4")
+ 	pass("after the first mark", 1, 0)
++	time.Sleep(time.Second)
+ 	markBacklinkIssue(t, database, "ACME-4")
+ 	pass("after the second mark", 1, 0)
+ 	if tag, err := database.Pool.Exec(ctx, `
+@@ -1464,6 +1466,7 @@
+ 			       (pg_catalog.clock_timestamp(), 'check', 'check', array['ACME-5'], '[]'::jsonb)
+ 		`)
+ 	})
++	time.Sleep(time.Second)
+ 	pass, err := worker.Pass(context.Background())
+ 	if err != nil {
+ 		t.Fatalf("the pass: %v", err)

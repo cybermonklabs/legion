@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1105,7 +1105,7 @@
+ language plpgsql as $$
+ begin
+   insert into public.issue_backlink_marks (relation, op, issues, nodes)
+-  values (tg_table_name, 'truncate', array(select i.key collate "C" from public.issues i order by 1), '[]');
++  values (tg_table_name, 'truncate', '{}', '[]');
+   perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+   return null;
+ end $$;

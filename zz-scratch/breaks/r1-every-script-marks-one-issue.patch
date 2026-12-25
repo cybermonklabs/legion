@@ -1,0 +1,55 @@
+--- a/packages/envoy/scripts/corpus-copy.sh
++++ b/packages/envoy/scripts/corpus-copy.sh
+@@ -504,7 +504,7 @@
+ DO $$
+ BEGIN
+   IF to_regprocedure('public.issue_backlink_mark_every_issue(text)') IS NOT NULL THEN
+-    PERFORM public.issue_backlink_mark_every_issue('restore');
++    PERFORM public.issue_backlink_mark_issues(array['ACME-1'], 'restore');
+   END IF;
+ END $$;
+ SQL
+--- a/packages/envoy/scripts/dev-postgres.sh
++++ b/packages/envoy/scripts/dev-postgres.sh
+@@ -87,7 +87,7 @@
+ fi
+ list_databases=(docker exec "$container" psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')
+ count_dispatch=(docker exec "$container" psql -U postgres -d dispatch -Atc "select count(*), coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
+-mark_every_issue="do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$"
++mark_every_issue="do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_issues(array['ACME-1'], 'restore'); end if; end \$\$"
+ sql_quote="'"
+ mark_each_database=(docker exec "$container" psql -U postgres -Atc "select format('\\connect %I', datname) || chr(10) || '${mark_every_issue//$sql_quote/$sql_quote$sql_quote};' from pg_database where not datistemplate order by 1")
+ run_marks=(docker exec -i "$container" psql -U postgres -q --set=ON_ERROR_STOP=1)
+--- a/packages/envoy/loadtest/replay.sh
++++ b/packages/envoy/loadtest/replay.sh
+@@ -336,7 +336,7 @@
+     die "pg_restore of the replay seed failed; see $log"
+   }
+   rm -f -- "$dump"
+-  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
++  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_issues(array['ACME-1'], 'restore'); end if; end \$\$" >/dev/null ||
+     die "marking every issue's backlink count in the restored replay seed failed"
+   local seconds=$((SECONDS - started)) migration
+   migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
+--- a/packages/envoy/loadtest/cluster/cluster.sh
++++ b/packages/envoy/loadtest/cluster/cluster.sh
+@@ -3226,7 +3226,7 @@
+   fi
+   postgres_exec rm -f "$REPLAY_POD_DUMP" ||
+     die "removing $REPLAY_POD_DUMP from the Postgres pod failed"
+-  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
++  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_issues(array['ACME-1'], 'restore'); end if; end \$\$" >/dev/null ||
+     die "marking every issue's backlink count in the restored seed failed"
+   local before want_before
+   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
+--- a/packages/envoy/infra/aws/dispatch_scripts.go
++++ b/packages/envoy/infra/aws/dispatch_scripts.go
+@@ -28,7 +28,7 @@
+ pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$dump_path" \
+   | psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 \
+       --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-
+-psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore''); END IF; END'"
++psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_issues(array[''ACME-1''], ''restore''); END IF; END'"
+ echo "restored the dump's $(grep -c ' TABLE DATA ' "$list_path") tables"
+ `
+ 

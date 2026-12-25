@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1302,6 +1302,6 @@
+ -- the issue's claim go, and notified no count, notifies the release where it does
+ -- (refs.backlinkReleaseNoticeSQL).
+ create function public.issue_backlink_issue_marked(definition text, issue text) returns boolean
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select exists (select 1 from public.issue_backlink_issue_marks i where i.definition_id = definition and i.issue_key = issue)
+ $$;

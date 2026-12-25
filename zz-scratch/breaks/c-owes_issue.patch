@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1256,7 +1256,7 @@
+ -- queue that names the issue: the sweep's probe, beside its own read of the shared inbox
+ -- (refs.BacklinkWorker.sweepIn).
+ create function public.issue_backlink_owes_issue(definition text, issue text) returns boolean
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select exists (select 1 from public.issue_backlink_issue_marks i where i.definition_id = definition and i.issue_key = issue)
+     or exists (select 1 from public.issue_backlink_mark_queue q where q.definition_id = definition and issue = any(q.issues))
+ $$;

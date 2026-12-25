@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1092,7 +1092,7 @@
+     where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;
+   end if;
+   if found then
+-    perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
++    null;
+   end if;
+   return null;
+ end $$;

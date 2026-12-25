@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1247,7 +1247,7 @@
+ -- The definition's issue marks of issue, each with its at, which a count pass acknowledges
+ -- (refs.BacklinkWorker.countIn).
+ create function public.issue_backlink_issue_marks_of(definition text, issue text) returns table (mark bigint, marked_at timestamptz)
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select i.mark_id, i.at from public.issue_backlink_issue_marks i
+   where i.definition_id = definition and i.issue_key = issue
+ $$;

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1271,7 +1271,7 @@
+ $$;
+ 
+ create function public.issue_backlink_issue_marks_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select (select i.at from public.issue_backlink_issue_marks i where i.definition_id = definition order by i.at limit 1),
+     (select pg_catalog.count(*) from public.issue_backlink_issue_marks i where i.definition_id = definition)
+ $$;

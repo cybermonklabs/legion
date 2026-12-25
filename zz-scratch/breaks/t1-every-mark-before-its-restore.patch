@@ -1,0 +1,54 @@
+--- a/packages/envoy/infra/aws/dispatch_scripts.go
++++ b/packages/envoy/infra/aws/dispatch_scripts.go
+@@ -25,10 +25,10 @@
+   exit 1
+ fi
+ grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION - vector|COMMENT - EXTENSION vector)( |$)' "$toc_path" > "$list_path"
++psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore''); END IF; END'"
+ pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$dump_path" \
+   | psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 \
+       --command='BEGIN' --command='DROP OWNED BY CURRENT_USER' --file=-
+-psql "$DATABASE_URL" --quiet --set=ON_ERROR_STOP=1 --command="DO 'BEGIN IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore''); END IF; END'"
+ echo "restored the dump's $(grep -c ' TABLE DATA ' "$list_path") tables"
+ `
+ 
+--- a/packages/envoy/loadtest/replay.sh
++++ b/packages/envoy/loadtest/replay.sh
+@@ -329,6 +329,8 @@
+   mkdir -p -- "$ROOT/tmp"
+   cat -- "$@" >"$dump"
+   note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
++  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
++    die "marking every issue's backlink count in the restored replay seed failed"
+   env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
+     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
+     rm -f -- "$dump"
+@@ -336,8 +338,6 @@
+     die "pg_restore of the replay seed failed; see $log"
+   }
+   rm -f -- "$dump"
+-  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
+-    die "marking every issue's backlink count in the restored replay seed failed"
+   local seconds=$((SECONDS - started)) migration
+   migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
+   [ "$migration" = "$(jq -r .seed.migration "$manifest")" ] ||
+--- a/packages/envoy/loadtest/cluster/cluster.sh
++++ b/packages/envoy/loadtest/cluster/cluster.sh
+@@ -3218,6 +3218,8 @@
+   t0=$EPOCHREALTIME
+   local log=$RUN_DIR/logs/replay-restore.log
+   note "pg_restore --no-owner --no-privileges -j 8 of the seed dump into database dispatch; log $log"
++  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
++    die "marking every issue's backlink count in the restored seed failed"
+   if ! postgres_exec -t 7200 pg_restore --no-owner --no-privileges -j 8 -U dispatch -d dispatch "$REPLAY_POD_DUMP" >"$log" 2>&1; then
+     postgres_exec rm -f "$REPLAY_POD_DUMP" >/dev/null ||
+       note "removing $REPLAY_POD_DUMP from the Postgres pod failed too; it stays there"
+@@ -3226,8 +3228,6 @@
+   fi
+   postgres_exec rm -f "$REPLAY_POD_DUMP" ||
+     die "removing $REPLAY_POD_DUMP from the Postgres pod failed"
+-  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
+-    die "marking every issue's backlink count in the restored seed failed"
+   local before want_before
+   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
+   want_before=$(jq -r .seed.migration "$manifest")

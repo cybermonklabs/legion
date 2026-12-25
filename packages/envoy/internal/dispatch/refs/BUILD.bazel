@@ -222,8 +222,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # fence_cases_test.go reads the shared fence cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
-        # backlink_repair_test.go runs the statement of corpus-copy.sh's stage mark_every_issue.
+        # backlink_repair_test.go runs the statement each restore marks every issue with.
+        "//packages/envoy/infra/aws:dispatch_scripts.go",  # keep
+        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
+        "//packages/envoy/loadtest:replay.sh",  # keep
         "//packages/envoy/scripts:corpus-copy.sh",  # keep
+        "//packages/envoy/scripts:dev-postgres.sh",  # keep
         # backlink_credential_rule_test.go walks the code the credential rule runs in these packages.
         "//packages/envoy/internal/dispatch/graphstore:go_files",  # keep
         "//packages/envoy/internal/dispatch/model:go_files",  # keep

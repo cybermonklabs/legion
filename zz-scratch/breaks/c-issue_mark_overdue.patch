@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1292,7 +1292,7 @@
+ -- arguments by position, so refs' TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize prepares the body
+ -- as written and reads its plan.
+ create function public.issue_backlink_issue_mark_overdue(definition text, before timestamptz) returns timestamptz
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select i.at from public.issue_backlink_issue_marks i
+   where i.definition_id = $1 and i.at < $2
+   order by i.at limit 1

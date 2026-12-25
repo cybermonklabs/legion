@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker.go
+@@ -432,7 +432,7 @@
+ 		maps.DeleteFunc(w.cut, func(key string, _ *backlinkCut) bool { return !listedCut[key] })
+ 	}
+ 	count := func(issue owedIssue) (bool, error) {
+-		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > 0 {
++		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > time.Hour {
+ 			if pass.Young == 0 || ripe < pass.Ripe {
+ 				pass.Ripe = ripe
+ 			}

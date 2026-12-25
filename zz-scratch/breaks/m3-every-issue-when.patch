@@ -1,0 +1,218 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -387,7 +387,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'ask_block_refs', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -406,7 +406,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'ask_block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -420,7 +420,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'ask_block_refs', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -496,7 +496,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'block_refs', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -515,7 +515,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -529,7 +529,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'block_refs', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -553,7 +553,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'comment_block_refs', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -572,7 +572,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'comment_block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -586,7 +586,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'comment_block_refs', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -713,7 +713,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_nodes', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -732,7 +732,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_nodes', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
++                   from moved r cross join lateral (values (r.id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -746,7 +746,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_nodes', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.kind = 'issue' then r.id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -770,7 +770,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_tuples', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -789,7 +789,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_tuples', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -803,7 +803,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'graph_tuples', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -827,7 +827,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'issue_links', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
++                   from new_rows r cross join lateral (values (r.target_key)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -846,7 +846,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'issue_links', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
++                   from moved r cross join lateral (values (r.target_key)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -860,7 +860,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'issue_links', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.kind = 'blocked_by' then r.target_key end)) n (issue)
++                   from old_rows r cross join lateral (values (r.target_key)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -941,7 +941,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'message_block_refs', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -960,7 +960,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'message_block_refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -974,7 +974,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'message_block_refs', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -1050,7 +1050,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'insert', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from new_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from new_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -1069,7 +1069,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'update', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from moved r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from moved r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id
+@@ -1083,7 +1083,7 @@
+     insert into public.issue_backlink_marks (relation, op, issues, nodes)
+     select 'refs', 'delete', m.issues, m.nodes
+     from (select array(select distinct n.issue collate "C"
+-                   from old_rows r cross join lateral (values (case when r.to_kind = 'issue' then r.to_id end)) n (issue)
++                   from old_rows r cross join lateral (values (r.to_id)) n (issue)
+                    where n.issue is not null order by 1) as issues,
+                  (select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.kind, p.id) order by p.kind, p.id), '[]')
+                   from (select distinct n.kind collate "C" as kind, n.id collate "C" as id

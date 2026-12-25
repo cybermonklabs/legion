@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1228,7 +1228,7 @@
+ -- pending raw marks in its queue, the lowest ids first, each row locked and a row another worker
+ -- holds skipped (refs.BacklinkWorker.take). It is volatile, as a function that locks rows must be.
+ create function public.issue_backlink_queue_take(definition text, batch integer) returns setof bigint
+-language sql set enable_seqscan = off as $$
++language sql as $$
+   select q.mark_id from public.issue_backlink_mark_queue q
+   where q.definition_id = definition
+   order by q.mark_id limit batch

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker.go
+@@ -312,7 +312,7 @@
+ 					released, unheld = identity.released, freed
+ 				}
+ 				if pass.Young > 0 {
+-					ripe = time.After(pass.Ripe)
++					ripe = nil
+ 				}
+ 				if pass.Cut > 0 {
+ 					cutRetry = c.NewTimerAt(pass.Due)

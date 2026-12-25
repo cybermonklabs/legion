@@ -491,18 +491,16 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		requireStoredRead(t, database, "ACME-2", next.Definition, true, "once the second process filled,")
 		requireBacklinkCountsAreQ(t, database, next.Definition, backlinkReaders)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("counted-function-newer-migration", func(t *testing.T) {
-		t.Parallel()
 		countedFunction(t, func(database *store.Store) int64 { return newestMigration(t, database) + 1 })
 	})
 	t.Run("counted-function-lower-numbered-after-higher", func(t *testing.T) {
-		t.Parallel()
 		countedFunction(t, func(database *store.Store) int64 {
 			return freeMigrationBelow(t, database, newestMigration(t, database))
 		})
 	})
 	t.Run("helper-only-after-body-change", func(t *testing.T) {
-		t.Parallel()
 		database, _, process, definition, _ := running(t)
 		newest := newestMigration(t, database)
 		applyBacklinkTestMigration(t, database, newest+1, `
@@ -529,11 +527,9 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		}
 	})
 	t.Run("unread-column-type-kept", func(t *testing.T) {
-		t.Parallel()
 		requireKept(t, `alter table public.document_blocks alter column excerpt type character varying(100000)`)
 	})
 	t.Run("counted-column-type", func(t *testing.T) {
-		t.Parallel()
 		database, seed, process, definition, worker := running(t)
 		applyBacklinkTestMigration(t, database, newestMigration(t, database)+1, countedColumnTypeMigration)
 		requireStoredRead(t, database, "ACME-2", definition.ID, false, "once the migration committed,")
@@ -554,11 +550,9 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, refilled.Definition, backlinkReaders)
 	})
 	t.Run("unrelated-table", func(t *testing.T) {
-		t.Parallel()
 		requireKept(t, `create table public.backlink_unrelated (id int primary key)`)
 	})
 	t.Run("unread-column", func(t *testing.T) {
-		t.Parallel()
 		requireKept(t, `alter table public.issues add column backlink_unread text`)
 	})
 }

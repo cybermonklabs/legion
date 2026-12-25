@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1265,7 +1265,7 @@
+ -- oldest raw mark pending in its queue, and of its oldest issue mark, null where there is none,
+ -- each with how many there are (refs.backlinkOldestUntakenSQL, refs.backlinkOldestIssueMarkSQL).
+ create function public.issue_backlink_queue_oldest(definition text) returns table (oldest_at timestamptz, marks bigint)
+-language sql stable set enable_seqscan = off as $$
++language sql stable as $$
+   select (select q.at from public.issue_backlink_mark_queue q where q.definition_id = definition order by q.at limit 1),
+     (select pg_catalog.count(*) from public.issue_backlink_mark_queue q where q.definition_id = definition)
+ $$;
