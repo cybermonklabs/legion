@@ -3,8 +3,10 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,4 +120,82 @@ type beginCounter struct {
 func (p *beginCounter) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	p.begun++
 	return p.Pool.BeginTx(ctx, options)
+}
+
+func ciSettledMessages(t *testing.T, pool *pgxpool.Pool, head string) []record.RoleMessage {
+	t.Helper()
+	var told []record.RoleMessage
+	for _, message := range roleMessagesOf(t, pool, "LEGION-208") {
+		if strings.Contains(message.Body, "CI settled") && strings.Contains(message.Body, head) {
+			told = append(told, message)
+		}
+	}
+	return told
+}
+
+func toldOncePerRole(t *testing.T, told []record.RoleMessage, why string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, message := range told {
+		if seen[message.Role] {
+			t.Fatalf("%s was told CI settled more than once in %+v, want once: %s", message.Role, told, why)
+		}
+		seen[message.Role] = true
+	}
+}
+
+func TestCISettledIsToldOnlyWhenDispatchsSettledAnswerOfTheHeadChanges(t *testing.T) {
+	t.Parallel()
+	unchanged := func(t *testing.T, pool *pgxpool.Pool, want []record.RoleMessage, after string) {
+		t.Helper()
+		if got := ciSettledMessages(t, pool, headOne); !slices.Equal(got, want) {
+			t.Fatalf("after %s the CI settled messages are %+v, want the %d Dispatch's unchanged answer was told in, %+v", after, got, len(want), want)
+		}
+	}
+
+	t.Run("GitHub's snapshots of the head after Dispatch settled", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply := uncheckedRound(t)
+		apply("dispatch-event:LEGION-208:1001", heldAnswer(1001, statesRepo, headOne, "k1", dispatchPassed, "k1"))
+		told := ciSettledMessages(t, pool, headOne)
+		for i, snapshot := range []intake.Fact{
+			settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit", ID: 1}}),
+			settledRunsAt(headOne, 2, []record.AttemptRun{{Name: "unit", ID: 2}}, "unit"),
+			settledRunsAt(headOne, 3, []record.AttemptRun{{Name: "unit", ID: 3}, {Name: "lint", ID: 3}}),
+			settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit", ID: 1}}),
+		} {
+			apply(fmt.Sprintf("settled-%d", i+1), snapshot)
+			unchanged(t, pool, told, fmt.Sprintf("GitHub's snapshot %d of the head", i+1))
+		}
+		if len(told) == 0 {
+			t.Fatalf("Dispatch's settled pass of the head was told to nobody, want it told: role messages %+v", roleMessagesOf(t, pool, "LEGION-208"))
+		}
+		toldOncePerRole(t, told, "Dispatch settled one answer for the head")
+	})
+
+	t.Run("Dispatch's answer delivered again, then changed", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply := uncheckedRound(t)
+		apply("dispatch-event:LEGION-208:1001", heldAnswer(1001, statesRepo, headOne, "k1", dispatchPending, "k1"))
+		if told := ciSettledMessages(t, pool, headOne); len(told) != 0 {
+			t.Fatalf("a pending answer was told as CI settled %+v, want nothing: k1 has no result yet", told)
+		}
+		apply("dispatch-event:LEGION-208:1002", heldAnswer(1002, statesRepo, headOne, "k1", dispatchPassed, "k1"))
+		first := ciSettledMessages(t, pool, headOne)
+		if len(first) == 0 {
+			t.Fatalf("Dispatch's settled pass of the head was told to nobody, want it told: role messages %+v", roleMessagesOf(t, pool, "LEGION-208"))
+		}
+		toldOncePerRole(t, first, "Dispatch settled one answer for the head")
+		apply("dispatch-event:LEGION-208:1003", heldAnswer(1003, statesRepo, headOne, "k1", dispatchPassed, "k1"))
+		unchanged(t, pool, first, "Dispatch's same pass delivered again")
+
+		apply("dispatch-event:LEGION-208:1004", heldAnswer(1004, statesRepo, headOne, "k1", dispatchFailed, "k1"))
+		changed := ciSettledMessages(t, pool, headOne)
+		if len(changed) <= len(first) {
+			t.Fatalf("after Dispatch's answer of the head changed from a pass to a failure the CI settled messages are %+v, want more than the %d of the pass", changed, len(first))
+		}
+		toldOncePerRole(t, changed[len(first):], "Dispatch settled one changed answer for the head")
+		apply("dispatch-event:LEGION-208:1005", heldAnswer(1005, statesRepo, headOne, "k1", dispatchFailed, "k1"))
+		unchanged(t, pool, changed, "Dispatch's same failure delivered again")
+	})
 }

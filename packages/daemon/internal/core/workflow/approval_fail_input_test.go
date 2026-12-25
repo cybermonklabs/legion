@@ -9,7 +9,7 @@ import (
 func approvedReviewState() workflow.State {
 	return workflow.State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
-		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", MergeState: "clean"},
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", ChecksSettled: true},
 		Tasks: []workflow.Task{
 			{ID: "a", At: 1, State: workflow.TaskPassed, PassedHead: "h1",
 				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}}},

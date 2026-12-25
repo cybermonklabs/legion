@@ -182,14 +182,10 @@ func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: deploymentChecker, Claim: "checker-claim"})
 
-		applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+		applyRefusingNothing(t, pool, mergingEngine(), failedDispatchCheck("LEGION-208", statesRepo, "head", "unit"))
 
-		body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-		assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
-			{Role: roleToken(t, claim.RoleArchitect), Body: body},
-			{Role: roleToken(t, deploymentChecker), Body: body},
-			{Role: roleToken(t, claim.RoleImplementer), Body: body},
-		})
+		assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, "LEGION-208"), "sjawhar/legion#42", "head", "unit",
+			roleToken(t, claim.RoleArchitect), roleToken(t, deploymentChecker), roleToken(t, claim.RoleImplementer))
 	})
 
 	t.Run("the architect's start of a root carried at step", func(t *testing.T) {

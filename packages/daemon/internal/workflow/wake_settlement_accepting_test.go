@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +65,32 @@ func architectLive(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
+func assertAcceptanceDispatchNotice(t *testing.T, rig wakeRig, issue string, number int, head string) {
+	t.Helper()
+	if got := roleMessageTokens(t, rig.pool); len(got) != 0 {
+		t.Fatalf("GitHub's settlement queued role messages to %v, want none", got)
+	}
+	starts := wakeStarts(t, rig.pool)
+	resumes := podResumesOf(t, rig.pool, issue)
+	recipients := []string{string(wakeTokenOf(t, issue, claim.RoleArchitect)), string(wakeTokenOf(t, issue, claim.RoleImplementer))}
+	pullRequest := fmt.Sprintf("%s#%d", statesRepo, number)
+	fact := failedDispatchCheck(issue, statesRepo, head, "unit")
+	mustTake(t, "Dispatch's settled answer", rig.apply("dispatch-settled", fact))
+	assertDispatchNoticeRecipients(t, roleMessagesOf(t, rig.pool, issue), pullRequest, head, "unit", recipients...)
+	fact.Mark.Seq++
+	mustTake(t, "Dispatch's same answer again", rig.apply("dispatch-settled-again", fact))
+	assertDispatchNoticeRecipients(t, roleMessagesOf(t, rig.pool, issue), pullRequest, head, "unit", recipients...)
+	if got := roleMessageTokens(t, rig.pool); len(got) != len(recipients) {
+		t.Fatalf("Dispatch's settlement queued role messages to %v, want only %s's architect and implementer", got, issue)
+	}
+	if got := wakeStarts(t, rig.pool); !slices.Equal(got, starts) {
+		t.Fatalf("after Dispatch settled the starts are %+v, want the existing starts %+v", got, starts)
+	}
+	if got := podResumesOf(t, rig.pool, issue); !slices.Equal(got, resumes) {
+		t.Fatalf("after Dispatch settled the pod resumes are %+v, want the existing resumes %+v", got, resumes)
+	}
+}
+
 func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []struct {
@@ -112,10 +139,8 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 				fact.Number, fact.Cancelled, fact.Statuses = owner.pr, verdict.cancelled, verdict.statuses
 				rig.apply("settled", fact)
 
-				want := []string{string(wakeTokenOf(t, owner.issue, claim.RoleImplementer))}
 				if owner.woken == "" {
 					noWake(t, rig, "a settlement with no acceptance owner claim")
-					want = append(want, string(wakeTokenOf(t, owner.issue, claim.RoleArchitect)))
 				} else {
 					start := oneWakeOf(t, rig.pool, owner.woken, claim.RoleArchitect, pods.WakeChecks)
 					if start.Generation != owner.generation {
@@ -127,12 +152,7 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 						}
 					}
 				}
-				told := roleMessageTokens(t, rig.pool)
-				slices.Sort(told)
-				slices.Sort(want)
-				if !slices.Equal(told, want) {
-					t.Fatalf("role messages = %v, want %v", told, want)
-				}
+				assertAcceptanceDispatchNotice(t, rig, owner.issue, owner.pr, owner.head)
 			})
 		}
 	}
@@ -166,13 +186,7 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 			if resumes := podResumesOf(t, rig.pool, owner.issue); len(resumes) != 0 {
 				t.Fatalf("pod resumes of %s = %v, want none", owner.issue, resumes)
 			}
-			told := roleMessageTokens(t, rig.pool)
-			want := []string{string(wakeTokenOf(t, owner.issue, claim.RoleArchitect)), string(wakeTokenOf(t, owner.issue, claim.RoleImplementer))}
-			slices.Sort(told)
-			slices.Sort(want)
-			if !slices.Equal(told, want) {
-				t.Fatalf("role messages = %v, want %v: the live architect and the implementer each told once", told, want)
-			}
+			assertAcceptanceDispatchNotice(t, rig, owner.issue, owner.fact.Number, owner.fact.HeadSHA)
 		})
 	}
 }

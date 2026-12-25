@@ -103,6 +103,7 @@ var reviewerApproves = reviveMove{
 		}
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 43,
 			Branch: "legion/" + key, HeadSHA: headOne, CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
+		seedSettledChecks(t, pool, key, statesRepo, headOne)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer})
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
 		seedRoleClaim(t, pool, reviewer, key, claim.RoleReviewer, supervise.StateWorking, "")

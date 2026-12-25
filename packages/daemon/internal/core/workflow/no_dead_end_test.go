@@ -112,7 +112,7 @@ func reviewingFirst() State {
 		s.Tasks[0].At = 1
 		s.Runs = []Run{run(1, Reviewer, cReviewer, 1)}
 		s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}}}
-		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.MergeState = "o/r", 7, MergeStateClean
+		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.ChecksSettled = "o/r", 7, true
 	})
 }
 

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Approved reviews use Dispatch's check answer for the reviewed head, so a backlog of GitHub
+    check events or a merge-only review request cannot hold the round open. The daemon rechecks
+    waiting approvals at startup and when Dispatch's answer changes. It sends a CI settlement
+    notice when the settled Dispatch answer changes.
+time: 2026-12-25T15:16:22Z
+custom:
+    Issue: INFRA-3570

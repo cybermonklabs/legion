@@ -47,6 +47,7 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	if z := later["z"]; z.State != record.TaskWaiting {
 		t.Errorf("Z, which needs C, after A passed again = state %s; want it waiting", z.State)
 	}
+	seedSettledChecks(t, f.pool, key, f.pulls["c"].Repo, "head-a")
 	deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 	done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
 	done.Commit, done.HandoffRecord = "head-a", "c-review-new-join"
@@ -284,6 +285,7 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 				t.Fatalf("C after A's repair = %+v; want a fresh reviewer start on head-a at attempt %d without daemon branch preparation",
 					restarted, r.before.JoinAttempt+1)
 			}
+			seedSettledChecks(t, f.pool, key, f.pulls["c"].Repo, "head-a")
 			joined := joinWaitDecision(reviewerRowOf(t, f.pool, key, "c"))
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
@@ -340,6 +342,7 @@ func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) inta
 
 func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, intake.Fact) intake.Result, pr record.PullRequest) {
 	t.Helper()
+	seedSettledChecks(t, f.pool, f.issue.Key, pr.Repo, pr.HeadSHA)
 	report := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-m", "m", "")
 	report.Commit, report.HandoffRecord = pr.HeadSHA, "m-review"
 	report.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleReviewer).Entry.Entry

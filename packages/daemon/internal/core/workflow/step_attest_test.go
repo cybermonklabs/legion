@@ -312,7 +312,7 @@ func attestSequences() []sequence {
 	none := func(*State) {}
 
 	reviewing := with(attesting(), func(s *State) {
-		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
+		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.ChecksSettled = PullRequestOpen, "c2", true
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
 			State: TaskRunning, Needs: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
 			PullState: PullRequestOpen, PullHead: "c2"}}

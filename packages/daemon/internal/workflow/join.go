@@ -242,7 +242,13 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			r := e.reviewRound(s.roundAt(), row, pulls)
 			steps[i].review, steps[i].reason = r.outcome, r.body
 			steps[i].invalidated = r.invalidated
-			steps[i].waiting = r.waitsOnMergeState && !r.invalidated
+			if r.outcome == roundApproved {
+				settled, err := e.reviewChecksSettled(ctx, tx, issue.Key, pulls)
+				if err != nil {
+					return err
+				}
+				steps[i].waiting = !settled
+			}
 			steps[i].onItsWay = r.codeOnItsWay
 			if pr != nil {
 				steps[i].told = pr.HeadSHA

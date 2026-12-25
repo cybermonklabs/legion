@@ -218,7 +218,7 @@ func assertPhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 	}
 }
 
-func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
+func TestAnApprovalBeforeTheChecksSettleWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -230,12 +230,14 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact approval: %v", err)
 	}
-	assertPhase(t, pool, phase.Accepting)
+	assertPhase(t, pool, phase.Reviewing)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "checks-green", intake.PullRequestChecks{
 		Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: "green-1", Failing: []string{},
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact checks: %v", err)
 	}
+	assertPhase(t, pool, phase.Reviewing)
+	applyRefusingNothing(t, pool, engine, heldAnswer(1001, "sjawhar/legion", headOne, "ci", dispatchPassed, "ci"))
 	assertPhase(t, pool, phase.Accepting)
 }
 
@@ -292,6 +294,8 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	assertPhase(t, pool, phase.Reviewing)
+	applyRefusingNothing(t, pool, engine, heldAnswer(1001, "sjawhar/legion", headTwo, "ci", dispatchPassed, "ci"))
 	assertPhase(t, pool, phase.Accepting)
 }
 
@@ -597,6 +601,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()}
 			if tc.child {
 				row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
+				seedSettledChecks(t, pool, key, pr.Repo, pr.HeadSHA)
 			}
 			seedPhase(t, pool, row)
 			engine := testEngine(config.DesignGateRootIssues, nil)

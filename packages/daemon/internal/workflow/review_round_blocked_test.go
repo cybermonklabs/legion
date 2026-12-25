@@ -5,71 +5,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-type githubFake struct {
-	t         *testing.T
-	pool      *pgxpool.Pool
-	engine    *Engine
-	mergeable record.Mergeability
-	state     record.MergeState
-	requested int
-	checks    record.HeadChecks
-	reads     int
-	answered  []record.MergeState
-	at        time.Time
-	step      time.Duration
-}
-
-func newGitHubFake(t *testing.T, pool *pgxpool.Pool, engine *Engine, state record.MergeState) *githubFake {
-	g := &githubFake{t: t, pool: pool, engine: engine, mergeable: record.MergeabilityMergeable, state: state,
-		checks: record.HeadChecksConcluded, at: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC), step: conflictConfirmWait}
-	engine.cfg.ReadMergeState = func(PullRequestKey) { g.reads++ }
-	return g
-}
-
-func (g *githubFake) apply(id string, fact intake.Fact) {
-	g.t.Helper()
-	if result := applyFacts(g.t, g.pool, g.engine)(id, fact); result.Refusal != nil {
-		g.t.Fatalf("%s was refused: %+v", id, result.Refusal)
-	}
-	g.serve()
-}
-
-func (g *githubFake) serve() {
-	g.t.Helper()
-	for g.reads > 0 {
-		g.reads--
-		g.read()
-	}
-}
-
-func (g *githubFake) read() {
-	g.t.Helper()
-	head := recordedPR(g.t, g.pool, "LEGION-208").HeadSHA
-	g.at = g.at.Add(g.step)
-	clockReads(g.engine, g.at)
-	g.answered = append(g.answered, g.state)
-	if result := applyFacts(g.t, g.pool, g.engine)("read-"+g.at.Format(time.RFC3339), intake.PullRequestMergeability{
-		Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head, Mergeable: g.mergeable, MergeState: g.state,
-		ReviewsRequested: new(g.requested), HeadChecks: g.checks, ReadAt: g.at}); result.Refusal != nil {
-		g.t.Fatalf("GitHub's answer %s for %s was refused: %+v", g.state, head, result.Refusal)
-	}
-}
-
-func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
-	t.Helper()
-	pr := recordedPR(t, pool, "LEGION-208")
-	issue := issueRecord(t, pool, "LEGION-208")
-	return classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewerRow(t, pool), &pr)
-}
 
 func standsUntold(t *testing.T, pool *pgxpool.Pool, want phase.Phase, why string) {
 	t.Helper()
@@ -81,372 +26,267 @@ func standsUntold(t *testing.T, pool *pgxpool.Pool, want phase.Phase, why string
 	}
 }
 
-func waits(t *testing.T, pool *pgxpool.Pool, why string) {
-	t.Helper()
-	standsUntold(t, pool, phase.Reviewing, why)
-	if !waitsOnGitHub(t, pool) {
-		t.Fatalf("the round waits on no answer of GitHub's, want the wait the state shows: %s", why)
+func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []struct {
+		name       string
+		state      record.MergeState
+		mergeable  record.Mergeability
+		requests   int
+		headChecks record.HeadChecks
+	}{
+		{"clean", record.MergeStateClean, record.MergeabilityMergeable, 0, record.HeadChecksConcluded},
+		{"draft", record.MergeStateDraft, record.MergeabilityMergeable, 0, record.HeadChecksConcluded},
+		{"blocked with a code owner request", record.MergeStateBlocked, record.MergeabilityMergeable, 1, record.HeadChecksConcluded},
+		{"blocked with checks running", record.MergeStateBlocked, record.MergeabilityMergeable, 0, record.HeadChecksRunning},
+		{"unknown mergeability", record.MergeStateUnknown, record.MergeabilityUnknown, 0, record.HeadChecksUnread},
+		{"conflicting", record.MergeStateDirty, record.MergeabilityConflicting, 0, record.HeadChecksConcluded},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, apply := uncheckedRound(t)
+			reads := 0
+			engine.cfg.ReadMergeState = func(PullRequestKey) { reads++ }
+			apply("approve", approvalWaitingOnDispatch(headOne))
+			apply("github-answer", intake.PullRequestMergeability{Repo: statesRepo, Number: 42, Base: "main", HeadSHA: headOne,
+				Mergeable: answer.mergeable, MergeState: answer.state, ReviewsRequested: new(answer.requests), HeadChecks: answer.headChecks})
+			apply("review-request-removed", intake.PullRequestReviewRequests{Repo: statesRepo, Number: 42, HeadSHA: headOne})
+			standsUntold(t, pool, phase.Reviewing, "an approval still waits for Dispatch")
+			if pr := recordedPR(t, pool, "LEGION-208"); pr.MergeState != answer.state || pr.Mergeability != answer.mergeable ||
+				pr.ReviewsRequested == nil || *pr.ReviewsRequested != answer.requests || pr.HeadChecks != answer.headChecks {
+				t.Fatalf("stored GitHub answer is %+v, want %+v retained for merge", pr, answer)
+			}
+			apply("dispatch-empty-set", heldAnswer(1001, "Sjawhar/Legion", headOne, "", dispatchVerdict{}))
+			standsUntold(t, pool, phase.Accepting, "Dispatch published the empty set for the approved head")
+			if reads != 0 {
+				t.Fatalf("review asked GitHub for %d merge-state reads, want none", reads)
+			}
+		})
 	}
 }
 
-func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing.T) {
-	t.Parallel()
-	rig := func(t *testing.T, state record.MergeState) (*pgxpool.Pool, *githubFake) {
-		t.Helper()
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
+type dispatchVerdict struct{ state, reason, ciCase string }
+
+var (
+	dispatchPassed  = dispatchVerdict{state: "yes", ciCase: "success"}
+	dispatchPending = dispatchVerdict{state: "no", reason: "no_result", ciCase: "not_completed"}
+	dispatchFailed  = dispatchVerdict{state: "no", reason: "fail", ciCase: "failure"}
+)
+
+func heldAnswer(seq int64, repo, head, check string, verdict dispatchVerdict, checks ...string) intake.DispatchCheckState {
+	return intake.DispatchCheckState{Key: "LEGION-208", Mark: record.EventMark{Seq: seq, At: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)},
+		Repo: repo, Head: head, Checks: checks, Check: check, State: verdict.state, Reason: verdict.reason, CICase: verdict.ciCase,
+		Roles: []string{"tester"}}
+}
+
+func approvalWaitingOnDispatch(head string) intake.PullRequestReview {
+	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: head,
+		HeadSHA: head, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewClaim, head, 1)}
+}
+
+func uncheckedRound(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact)) {
+	t.Helper()
+	pool := migratedPool(t)
+	seedAt(t, pool, reviewRoot(), phase.Reviewing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
+	if _, err := pool.Exec(t.Context(), "update pull_requests set mergeability = '', merge_state = '' where issue = 'LEGION-208'"); err != nil {
+		t.Fatalf("leave GitHub's answer unread on the seeded pull request: %v", err)
 	}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+	seedRoundOneRows(t, pool)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	facts := applyFacts(t, pool, engine)
+	if pr := recordedPR(t, pool, "LEGION-208"); len(pr.CheckRuns) != 0 || pr.CheckedHead != "" || pr.MergeState != record.MergeStateUnread {
+		t.Fatalf("premise: the seeded pull request holds runs %+v checked at %q with merge state %q, want no run, no settlement and nothing read",
+			pr.CheckRuns, pr.CheckedHead, pr.MergeState)
+	}
+	return pool, engine, func(id string, fact intake.Fact) {
+		t.Helper()
+		if result := facts(id, fact); result.Refusal != nil {
+			t.Fatalf("%s was refused: %+v", id, result.Refusal)
+		}
+	}
+}
 
-	t.Run("GitHub answers blocked once every check run on the head concluded", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.apply("approve", approve)
-		if len(github.answered) != 1 || github.answered[0] != record.MergeStateBlocked {
-			t.Fatalf("GitHub answered %v, want the one read the approval asked for, answered blocked", github.answered)
-		}
-		standsUntold(t, pool, phase.Accepting, "the approval stands on a blocked, mergeable head whose checks concluded")
-	})
+func gitHubDeliveredNothing(t *testing.T, pool *pgxpool.Pool, why string) {
+	t.Helper()
+	if pr := recordedPR(t, pool, "LEGION-208"); len(pr.CheckRuns) != 0 || pr.CheckedHead != "" || pr.MergeState != record.MergeStateUnread {
+		t.Fatalf("the pull request holds runs %+v checked at %q with merge state %q, want GitHub's record left as seeded: %s",
+			pr.CheckRuns, pr.CheckedHead, pr.MergeState, why)
+	}
+}
 
-	t.Run("a blocked head whose runs concluded, cancelled and failed among them, with no review asked for", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{"required"}, Cancelled: []string{"tests"},
-			CheckedHead: headOne, CheckRuns: []record.AttemptRun{
-				{Name: "gate", ID: 1, Head: headOne, Conclusion: record.RunSucceeded},
-				{Name: "required", ID: 2, Head: headOne, Conclusion: record.RunFailed},
-				{Name: "tests", ID: 3, Head: headOne, Conclusion: record.RunCancelled},
-				{Name: "workflow-size", ID: 4, Head: headOne, Conclusion: record.RunSucceeded}}})
-		if _, err := pool.Exec(t.Context(), "update pull_requests set mergeability = '', merge_state = '' where issue = 'LEGION-208'"); err != nil {
-			t.Fatalf("clear GitHub's answer on the seeded pull request: %v", err)
-		}
-		github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
-		github.apply("approve", approve)
-		if len(github.answered) != 1 || github.answered[0] != record.MergeStateBlocked {
-			t.Fatalf("GitHub answered %v, want the one read the approval asked for, answered blocked", github.answered)
-		}
-		standsUntold(t, pool, phase.Accepting, "every check run of the head concluded, a failed and a cancelled one among them, and no review is asked for")
-		if waitsOnGitHub(t, pool) {
-			t.Fatalf("the round still waits on GitHub after it ended, want no wait on the issue's view")
-		}
-	})
+func TestAnApprovalEndsItsRoundOnDispatchsHeldPassOfTheApprovedHead(t *testing.T) {
+	t.Parallel()
+	pool, engine, apply := uncheckedRound(t)
+	reads := 0
+	engine.cfg.ReadMergeState = func(PullRequestKey) { reads++ }
+	apply("dispatch-event:LEGION-208:1001", heldAnswer(1001, "sjawhar/legion", headOne, "k1", dispatchPassed, "k1"))
+	standsUntold(t, pool, phase.Reviewing, "premise: no review has approved the head Dispatch passed")
 
-	t.Run("GitHub holds a review request open on a blocked head whose runs concluded", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.requested = 1
-		github.apply("approve", approve)
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("LEGION-208 is in %s, want reviewing: a review GitHub asked for is not given yet", got)
-		}
-		if !waitsOnGitHub(t, pool) {
-			t.Fatalf("the round waits on no answer of GitHub's, want the wait the state shows while a review is asked for")
-		}
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head blocked.") ||
-			!strings.Contains(told[0].Reason, "GitHub holds 1 review request(s) open on the pull request") {
-			t.Fatalf("review-stuck notices %+v, want one naming blocked and the open review request", told)
-		}
-		if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
-			t.Fatalf("the reviewer was told %d times %+v, want once", len(stuck), stuck)
-		}
-		github.read()
-		if again := reviewStuckNotices(t, pool); len(again) != 1 || issuePhase(t, pool) != phase.Reviewing {
-			t.Fatalf("after a second read the notices are %+v in %s, want the one notice and reviewing", again, issuePhase(t, pool))
-		}
-		github.requested = 0
-		github.read()
-		if got := issuePhase(t, pool); got != phase.Accepting {
-			t.Fatalf("LEGION-208 is in %s, want accepting: no review is asked for any more and every check run concluded", got)
-		}
-		if again := reviewStuckNotices(t, pool); len(again) != 1 {
-			t.Fatalf("the architect was told %d times (%+v), want the one notice of the review request", len(again), again)
-		}
-	})
+	apply("approve", approvalWaitingOnDispatch(headOne))
+	standsUntold(t, pool, phase.Accepting, "the approval's head has Dispatch's pass of every check held")
+	if reads != 0 {
+		t.Fatalf("the round asked GitHub for %d merge-state reads, want none: Dispatch's held answer decides the review", reads)
+	}
+	gitHubDeliveredNothing(t, pool, "the round ended on Dispatch's answer with no check run and no merge state of GitHub's")
+}
 
-	t.Run("GitHub's answer unread", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
-		if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
-			t.Fatalf("the approval was refused: %+v", result.Refusal)
-		}
-		if github.reads != 1 {
-			t.Fatalf("the approval asked GitHub for %d reads, want one: the round waits on GitHub's answer", github.reads)
-		}
-		waits(t, pool, "GitHub has answered nothing for the head")
-		github.serve()
-		standsUntold(t, pool, phase.Accepting, "GitHub answered blocked for a mergeable head whose checks concluded")
-	})
+func completeApprovedReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	result := complete(t, pool, engine, "review-complete", reviewerCompletesAt(headOne))
+	if result.Refusal != nil {
+		t.Fatalf("the reviewer's completion = %+v, want it recorded", result.Refusal)
+	}
+	if row := reviewerRow(t, pool); !row.Completed() || row.HandoffCommit != headOne || row.HandoffRecord != "review-1" ||
+		row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
+		t.Fatalf("the reviewer's row = %+v, want the completed handoff and standing approval of %s", row, headOne)
+	}
+}
 
-	t.Run("GitHub answers unknown", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateUnknown)
-		github.apply("approve", approve)
-		waits(t, pool, "GitHub is still computing the merge state")
-		github.state = record.MergeStateBlocked
-		github.read()
-		standsUntold(t, pool, phase.Accepting, "the read after unknown answered blocked")
-	})
+func TestAnApprovalWaitsOnDispatchsPendingCheckAndEndsOnItsNextState(t *testing.T) {
+	t.Parallel()
+	pool, engine, apply := uncheckedRound(t)
+	apply("approve", approvalWaitingOnDispatch(headOne))
+	completeApprovedReview(t, pool, engine)
+	standsUntold(t, pool, phase.Reviewing, "the review is complete and Dispatch holds no answer for the approved head")
 
-	t.Run("a check re-run on the head the settlement already concluded", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.checks = record.HeadChecksRunning
-		github.apply("approve", approve)
-		waits(t, pool, "GitHub's rollup says a check of the head runs again")
-		github.checks = record.HeadChecksConcluded
-		github.read()
-		standsUntold(t, pool, phase.Accepting, "the read after the re-run found nothing of the head running")
-	})
+	apply("dispatch-event:LEGION-208:1001", heldAnswer(1001, "sjawhar/legion", headEarlier, "k1", dispatchPassed, "k1"))
+	standsUntold(t, pool, phase.Reviewing, "Dispatch's pass is of a head the pull request does not stand at")
+	apply("dispatch-event:LEGION-208:1002", heldAnswer(1002, "sjawhar/widgets", headOne, "k1", dispatchPassed, "k1"))
+	standsUntold(t, pool, phase.Reviewing, "Dispatch's pass is of the same commit in a repository the pull request is not in")
 
-	t.Run("GitHub answers blocked before it computed whether the head merges", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
-		github.apply("approve", approve)
-		waits(t, pool, "GitHub has not said the head merges, on a first read")
-		github.read()
-		waits(t, pool, "a second null read a minute after the first is below the floor")
-		github.step = classify.NullMergeableFloor
-		github.read()
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("LEGION-208 is in %s, want reviewing: GitHub still has not said the head merges", got)
-		}
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub has answered `mergeable` null for it on 3 read(s) in a row") {
-			t.Fatalf("review-stuck notices %+v, want one naming three null reads in a row", told)
-		}
-		github.read()
-		if again := reviewStuckNotices(t, pool); len(again) != 1 {
-			t.Fatalf("after a fourth null read the notices are %+v, want the one", again)
-		}
-		github.mergeable, github.checks = record.MergeabilityMergeable, record.HeadChecksConcluded
-		github.read()
-		if got := issuePhase(t, pool); got != phase.Accepting {
-			t.Fatalf("LEGION-208 is in %s, want accepting: the read found the head MERGEABLE", got)
-		}
-	})
+	apply("dispatch-event:LEGION-208:1003", heldAnswer(1003, "sjawhar/legion", headOne, "k1", dispatchPassed, "k1", "k2"))
+	standsUntold(t, pool, phase.Reviewing, "Dispatch holds a pass of k1 and no state of k2, a check of the head's set")
+	apply("dispatch-event:LEGION-208:1004", heldAnswer(1004, "sjawhar/legion", headOne, "k2", dispatchPending, "k1", "k2"))
+	standsUntold(t, pool, phase.Reviewing, "Dispatch holds k2 with no result yet")
 
-	t.Run("a climb's null reads 30 seconds apart after a push to the base", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateUnknown)
-		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, 30*time.Second
-		github.apply("approve", approve)
-		github.read()
-		github.read()
-		waits(t, pool, "three null reads within a minute are GitHub's recompute")
-		github.state, github.mergeable, github.checks = record.MergeStateBlocked, record.MergeabilityMergeable, record.HeadChecksConcluded
-		github.read()
-		standsUntold(t, pool, phase.Accepting, "the recompute answered MERGEABLE")
-	})
+	apply("dispatch-event:LEGION-208:1005", heldAnswer(1005, "sjawhar/legion", headOne, "k2", dispatchPassed, "k1", "k2"))
+	standsUntold(t, pool, phase.Accepting, "Dispatch's next state of the pending check is a pass, and every check of the approved head passed")
+	gitHubDeliveredNothing(t, pool, "the completed review ended even though the GitHub settlement never arrived")
+}
 
-	t.Run("a null mergeable whose next reads fail is told at the time bound", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
-		github.apply("approve", approve)
-		first := github.at
-		unread := intake.PullRequestMergeStateUnread{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
-		clockReads(github.engine, first.Add(classify.NullMergeableTellAfter-time.Second))
-		github.apply("unread-inside", unread)
-		waits(t, pool, "a failed read inside the bound tells nobody")
-		clockReads(github.engine, first.Add(classify.NullMergeableTellAfter))
-		github.apply("unread-at-bound", unread)
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub has answered `mergeable` null for it on 1 read(s) in a row since") {
-			t.Fatalf("review-stuck notices %+v, want one naming the one null read the bound has outlived", told)
-		}
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("LEGION-208 is in %s, want reviewing", got)
-		}
-	})
+func TestDispatchStillLetsAnApprovedReviewEndOnAConcludedFailure(t *testing.T) {
+	t.Parallel()
+	pool, _, apply := uncheckedRound(t)
+	apply("approve", approvalWaitingOnDispatch(headOne))
+	apply("dispatch-event:LEGION-208:1001", heldAnswer(1001, "sjawhar/legion", headOne, "k1", dispatchPassed, "k1", "k2"))
+	standsUntold(t, pool, phase.Reviewing, "Dispatch holds no state of k2, a check of the head's set")
 
-	for _, tc := range []struct{ name, set string }{
-		{"a row recorded blocked before the count and the rollup were read",
-			"reviews_requested = null, head_checks = '', evidence_read_at = '0001-01-01 00:00:00+00', state_read_at = '2026-09-22 00:00:00+00'"},
-		{"a row an earlier release read again at the same head",
-			"reviews_requested = 0, head_checks = 'concluded', state_read_at = '2026-09-22 00:00:00+00', evidence_read_at = '2026-09-21 23:59:00+00'"},
+	apply("dispatch-event:LEGION-208:1002", heldAnswer(1002, "sjawhar/legion", headOne, "k2", dispatchFailed, "k1", "k2"))
+	standsUntold(t, pool, phase.Accepting, "every check of the approved head concluded, k2 failed: a concluded failure ends an approved round as a failed check run does")
+	if held, _ := heldStates(t, pool, "LEGION-208", headOne, ""); held.States["k2"].State != "no" || held.States["k2"].Reason != "fail" {
+		t.Fatalf("after the round ended the record holds k2 as %+v, want Dispatch's failure kept", held.States["k2"])
+	}
+	told := ciSettledMessages(t, pool, headOne)
+	if len(told) == 0 {
+		t.Fatalf("role messages %+v, want the settled answer with its failed check told", roleMessagesOf(t, pool, "LEGION-208"))
+	}
+	for _, message := range told {
+		if !strings.Contains(message.Body, "k2") {
+			t.Fatalf("the settled answer was told to %s as %q, want it to name k2, the check that failed", message.Role, message.Body)
+		}
+	}
+	toldOncePerRole(t, told, "Dispatch settled one answer for the head")
+}
+
+func TestABootEndsAWaitingApprovalsRoundOnDispatchStatesAlreadyHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, head string
+		want       phase.Phase
+		why        string
+	}{
+		{"a held pass of the approved head", headOne, phase.Accepting, "the boot finds a pass of every check of the approved head held"},
+		{"a held pass of a head the pull request does not stand at", headEarlier, phase.Reviewing, "the held pass is of another head"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedMergeStateRound(t, pool, record.MergeStateBlocked)
-			if _, err := pool.Exec(t.Context(), "update pull_requests set "+tc.set+" where issue = 'LEGION-208'"); err != nil {
-				t.Fatalf("leave the row as an earlier release wrote it: %v", err)
-			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
-			if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
-				t.Fatalf("the approval was refused: %+v", result.Refusal)
-			}
-			waits(t, pool, "no read of this release has counted the review requests or read the rollup")
-			github.serve()
-			standsUntold(t, pool, phase.Accepting, "the read wrote a count of none and a rollup with nothing running")
+			t.Parallel()
+			pool, engine, apply := uncheckedRound(t)
+			apply("approve", approvalWaitingOnDispatch(headOne))
+			completeApprovedReview(t, pool, engine)
+			standsUntold(t, pool, phase.Reviewing, "premise: Dispatch holds no answer for the approved head")
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, err := records.PutCheckSet(t.Context(), tx, "LEGION-208", "sjawhar/legion", tc.head, []string{"k1"}, 1001); err != nil {
+					return err
+				}
+				_, err := records.PutCheckState(t.Context(), tx, record.HeldCheckState{Issue: "LEGION-208", Repo: "sjawhar/legion", Head: tc.head,
+					Check: "k1", State: dispatchPassed.state, CICase: dispatchPassed.ciCase, Roles: []string{"tester"}, Seq: 1001})
+				return err
+			})
+			standsUntold(t, pool, phase.Reviewing, "premise: states an earlier release held move nothing before the boot")
+
+			apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
+			standsUntold(t, pool, tc.want, tc.why)
+			gitHubDeliveredNothing(t, pool, "the boot read no GitHub answer")
 		})
 	}
+}
 
-	t.Run("null reads alternating blocked and unknown", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
-		github.apply("approve", approve)
-		waits(t, pool, "one null read, beside blocked")
-		github.state = record.MergeStateUnknown
-		github.read()
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub has answered `mergeable` null for it on 2 read(s) in a row") {
-			t.Fatalf("review-stuck notices %+v, want one naming two null reads in a row after a blocked and an unknown read", told)
+func TestAnApprovedJoinInputEndsItsRoundOnDispatchsPassWhileGitHubHoldsACodeOwnerReviewOpen(t *testing.T) {
+	t.Parallel()
+	const repo, branch, join = "sjawhar/legion", "legion/LEGION-208.b", "legion/LEGION-208.b.join"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone},
+		planTask{id: "b", steps: []string{"implementer", "reviewer", "tester"}, agents: []claim.Agent{"implementer-2", "reviewer-2", "tester-2"},
+			needs: []string{"a", "c"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
+	seedTaskBranch(t, pool, root.Key, "c", "legion/LEGION-208.c")
+	seedTaskBranch(t, pool, root.Key, "b", branch)
+	seedTaskBranch(t, pool, root.Key, "z", claim.IssueBranch(root.Key))
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 45, Branch: branch, Base: join,
+		HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
+	reviewer := agentClaim(t, root.Key, "reviewer-2")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 2,
+		Decision: &record.ReviewDecision{State: "approved", Head: headOne}, HandoffRecord: "review-b", HandoffVersion: 1, Summary: "reviewed"})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, reviewer,
+		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: b. Phase: reviewing. Pull request: #45."}, stepClock, true)
+	seedClaimSession(t, pool, reviewer, "ses-reviewer-2")
+	facts := applyFacts(t, pool, engine)
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		if result := facts(id, fact); result.Refusal != nil {
+			t.Fatalf("%s was refused: %+v", id, result.Refusal)
 		}
-		github.state = record.MergeStateBlocked
-		github.read()
-		github.state = record.MergeStateUnknown
-		github.read()
-		if again := reviewStuckNotices(t, pool); len(again) != 1 {
-			t.Fatalf("after more alternating null reads the notices are %+v, want the one", again)
+	}
+	atReview := func(why string) {
+		t.Helper()
+		if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place != stepPlace(2) {
+			t.Fatalf("task b is %s at %+v, want it running at its review: %s", got.State, got.Place, why)
 		}
-	})
+	}
 
-	t.Run("null reads beside unknown alone", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateUnknown)
-		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
-		github.apply("approve", approve)
-		waits(t, pool, "one null read, beside unknown")
-		github.read()
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head unknown") ||
-			!strings.Contains(told[0].Reason, "on 2 read(s) in a row") {
-			t.Fatalf("review-stuck notices %+v, want one naming unknown and two null reads in a row", told)
-		}
-	})
+	apply("settled-45", intake.PullRequestChecks{Repo: repo, Number: 45, HeadSHA: headOne, Generation: 1, Snapshot: headOne + "-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{}, Cancelled: []string{}})
+	codeOwner := 1
+	apply("read-45", intake.PullRequestMergeability{Repo: repo, Number: 45, Base: join, HeadSHA: headOne, Mergeable: record.MergeabilityMergeable,
+		MergeState: record.MergeStateBlocked, ReviewsRequested: &codeOwner, HeadChecks: record.HeadChecksConcluded,
+		ReadAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)})
+	pr := storedPullRequest(t, pool, repo, 45)
+	if pr == nil || pr.MergeState != record.MergeStateBlocked || pr.ReviewsRequested == nil || *pr.ReviewsRequested != 1 ||
+		!classify.ChecksConcludedOnHead(*pr) || len(pr.Failing) != 0 {
+		t.Fatalf("premise: #45 after GitHub's settlement and answer = %+v, want blocked, one review asked for and every run of its head green", pr)
+	}
+	atReview("Dispatch holds no answer for #45's head")
 
-	t.Run("findings of one head that take turns are each told once", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
-		github.apply("approve", approve)
-		github.read()
-		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("review-stuck notices %+v, want the one of the null mergeable", told)
-		}
-		github.mergeable, github.checks, github.requested = record.MergeabilityMergeable, record.HeadChecksConcluded, 1
-		github.read()
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 2 || !strings.Contains(told[1].Reason, "GitHub holds 1 review request(s) open") {
-			t.Fatalf("review-stuck notices %+v, want a second naming the open review request", told)
-		}
-		for turn := range 2 {
-			github.state, github.mergeable, github.checks = record.MergeStateUnknown, record.MergeabilityUnknown, record.HeadChecksUnread
-			github.read()
-			github.read()
-			github.state, github.mergeable, github.checks = record.MergeStateBlocked, record.MergeabilityMergeable, record.HeadChecksConcluded
-			github.read()
-			if again := reviewStuckNotices(t, pool); len(again) != 2 {
-				t.Fatalf("after turn %d of a null mergeable and the review request again the notices are %+v, want the two", turn+1, again)
-			}
-		}
-	})
+	apply("dispatch-event:LEGION-208:1001", heldAnswer(1001, repo, headEarlier, "k1", dispatchPassed, "k1"))
+	atReview("Dispatch's pass is of a head #45 does not stand at")
 
-	t.Run("draft, a null mergeable, then draft again", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateDraft)
-		github.step = classify.NullMergeableFloor
-		github.apply("approve", approve)
-		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("review-stuck notices %+v, want the one of draft", told)
-		}
-		github.state, github.mergeable, github.checks = record.MergeStateUnknown, record.MergeabilityUnknown, record.HeadChecksUnread
-		github.read()
-		github.read()
-		if told := reviewStuckNotices(t, pool); len(told) != 2 {
-			t.Fatalf("review-stuck notices %+v, want a second of the null mergeable", told)
-		}
-		github.state, github.mergeable, github.checks = record.MergeStateDraft, record.MergeabilityMergeable, record.HeadChecksConcluded
-		github.read()
-		if again := reviewStuckNotices(t, pool); len(again) != 2 {
-			t.Fatalf("after draft again the notices are %+v, want the two", again)
-		}
-	})
-
-	t.Run("a decision an earlier release marked keeps its finding", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateDraft)
-		github.step = classify.NullMergeableFloor
-		github.apply("approve", approve)
-		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("review-stuck notices %+v, want the one of draft", told)
-		}
-		if _, err := pool.Exec(t.Context(), `update phases set decision = decision - 'toldStuck'
-			where issue = 'LEGION-208' and role = 'reviewer'`); err != nil {
-			t.Fatalf("leave the mark as an earlier release wrote it: %v", err)
-		}
-		github.read()
-		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("after draft read again the notices are %+v, want the one: the earlier release told draft", told)
-		}
-		github.state, github.mergeable, github.checks = record.MergeStateUnknown, record.MergeabilityUnknown, record.HeadChecksUnread
-		github.read()
-		github.read()
-		if told := reviewStuckNotices(t, pool); len(told) != 2 {
-			t.Fatalf("review-stuck notices %+v, want a second of the null mergeable", told)
-		}
-		github.state, github.mergeable, github.checks = record.MergeStateDraft, record.MergeabilityMergeable, record.HeadChecksConcluded
-		github.read()
-		if again := reviewStuckNotices(t, pool); len(again) != 2 {
-			t.Fatalf("after draft again the notices are %+v, want the two: the earlier release's finding must be kept", again)
-		}
-	})
-
-	t.Run("a review request withdrawn", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBlocked)
-		github.requested = 1
-		github.apply("approve", approve)
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("LEGION-208 is in %s, want reviewing while a review is asked for", got)
-		}
-		github.requested = 0
-		reads := len(github.answered)
-		github.apply("withdrawn", intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne})
-		if len(github.answered) != reads+1 {
-			t.Fatalf("the withdrawn request asked GitHub for %d reads, want one", len(github.answered)-reads)
-		}
-		if got := issuePhase(t, pool); got != phase.Accepting {
-			t.Fatalf("LEGION-208 is in %s, want accepting: the read after the withdrawal found no request open", got)
-		}
-	})
-
-	t.Run("a check run of the head is still running", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
-			CheckedHead: headEarlier, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headEarlier, Conclusion: record.RunSucceeded}}})
-		github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
-		github.apply("approve", approve)
-		if len(github.answered) != 1 {
-			t.Fatalf("GitHub answered %v, want the one read the approval asked for", github.answered)
-		}
-		waits(t, pool, "GitHub answers blocked while a check run of the head runs")
-		github.apply("settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Generation: 1, Snapshot: "settled",
-			CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 2}}, Failing: []string{}, Cancelled: []string{}})
-		if len(github.answered) != 2 || github.answered[1] != record.MergeStateBlocked {
-			t.Fatalf("GitHub answered %v, want a second read, asked by the settlement, answered blocked", github.answered)
-		}
-		standsUntold(t, pool, phase.Accepting, "every check run of the head has concluded and GitHub answers blocked")
-	})
-
-	t.Run("GitHub answers draft", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateDraft)
-		github.apply("approve", approve)
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("LEGION-208 is in %s, want reviewing: GitHub reports a draft", got)
-		}
-		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head draft.") {
-			t.Fatalf("review-stuck notices %+v, want one naming draft", told)
-		}
-		if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
-			t.Fatalf("the reviewer was told %d times %+v, want once", len(stuck), stuck)
-		}
-		if !waitsOnGitHub(t, pool) {
-			t.Fatalf("the stuck round waits on no answer of GitHub's, want the wait the state shows")
-		}
-		github.read()
-		if again := reviewStuckNotices(t, pool); len(again) != 1 || issuePhase(t, pool) != phase.Reviewing {
-			t.Fatalf("after a second draft read the notices are %+v in %s, want the one notice and reviewing", again, issuePhase(t, pool))
-		}
-	})
+	apply("dispatch-event:LEGION-208:1002", heldAnswer(1002, repo, headOne, "k1", dispatchPassed, "k1"))
+	if got := tasksOf(t, pool, engine, root.Key)["b"]; got.State != record.TaskRunning || got.Place.Kind != record.PlaceStep || got.Place.Position <= 2 {
+		t.Fatalf("task b is %s at %+v, want it running past its review: the approval of #45's head stands and Dispatch holds its pass, whatever GitHub says of merging #45",
+			got.State, got.Place)
+	}
+	if after := storedPullRequest(t, pool, repo, 45); after == nil || after.State != record.PullRequestOpen {
+		t.Fatalf("#45 after the round ended = %+v, want it still open: an input of z merges with z's join, never on its own", after)
+	}
 }

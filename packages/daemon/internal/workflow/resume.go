@@ -64,6 +64,11 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.startReleaseStopped(ctx, tx, owners); err != nil {
 		return intake.Result{}, err
 	}
+	for _, issue := range owners.issues {
+		if err := e.recheckReviews(ctx, tx, issue, "", ""); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
 }
 

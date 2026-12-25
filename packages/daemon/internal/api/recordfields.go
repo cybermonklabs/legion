@@ -292,7 +292,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Running", Column: ColumnAgents, Keys: []string{"tasks"},
 		Reason: "a task waiting for an agent names that agent's delivered step in tasks.waitsFor"},
 	{Field: "JoinedReviewTasks", Column: ColumnWithheld,
-		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows: no contract entry of the state names a key for them, and what the review round of such a join waits on from GitHub is served as the issue's mergeWait"},
+		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows and used when settling the review"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},
 		Reason: "the role of the step an issue at step, or held from it, stands at, as its last write recorded it, which the phase alone does not name and the state events name too"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},

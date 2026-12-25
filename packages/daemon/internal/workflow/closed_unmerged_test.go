@@ -97,6 +97,7 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 	if set := pullRequestSetOf(t, pool, root.Key); !slices.Contains(set, "sjawhar/legion#42") {
 		t.Fatalf("after the close of %s the set of %s is %v, want sjawhar/legion#42 in it", linkedPR, root.Key, set)
 	}
+	seedSettledChecks(t, pool, root.Key, "sjawhar/legion", headOne)
 
 	mustSpend(t, "reviewer approves #42", apply("approve-42", intake.PullRequestReview{
 		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, HeadSHA: headOne,

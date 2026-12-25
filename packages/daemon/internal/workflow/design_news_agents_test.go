@@ -47,6 +47,7 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + key,
 		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
+	seedSettledChecks(t, pool, key, "sjawhar/legion", headOne)
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
 	seedTold(t, pool, key, record.AudienceHolder, took3)
 

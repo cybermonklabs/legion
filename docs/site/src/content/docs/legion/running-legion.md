@@ -172,22 +172,16 @@ and the permission. An App registered before a permission joined its manifest la
 until you add it in the App's settings on GitHub and each account that installed the App
 approves it. The controller, which works no repository, holds a read lease of the review App on
 each account instead: read access to contents, metadata, pull requests, issues, Actions, checks,
-commit statuses and attestations (`appauth.readPermissions`), cut down the same way. The daemon
-itself reads GitHub with the implement App too, at these moments and at no other: as the workflow
-runtime starts, each open pull request whose record owes the start a read (below), and a start read
-that finds GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
-been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
-ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
-for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
-and a push to the base asks for each such issue whose pull request is open on that base; after a
-ladder whose five
-reads all answered `unknown`, or a second read of a conflict whose five attempts answered no
-state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
-answers a state, the head moves or the pull request is no longer open, each
-read logged with its wait; a minute after a read found the head conflicting with its base, to
-read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue, unless GitHub's reason is `MERGE`: the daemon then applies the merge that
-removal reports, or leaves the merge to the pull request's `closed` event where it reports none.
+commit statuses and attestations (`appauth.readPermissions`), cut down the same way.
+The daemon also reads GitHub with the implement App.
+Startup reads the open pull requests whose records owe a read (below).
+The daemon reads a pull request's state during an implementer or merger handoff and reads open pull requests on a base that moves.
+When a read starts the merge-state ladder, the daemon reads up to five times at half-minute intervals.
+If all five reads answer `unknown`, or if all five attempts to confirm a conflict answer no state, the daemon retries after one, two, four and eight minutes, then every ten minutes.
+It logs the wait on each read and stops when GitHub answers, the head moves or the pull request closes.
+The daemon confirms a conflict with a second read one minute after the first.
+It also reads a pull request after GitHub reports its removal from the merge queue, unless the reason is `MERGE`.
+For `MERGE`, the daemon applies the merge if the removal reports one, or waits for the pull request's `closed` event.
 For an issue in `merging`, or held from it but not for its children, a push to its base, and the
 daemon's start where the record owes it a read, each ask for a single merge-state read, with no
 ladder or follow-up on `unknown`.
@@ -286,8 +280,7 @@ needs a webhook or a separate read:
   lookup, checked inside the synchronize's transaction.
   A push the read cannot rebuild is left to its own webhook.
   The merge-queue read remains bound to its head and applies no synchronize.
-- **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
-  a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
+- **A mergeability and a merge state.** The daemon records GitHub's answer for the head, including a conflict with its base.
 - **A change of base branch.** The edit webhook records a new base for the current head and
   queues a merge-state read. If the edit names a different head, the daemon asks GitHub rather
   than treating the edit as a push. An older edit cannot put the base branch back.
@@ -310,8 +303,7 @@ For a next change after a retained merge, with no own pull request and only an e
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
-A record owes the start a read if it has no usable merge answer, if its base has moved, or
-if the review round would ask for another read. An unreadable record also gets one read.
+A record owes the start a read if it has no usable merge answer or its base has moved.
 These reads replace work that the restart stopped.
 If the daemon detects that its GitHub consumer starts past a gap, it records that the
 project's open pull requests need a read. This includes a surviving consumer whose stored
@@ -2300,7 +2292,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
   open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-17T10:15:02Z
-  merge waits: 2; the oldest head, WIDGETS-11 #38, head 9c1f0be, GitHub said blocked, read 2026-10-03T10:40:11Z
+  merge waits: none
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
@@ -2509,21 +2501,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
 
-  The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
-  state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
-  when it is in another repository than the issue's own pull request), the head, and what the record holds
-  of the daemon's last read of that head (`merge waits: none` when no round waits). The part after
-  the head reads one of four ways, each saying what the record holds; only a reading with a state
-  on record says `GitHub said`. `GitHub said blocked, read 2026-10-19T09:00:00Z` is the state GitHub
-  gave for this head and the moment of the daemon's read that gave it. `GitHub said blocked, read
-  time not recorded` is a state GitHub gave for this head with no moment of the read beside it:
-  the time is what is missing, never the read, and the daemon's next read of the pull request
-  records it. `read 2026-10-19T09:00:00Z with no merge state` is a read of this head whose answer
-  carried no merge state, which is rare. `no read recorded for this head` says the record holds no
-  read of this head yet, and the daemon's next read of the pull request fills it. The line says "the oldest head" because that is
-  what it is oldest by: the head that has stood longest, the smallest `headUpdatedAt`, and not the
-  round read longest ago, although the read is the only moment the line prints — the wait an
-  operator acts on is the one a head has sat through.
+  The `merge waits` line reports GitHub review waits when the CLI reads an older daemon.
+  Review rounds on the current daemon wait for Dispatch's check answer for their approved head.
 
   The `agents in a tool call` line names every working claim whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,

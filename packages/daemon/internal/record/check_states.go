@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type HeldCheckState struct {
@@ -19,6 +23,22 @@ type HeadStates struct {
 	States map[string]HeldCheckState
 }
 
+func (h HeadStates) Settled() bool {
+	if h.Checks == nil {
+		return false
+	}
+	for _, check := range h.Checks {
+		state := h.States[check]
+		switch {
+		case state.State == "yes":
+		case state.State == "no" && (state.Reason == dispatch.PassStandsReasonFail || cicase.Ended(state.CICase)):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error) {
 	roles := state.Roles
 	if roles == nil {
@@ -29,7 +49,7 @@ func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheck
 		on conflict (issue, repo, head, check_id) do update set state = excluded.state, reason = excluded.reason,
 			roles = excluded.roles, ci_case = excluded.ci_case, dispatch_seq = excluded.dispatch_seq
 		where check_states.dispatch_seq < excluded.dispatch_seq`,
-		state.Issue, state.Repo, state.Head, state.Check, state.State, state.Reason, roles, state.CICase, state.Seq)
+		state.Issue, strings.ToLower(state.Repo), state.Head, state.Check, state.State, state.Reason, roles, state.CICase, state.Seq)
 	if err != nil {
 		return false, fmt.Errorf("put the state of check %s of %s at %s of %s at sequence %d: %w", state.Check, state.Issue, state.Head, state.Repo, state.Seq, err)
 	}
@@ -43,7 +63,7 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 	tag, err := tx.Exec(ctx, `insert into check_state_sets (issue, repo, head, checks, dispatch_seq) values ($1, $2, $3, $4, $5)
 		on conflict (issue, repo, head) do update set checks = excluded.checks, dispatch_seq = excluded.dispatch_seq
 		where check_state_sets.dispatch_seq < excluded.dispatch_seq`,
-		issue, repo, head, checks, seq)
+		issue, strings.ToLower(repo), head, checks, seq)
 	if err != nil {
 		return false, fmt.Errorf("put the set of checks of %s at %s of %s at sequence %d: %w", issue, head, repo, seq, err)
 	}
@@ -51,6 +71,7 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 }
 
 func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error) {
+	repo = strings.ToLower(repo)
 	held := HeadStates{States: map[string]HeldCheckState{}}
 	err := tx.QueryRow(ctx, `select checks from check_state_sets where issue = $1 and repo = $2 and head = $3`,
 		issue, repo, head).Scan(&held.Checks)

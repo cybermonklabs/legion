@@ -226,6 +226,7 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 			report := restartedAttesterReport(t, rig, gen, claim.RoleReviewer, "rev-r", "", "r-reviewed")
 			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
+			seedSettledChecks(t, rig.pool, waitRoot, waitRepo, "head-r")
 			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
 				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true,

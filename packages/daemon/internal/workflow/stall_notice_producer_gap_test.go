@@ -342,16 +342,18 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 			}
 			assertPhase(t, pool, phase.Reviewing)
 			if outcome := classify.MergeOutcomeOf(pr, read.ReadAt); outcome != classify.MergeWaitsQuietly {
-				t.Fatalf("approval gate after newer %s = %v, want a quiet wait", tc.name, outcome)
+				t.Fatalf("GitHub's merge outcome after newer %s = %v, want a quiet wait", tc.name, outcome)
 			}
 			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute+time.Second), 1, conflictHead, read.ReadAt.Add(time.Second))
 			assertPhase(t, pool, phase.Reviewing)
 			if decision := reviewerDecision(t, pool); decision == nil || decision.Head != conflictHead || decision.State != "approved" {
-				t.Fatalf("approval = %+v, want recorded approval waiting on the read, not a rejected webhook", decision)
+				t.Fatalf("approval = %+v, want a recorded approval waiting for Dispatch", decision)
 			}
 			stallGapAssertNotices(t, pool)
 			stallGapNoChecksRedNotice(t, pool)
 			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), stallGapCleanRead(conflictHead, 3*time.Minute))
+			assertPhase(t, pool, phase.Reviewing)
+			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), heldAnswer(1, statesRepo, conflictHead, "ci", dispatchPassed, "ci"))
 			assertPhase(t, pool, phase.Accepting)
 		})
 	}

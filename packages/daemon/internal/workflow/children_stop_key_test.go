@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
@@ -65,16 +67,14 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		putProductionCheck(t, pool, check)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: check.Role})
 	}
-	reviewIssue := func(t *testing.T) (*pgxpool.Pool, record.PhaseRow) {
+	reviewIssue := func(t *testing.T) *pgxpool.Pool {
 		t.Helper()
 		pool := migratedPool(t)
 		stepRootOf(t, pool, key, phase.Reviewing)
-		row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			Decision: &record.ReviewDecision{State: "approved", Head: "head"}}
-		seedPhase(t, pool, row)
-		return pool, row
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer})
+		return pool
 	}
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head", state: "blocked", reason: "GitHub answers blocked"}
+	stuck := round{outcome: roundStuck, cause: stuckUndecided, head: "head", reason: "the reviewer completed without a deciding review"}
 	wantNotice := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		notices := reviewStuckNotices(t, pool)
@@ -136,7 +136,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		}
 	})
 	t.Run("reviewersClaim", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
+		pool := reviewIssue(t)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			s, err := engine.standingScope(ctx, tx, issue)
 			if err != nil {
@@ -149,22 +149,22 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			return err
 		})
 	})
-	t.Run("tellStuckMergeState", func(t *testing.T) {
-		pool, row := reviewIssue(t)
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			return engine.tellStuckMergeState(ctx, tx, s, row, stuck, "the reviewer")
-		})
-		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindRoleMessage)); len(rows) != 0 {
-			t.Fatalf("the merge state queued %d role messages, want none without a reviewer claim", len(rows))
+	t.Run("settled Dispatch checks", func(t *testing.T) {
+		pool := reviewIssue(t)
+		engine := readsAfter(3 * time.Minute)
+		logged := &testlog.Buffer{}
+		engine.log = slog.New(slog.NewJSONHandler(logged, nil))
+		applyRefusingNothing(t, pool, engine, failedDispatchCheck(key, statesRepo, "head", "unit"))
+		if held, _ := heldStates(t, pool, key, "head", ""); !held.Settled() {
+			t.Fatalf("the record holds %+v, want the settled Dispatch answer", held)
 		}
-		wantNotice(t, pool)
+		if skipped := unnamedLines(t, logged); len(skipped) == 0 {
+			t.Fatal("the settlement did not reach recipient resolution for the issue with no claim")
+		}
+		assertRoleMessages(t, pool, key, nil)
 	})
 	t.Run("tellStuckReview", func(t *testing.T) {
-		pool, _ := reviewIssue(t)
+		pool := reviewIssue(t)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			s, err := engine.standingScope(ctx, tx, issue)
 			if err != nil {

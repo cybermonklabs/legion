@@ -439,6 +439,8 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	apply(0, conflictingRead())
 	staysIn(phase.Reviewing)
 	apply(conflictConfirmWait, conflictingRead())
+	staysIn(phase.Reviewing)
+	apply(2*time.Minute, heldAnswer(1001, "sjawhar/legion", conflictHead, "ci", dispatchPassed, "ci"))
 	staysIn(phase.Accepting)
 	apply(3*time.Minute, rootsSignOff(t, pool, readsAfter(3*time.Minute), "LEGION-208"))
 	staysIn(phase.Retro)

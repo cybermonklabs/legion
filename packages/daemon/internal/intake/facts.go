@@ -1860,6 +1860,8 @@ func LookIDLine(id string) string {
 	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
 }
 
+const DaemonSource = "daemon"
+
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := hooksFor(fact)
@@ -1942,7 +1944,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
+		rec := &recording{source: source, held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err

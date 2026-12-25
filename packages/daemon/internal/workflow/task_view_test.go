@@ -166,6 +166,9 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if _, err := engine.store.PutCheckSet(ctx, tx, root.Key, pr.Repo, pr.HeadSHA, []string{}, 1); err != nil {
+			return err
+		}
 		pulls, err := engine.roundPullsOn(ctx, tx, s, pr)
 		if err != nil {
 			return err

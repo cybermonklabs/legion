@@ -415,6 +415,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

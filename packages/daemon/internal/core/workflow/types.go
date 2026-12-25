@@ -124,21 +124,10 @@ type PullRequest struct {
 	CleanReviewFrom   string
 	PendingReviewFrom string
 
-	Pushes             []Push
-	MergeState         string
-	Mergeability       string
-	HeadChecks         string
-	Checks             string
-	ReviewRequests     int64
-	ReviewRequestsRead bool
-	NullMergeableReads int64
-	NullMergeableSince core.Time
-	StateReadAt        core.Time
-	EvidenceReadAt     core.Time
-	ConflictRead       string
-	ConflictingHead    string
-	Decision           ReviewDecision
-	CommentReviews     bool
+	Pushes         []Push
+	ChecksSettled  bool
+	Decision       ReviewDecision
+	CommentReviews bool
 }
 
 type Task struct {

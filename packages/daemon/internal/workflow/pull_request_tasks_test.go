@@ -81,12 +81,9 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 
 			seeded := pullRequestsOf(t, pool, root.Key)
 			mustTake(t, "the settlement of #42", apply("settled", settledAt("head", 1, "unit")))
-			body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-			assertRoleMessages(t, pool, root.Key, []record.RoleMessage{
-				{Role: roleToken(t, claim.RoleArchitect), Body: body},
-				{Role: roleToken(t, claim.RoleReviewer), Body: body},
-				{Role: roleToken(t, claim.RoleImplementer), Body: body},
-			})
+			mustTake(t, "Dispatch's answer for #42", apply("dispatch-settled", failedDispatchCheck(root.Key, statesRepo, "head", "unit")))
+			assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, root.Key), "sjawhar/legion#42", "head", "unit",
+				roleToken(t, claim.RoleArchitect), roleToken(t, claim.RoleReviewer), roleToken(t, claim.RoleImplementer))
 			settled := pullRequestsOf(t, pool, root.Key)
 			assertOtherRowsKept(t, "the settlement of #42", 42, seeded, settled)
 
@@ -122,6 +119,7 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	seeded := pullRequestsOf(t, pool, root.Key)
 	mustTake(t, "the settlement of a's head", apply("a-settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 44, HeadSHA: "head-a",
 		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, Generation: 1, Snapshot: "head-a-1", Failing: []string{"unit"}}))
+	mustTake(t, "Dispatch's answer for a's head", apply("a-dispatch", failedDispatchCheck(root.Key, statesRepo, "head-a", "unit")))
 	var told, want []string
 	for _, message := range roleMessagesOf(t, pool, root.Key) {
 		if !strings.Contains(message.Body, "sjawhar/legion#44") || !strings.Contains(message.Body, "head-a") {
@@ -271,7 +269,7 @@ func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 	}{
 		{name: "the running reviewer is told"},
 		{name: "the stopped reviewer is told", stopped: true},
-		{name: "the woken reviewer is excluded", released: true},
+		{name: "the released reviewer is woken and told Dispatch's answer", released: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -302,13 +300,9 @@ func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 
 			mustTake(t, "the settlement of a's pull request", rig.apply("a-settled", settlement("head1", "build")))
 
-			body := toldBody("CI settled at head1: \"build\" failed")
-			want := []record.RoleMessage{{Role: roleToken(t, claim.RoleArchitect), Body: body}}
-			if !tc.released {
-				want = append(want, record.RoleMessage{Role: string(reviewer), Body: body})
-			}
-			want = append(want, record.RoleMessage{Role: string(agentClaim(t, "LEGION-208", "implementer-a")), Body: body})
-			assertRoleMessages(t, rig.pool, "LEGION-208", want)
+			mustTake(t, "Dispatch's answer for a's pull request", rig.apply("a-dispatch", failedDispatchCheck("LEGION-208", statesRepo, "head1", "build")))
+			assertDispatchNoticeRecipients(t, roleMessagesOf(t, rig.pool, "LEGION-208"), "sjawhar/legion#42", "head1", "build",
+				roleToken(t, claim.RoleArchitect), string(reviewer), string(agentClaim(t, "LEGION-208", "implementer-a")))
 			starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
 			if tc.released {
 				if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Claim != reviewer {

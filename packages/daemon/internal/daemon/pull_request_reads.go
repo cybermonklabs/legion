@@ -260,19 +260,6 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 
-func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
-		return
-	}
-	at := time.Now().UTC()
-	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
-			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
-	}
-}
-
 func (w *workflowRuntime) mergeabilityEventID(pr record.PullRequest, readAt time.Time) string {
 	return fmt.Sprintf("mergeability:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, readAt.UnixNano())
 }

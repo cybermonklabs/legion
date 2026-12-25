@@ -165,6 +165,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
 					if pull.State == record.PullRequestOpen {
+						seedSettledChecks(t, r.pool, key, pull.Repo, pull.HeadSHA)
 						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
 							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
 								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,

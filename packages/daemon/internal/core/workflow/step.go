@@ -185,7 +185,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	endsRetro := current && stands == Retro
 
-	before := reviewRound(s, t, row, at)
+	before := reviewRound(s, t, row)
 	row.Reviews = reviewHistory(s, t, row)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
@@ -272,7 +272,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
 			st.returnWork(ti, 0, carried, "", ended, worked)
 		default:
-			st.settleRound(ti, row, before, at, carried, ended, worked)
+			st.settleRound(ti, row, before, carried, ended, worked)
 		}
 	}
 	if stands == Retro && r.Rating != 0 {

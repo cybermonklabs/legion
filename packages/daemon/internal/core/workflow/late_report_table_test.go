@@ -24,7 +24,7 @@ func lateReportState(completed, aMerged bool) State {
 	}
 	return State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true, MovedAt: 100,
-		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Repo: "o/r", Number: 12, Task: "c", MergeState: "clean"},
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Repo: "o/r", Number: 12, Task: "c", ChecksSettled: true},
 		Tasks:       []Task{a, c},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 			{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}},
