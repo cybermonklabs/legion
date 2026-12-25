@@ -573,7 +573,7 @@ var issueBoardIndexArmsV2 = `
 	    select read_mark.issue_key from user_issue_state read_mark
 	    where read_mark.login = $7
 	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
-	  ) and i.key not in (select never.key from issues_never_appended never))
+	  ))
 	  and ` + issueQArmV2("$8", "$3", true)
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
