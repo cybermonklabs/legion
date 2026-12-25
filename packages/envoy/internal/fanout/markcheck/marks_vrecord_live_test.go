@@ -432,8 +432,8 @@ func TestMarksVRecord2Unanswered(t *testing.T) {
 		return fanouttest.UndecodedAuthorityHead(t, r.Ops, f.Proxy, sid, fanouttest.Unanswered, vrAuthority(binding, false, projects...))
 	}
 	_, releaseFirst := held(first, 1, Project, "P7")
-	_, releaseRaise := held(raise, 1, Project)
-	_, releaseEndA := held(endA, 1, Project)
+	_, releaseRaise := held(raise, 1, Project, "P5")
+	_, releaseEndA := held(endA, 1, Project, "P6")
 	ownKey, releaseOwn := held(endBOwn, 1, Project, "P4")
 	otherKey, releaseOther := held(endBOther, 2, Project, "P4")
 	for _, release := range []func(){releaseFirst, releaseRaise, releaseEndA, releaseOwn, releaseOther} {
