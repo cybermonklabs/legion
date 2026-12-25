@@ -10,10 +10,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type storedOpenedHit struct {
@@ -147,6 +149,74 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createSixIssuesNaming(t, handler, "EARLY", "Lanternwick")
+	t.Run("two planner readers leave audit writes live and prevent input changes", func(t *testing.T) {
+		ctx := t.Context()
+		var readers [2]pgx.Tx
+		pids := make([]int32, len(readers))
+		for i := range readers {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
+				t.Fatal(err)
+			}
+			explainHoldPlannerInputs(t, tx, "the concurrent search")
+			readers[i], pids[i] = tx, int32(tx.Conn().PgConn().PID())
+		}
+		var held int
+		if err := database.Pool.QueryRow(ctx, `select count(distinct pid) from pg_locks
+			where pid = any($1::int[]) and relation = 'public.issues'::regclass
+			  and mode = 'ShareLock' and granted`, pids).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != len(readers) {
+			t.Fatalf("the planner fixture held %d shared input locks, want %d", held, len(readers))
+		}
+		record, _ := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
+		served.detached.Wait()
+		oneSearchRecord(t, database, "id = $1::uuid", record)
+		statements := []string{"update public.issues set title = title where false", "analyze public.issues"}
+		waiting := make([]chan error, len(statements))
+		for i, statement := range statements {
+			conn, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid := int32(conn.Conn().PgConn().PID())
+			done := make(chan error, 1)
+			waiting[i] = done
+			go func() {
+				defer conn.Release()
+				_, err := conn.Exec(ctx, statement)
+				done <- err
+			}()
+			testwait.Until(t, statement+" to wait for a planner reader", func() ([]int32, bool) {
+				select {
+				case err := <-done:
+					t.Fatalf("%s finished before the planner locks were released: %v", statement, err)
+				default:
+				}
+				var blockers []int32
+				if err := database.Pool.QueryRow(ctx, "select pg_blocking_pids($1)", pid).Scan(&blockers); err != nil {
+					t.Fatal(err)
+				}
+				return blockers, slices.Contains(blockers, pids[0]) && slices.Contains(blockers, pids[1])
+			})
+		}
+		for _, tx := range readers {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, done := range waiting {
+			if err := testwait.Receive(t, statements[i]+" after release", done); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Log("both samplers held the input fence; the audit committed, and UPDATE and ANALYZE completed after release")
+	})
 	release := holdLock(t, database, "lock table search_records in share mode")
 	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
 	awaitLockWaiters(t, database, 1)
