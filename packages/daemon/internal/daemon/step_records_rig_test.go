@@ -501,24 +501,6 @@ func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteReques
 	return status, string(body)
 }
 
-func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
-	r.t.Helper()
-	r.approveAt(reviewer, number, stepRecordsHead)
-}
-
-func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
-	r.t.Helper()
-	repository := r.githubRepository
-	if repository == "" {
-		repository = liveRepo
-	}
-	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved.",
-		PullRequest: &api.ReviewPullRequest{Repo: repository, Number: number}})
-	if submitted.Head != head {
-		r.t.Fatalf("the daemon posted the reviewer's approval of %s#%d at %s, want %s", repository, number, submitted.Head, head)
-	}
-}
-
 func (r *stepRecordsRig) accept() {
 	r.t.Helper()
 	if into, want := r.signOff(r.key), r.lastStepInto(); into != want {

@@ -351,56 +351,6 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	})
 }
 
-func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	until := fixedNow.Add(time.Hour)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}
-	putIssue(t, pool, root)
-	parentKey := root.Key
-	putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "merged child", Tree: root.Key, Parent: &parentKey,
-		Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1})
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets", Number: 42,
-			Branch: "legion/LEGION-209", HeadSHA: "head", Failing: []string{}}); err != nil {
-			t.Fatalf("seed pull request: %v", err)
-		}
-	})
-	childStarts := func() []string {
-		t.Helper()
-		rows, err := pool.Query(context.Background(), `select payload->>'role' || ':' || coalesce(payload->>'phase', '') || ':' || coalesce(payload->>'checkLook', '0')
-			from outbox where issue = 'LEGION-209' and kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> '' order by id`)
-		if err != nil {
-			t.Fatalf("read the child's starts: %v", err)
-		}
-		defer rows.Close()
-		var starts []string
-		for rows.Next() {
-			var start string
-			if err := rows.Scan(&start); err != nil {
-				t.Fatalf("scan a start: %v", err)
-			}
-			starts = append(starts, start)
-		}
-		return starts
-	}
-	if _, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge"}, engine, admission); err != nil {
-		t.Fatalf("ApplyFact merge: %v", err)
-	}
-	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || got.Status != "testing" || len(starts) != 0 {
-		t.Fatalf("the merged child while its tree lingers = %s/%s with starts %v, want verifying/testing with none", got.Phase, got.Status, starts)
-	}
-	if got := superviseOps(t, pool, "LEGION-209", "issue_close"); got != 0 {
-		t.Fatalf("issue_close rows of the lingering member = %d, want none: the tree's close retires its claims", got)
-	}
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
-	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || len(starts) != 0 {
-		t.Fatalf("the merged child after re-admission = %s with starts %v, want verifying with nobody started", got.Phase, starts)
-	}
-}
-
 func superviseOps(t *testing.T, pool *pgxpool.Pool, issue, op string) int {
 	t.Helper()
 	var count int

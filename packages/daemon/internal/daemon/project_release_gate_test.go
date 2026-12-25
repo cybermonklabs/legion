@@ -295,10 +295,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
-// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
-// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
-// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
-// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"

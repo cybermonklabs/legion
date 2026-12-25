@@ -643,17 +643,6 @@ type P0BoundChanged struct {
 
 func (P0BoundChanged) namedIssue() (string, bool) { return "", false }
 
-type PullRequestMerged struct {
-	Repo     string
-	Number   int
-	MergeSHA string
-	HeadSHA  string
-	Base     string
-	MergedAt time.Time
-}
-
-func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
-
 type HandoffComplete struct {
 	Issue string
 	Role  claim.Role

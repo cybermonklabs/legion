@@ -4,9 +4,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func newestOutboxID(t *testing.T, pool *pgxpool.Pool) int64 {
@@ -33,20 +30,4 @@ func noHoldTold(t *testing.T, pool *pgxpool.Pool, key, after, why string) {
 	if holds := noticesOf(t, pool, key, "pr-holds-close"); len(holds) > 0 {
 		t.Errorf("%s told the architect %+v, want no pull request holding the close: %s", after, holds, why)
 	}
-}
-
-func TestALinkUnderTheOtherNameOfARenameHoldsNoCloseOnceItsPullRequestMerged(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := renamedEngine(renamedLegion)
-	engine.cfg.ProductionCheckRole = ""
-	root := stepRoot(t, pool, phase.Merging)
-	seedAt(t, pool, root, phase.Merging)
-	apply := applyFacts(t, pool, engine)
-	mustSpend(t, "the link of cybermonklabs/legion#42", apply("linked-42", linkEvent(t, pool, root.Key, "", 2,
-		intake.PullRequestLink{Repo: "cybermonklabs/legion", Number: 42})))
-
-	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "cybermonklabs/legion", Number: 42, MergeSHA: "merge-42"}))
-	noHoldTold(t, pool, root.Key, "the merge of #42", "the link names #42, which merged")
-	closedDone(t, pool, root.Key, "the merge of #42, linked under the repository's new name")
 }

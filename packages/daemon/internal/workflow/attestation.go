@@ -141,55 +141,6 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 }
 
-func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
-	position := s.walk.Place.Position
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		position = joined
-	}
-	inputs := s.plan.AttestedInputs(s.walk.Task, position)
-	if len(inputs) == 0 {
-		return true, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return false, err
-	}
-	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {
-		return false, nil
-	}
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	var approvals []record.Attestation
-	for _, id := range inputs {
-		input, _ := s.plan.TaskOf(id)
-		head := row.Decision.Head
-		a, read := evidenceOf(evidence, id, task.Task, position)
-		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
-			return false, nil
-		}
-		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
-		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
-		if input.PassedHead == "" || id != task.Task && !s.plan.ReadyToAttest(input) || !constructed && !read {
-			return false, nil
-		}
-		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
-			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
-	}
-	for _, a := range approvals {
-		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int, entry int64, evidence []record.Attestation) []string {
 	var failed []string
 	for _, id := range stored.AttestedInputs(task.Task, position) {
@@ -513,4 +464,53 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	return nil
+}
+
+func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
+	position := s.walk.Place.Position
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		position = joined
+	}
+	inputs := s.plan.AttestedInputs(s.walk.Task, position)
+	if len(inputs) == 0 {
+		return true, nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return false, err
+	}
+	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {
+		return false, nil
+	}
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return false, err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	var approvals []record.Attestation
+	for _, id := range inputs {
+		input, _ := s.plan.TaskOf(id)
+		head := row.Decision.Head
+		a, read := evidenceOf(evidence, id, task.Task, position)
+		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
+			return false, nil
+		}
+		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
+		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
+		if input.PassedHead == "" || id != task.Task && !s.plan.ReadyToAttest(input) || !constructed && !read {
+			return false, nil
+		}
+		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
+			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
+			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
+	}
+	for _, a := range approvals {
+		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }

@@ -74,24 +74,23 @@ type lateCompletionLive struct {
 	oldSubcase      oldSubcase
 	rollbackSubcase string
 	retainedTurns   map[claim.Token]int
-	mergerCall      *paneCall
 	unrelatedKey    string
 	liveAgentProof
-	dispatch                                                    *handoffDispatch
-	tokens                                                      *workflowTokenRecorder
-	key, title, head                                            string
-	number                                                      int
-	github                                                      *liveGitHub
-	panes                                                       map[claim.Token]*completionStandin
-	spare                                                       *paneStandin
-	home, profile                                               string
-	overlays                                                    map[claim.Token][]string
-	spareOverlays                                               []string
-	workspace, testerCommit                                     string
-	run                                                         fixturegit.Runner
-	implementerCall, testerCall, reviewerApproval, reviewerCall *paneCall
-	implementRecord, testRecord, reviewRecord                   handoffRecord
-	implementerRepeat, testerRepeat, late                       lateAnswer
+	dispatch                        *handoffDispatch
+	tokens                          *workflowTokenRecorder
+	key, title, head                string
+	number                          int
+	github                          *liveGitHub
+	panes                           map[claim.Token]*completionStandin
+	spare                           *paneStandin
+	home, profile                   string
+	overlays                        map[claim.Token][]string
+	spareOverlays                   []string
+	workspace, testerCommit         string
+	run                             fixturegit.Runner
+	implementerCall, testerCall     *paneCall
+	implementRecord, testRecord     handoffRecord
+	implementerRepeat, testerRepeat lateAnswer
 }
 
 type lateAnswer struct {
@@ -160,9 +159,7 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	r.step("step2-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
 	r.step("step3-the-tester-pane-completes-testing-through-the-real-tool-naming-its-own-test-record", r.testerCompletes)
 	r.step("step4-the-finished-tester-calls-handoff-complete-again-and-one-request-reaches-the-daemon", r.finishedTesterRepeats)
-	r.step("step5-the-reviewer-pane-completes-after-its-own-approval-moved-the-issue-to-accepting", r.reviewerCompletesLate)
-	r.step("step6-each-repeat-is-answered-already-recorded-in-one-request-and-the-late-completion-is-taken-naming-the-review-record", r.eachAnswerIsTheBranchs)
-	r.step("step7-the-merger-completes-after-the-merge-in-verifying", r.mergerCompletesLate)
+	r.step("step5-each-repeat-is-answered-already-recorded-in-one-request", r.eachAnswerIsTheBranchs)
 }
 
 func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
@@ -325,13 +322,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
 		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test report names: it passes.", "verdict": "pass",
 			"report": r.report("test")}, true)
-	r.reviewerApproval = r.panes[r.token(claim.RoleReviewer)].arm("Phase: reviewing.",
-		map[string]any{"op": "submit_review", "event": "approve", "body": "Approved: the head is the code this review read."}, true)
-	r.reviewerCall = r.reviewerApproval.then(
-		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review report names and approved it.",
-			"report": r.report("review")}, true)
-	r.mergerCall = r.panes[r.token(claim.RoleMerger)].arm("Phase: merging.",
-		map[string]any{"op": "handoff_complete", "summary": "Merged the reviewed head; reporting after the merge."}, true)
 	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
@@ -524,34 +514,6 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
 
-func (r *lateCompletionLive) reviewerCompletesLate() {
-	t := r.t
-	reviewer := r.token(claim.RoleReviewer)
-	session := r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval).Session
-	r.reviewerApproval.release()
-	approved := r.reviewerApproval.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerApproval), approved.isError, approved.text)
-	if approved.isError {
-		t.Fatalf("the reviewer's submit_review was refused: %s", approved.text)
-	}
-	moved := r.waitPhase(phase.Accepting)
-	r.note("read back: the reviewer's own approval moved %s to %s while its turn holds its completion; the reviewer's phases row holds record %s",
-		r.key, moved.Phase, heldRecord(moved, claim.RoleReviewer))
-	r.rollbackLatePaneAtSupport(claim.RoleReviewer)
-	mark := time.Now()
-	r.reviewerCall.release()
-	result := r.reviewerCall.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.reviewerCall), result.isError, result.text)
-	line := r.settledAnswer("the reviewer's late completion", mark, reviewer)
-	r.note("daemon: %s", answeredLine(line))
-	if after := r.issue(r.key); after.Phase != phase.Accepting {
-		t.Fatalf("%s is in %s after the reviewer's late completion, want accepting: a completion of a phase the issue left moves nothing", r.key, after.Phase)
-	}
-	r.note("read back: %s is still in %s", r.key, phase.Accepting)
-	r.reviewRecord = r.recorded(session, "review", line)
-	r.late = lateAnswer{result: result, lines: []loggedRecord{line}}
-}
-
 func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
@@ -561,27 +523,12 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	if problem := answeredAsTaken("the finished tester's repeat", r.testerRepeat, r.head); problem != "" {
 		wrong = append(wrong, problem)
 	}
-	late := r.late.lines[0].Attrs
-	if late["status"] != float64(http.StatusOK) || late["handoffId"] != r.reviewRecord.ID ||
-		late["handoffVersion"] != float64(r.reviewRecord.Version) || r.late.result.isError {
-		wrong = append(wrong, fmt.Sprintf("the reviewer's late completion was answered %v %v naming record %q version %v, and its tool answered %q; want 200 naming its own review record %s version %d",
-			late["status"], late["code"], late["handoffId"], late["handoffVersion"], r.late.result.text, r.reviewRecord.ID, r.reviewRecord.Version))
-	}
-	if r.panes[r.token(claim.RoleReviewer)].harness == runtime.BackendClaude && late["commit"] != r.head {
-		wrong = append(wrong, fmt.Sprintf("the Claude reviewer's late completion named commit %q, want the review record's head %s", late["commit"], r.head))
-	}
-	held := r.issue(r.key).Workers[claim.RoleReviewer].HandoffRecord
-	if held == nil || held.ID != r.reviewRecord.ID || held.Version != r.reviewRecord.Version {
-		wrong = append(wrong, fmt.Sprintf("GET /legion/v1/state shows the reviewer's handoffRecord %+v, want %s version %d", held, r.reviewRecord.ID, r.reviewRecord.Version))
-	}
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
 	}
 	r.note("the finished implementer's repeat: 409 HANDOFF_ALREADY_RECORDED at its head %s, not the tester's commit %s its workspace stands on, in one request, no record written beside implement version %d",
 		r.head, r.testerCommit, r.implementRecord.Version)
 	r.note("the finished tester's repeat: 409 HANDOFF_ALREADY_RECORDED, in one request, no record written beside test version %d", r.testRecord.Version)
-	r.note("the reviewer's late completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
-	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
 }
 
 func answeredAsTaken(what string, answer lateAnswer, head string) string {

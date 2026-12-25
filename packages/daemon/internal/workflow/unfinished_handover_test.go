@@ -139,10 +139,6 @@ func TestLingerHandsOver(t *testing.T) {
 				}
 			}
 		}
-		apply("the-handed-members-merge", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
-		if at := issueAt(t, pool, handsOverMergeReady); at != phase.Verifying {
-			t.Fatalf("%s stands at %s after the merge of the pull request it carried, want verifying", handsOverMergeReady, at)
-		}
 	})
 
 	t.Run("a done root hands over every member whose status is in the workflow", func(t *testing.T) {

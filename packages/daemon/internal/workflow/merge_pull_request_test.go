@@ -4,17 +4,14 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 type mergingIssue struct {
@@ -98,51 +95,6 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 	if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
 		t.Fatalf("LEGION-209 has the production check %+v at its entry into verifying, want none before a read", check)
-	}
-}
-
-func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Merging)
-	merge := record.TaskPlace{Kind: record.PlaceMerge}
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)})
-	branch := claim.IssueBranch(root.Key)
-	seedTaskBranch(t, pool, root.Key, "a", branch)
-	seedTaskBranch(t, pool, root.Key, "b", branch+".b")
-	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch + ".b", Base: root.DefaultBranch,
-		State: record.PullRequestOpen, Number: 45, HeadSHA: "head-b", Failing: []string{}})
-	if _, err := pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
-		values ($1, $2, $3, 'admission')`, root.Project, root.Key, stepClock.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	engine := noCheckEngine()
-	merged := ownMergedFact()
-	merged.MergedAt = stepClock
-	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "merged-a", merged, engine, admissionStub{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustTake(t, "early merge", result)
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, merge)
-	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
-	if got := storedIssue(t, pool, root.Key); got.Phase == phase.Verifying || got.Status == record.DoneStatus {
-		t.Fatalf("the issue moved to %s (%s) while task b still ran", got.Phase, got.Status)
-	}
-	if reads := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindCloseRead)); len(reads) != 0 {
-		t.Fatalf("the early merge requested issue close reads while task b still ran: %v", reads)
-	}
-	var delivered *time.Time
-	var number *int
-	if err := pool.QueryRow(t.Context(), `select delivered_at, delivery_pr_number from flow_runs where project = $1 and issue = $2`,
-		root.Project, root.Key).Scan(&delivered, &number); err != nil {
-		t.Fatal(err)
-	}
-	if delivered == nil || delivered.IsZero() || number == nil || *number != merged.Number {
-		t.Fatalf("delivery time = %v, pull request = %v; want task a's merge #%d", delivered, number, merged.Number)
 	}
 }
 

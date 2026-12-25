@@ -168,19 +168,9 @@ func (p *liveIssueProof) waitFor(what string, want func(api.Issue) bool) api.Iss
 	return last
 }
 
-func (p *liveIssueProof) push(from, to, subject string) {
-	p.t.Helper()
-	p.pushAs(from, to, subject, "")
-}
-
-func (p *liveIssueProof) pushAs(from, to, subject, sender string) {
+func (p *liveIssueProof) push(to string) {
 	p.t.Helper()
 	p.github.head(to)
-	p.publishPush(from, to, subject, sender)
-	p.publishSynchronize(from, to, sender)
-	p.waitFor("the pull request at the pushed head "+to, func(got api.Issue) bool {
-		return got.PullRequest != nil && got.PullRequest.Head == to
-	})
 }
 
 type liveSession struct {
@@ -363,16 +353,9 @@ func (g *liveGitHub) conflicts(yes bool) {
 }
 
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if g.reviews.serve(w, req) {
-		return
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
-		if asked, batch := liveBatchQuery(req); batch {
-			_, _ = io.WriteString(w, liveBatchAnswer(g.t, asked, g.batchNodes()))
-			return
-		}
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
@@ -497,19 +480,17 @@ func liveBatchNode(number int, head, branch, base string, mergeable bool, state 
 	return node
 }
 
-func liveBatchAnswer(t *testing.T, asked []int, nodes map[int]map[string]any) string {
+func (c *liveSession) moveBack(to phase.Phase, reason string) (int, api.Failure) {
+	t := c.p.t
 	t.Helper()
-	repository := map[string]any{}
-	for _, number := range asked {
-		var node any
-		if found, ok := nodes[number]; ok {
-			node = found
-		}
-		repository[pullAlias(number)] = node
+	status, body := c.p.d.request(http.MethodPost, "/legion/v1/phase/backward",
+		api.PhaseBackwardRequest{GrantID: c.grant(), To: to, Reason: reason}, false)
+	if status == http.StatusOK {
+		return status, api.Failure{}
 	}
-	body, err := json.Marshal(map[string]any{"data": map[string]any{"repository": repository}})
-	if err != nil {
-		t.Errorf("encode the batch answer: %v", err)
+	var failure api.Failure
+	if err := json.Unmarshal(body, &failure); err != nil {
+		t.Fatalf("decode the %s's refused backward move %s: %v", c.role, body, err)
 	}
-	return string(body)
+	return status, failure
 }

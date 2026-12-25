@@ -5209,17 +5209,6 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 	return carried, nil
 }
 
-const noStartMergedHeadSource = "start-no-merged-head"
-
-func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) string {
-	return fmt.Sprintf("%s:%d", issue.Key, payload.Generation)
-}
-
-func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) record.Notice {
-	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: payload.Phase,
-		Reason: fmt.Sprintf("Legion starts no role of the next change of %s at %s: it knows no head of the merge the change's branch starts from, from the record or from GitHub. Each role's start waits, and runs at %s once that head is recorded on the issue or read from GitHub.", issue.Key, branch, branch)}
-}
-
 func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove) error {
 	if r.supervisor == nil {
 		return errors.New("workspace removal has no claim supervisor")

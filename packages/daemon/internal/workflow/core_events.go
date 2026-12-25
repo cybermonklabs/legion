@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,7 +36,3 @@ func (e *Engine) OwedStartFinished(ctx context.Context, tx pgx.Tx, start record.
 }
 
 type CoreDoor func(store record.Store, e *Engine) CoreEvents
-
-func pullRequestEventKey(kind string, pr record.PullRequest, at time.Time) string {
-	return fmt.Sprintf("pull_request:%s:%s#%d:%s:%s", kind, pr.Repo, pr.Number, pr.HeadSHA, at.UTC().Format(time.RFC3339Nano))
-}

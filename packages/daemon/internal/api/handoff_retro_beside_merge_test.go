@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -94,8 +93,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			}
 			if tc.merged {
 				recordPullRequest(t, h, record.PullRequestOpen)
-				applyEntryFact(t, h, engine, "merged-42", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40),
-					HeadSHA: headSHA, MergedAt: retroStepStartedAt.Add(30 * time.Minute)})
+				takeTheMerge(t, h, engine, key, 42, retroStepStartedAt.Add(30*time.Minute))
 				assertIssuePhase(t, h, phase.Verifying)
 				if retro := runRetroRow(t, h, key, run); !retro.Open() {
 					t.Fatalf("the record of %s run %d after its merge = %+v, want the retro beside the merge still open: this case proves nothing", key, run, retro)

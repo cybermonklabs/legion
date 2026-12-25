@@ -45,46 +45,6 @@ func (r *lateCompletionLive) rollbackSupportSchema(selected []migrations.Migrati
 	}
 }
 
-func (r *lateCompletionLive) rollbackLatePaneAtSupport(role claim.Role) {
-	if r.rollbackSubcase != "rollback-"+string(role) {
-		return
-	}
-	r.step("retained-h-"+string(role)+"-at-support", func() {
-		before := r.twoTree.pane(r.token(role))
-		input := r.twoTreeInputs
-		if before.PluginCommit != input.Client.Commit || before.Claim.PluginContract != input.Client.Contract || before.Claim.State != "working" {
-			r.t.Fatalf("retained-h-%s: expected the original working H pane, got %+v", role, twoTreePaneEvidence(before))
-		}
-		r.stopHeadForCompletionRollback()
-		selected := r.applyDocumentedCompletionRollback(input.Server, false)
-		r.rollbackSupportSchema(selected)
-		r.d = r.twoTree.boot(input.Server, input.Server, nil)
-		r.rollbackSchema("support-schema")
-		time.Sleep(liveSettle)
-		r.rollbackRetained("retained-h-"+string(role)+"-at-support", before)
-		r.retainedTurns = map[claim.Token]int{before.Claim.Token: before.Claim.PluginContract}
-		completionPhase := phase.Reviewing
-		if role == claim.RoleMerger {
-			completionPhase = phase.Merging
-		}
-		r.rollbackRecord(role, completionPhase, "support-"+string(role)+"-record")
-	})
-}
-
-func (r *lateCompletionLive) rollbackReviewerCompletion() {
-	if r.rollbackSubcase != "rollback-reviewer" {
-		return
-	}
-	issue := r.issue(r.key)
-	r.twoTree.captureServerObservations()
-	r.twoTree.observe("rollback-reviewer-completion", map[string]any{
-		"claim": string(r.token(claim.RoleReviewer)), "answer": r.late.lines[0].Attrs,
-		"toolError": r.late.result.isError, "toolResult": r.late.result.text,
-		"handoff": map[string]any{"id": r.reviewRecord.ID, "version": r.reviewRecord.Version, "head": recordHeadOf(r.reviewRecord.Body)},
-		"phase":   issue.Phase, "handoffRecord": issue.Workers[claim.RoleReviewer].HandoffRecord,
-	})
-}
-
 func (r *lateCompletionLive) rollbackRegistration(pane twoTreePane) claim.RegisterRequest {
 	r.t.Helper()
 	if pane.Claim.PluginContract != r.twoTreeInputs.Client.Contract || pane.PluginCommit != r.twoTreeInputs.Client.Commit ||

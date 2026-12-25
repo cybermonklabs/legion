@@ -34,8 +34,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		cases = "readers"
 	}
 	available := map[string]func(*testing.T){
-		"readers":        composedReaders,
-		"obsolete-holds": composedObsoleteHolds,
+		"readers": composedReaders,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

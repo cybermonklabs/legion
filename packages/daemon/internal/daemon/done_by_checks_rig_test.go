@@ -206,32 +206,11 @@ func (r *doneByChecksRig) walk(step string, run func()) {
 	r.t.Logf("the walk: %s done; the daemon's state route shows %s in %s", step, r.key, r.d.state().Issues[r.key].Phase)
 }
 
-func (r *doneByChecksRig) walkToMerging(number int, head string) {
-	r.t.Helper()
-	r.walkToReview(head)
-	r.walkReviewToMerging(number, head)
-}
-
-func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
-	r.t.Helper()
-	r.walkToReview(head)
-	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
-	r.walkReviewToMerging(number, head)
-	return result
-}
-
 func (r *doneByChecksRig) walkToReview(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
 	r.walkTesting(head)
-}
-
-func (r *doneByChecksRig) walkReviewToMerging(number int, head string) {
-	r.t.Helper()
-	r.walkReview(number, head)
-	r.walkSignOff()
-	r.walkRetro(head)
 }
 
 func (r *doneByChecksRig) walkPlanning() {
@@ -261,11 +240,6 @@ func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
 	return phase.Reviewing
 }
 
-func (r *doneByChecksRig) walkReview(number int, head string) {
-	r.t.Helper()
-	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
-}
-
 func (r *doneByChecksRig) walkSignOff() {
 	r.t.Helper()
 	r.walk("the architect's sign-off", r.accept)
@@ -287,15 +261,6 @@ func (r *doneByChecksRig) retroAt(head string) api.HandoffCompleteRequest {
 	req := r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
 	req.Commit = head
 	return req
-}
-
-func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next phase.Phase) {
-	r.t.Helper()
-	c := r.workerOf(issue, claim.RoleReviewer)
-	r.taskOf(c)
-	c.endTurn()
-	r.approveAt(c, number, head)
-	r.waitPhaseOf(issue, next)
 }
 
 func (r *doneByChecksRig) taskOf(c *stepClaimant) shimwire.Prompt {

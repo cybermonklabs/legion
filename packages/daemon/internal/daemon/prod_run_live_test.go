@@ -34,10 +34,10 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	writeProofFile(t, r.cfg.DispatchTokenFile, r.scratch.token+"\n")
 	scratchProject(t, r.scratch.base, project, liveRepo)
 	board := &personHandoverRig{t: t, baseURL: r.scratch.base, cfg: r.cfg}
-	github := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), merged: map[int]string{}}
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodDelete && request.URL.Path == "/repos/"+liveRepo+"/git/refs/heads/legion/"+key {
-			cmd := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)
+			cmd := exec.CommandContext(request.Context(), "git", "-C", repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)
 			if err := cmd.Run(); err != nil {
 				http.Error(w, "could not delete the owned fixture branch", http.StatusInternalServerError)
 				return
@@ -46,7 +46,9 @@ func TestProdRunRehearsalLive(t *testing.T) {
 			return
 		}
 		if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/") {
-			github.serveGitHub(w, request)
+			if !repo.Handler(w, request) {
+				http.NotFound(w, request)
+			}
 			return
 		}
 		prefix := strings.TrimPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/")
@@ -54,7 +56,7 @@ func TestProdRunRehearsalLive(t *testing.T) {
 			http.Error(w, "not the fixture's branch prefix", http.StatusBadRequest)
 			return
 		}
-		git := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)
+		git := exec.CommandContext(request.Context(), "git", "-C", repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)
 		output, err := git.Output()
 		if err != nil {
 			http.Error(w, "could not enumerate fixture branches", http.StatusInternalServerError)
@@ -104,7 +106,7 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(workspace), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	git.Run(filepath.Dir(workspace), "git", "clone", github.repo.Dir(), workspace)
+	git.Run(filepath.Dir(workspace), "git", "clone", repo.Dir(), workspace)
 	git.Run(workspace, "git", "config", "user.name", "Scratch run")
 	git.Run(workspace, "git", "config", "user.email", "scratch@example.invalid")
 
@@ -184,7 +186,7 @@ If the plan registers, register the already approved specification in the normal
 	}
 	onlyArchitect("after the capture")
 	branchExists := func() bool {
-		return exec.Command("git", "-C", github.repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run() == nil
+		return exec.Command("git", "-C", repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run() == nil
 	}
 	if !branchExists() {
 		t.Fatalf("the owned fixture branch legion/%s does not exist before the cleanup", key)

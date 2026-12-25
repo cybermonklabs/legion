@@ -39,13 +39,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 					t.Fatalf("B's implementation started with joined head %q and inputs %v; want no joined head and A at head-a",
 						started.JoinedHead, started.JoinedInputs)
 				}
-				if result := completeRaw(t, f.pool, f.engine, "b-impl-without-read", done); !result.Unspent || result.Refusal == nil || result.Refusal.Code != "ATTESTATION_OLD_HEAD" {
-					t.Fatalf("B's implementation without an ancestry read = %+v (refusal %+v), want unspent ATTESTATION_OLD_HEAD", result, result.Refusal)
-				}
-				done.AttestationRead = &intake.AttestationRead{
-					Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
-					Head: implemented, Inputs: map[string]string{"a": "head-a"},
-				}
 				mustTake(t, "B's implementation", completeRaw(t, f.pool, f.engine, "b-impl", done))
 				passed := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {

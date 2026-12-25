@@ -74,8 +74,6 @@ func redRecord(state record.PullRequestState, head string, at time.Time) *record
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: head + "-red"}
 }
 
-var lateMerged intake.Fact = intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-
 func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	t.Helper()
 	var got *record.PullRequest

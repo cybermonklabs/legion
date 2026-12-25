@@ -11,37 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
-	t.Parallel()
-	for _, lingering := range []bool{false, true} {
-		name := "live tree"
-		if lingering {
-			name = "lingering tree"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
-			engine := stepEngine(nil)
-			mergingChild(t, pool, engine)
-			holdFrom(t, pool, "LEGION-209", phase.Merging)
-			apply := applyFacts(t, pool, engine)
-			if lingering {
-				apply("park-root", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "backlog", Title: "root", Rank: "U"})
-			}
-			apply("merge-held", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
-			writes := stepWrites(t, pool, "LEGION-209")
-			if len(writes) != 3 || !isStart(writes[1]) || writes[1].Kind != "merge" || writes[2].ID != writes[1].ID {
-				t.Fatalf("held merge writes = %+v, want the retro's end, the merge's start and its matching end", writes)
-			}
-			assertEnd(t, writes[2], "merge", 0, 3, "passed", nil)
-			if got := issueAt(t, pool, "LEGION-209"); got != phase.Verifying {
-				t.Fatalf("merged held child stands at %s, want verifying: its close waits for its checks", got)
-			}
-		})
-	}
-}
-
 func TestALingeringRootEndsEachMembersStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -9,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func linkedPullRequest(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.PullRequest {
@@ -36,17 +34,4 @@ func ciToldTo(t *testing.T, pool *pgxpool.Pool, key string, pr record.PullReques
 		}
 	}
 	return told
-}
-
-func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for line := range strings.SplitSeq(strings.TrimSpace(logged.String()), "\n") {
-		var fields map[string]any
-		if json.Unmarshal([]byte(line), &fields) != nil || fields["msg"] != settlementUnnamedLine {
-			continue
-		}
-		lines = append(lines, fields)
-	}
-	return lines
 }

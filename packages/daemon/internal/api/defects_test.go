@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
@@ -86,13 +88,35 @@ func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 
 func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
-		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
-		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {
-		t.Fatalf("merge the pull request of %s: %v", statusRoot, err)
+	var engine *workflow.Engine
+	for _, handler := range handlers {
+		if e, ok := handler.(*workflow.Engine); ok {
+			engine = e
+		}
 	}
+	if engine == nil {
+		t.Fatal("no workflow engine among the handlers")
+	}
+	takeTheMerge(t, h, engine, statusRoot, 42, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))
 	if at := issuePhaseOf(t, h, statusRoot); at != phase.Verifying {
 		t.Fatalf("%s after its merge stands in %s, want verifying", statusRoot, at)
+	}
+}
+
+func takeTheMerge(t *testing.T, h *harness, engine *workflow.Engine, key string, number int, mergedAt time.Time) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(context.Background(), `update pull_requests set state = 'merged', merge_sha = $3, merged_at = $4
+		where repo = 'acme/widgets' and number = $1 and issue = $2`, number, key, strings.Repeat("c", 40), mergedAt); err != nil {
+		t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := record.NewStore().Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		return engine.TakeMerge(ctx, tx, *issue, "default", "acme/widgets", number, true)
+	}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
 	}
 }
 
@@ -615,63 +639,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			t.Fatalf("defects = %+v, want the defect still open", rows)
 		}
 	})
-}
-
-func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		at       phase.Phase
-		set      func(*record.Issue)
-		reporter claim.Role
-	}{
-		{at: phase.Retro, reporter: claim.RoleImplementer},
-		{at: phase.Verifying, set: func(issue *record.Issue) {
-			issue.Phase, issue.Status, issue.MergerCompletionOwed = phase.Verifying, "testing", true
-		}, reporter: claim.RoleMerger},
-	} {
-		t.Run(string(tc.at), func(t *testing.T) {
-			t.Parallel()
-			h, _, _ := statusHarness(t)
-			if tc.set == nil {
-				acceptPhase(t, h, statusRoot, tc.at)
-			} else {
-				setIssue(t, h, statusRoot, tc.set)
-			}
-			reportedAt := time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)
-			var ids []int64
-			for _, text := range []string{"the retry never stops", "the log names no issue", "the cache never expires"} {
-				ids = append(ids, seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindDefect, Text: text,
-					Role: tc.reporter, Head: defectHead, ReportedAt: reportedAt}))
-			}
-			reasons := []string{"same as the cache defect", "fixed by the retro\r## Closed"}
-			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			for i, reason := range reasons {
-				answeredDefect(t, withdrawDefectAs(h, architect.grant(t), statusRoot, strconv.FormatInt(ids[i], 10), reason))
-			}
-			reporter := newLiveClaim(t, h, statusRoot, tc.reporter)
-			answeredDefect(t, reportDefectAs(h, reporter.grant(t), statusRoot, defectText, defectHead, ""))
-
-			wait := storedWaitOn(t, h, statusRoot)
-			if len(wait.Withdrawn) != 2 || wait.Withdrawn[0].ID != ids[0] || wait.Withdrawn[0].Reason != reasons[0] ||
-				wait.Withdrawn[1].ID != ids[1] || wait.Withdrawn[1].Reason != reasons[1] {
-				t.Fatalf("the stored wait's withdrawals = %+v, want defects %d and %d with their reasons", wait.Withdrawn, ids[0], ids[1])
-			}
-			document := closeWaitDocumentOn(t, h, statusRoot)
-			for _, reason := range []string{reasons[0], "fixed by the retro"} {
-				if !strings.Contains(document, reason) {
-					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
-				}
-			}
-			for _, line := range strings.Split(dispatchbody.LineFeeds(document), "\n") {
-				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
-					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
-				}
-			}
-			if !strings.Contains(dispatchbody.LineFeeds(document), "\n      ## Closed\n") {
-				t.Errorf("close-wait.md = %q, want the reason's second line inside the item's code block", document)
-			}
-		})
-	}
 }
 
 func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {

@@ -7,12 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -284,25 +282,6 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 		rig := childCheckRig(t)
 		rig.apply("pass", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pass", Summary: "driven in production"})
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Reason: "the agent's own wake"})
-	})
-
-	t.Run("a check a later merge replaced", func(t *testing.T) {
-		rig := newCheckRig(t)
-		seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-		first := checkOpened.Add(-24 * time.Hour)
-		closed := first.Add(2 * time.Hour)
-		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
-				Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41",
-				OpenedAt: first, BoundAt: first.Add(checkBound), Role: claim.RoleTester, Looks: 1, LookWakeAt: &first,
-				LastWakeKind: wakeMerge, LastWakeDetail: "merge-41", LastWakeAt: &first, ClosedAt: &closed, Outcome: record.CheckNotRun,
-			})
-		})
-		rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-		rig.closeChild()
-		rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge",
-			WakeAt: new(checkOpened.Add(time.Hour))})
-		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: first, Reason: "the first check's wake"})
 	})
 
 	t.Run("a look the check has left", func(t *testing.T) {

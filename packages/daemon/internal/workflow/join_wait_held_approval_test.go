@@ -86,11 +86,3 @@ func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, int
 	report.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleReviewer).Entry.Entry
 	apply("m-review", report)
 }
-
-func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) record.PlanTask {
-	t.Helper()
-	if read, queued := f.queuedRead("m"); queued && tasksOf(t, f.pool, f.engine, f.issue.Key)["m"].StepWait == record.StepWaitAttestation {
-		f.answerRead(read, pr.HeadSHA, map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:m": pr.HeadSHA})
-	}
-	return tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
-}

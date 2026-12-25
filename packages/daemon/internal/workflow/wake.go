@@ -4,9 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"maps"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -286,29 +282,6 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 		kind, detail, held.Issue, held.Role, marked.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339))}
 }
 
-func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.RunningStep) []claim.Role {
-	if hold != nil {
-		return nil
-	}
-	var roles []claim.Role
-	accepting := false
-	for _, step := range steps {
-		if step.Held {
-			continue
-		}
-		if step.Phase == phase.Accepting {
-			accepting = true
-		}
-		if record.StepTakesWork(hold, step) && !slices.Contains(roles, step.Role) {
-			roles = append(roles, step.Role)
-		}
-	}
-	if accepting && record.InWorkflow(issue) {
-		roles = append(roles, claim.RoleArchitect)
-	}
-	return roles
-}
-
 const acceptanceHead = "the head of pull request #"
 
 func settledOn(detail string) string {
@@ -316,129 +289,6 @@ func settledOn(detail string) string {
 		return detail
 	}
 	return "your pull request's head: " + detail
-}
-
-const summaryLeftOut = " and %d more"
-
-const wakeChecksBytes = 8 << 10
-
-const (
-	listedChecksLead     = ". Check runs, the newest of each name: "
-	listedNoChecks       = ". Check runs: none listed"
-	listedLeftOut        = "; %d more not listed"
-	listedRun            = "run "
-	listedApp            = "App "
-	listedNoApp          = "no App named"
-	listedStatusesLead   = ". Commit statuses, each context's last state that reached an end (no pending state is recorded): "
-	listedStatusesUnread = ". This settlement's commit statuses were unread"
-	listedStatusesEnd    = ". A commit status's current state is on GitHub"
-)
-
-func checksListed(pr record.PullRequest, statusesUnread bool) string {
-	checks, statuses := ciListed(pr, statusesUnread)
-	return checks + statuses
-}
-
-func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
-	view := settledViewOf(pr)
-	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
-	for _, run := range pr.CheckRuns {
-		runs[run.Name] = run
-	}
-	redNames := make(map[string]struct{}, len(pr.Failing)+len(pr.Cancelled))
-	for _, name := range slices.Concat(pr.Failing, pr.Cancelled) {
-		redNames[name] = struct{}{}
-	}
-	red := func(name string) bool {
-		_, isRed := redNames[name]
-		return isRed
-	}
-	names := slices.Sorted(maps.Keys(view.shown))
-	slices.SortStableFunc(names, func(a, b string) int {
-		switch redA, redB := red(a), red(b); {
-		case redA && !redB:
-			return -1
-		case redB && !redA:
-			return 1
-		}
-		return 0
-	})
-	budget := wakeChecksBytes
-	fits := func(entry string) bool {
-		if len(entry)+len(", ") > budget {
-			budget = 0
-			return false
-		}
-		budget -= len(entry) + len(", ")
-		return true
-	}
-	entry := func(name string) string {
-		run := runs[name]
-		var about []string
-		logRunID := run.ID
-		if run.RanNothing() && run.Verdict.ID != 0 {
-			logRunID = run.Verdict.ID
-		}
-		if logRunID > 0 && red(name) {
-			about = append(about, listedRun+strconv.FormatInt(logRunID, 10))
-		}
-		if run.AppID > 0 {
-			about = append(about, listedApp+strconv.FormatInt(run.AppID, 10))
-		} else {
-			about = append(about, listedNoApp)
-		}
-		return strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"
-	}
-	reds := 0
-	for reds < len(names) && red(names[reds]) {
-		reds++
-	}
-	var listedChecks, listedStatuses []string
-	for _, name := range names[:reds] {
-		listed := entry(name)
-		if !fits(listed) {
-			break
-		}
-		listedChecks = append(listedChecks, listed)
-	}
-	kept := keptStatuses(pr, pr.CheckedHead)
-	for _, status := range kept {
-		if budget == 0 {
-			break
-		}
-		listed := strconv.Quote(status.Context) + " " + string(status.State)
-		if !fits(listed) {
-			break
-		}
-		listedStatuses = append(listedStatuses, listed)
-	}
-	for _, name := range names[reds:] {
-		if budget == 0 {
-			break
-		}
-		listed := entry(name)
-		if !fits(listed) {
-			break
-		}
-		listedChecks = append(listedChecks, listed)
-	}
-	checks = listedChecksLead + strings.Join(listedChecks, ", ")
-	if len(listedChecks) == 0 {
-		checks = listedNoChecks
-	}
-	if left := len(names) - len(listedChecks); left > 0 {
-		checks += fmt.Sprintf(listedLeftOut, left)
-	}
-	if len(kept) > 0 {
-		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
-	}
-	if left := len(kept) - len(listedStatuses); left > 0 {
-		statuses += fmt.Sprintf(listedLeftOut, left)
-	}
-	if statusesUnread {
-		statuses += listedStatusesUnread
-	}
-	return checks, statuses + listedStatusesEnd
 }
 
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {

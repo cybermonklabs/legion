@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -184,22 +183,6 @@ func checkStartsOf(requests []record.SuperviseRequest) []record.SuperviseRequest
 	return got
 }
 
-func conflictConfirms(t *testing.T, pool *pgxpool.Pool) []time.Time {
-	t.Helper()
-	due := []time.Time{}
-	for _, row := range issueOutboxOf(t, pool, "LEGION-208", string(record.OutboxKindConflictConfirm)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindConflictConfirm, Payload: row.payload})
-		if err != nil {
-			t.Fatalf("decode the second read %d: %v", row.id, err)
-		}
-		if read := payload.(record.ConflictConfirm); read.Number != 42 || read.Head != conflictHead || !row.nextAt.Equal(read.FirstReadAt.Add(conflictConfirmWait)) {
-			t.Fatalf("a second read due at %s reads %+v, want #42 at %s, due a minute after the first read it carries", row.nextAt, read, conflictHead)
-		}
-		due = append(due, row.nextAt)
-	}
-	return due
-}
-
 func decodeSupervise(t *testing.T, row outboxRow) record.SuperviseRequest {
 	t.Helper()
 	var request record.SuperviseRequest
@@ -207,67 +190,6 @@ func decodeSupervise(t *testing.T, row outboxRow) record.SuperviseRequest {
 		t.Fatalf("decode supervise row %d: %v", row.id, err)
 	}
 	return request
-}
-
-func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
-	t.Helper()
-	queued := issueOutboxOf(t, pool, key, string(record.OutboxKindTaskAttestationRead))
-	var fact intake.TaskJoined
-	var rowID int64
-	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		at, _ := s.plan.TaskOf(task)
-		if at.StepWait != record.StepWaitAttestation {
-			return nil
-		}
-		run, found, err := engine.store.LatestRun(ctx, tx, key, at.Place.StepPlace(task))
-		if err != nil {
-			return err
-		}
-		if !found || run.Ref.Task() != at.ID {
-			return fmt.Errorf("task %s waits for ancestry without its current stored run", task)
-		}
-		var read record.TaskAttestationRead
-		for _, row := range queued {
-			var payload record.TaskAttestationRead
-			if err := json.Unmarshal(row.payload, &payload); err != nil {
-				return err
-			}
-			if payload.Generation == s.issue.Generation && payload.Task == task && payload.Attempt == at.JoinAttempt &&
-				at.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry) {
-				rowID = row.id
-				read = payload
-				break
-			}
-		}
-		if rowID == 0 {
-			return fmt.Errorf("task %s waits for ancestry without a current queued read", task)
-		}
-		inputs, ready := s.plan.JoinInputs(task)
-		if !ready {
-			return fmt.Errorf("task %s has no passed inputs for its queued ancestry read", task)
-		}
-		evidence, err := engine.store.Attestations(ctx, tx, key, s.issue.Generation)
-		if err != nil {
-			return err
-		}
-		maps.Copy(inputs, s.plan.NeededAttestationHeads(task, evidence))
-		pr, err := engine.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.HeadSHA != at.JoinedHead || at.JoinedHead == "" {
-			return fmt.Errorf("task %s has no current passed PR head for its ancestry read", task)
-		}
-		fact = intake.TaskJoined{Issue: key, Generation: read.Generation, Task: task, Branch: at.BranchOf(key),
-			Needs: at.Needs, Attempt: read.Attempt, Head: at.JoinedHead, Inputs: maps.Clone(inputs), SourceHeads: inputs,
-			ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
-		fact.Inputs["head:"+task] = at.JoinedHead
-		return nil
-	})
-	if rowID != 0 {
-		id := fmt.Sprintf("retro-walk-ancestry:%s:%d", key, rowID)
-		mustTake(t, "the queued ancestry result", applyFactsRaw(t, pool, engine)(id, fact))
-	}
 }
 
 var firstConflictRead = time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC)
@@ -327,7 +249,7 @@ func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 
 func mergeOwnPullRequest(rig *waitRig) {
 	rig.t.Helper()
-	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne})
+	rig.recordMerge(waitRoot, waitRootNumber, waitRootMerge, headOne, rig.now)
 }
 
 func mergedRoot(t *testing.T, rig *waitRig) {
@@ -851,12 +773,12 @@ func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
 
 func (r *waitRig) mergeRoot() {
 	r.t.Helper()
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt})
+	r.recordMerge(waitRoot, waitRootNumber, waitRootMerge, headOne, waitMergedAt)
 }
 
 func (r *waitRig) mergeChild() {
 	r.t.Helper()
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
+	r.recordMerge(waitChild, waitChildNumber, waitChildMerge, headTwo, waitMergedAt)
 }
 
 func (r *waitRig) ranOut(issue, kind string) {
@@ -1132,7 +1054,18 @@ func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) 
 	r.t.Helper()
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: number, Branch: claim.IssueBranch(key),
 		Base: "main", HeadSHA: head, Failing: []string{}})
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: number, MergeSHA: merge, HeadSHA: head, MergedAt: r.now})
+	r.recordMerge(key, number, merge, head, r.now)
+}
+
+// recordMerge records a merge of the pull request of key, as the merger's report does, and settles
+// the issue on it. The daemon reads no merge event.
+func (r *waitRig) recordMerge(key string, number int, merge, head string, at time.Time) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), `update pull_requests set state = 'merged', merge_sha = $3, head_sha = $4, merged_at = $5
+		where repo = $1 and number = $2`, waitRepo, number, merge, head, at); err != nil {
+		r.t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	settleOnce(r.t, r.pool, r.engine, key)
 }
 
 func (r *waitRig) standIn(key string, at phase.Phase, status string) {
@@ -1447,3 +1380,33 @@ func (r *retroRig) mark(t *testing.T) int64 {
 }
 
 func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == nil }
+
+// takeMergeIssue records the merge of an issue's own pull request and takes it through the engine,
+// as the merger's report does. The daemon reads no merge event.
+func takeMergeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, repo string, number int, mergeSHA, headSHA string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $3, head_sha = coalesce(nullif($4, ''), head_sha), merged_at = now()
+		where repo = $1 and number = $2`, repo, number, mergeSHA, headSHA); err != nil {
+		t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		plan, err := engine.store.Plan(ctx, tx, key, stored.Generation)
+		if err != nil || plan == nil {
+			return fmt.Errorf("read the plan of %s: %v", key, err)
+		}
+		task, merging := plan.MergingTask()
+		if !merging {
+			if len(plan.Tasks) != 1 {
+				return fmt.Errorf("the plan of %s holds %d tasks and no single merging one", key, len(plan.Tasks))
+			}
+			task = plan.Tasks[0].ID.String()
+		}
+		return engine.TakeMerge(ctx, tx, *stored, task, repo, number, true)
+	}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
+	}
+}

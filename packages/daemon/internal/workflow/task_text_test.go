@@ -593,30 +593,6 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	})
 }
 
-func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := textEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	starts := len(superviseRowsOf(t, pool, root.Key, "start"))
-
-	if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
-		t.Fatalf("the merge was refused: %+v", result.Refusal)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying {
-		t.Fatalf("%s stands in %s after its merge, want verifying", root.Key, issue.Phase)
-	}
-	for _, start := range superviseRowsOf(t, pool, root.Key, "start")[starts:] {
-		if start.CheckLook == 0 {
-			t.Fatalf("the merge wrote the start %+v, want only a production check's: verifying starts no phase worker", start)
-		}
-	}
-}
-
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("implementer reviewer, the review fails and the implementer runs again", func(t *testing.T) {

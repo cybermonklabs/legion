@@ -46,45 +46,6 @@ func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	}
 }
 
-func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine, _ := waitEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"tester"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
-	attempt := joinWaits(t, pool, root.Key, root.Generation, "d")
-	settleOnce(t, pool, engine, root.Key)
-
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitNone)
-	if tasks["d"].JoinAttempt != attempt || len(joinRowsOf(t, pool, root.Key)) != 0 {
-		t.Fatalf("recovering the carried start changed its attempt or enqueued branch preparation: %+v", tasks["d"])
-	}
-	starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
-	if len(starts) != 1 {
-		t.Fatalf("the tester's starts of %s = %+v, want d's one", root.Key, starts)
-	}
-	assertStartOf(t, starts[0], "d")
-	counted := countedStarts(t, pool, root.Key, "d", stepPlace(1))
-	apply := applyFactsRaw(t, pool, engine)
-	fact := intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: tasks["d"].BranchOf(root.Key),
-		Needs: []string{"c"}, Conflicts: []string{"c"}, Unmerged: true, Attempt: attempt}
-
-	for _, id := range []string{"task-joined:1", "task-joined:2"} {
-		joinFactSpent(t, "an obsolete preparation result", apply(id, fact))
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
-			t.Fatalf("after the end of d's join applied again as %s the tester's starts = %+v, want d's one", id, starts)
-		}
-		if again := countedStarts(t, pool, root.Key, "d", stepPlace(1)); again != counted {
-			t.Fatalf("after the end of d's join applied again as %s d's step counts the starts %q, want %q", id, again, counted)
-		}
-	}
-}
-
 // Once a legacy wait is ready, its step still cannot take a busy agent.
 func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()

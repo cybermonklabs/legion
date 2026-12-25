@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -219,82 +217,6 @@ type listedCheck struct {
 }
 
 type listedStatus struct{ context, state string }
-
-func readListed(t *testing.T, text string) (checks []listedCheck, checksLeft int, statuses []listedStatus, statusesLeft int) {
-	t.Helper()
-	entries := func(list string, parenthesis bool) (names, rests []string, after string) {
-		for {
-			quoted, err := strconv.QuotedPrefix(list)
-			if err != nil {
-				return names, rests, list
-			}
-			name, err := strconv.Unquote(quoted)
-			if err != nil {
-				t.Fatalf("unquote the listed name %s: %v", quoted, err)
-			}
-			rest := list[len(quoted):]
-			end := strings.IndexAny(rest, ",;.")
-			if parenthesis {
-				end = strings.Index(rest, ")") + 1
-			}
-			if end <= 0 {
-				end = len(rest)
-			}
-			names, rests = append(names, name), append(rests, strings.TrimSpace(rest[:end]))
-			next, more := strings.CutPrefix(rest[end:], ", ")
-			if !more {
-				return names, rests, rest[end:]
-			}
-			list = next
-		}
-	}
-	left := func(after string) int {
-		var n int
-		if _, err := fmt.Sscanf(after, listedLeftOut, &n); err != nil {
-			return 0
-		}
-		return n
-	}
-	_, list, found := strings.Cut(text, listedChecksLead)
-	if !found && !strings.Contains(text, listedNoChecks) {
-		t.Fatalf("the text %q lists no check runs", text)
-	}
-	if found {
-		names, rests, after := entries(list, true)
-		for i, name := range names {
-			word, about, ok := strings.Cut(rests[i], " (")
-			if !ok {
-				t.Fatalf("the listed check %q reads %q, want its word and its parenthesis", name, rests[i])
-			}
-			check := listedCheck{name: name, word: word}
-			for part := range strings.SplitSeq(strings.TrimSuffix(about, ")"), ", ") {
-				var err error
-				switch {
-				case strings.HasPrefix(part, listedRun):
-					check.run, err = strconv.ParseInt(strings.TrimPrefix(part, listedRun), 10, 64)
-				case strings.HasPrefix(part, listedApp):
-					check.app, err = strconv.ParseInt(strings.TrimPrefix(part, listedApp), 10, 64)
-				case part == listedNoApp:
-				default:
-					t.Fatalf("the listed check %q has the part %q", name, part)
-				}
-				if err != nil {
-					t.Fatalf("the listed check %q has the part %q: %v", name, part, err)
-				}
-			}
-			checks = append(checks, check)
-		}
-		checksLeft = left(after)
-	}
-	if _, list, found := strings.Cut(text, listedStatusesLead); found {
-		names, rests, after := entries(list, false)
-		for i, name := range names {
-			statuses = append(statuses, listedStatus{context: name, state: rests[i]})
-		}
-		statusesLeft = left(after)
-	}
-	return checks, checksLeft, statuses, statusesLeft
-}
 
 func seedRelease(t *testing.T, pool *pgxpool.Pool, roles string, at time.Time) int64 {
 	t.Helper()

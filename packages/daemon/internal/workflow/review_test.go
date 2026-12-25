@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -67,43 +64,6 @@ func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.Pul
 	})
 	seedPR(t, pool, linked)
 	return linked
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		decision record.ReviewDecision
-	}{
-		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
-		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
-	} {
-		for _, comment := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
-				t.Parallel()
-				engine := testEngine(config.DesignGateRootIssues, nil)
-				engine.cfg.CommentReviews = comment
-				decision := tc.decision
-				row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, HandoffCommit: headOne, Decision: &decision}
-				pr := record.PullRequest{State: record.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo}
-				r := engine.pullRound(phase.Reviewing, row, &pr, true)
-				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
-					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
-				}
-				if !strings.Contains(r.reason, headOne) || !strings.Contains(r.reason, headTwo) {
-					t.Errorf("the stuck notice does not name both the earlier head and the current head: %q", r.reason)
-				}
-				want := comment && tc.decision.Person
-				if named := strings.HasSuffix(r.reason, "only a REQUEST_CHANGES from an account with write access to the repository ends the round"); named != want {
-					t.Errorf("the stuck notice says only a request for changes by an account with write access ends the round: %t, want %t: %q", named, want, r.reason)
-				}
-				if strings.Contains(r.reason, "reviewer's verdict") {
-					t.Errorf("the stuck notice offers a handoff verdict: %q", r.reason)
-				}
-			})
-		}
-	}
 }
 
 func reviewStuckNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {

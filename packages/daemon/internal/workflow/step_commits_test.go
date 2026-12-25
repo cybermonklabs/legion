@@ -3,11 +3,9 @@ package workflow
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -81,61 +79,5 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 	start, _ := runRecords(t, pool, 2, 1)
 	if start == nil || commitOf(start.StartCommit) != "head" {
 		t.Fatalf("the start of the reviewer's run = %+v, want it at head, the pull request's head", start)
-	}
-}
-
-func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
-	t.Parallel()
-	for _, lingering := range []bool{false, true} {
-		name := "a merge in a live tree"
-		if lingering {
-			name = "a merge in a lingering tree"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Reviewing)
-			engine := stepEngine(nil)
-			mergingChild(t, pool, engine)
-			apply := applyFacts(t, pool, engine)
-			if lingering {
-				apply("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "done", Title: "root", Rank: "U"})
-			}
-			apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
-			_, end := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
-			if !isEnd(end) || commitOf(end.EndCommit) != "head-43" {
-				t.Fatalf("the end of LEGION-209's merge step = %+v, want it at head-43, the merged head", end)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		pr   record.PullRequest
-		want string
-	}{
-		{name: "a pull request closed without a merge leaves the task no head", pr: record.PullRequest{State: record.PullRequestClosed}},
-		{name: "a merge into another issue's branch leaves the task at its merged head",
-			pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", Base: claim.IssueBranch("LEGION-300")}, want: "head"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Merging)
-			pr := tc.pr
-			pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.HeadSHA, pr.Failing = "LEGION-208", "sjawhar/legion", 42, claim.IssueBranch("LEGION-208"), "head", []string{}
-			seedPR(t, pool, pr)
-			engine := stepEngine(nil)
-			var head string
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				own, err := engine.store.PullRequestRowOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
-				head = headOf(own)
-				return err
-			})
-			if head != tc.want {
-				t.Fatalf("the task's head with %s = %q, want %q", tc.name, head, tc.want)
-			}
-		})
 	}
 }

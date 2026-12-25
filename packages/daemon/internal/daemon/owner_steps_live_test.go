@@ -110,23 +110,6 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
 
-func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
-	l.t.Helper()
-	first := l.firstStep()
-	if want := stepPhase(l.t, steps[0]); first != want {
-		return fmt.Errorf("%s's gate opened and its first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
-			l.key, first, want, l.launchesOfRole(claim.RolePlanner))
-	}
-	l.walkSteps(steps)
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
-		if launches := l.launchesOfRole(role); len(launches) != 0 {
-			return fmt.Errorf("%s's %s was launched %v on the plan %v, want never", l.key, role, launches, steps)
-		}
-	}
-	l.note("%s walked %s, then merging with its retro beside it, and left merging on its merge; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
-	return nil
-}
-
 func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -180,13 +163,6 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 		return fmt.Errorf("the header says %d steps in %d tasks and %d lines follow it, want %d steps in 1 tasks", printed.steps, printed.tasks, len(printed.lines), len(want))
 	}
 	return nil
-}
-
-func (l *ownerStepsLive) walkDefault() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, then reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
 }
 
 func (l *ownerStepsLive) defaultRowsHold() error {
@@ -261,20 +237,6 @@ func (l *ownerStepsLive) refused() {
 		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, l.key)
 	}
 	l.note("register_plan of `implementer checker`: %d %s; %s holds no plan rows", status, strings.TrimSpace(body), l.key)
-}
-
-func (l *ownerStepsLive) noPlanRows() {
-	t := l.t
-	t.Helper()
-	l.givePlan(ownerStepsPlan...)
-	l.deletePlanRows()
-	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
-	err := l.ownersPlanWalked(ownerStepsPlan)
-	if err == nil || !strings.Contains(err.Error(), "first step is planning") {
-		t.Fatalf("control: the check of the walk of %s, whose plan rows were deleted, says %v, want it to name planning as its first step", l.key, err)
-	}
-	l.awaitLaunch(l.token(claim.RolePlanner))
-	l.note("control: %s started a planner, and the walk's check fails: %v", l.key, err)
 }
 
 func decodeInto(t *testing.T, what, body string, into any) {

@@ -21,9 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/hosttool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 const plansAnswerEnv = "PLAN_RATINGS_PLANS_ANSWER"
@@ -37,93 +35,6 @@ const (
 
 type planRatingsLive struct {
 	*stepRecordsLive
-}
-
-func (l *planRatingsLive) readByProject() {
-	t := l.t
-	want := l.walkThreeRated()
-	l.note("%s, %s and %s walked to done, the first with one failed review; their retros rated the plan %d, %d and %d",
-		want[0].key, want[1].key, want[2].key, want[0].rating.Rating, want[1].rating.Rating, want[2].rating.Rating)
-	l.waitPlans("the three finished issues, each rated", want)
-
-	keep := os.Getenv(plansAnswerEnv)
-	var answer []byte
-	var out string
-	var code int
-	if keep == "" {
-		out, code = l.plans()
-	} else {
-		out, code, answer = l.plansKept()
-	}
-	if code != 0 {
-		t.Fatalf("`dispatch plans --project %s` exited %d: %s", l.cfg.Project, code, out)
-	}
-	lines, err := plansPrintedHold(l.cfg.Project, out, want)
-	if err != nil {
-		t.Fatalf("`dispatch plans --project %s` printed\n%s\nand the read does not hold the three: %v", l.cfg.Project, out, err)
-	}
-	l.note("`dispatch plans --project %s` as the person, exit 0:", l.cfg.Project)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		l.note("  %s", line)
-	}
-
-	out, code = l.readScript(want[0].key)
-	if code != 0 || !readScriptPassed(out, lines[0]) {
-		t.Fatalf("scripts/e2e/plan-ratings-read.sh %s %s exited %d:\n%s\nwant exit 0 and a PASS line naming the plan and the ratings of %q", l.cfg.Project, want[0].key, code, out, lines[0].text)
-	}
-	l.note("scripts/e2e/plan-ratings-read.sh %s %s, exit 0: %s", l.cfg.Project, want[0].key, lastLine(out))
-	unfinished := l.issues[3].key
-	out, code = l.readScript(unfinished)
-	if failed := fmt.Sprintf("FAIL: the read lists 3 finished issues of %s and no line of %s", l.cfg.Project, unfinished); code != 1 || !strings.Contains(out, failed) {
-		t.Fatalf("control: scripts/e2e/plan-ratings-read.sh %s %s exited %d:\n%s\nwant exit 1 and %q", l.cfg.Project, unfinished, code, out, failed)
-	}
-	l.note("control: scripts/e2e/plan-ratings-read.sh %s %s, which is not finished, exit 1: %s", l.cfg.Project, unfinished, lastLine(out))
-
-	deleted := want[0].steps.find("step", 4, 1).ID
-	l.deleteNode(deleted)
-	l.note("control: deleted %s's failed review's record %s from Dispatch's database (its workflow_nodes row and its workflow_tuples rows)", want[0].key, deleted)
-	out, code = l.plans()
-	if code != 0 {
-		t.Fatalf("control: `dispatch plans --project %s` after the delete exited %d: %s", l.cfg.Project, code, out)
-	}
-	_, err = plansPrintedHold(l.cfg.Project, out, want)
-	if err == nil {
-		t.Fatalf("control: the parse of `dispatch plans --project %s` passed with the failed review's record deleted:\n%s", l.cfg.Project, out)
-	}
-	if wanted := failedStepsPrinted(want[0].key, 0, 1); !strings.Contains(err.Error(), wanted) {
-		t.Fatalf("control: the parse with the failed review's record deleted reports %q, want it to say %q", err, wanted)
-	}
-	l.note("control: the same parse now fails: %v", err)
-	if keep != "" {
-		l.keepPlansAnswer(keep, answer)
-	}
-}
-
-func (l *planRatingsLive) ratingTaken() {
-	l.on(l.issues[3].key)
-	l.walkTodaysLine()
-	l.walkToRetro()
-	l.note("planning, implementing, testing, an approving review and the architect's sign-off walked %s to its retro", l.key)
-
-	c := l.worker(claim.RoleImplementer)
-	c.take()
-	l.finish(c, "", l.retroCompletion(nil), phase.Merging)
-	l.note("the retro's completion with no rating, from the implementer at plugin contract %d: 200; %s in merging",
-		l.d.claim(c.token).PluginContract, l.key)
-	l.merge()
-	l.waitPlansRead("the close of "+l.key+" with no rating", func(read projectPlansRead) error {
-		for _, listed := range read.Issues {
-			if listed.Issue != l.key {
-				continue
-			}
-			if listed.ClosedAt.IsZero() || len(listed.Ratings) != 0 {
-				return fmt.Errorf("the read lists %s closed at %s with the ratings %+v, want it closed with none", l.key, listed.ClosedAt, listed.Ratings)
-			}
-			return nil
-		}
-		return fmt.Errorf("the read lists %d finished issues and not %s", len(read.Issues), l.key)
-	})
-	l.note("the read by project lists %s closed with no rating", l.key)
 }
 
 func (l *planRatingsLive) plans() (string, int) {

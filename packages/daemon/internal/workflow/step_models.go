@@ -83,23 +83,7 @@ func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([
 	if issue, ok := intake.IssueOf(fact); ok {
 		return []string{issue}, nil
 	}
-	if repo, number, ok := pullRequestOf(fact); ok {
-		pr, err := e.pullRequestRow(ctx, tx, repo, number)
-		if err != nil || pr == nil {
-			return nil, err
-		}
-		return []string{pr.Issue}, nil
-	}
 	return nil, nil
-}
-
-func pullRequestOf(fact intake.Fact) (string, int, bool) {
-	switch fact := fact.(type) {
-	case intake.PullRequestMerged:
-		return fact.Repo, fact.Number, true
-		return fact.Repo, fact.Number, true
-	}
-	return "", 0, false
 }
 
 func factReads(ctx context.Context) FactReads {

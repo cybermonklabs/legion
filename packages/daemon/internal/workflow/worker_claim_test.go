@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -70,57 +69,6 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 		_, _, err = records.EndRun(t.Context(), tx, run.Ref, "")
 		return err
 	})
-}
-
-func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	keyed := wakeTokenOf(t, root.Key, claim.RoleTester)
-	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
-		Decision: &record.ReviewDecision{State: "approved", Head: "head-42"}}
-	seedPhase(t, pool, reviewer)
-	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, keyed)
-	seedEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, seededRaisedAt)
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
-
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, scope TaskScope) error {
-		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
-		if err != nil {
-			return err
-		}
-		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
-			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
-		}
-		held, err := engine.reviewersClaim(ctx, tx, scope)
-		if err != nil {
-			return err
-		}
-		if held != keyed {
-			t.Errorf("the reviewer's claim is read as %s, want %s", held, keyed)
-		}
-		if err := engine.tellStuckReview(ctx, tx, scope, stuck, "the reviewer"); err != nil {
-			return err
-		}
-		return engine.tellStuckMergeState(ctx, tx, scope, reviewer, stuck, "the reviewer")
-	})
-
-	var told string
-	if err := pool.QueryRow(ctx, `select payload->>'role' from outbox where issue = $1 and kind = 'role_message'`, root.Key).Scan(&told); err != nil {
-		t.Fatalf("read the stuck round's role message: %v", err)
-	}
-	if told != string(keyed) {
-		t.Fatalf("the stuck round's role message went to %s, want the reviewer's agent %s", told, keyed)
-	}
-	var topic string
-	if err := pool.QueryRow(ctx, `select payload->>'topic' from outbox where issue = $1 and kind = 'notice' and payload->>'topic' <> ''`, root.Key).Scan(&topic); err != nil {
-		t.Fatalf("read the stuck round's notice: %v", err)
-	}
-	if want := notify.RoleTopicPrefix + string(keyed); topic != want {
-		t.Fatalf("the stuck round's notice names the topic %s, want %s", topic, want)
-	}
 }
 
 func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {

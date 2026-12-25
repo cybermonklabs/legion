@@ -123,7 +123,6 @@ parent_case() {
 }
 
 parent_case released-and-closed released-child 'released child' parent-waits TestParentWaitsLive
-parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
 parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
 parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
 parent_case reopen-before-close-echo reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive

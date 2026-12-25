@@ -194,51 +194,6 @@ func deathWithRefusedLaunch(state supervise.ClaimState, task bool) func(*onItsWa
 	}
 }
 
-func goneUnderReplacement(kind string, verdict runtime.ObservationKind) func(*onItsWayRig) (string, time.Time) {
-	return func(r *onItsWayRig) (string, time.Time) {
-		role, state := claim.RoleImplementer, supervise.StateWorking
-		if kind == "plugin" || kind == "reviewer" {
-			state = supervise.StateIdle
-		}
-		if kind == "registration" {
-			state = supervise.StateRegistered
-		}
-		if kind == "reviewer" {
-			role = claim.RoleReviewer
-		}
-		h := r.machine(role, state, func(c *supervise.Claim) {
-			if kind == "plugin" {
-				c.PluginContract = 23
-			}
-		})
-		raised := h.clock.Now()
-		c := h.m.Claim()
-		switch kind {
-		case "repoint":
-			h.observe(runtime.StaleAddress, nil)
-		case "stall":
-			h.handle(supervise.StallBackstop{Claim: c.Token, Bound: time.Minute,
-				Deadline: c.Step.LastStep().Add(time.Minute), Step: c.Step})
-		case "plugin":
-			h.handle(supervise.StalePlugin{Claim: c.Token, Trigger: "sweep"})
-		case "registration":
-			if err := h.m.Handle(r.ctx, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
-				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 23}); err == nil {
-				r.t.Fatal("the stale registration was not refused")
-			}
-		case "reviewer":
-			h.handle(supervise.ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "new-head"})
-		}
-		h.parked()
-		h.clock.advance(time.Minute)
-		h.observe(verdict, nil)
-		h.clock.advance(time.Minute)
-		h.observe(verdict, nil)
-		h.parked()
-		return "working", raised
-	}
-}
-
 func takeBackRefusedBeforeStart(r *onItsWayRig) (string, time.Time) {
 	h := r.machine(claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 		taskQueuedAt(r.before(150 * time.Minute))(c)

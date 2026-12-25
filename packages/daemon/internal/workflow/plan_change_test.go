@@ -511,9 +511,7 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 			func() { move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{}) },
 			func() {
-				if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: merged}); result.Refusal != nil {
-					t.Fatalf("the merge was refused: %+v", result.Refusal)
-				}
+				takeMergeIssue(t, pool, engine, key, "sjawhar/legion", 42, merged, "")
 			},
 		}
 		var walked []walkStanding

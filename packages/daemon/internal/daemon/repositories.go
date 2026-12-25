@@ -1415,26 +1415,6 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 	return repos
 }
 
-func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pgx.Tx) (map[string]ghrepo.Repository, error) {
-	repos, err := w.records.OpenPullRequestRepositories(ctx, tx, w.dispatchProject)
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories the project's open pull requests name: %w", err)
-	}
-	named := map[string]ghrepo.Repository{}
-	for _, name := range repos {
-		repo, err := ghrepo.Parse("the repository of an open pull request", name)
-		if err != nil {
-			w.log.Warn("workflow: an open pull request names a repository GitHub intake cannot hear", "repo", name, "error", err)
-			continue
-		}
-		key := strings.ToLower(repo.String())
-		if held, seen := named[key]; !seen || held.String() == key {
-			named[key] = repo
-		}
-	}
-	return named, nil
-}
-
 func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string) (launchRepository, error) {
 	return w.repositoryOf(ctx, key, true)
 }

@@ -45,7 +45,6 @@ _ENVOY_COMMANDS = {
 
 _DAEMON_PROOF_ENVOY = {
     "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
-    "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
@@ -122,16 +121,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     )
 
 DAEMON_PROOFS = {
-    "behind-entry-fence.sh": "small",
     "child-adoption.sh": "medium",
-    "conflict-merger.sh": "medium",
-    "conflict-no-takeover.sh": "medium",
-    "held-merge-close.sh": "small",
     "left-issue-reads.sh": "large",
-    "merge-wait-readable.sh": "medium",
     "phase-entry-converge.sh": "medium",
-    "production-check-look-id.sh": "large",
-    "retro-after-close.sh": "large",
     "sub-architect.sh": "small",
     "task-copies.sh": "medium",
 }

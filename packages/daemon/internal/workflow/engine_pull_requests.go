@@ -65,17 +65,3 @@ func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullR
 func (e *Engine) LeftBehind(issue *record.Issue, pr *record.PullRequest) bool {
 	return record.LeftBehind(issue, pr, e.sameRepository)
 }
-
-func (e *Engine) leftRow(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, *record.Issue, error) {
-	pr, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequest, error) {
-		return e.store.PullRequestByNumber(ctx, tx, name, number)
-	})
-	if err != nil || pr == nil || pr.Linked {
-		return nil, nil, err
-	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || !e.LeftBehind(issue, pr) {
-		return nil, nil, err
-	}
-	return pr, issue, nil
-}

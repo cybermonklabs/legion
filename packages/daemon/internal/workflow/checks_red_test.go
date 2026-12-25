@@ -3,9 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -23,66 +20,6 @@ func toldBody(settled string) string {
 }
 
 const toldMarker = "\x00the CI message of: "
-
-func saysTheSettlement(t *testing.T, body, settled string) string {
-	t.Helper()
-	pairs := func(list string) (names, words []string, after string) {
-		for {
-			quoted, err := strconv.QuotedPrefix(list)
-			if err != nil {
-				return names, words, list
-			}
-			name, _ := strconv.Unquote(quoted)
-			rest := strings.TrimPrefix(list[len(quoted):], " ")
-			end := strings.IndexAny(rest, ",;")
-			if end < 0 {
-				end = len(rest)
-			}
-			names, words = append(names, name), append(words, rest[:end])
-			list = strings.TrimPrefix(rest[end:], ", ")
-			if !strings.HasPrefix(rest[end:], ", ") {
-				return names, words, rest[end:]
-			}
-		}
-	}
-	rest := strings.TrimPrefix(settled, "CI settled at ")
-	head := rest[:strings.IndexAny(rest+":", ": ")]
-	rest = strings.TrimPrefix(strings.TrimPrefix(rest[len(head):], ": "), " reporting no check")
-	names, words, rest := pairs(rest)
-	wantChecks := make(map[string]string, len(names))
-	for i, name := range names {
-		wantChecks[name] = words[i]
-	}
-	var wantStatuses []listedStatus
-	if list, found := strings.CutPrefix(rest, "; commit statuses: "); found {
-		contexts, states, _ := pairs(list)
-		for i, context := range contexts {
-			wantStatuses = append(wantStatuses, listedStatus{context: context, state: states[i]})
-		}
-	}
-	switch {
-	case !strings.HasPrefix(body, "Pull request sjawhar/legion#42: "):
-		return "it is not of pull request 42"
-	case !strings.Contains(body, " "+head+listedChecksLead) && !strings.Contains(body, " "+head+listedNoChecks):
-		return "it does not name the head " + head + " before its list"
-	case strings.Contains(body, skippedRanNothing) != strings.Contains(settled, skippedRanNothing):
-		return "it does not say what a skipped check is as the line does"
-	case !strings.HasSuffix(body, ciMessageEnd):
-		return "it does not end with the message's last sentence"
-	}
-	checks, checksLeft, statuses, statusesLeft := readListed(t, body)
-	gotChecks := make(map[string]string, len(checks))
-	for _, check := range checks {
-		gotChecks[check.name] = check.word
-	}
-	if !maps.Equal(gotChecks, wantChecks) || checksLeft != 0 {
-		return fmt.Sprintf("it lists the checks %v, %d left out, where the line names %v", gotChecks, checksLeft, wantChecks)
-	}
-	if !slices.Equal(statuses, wantStatuses) || statusesLeft != 0 {
-		return fmt.Sprintf("it lists the statuses %v, %d left out, where the line names %v", statuses, statusesLeft, wantStatuses)
-	}
-	return ""
-}
 
 func roleToken(t *testing.T, role claim.Role) string {
 	t.Helper()
@@ -121,17 +58,12 @@ func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []r
 		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
 	}
 	for i, message := range got {
-		settled, isCI := strings.CutPrefix(want[i].Body, toldMarker)
+		_, isCI := strings.CutPrefix(want[i].Body, toldMarker)
 		if !isCI && message != want[i] {
 			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
 		}
 		if isCI && message.Role != want[i].Role {
 			t.Fatalf("role message %d goes to %s, want %s", i+1, message.Role, want[i].Role)
-		}
-		if isCI {
-			if why := saysTheSettlement(t, message.Body, settled); why != "" {
-				t.Fatalf("role message %d, %q, does not say %q: %s", i+1, message.Body, settled, why)
-			}
 		}
 	}
 }
