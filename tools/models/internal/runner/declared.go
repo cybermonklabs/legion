@@ -158,18 +158,64 @@ func (s *session) bindLibrary(m manifest.Model, l verdict.LakeLibrary) error {
 			return fmt.Errorf("the Lean build verdict holds the statuses %q and %q of %s, which are no build and axioms verdict statuses", t.Build.Status, t.Axioms.Status, t.Theorem)
 		}
 	}
-	built := map[string]bool{}
+	expected, err := s.leanSources(m)
+	if err != nil {
+		return err
+	}
+	built := map[string]string{}
 	for _, input := range l.Inputs {
-		built[filepath.Clean(input.Path)] = true
-		sum, err := verdict.FileSHA256(filepath.Join(s.Root, input.Path))
-		if err != nil {
-			return fmt.Errorf("the Lean build verdict's input %s: %w", input.Path, err)
-		}
-		if sum != input.SHA256 {
+		built[filepath.Clean(input.Path)] = input.SHA256
+	}
+	for _, input := range expected {
+		switch sum, ok := built[input.Path]; {
+		case !ok:
+			return fmt.Errorf("the Lean build verdict did not build from %s", input.Path)
+		case sum != input.SHA256:
 			return fmt.Errorf("the Lean build verdict is stale: %s differs from the file it built", input.Path)
 		}
 	}
-	required := s.inputs(m, "lean-source")
+	for _, path := range slices.Sorted(maps.Keys(built)) {
+		if !slices.ContainsFunc(expected, func(in verdict.LakeInput) bool { return in.Path == path }) {
+			return fmt.Errorf("the Lean build verdict built from %s, which is no source of %s; a file the build reads from outside the package belongs in the manifest as a lean-source input", path, m.ID)
+		}
+	}
+	if verdict.InputsDigest(expected) != l.InputsSHA256 {
+		return errors.New("the Lean build verdict's inputs sha256 is not the digest of the model's own sources")
+	}
+	return nil
+}
+
+func (s *session) leanSources(m manifest.Model) ([]verdict.LakeInput, error) {
+	var paths []string
+	add := func(path string) error {
+		return filepath.WalkDir(filepath.Join(s.Root, path), func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if manifest.SkippedInCopy(entry.Name()) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			rel, err := filepath.Rel(s.Root, name)
+			if err != nil {
+				return err
+			}
+			paths = append(paths, rel)
+			return nil
+		})
+	}
+	for _, input := range s.inputs(m, "lean-source") {
+		if err := add(input); err != nil {
+			return nil, err
+		}
+	}
+	if m.Lean.AxiomsScript != "" {
+		if err := add(filepath.Clean(m.Lean.AxiomsScript)); err != nil {
+			return nil, err
+		}
+	}
 	if err := filepath.WalkDir(filepath.Join(s.Root, m.Dir), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -181,23 +227,28 @@ func (s *session) bindLibrary(m manifest.Model, l verdict.LakeLibrary) error {
 			return nil
 		}
 		name := entry.Name()
-		if strings.HasSuffix(name, ".lean") || strings.HasPrefix(name, "lakefile.") || name == "lean-toolchain" {
-			rel, err := filepath.Rel(s.Root, path)
-			if err != nil {
-				return err
-			}
-			required = append(required, rel)
+		if !strings.HasSuffix(name, ".lean") && !strings.HasPrefix(name, "lakefile.") && name != "lean-toolchain" && name != "lake-manifest.json" {
+			return nil
 		}
+		rel, err := filepath.Rel(s.Root, path)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, rel)
 		return nil
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	for _, path := range required {
-		if !built[filepath.Clean(path)] {
-			return fmt.Errorf("the Lean build verdict did not build from %s", path)
+	slices.Sort(paths)
+	inputs := make([]verdict.LakeInput, 0, len(paths))
+	for _, path := range slices.Compact(paths) {
+		sum, err := verdict.FileSHA256(filepath.Join(s.Root, path))
+		if err != nil {
+			return nil, fmt.Errorf("the Lean build's source %s: %w", path, err)
 		}
+		inputs = append(inputs, verdict.LakeInput{Path: path, SHA256: sum})
 	}
-	return nil
+	return inputs, nil
 }
 
 func (s *session) declaredLean(ctx context.Context, model selection.Model, axioms bool, tasks faultTasks) error {

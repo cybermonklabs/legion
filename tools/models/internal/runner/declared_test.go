@@ -239,7 +239,7 @@ func TestDeclaredLeanRefusesAVerdictHoldingNoStatus(t *testing.T) {
 			f.verdicts(t, tc.verdicts(f, t)...)
 			run, status := f.run(t, "build", "axioms")
 			if status != 1 {
-				t.Fatalf("status %d, rows %+v", status, run.Rows)
+				t.Fatalf("status %d, want 1 and NORESULT rows with %q; rows %+v", status, tc.want, run.Rows)
 			}
 			for _, want := range tc.rows {
 				row, ok := rowOf(run.Rows, want[0], want[1], want[2])
@@ -277,6 +277,51 @@ func TestDeclaredLeanHoldsTheLeanVerdictsToTheWholeManifestsLeanFaults(t *testin
 			row, ok := rowOf(run.Rows, "", "axioms", tc.fault)
 			if status != 1 || !ok || row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.want) {
 				t.Errorf("status %d, row of %s %+v (found %v), want NORESULT with %q; rows %+v", status, tc.fault, row.Verdict, ok, tc.want, run.Rows)
+			}
+		})
+	}
+}
+func TestDeclaredLeanRequiresTheModelsOwnSourcesExactly(t *testing.T) {
+	restamp := func(f *declaredFixture, t *testing.T, inputs []verdict.LakeInput) []any {
+		t.Helper()
+		library := f.library
+		library.Inputs, library.InputsSHA256 = inputs, verdict.InputsDigest(inputs)
+		fault := f.caughtFault(t, "t1-broken")
+		fault.InputsSHA256 = library.InputsSHA256
+		return []any{library, fault}
+	}
+	for _, tc := range []struct {
+		name, want string
+		arrange    func(f *declaredFixture, t *testing.T) []any
+	}{
+		{"Lake package metadata the verdict never read", "the Lean build verdict did not build from lean/lake-manifest.json", func(f *declaredFixture, t *testing.T) []any {
+			file(t, f.r.Root, "lean/lake-manifest.json", "{\"packages\": []}\n")
+			return []any{f.library, f.caughtFault(t, "t1-broken")}
+		}},
+		{"the axioms script left out of the inputs", "the Lean build verdict did not build from scripts/axioms.sh", func(f *declaredFixture, t *testing.T) []any {
+			inputs := slices.DeleteFunc(slices.Clone(f.library.Inputs), func(in verdict.LakeInput) bool { return in.Path == "scripts/axioms.sh" })
+			return restamp(f, t, inputs)
+		}},
+		{"an input that is no source of the model", "built from lean/README.md, which is no source of airlock", func(f *declaredFixture, t *testing.T) []any {
+			sum, err := verdict.FileSHA256(filepath.Join(f.r.Root, "lean/README.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return restamp(f, t, append(slices.Clone(f.library.Inputs), verdict.LakeInput{Path: "lean/README.md", SHA256: sum}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeclaredFixture(t)
+			f.verdicts(t, tc.arrange(f, t)...)
+			run, status := f.run(t, "build", "axioms")
+			if status != 1 {
+				t.Fatalf("status %d, want 1 and NORESULT rows with %q; rows %+v", status, tc.want, run.Rows)
+			}
+			for _, want := range [][2]string{{"T1", "build"}, {"T1", "axioms"}} {
+				row, ok := rowOf(run.Rows, want[0], want[1], "")
+				if !ok || row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, tc.want) {
+					t.Errorf("row %v: %+v (found %v), want NORESULT with %q", want, row.Verdict, ok, tc.want)
+				}
 			}
 		})
 	}
