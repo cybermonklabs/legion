@@ -39,16 +39,29 @@ func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
 }
 
 var askRewriteDraftStatement = `
-	select case when running and r.asked_by->>'kind' = 'user' and r.asked_by->>'id' = $2 then r.draft end, running
-	from ask_rewrites r, lateral (select r.state = 'rewriting' and not ` + stoppedRun("r", askRewriteBound()) + ` as running) l
+	select case when mine then r.draft end, case when mine then r.draft_options end, running
+	from ask_rewrites r,
+		lateral (select r.state = 'rewriting' and not ` + stoppedRun("r", askRewriteBound()) + ` as running) l,
+		lateral (select running and r.asked_by->>'kind' = 'user' and r.asked_by->>'id' = $2 as mine) m
 	where r.ask_id = $1`
+
+type askRewriteDraftText struct {
+	Body    string                  `json:"body"`
+	Options []askRewriteDraftOption `json:"options,omitempty"`
+}
+
+type askRewriteDraftOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
 
 func (s *server) askRewriteDraft(ctx context.Context, id, person string) (json.RawMessage, bool, error) {
 	var (
 		draft   *string
+		options []byte
 		running bool
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, askRewriteDraftStatement, id, person).Scan(&draft, &running)
+	err := s.deps.Store.Pool.QueryRow(ctx, askRewriteDraftStatement, id, person).Scan(&draft, &options, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, true, nil
@@ -57,9 +70,13 @@ func (s *server) askRewriteDraft(ctx context.Context, id, person string) (json.R
 	case draft == nil:
 		return nil, !running, nil
 	}
-	encoded, err := json.Marshal(struct {
-		Body string `json:"body"`
-	}{*draft})
+	text := askRewriteDraftText{Body: *draft}
+	if len(options) > 0 {
+		if err := json.Unmarshal(options, &text.Options); err != nil {
+			return nil, false, err
+		}
+	}
+	encoded, err := json.Marshal(text)
 	return encoded, false, err
 }
 
@@ -75,16 +92,30 @@ type askRewriteDrafts struct {
 func (s *server) newAskRewriteDrafts(run askRewriteRun) *askRewriteDrafts {
 	d := &askRewriteDrafts{}
 	d.writer = modelrun.NewDrafts(rewriteDraftPeriod, s.clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
-		var body *string
-		if err := json.Unmarshal(draft, &body); err != nil {
+		var text *askRewriteDraftText
+		if err := json.Unmarshal(draft, &text); err != nil {
 			return err
+		}
+		var (
+			body    *string
+			options []byte
+		)
+		if text != nil {
+			body = &text.Body
+			if len(text.Options) > 0 {
+				encoded, err := json.Marshal(text.Options)
+				if err != nil {
+					return err
+				}
+				options = encoded
+			}
 		}
 		var firstText *time.Time
 		err := s.deps.Store.Pool.QueryRow(ctx, `
-			update ask_rewrites set draft = $3,
+			update ask_rewrites set draft = $3, draft_options = $5,
 				first_text_at = case when $4 then coalesce(first_text_at, now()) else first_text_at end
 			where ask_id = $1 and run = $2 and state = 'rewriting'
-			returning first_text_at`, run.askID, run.run, body, first).Scan(&firstText)
+			returning first_text_at`, run.askID, run.run, body, first, options).Scan(&firstText)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil
@@ -106,7 +137,11 @@ func (d *askRewriteDrafts) put(ctx context.Context, text reviewer.Text) {
 	case text.Body == "" && text.Kind == "" && text.Title == "" && text.Options == nil && !text.Multiple:
 		d.writer.Reset(ctx)
 	case text.Body != "":
-		encoded, err := json.Marshal(text.Body)
+		draft := askRewriteDraftText{Body: text.Body}
+		for _, option := range text.Options {
+			draft.Options = append(draft.Options, askRewriteDraftOption{Label: option.Label, Description: option.Description})
+		}
+		encoded, err := json.Marshal(draft)
 		if err == nil {
 			d.writer.Put(ctx, encoded)
 		}

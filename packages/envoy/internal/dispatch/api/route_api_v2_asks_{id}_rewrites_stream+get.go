@@ -12,7 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
-			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far} each time the draft " +
+			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far, \"options\": the options so far, " +
+			"each a label and its description, once the model writes them} each time the draft " +
 			"changes, and `data:` null where a new try of the model call starts again, then one `event: end` frame with " +
 			"`data:` {} once the run no longer runs or its bound passed. Any other caller who reads the ask gets the end " +
 			"frame alone. A reader that connects again gets the whole draft at once, so it takes no Last-Event-ID. An ask " +

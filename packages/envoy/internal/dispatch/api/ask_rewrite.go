@@ -123,7 +123,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
 			instructions = excluded.instructions,
 			question_message = excluded.question_message, reason = null, calls = '[]', started_at = now(), finished_at = null,
-			first_text_at = null, refined_at = null, draft = null, heartbeat_at = now()
+			first_text_at = null, refined_at = null, draft = null, draft_options = null, heartbeat_at = now()
 		where ask_rewrites.state <> 'rewriting' or `+stoppedRun("ask_rewrites", askRewriteBound())+`
 		returning started_at`,
 		ask.ID, run.run, encodedPerson, encodedOriginal, instructions, questionMessage).Scan(&run.started)
@@ -545,7 +545,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 		return true, ""
 	}, func(written askRewriteWrite) (string, []any) {
 		return `update ask_rewrites set state = 'rewritten', finished_at = $3, first_text_at = coalesce(first_text_at, $3),
-			draft = null where ask_id = $1 and run = $2`, []any{run.askID, run.run, written.at}
+			draft = null, draft_options = null where ask_id = $1 and run = $2`, []any{run.askID, run.run, written.at}
 	})
 }
 
@@ -762,7 +762,7 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 		finishedAt time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
+		update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null, draft_options = null
 		where ask_id = $1 and run = $2 and state = 'rewriting'
 		returning original, finished_at`, run.askID, run.run, reason).Scan(&original, &finishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
