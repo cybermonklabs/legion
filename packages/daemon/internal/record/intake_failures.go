@@ -81,6 +81,7 @@ func (f IntakeFailure) GivenUp() bool { return !f.GivenUpAt.IsZero() }
 type OpenFailure struct {
 	ID        int64
 	StreamSeq uint64
+	Subject   string
 }
 
 type IntakeGiveUpCount struct {
@@ -467,7 +468,7 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 }
 
 func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, consumer string, throughSeq uint64) ([]OpenFailure, error) {
-	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures
+	rows, err := tx.Query(ctx, `select id, stream_seq, subject from intake_failures
 		where project = $1 and consumer = $2 and stream_seq <= $3 and given_up_at is null
 		order by stream_seq, stored_at, id`, project, consumer, throughSeqArg(throughSeq))
 	if err != nil {
@@ -476,14 +477,29 @@ func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, c
 	failures, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OpenFailure, error) {
 		var failure OpenFailure
 		var seq int64
-		err := row.Scan(&failure.ID, &seq)
+		var subject []byte
+		err := row.Scan(&failure.ID, &seq, &subject)
 		failure.StreamSeq = uint64(seq)
+		failure.Subject = string(subject)
 		return failure, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the open failures of %s through %d: %w", consumer, throughSeq, err)
 	}
 	return failures, nil
+}
+
+func (s *Postgres) ClearPassedFailures(ctx context.Context, tx pgx.Tx, project, consumer string, ids []int64, before time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `delete from intake_failures
+		where project = $1 and consumer = $2 and id = any($3) and given_up_at is null and updated_at < $4`,
+		project, consumer, ids, before)
+	if err != nil {
+		return fmt.Errorf("clear the open failures of %s's retired messages: %w", consumer, err)
+	}
+	return nil
 }
 
 func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project string, ids []int64, listedAt, now time.Time) ([]IntakeFailure, error) {

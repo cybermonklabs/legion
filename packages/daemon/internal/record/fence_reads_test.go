@@ -57,6 +57,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := blockerMerges.AcceptBlockerMerges(ctx, tx, "A-1", 1, "merge", []string{"A-2"})
 			return err
 		},
+		"record Postgres.ClearPassedFailures": func(ctx context.Context, tx pgx.Tx) error {
+			return records.ClearPassedFailures(ctx, tx, testpg.Project, "legion-go-TEST-dispatch", []int64{1}, time.Now())
+		},
 		"record Postgres.PutBlockerMergeReads": func(ctx context.Context, tx pgx.Tx) error {
 			return blockerMerges.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: "A-2", ReadAt: time.Now()}})
 		},

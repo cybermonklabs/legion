@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -501,15 +502,10 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 	if floor == 0 {
 		return pass, true
 	}
-	records := record.NewStore()
-	var listed []record.OpenFailure
-	if err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var listErr error
-		listed, listErr = records.ListPassedFailures(ctx, tx, spec.Project, name, floor)
-		return listErr
-	}); err != nil {
+	listed, err := s.listPassed(ctx, name, floor, at)
+	if err != nil {
 		if ctx.Err() == nil {
-			spec.Logger.Warn("intake: the failure sweep could not list a consumer's open failures", "consumer", name, "error", err)
+			spec.Logger.Warn("intake: the failure sweep could not check a consumer's open failures", "consumer", name, "error", err)
 		}
 		return sweptPass{}, false
 	}
@@ -532,6 +528,46 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 		return sweptPass{}, false
 	}
 	return pass, true
+}
+
+func (s *failureSweep) listPassed(ctx context.Context, name string, floor uint64, at time.Time) ([]record.OpenFailure, error) {
+	project := s.spec.Project
+	dispatch := name == dispatchConsumerName(project)
+	mode := pgx.ReadOnly
+	if dispatch {
+		mode = pgx.ReadWrite
+	}
+	records := record.NewStore()
+	var listed []record.OpenFailure
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: mode}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		listed, err = records.ListPassedFailures(ctx, tx, project, name, floor)
+		if err != nil || !dispatch {
+			return err
+		}
+		var retired []int64
+		listed = slices.DeleteFunc(listed, func(f record.OpenFailure) bool {
+			if !retiredCheckStateSubject(f.Subject) {
+				return false
+			}
+			retired = append(retired, f.ID)
+			return true
+		})
+		return records.ClearPassedFailures(ctx, tx, project, name, retired, at)
+	})
+	return listed, err
+}
+
+func retiredCheckStateSubject(subject string) bool {
+	key, legacy, ok := subjectforms.IssueEventKey(subject)
+	if !ok {
+		return false
+	}
+	if !legacy {
+		project, _, _ := strings.Cut(key, "-")
+		key = project + "." + key
+	}
+	return subject == subjectforms.IssueTopicPrefix+key+"."+checkStateChangedEvent
 }
 
 func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedAt time.Time, floor uint64) error {

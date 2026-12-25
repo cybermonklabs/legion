@@ -252,7 +252,10 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 				got, err = records.ListPassedFailures(ctx, tx, "LEGION", below.Consumer, 42)
 				must(t, err)
 			})
-			want := []OpenFailure{{ID: below.ID, StreamSeq: 41}, {ID: at42.ID, StreamSeq: 42}}
+			want := []OpenFailure{
+				{ID: below.ID, StreamSeq: 41, Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"},
+				{ID: at42.ID, StreamSeq: 42, Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"},
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("ListPassedFailures through 42 = %#v, want the open failures at or below it in stream order, %#v", got, want)
 			}
