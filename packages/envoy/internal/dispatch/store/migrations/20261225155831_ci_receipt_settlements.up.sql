@@ -2,8 +2,9 @@
 -- row for each delivery (its GUID) and object (repository, head, kind, object id, context, attempt)
 -- an answer has settled, and ci_receipt_uncovered leaves out every receipt row of a settled
 -- delivery, so a row in a replaced copy stream incarnation no longer holds its context unread
--- forever. The seed records the deliveries whose rows are answered already, which an answer applied
--- before this migration left with an unread row in another incarnation.
+-- forever. The view also reads a row of the delivery that is answered in another incarnation as
+-- settling it, so an answer a build before this one applies during the roll settles the delivery
+-- too; the seed records the deliveries whose rows were answered before the migration.
 --
 -- ci_event_gaps.unapplied_from holds, for a gap of a copy left unworked past the stream's maximum
 -- age, the first sequence the copy durable had not acknowledged: a lost prefix measured later that
@@ -43,6 +44,11 @@ where d.raw_seq > d.answered_through
     and not exists (
         select 1 from ci_receipt_settlements s
         where (s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt) =
-            (d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt));
+            (d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt))
+    and not exists (
+        select 1 from ci_receipt_debts o
+        where (o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
+            (d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
+            and o.stream_epoch <> d.stream_epoch and o.raw_seq <= o.answered_through);
 
 alter table ci_event_gaps add column unapplied_from bigint;

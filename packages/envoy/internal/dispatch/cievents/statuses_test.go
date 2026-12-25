@@ -1149,10 +1149,13 @@ func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
 // settled too, and the context reads the status the read holds. It settles no other delivery:
 // another delivery's row of the context in the replaced incarnation stays unread, and so does a
 // later delivery's receipt into that incarnation, which takes no answered sequence from it there.
+// An answer a build before this one applies during the roll records no settlement, and its
+// answered row settles the delivery all the same.
 // Mutants: only the answered incarnation's row settled (the replaced row keeps ci/x
 // ci_copy_not_applied; fails); every row of the context settled whatever its delivery (the other
 // delivery reads settled; fails); the delivery's replaced row answered through the read's boundary
-// (the later delivery takes that sequence and reads settled; fails).
+// (the later delivery takes that sequence and reads settled; fails); an answered row of the
+// delivery read as settling only itself (the rolled delivery stays unread; fails).
 func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -1209,6 +1212,15 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	receipt("later", "ci/x", replaced, 2)
 	if got := unread(); got != "later@5 other@5 present@5" {
 		t.Errorf("after the read settled taken-again, the unread receipts are %q; want the other deliveries' and the one stored before the read", got)
+	}
+	receipt("rolled", "ci/rolled", replaced, 9)
+	receipt("rolled", "ci/rolled", current, 5)
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set answered_through = raw_seq
+		where delivery_guid = 'rolled' and stream_epoch = $1`, current); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); strings.Contains(got, "rolled") {
+		t.Errorf("an answer a build before this one writes, which records no settlement, left %q unread; want the delivery settled by its answered row", got)
 	}
 }
 
