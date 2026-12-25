@@ -224,6 +224,73 @@ for filename, step_name, directory, assets in (
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
 print("PASS: every publisher checksums the assets by bare name")
 
+
+def test_image_tags():
+    import io
+    import tarfile
+
+    listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
+    assert "publish_test_images" in listener["jobs"], "release workflow cannot publish test images"
+    [step] = [s for s in listener["jobs"]["publish_test_images"]["steps"] if s.get("name") == "Publish test images"]
+    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    root = work / "test-images"
+    (root / "oci").mkdir(parents=True)
+    names = ("envoy-amd64", "envoy-arm64", "loadtest-amd64", "loadtest-arm64", "worker")
+    for name in names:
+        index = json.dumps({"manifests": [{"digest": digest}]}).encode()
+        info = tarfile.TarInfo("index.json")
+        info.size = len(index)
+        with tarfile.open(root / "oci" / f"{name}.oci.tar", "w") as archive:
+            archive.addfile(info, io.BytesIO(index))
+    for command in ("docker", "skopeo"):
+        binary = work / "bin" / command
+        binary.write_text("""#!/bin/bash
+printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
+if [ "${0##*/}" = docker ]; then
+  case "$*" in
+    *'ghcr.io/example/project-worker@sha256:'*) echo 'worker manifest not found by digest' >&2; exit 1 ;;
+    *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
+    'buildx imagetools inspect '*) printf '%s\\n' "$DIGEST" ;;
+  esac
+fi
+""")
+        binary.chmod(0o755)
+    calls, summary = root / "calls", root / "summary"
+
+    def run(head, worker_digest=digest):
+        calls.write_text("")
+        summary.write_text("")
+        env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+                   DIGEST=digest, WORKER_DIGEST=worker_digest, RUNNER_TEMP=str(root),
+                   GITHUB_STEP_SUMMARY=str(summary), GITHUB_REPOSITORY=repo, HEAD_SHA=head)
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root,
+                              env=env, capture_output=True, text=True)
+
+    assert run("latest").returncode != 0 and not calls.read_text(), calls.read_text()
+    result = run(sha)
+    assert result.returncode == 0, result
+    log = calls.read_text().splitlines()
+    listener, loadtest, worker = ("ghcr.io/example/project/envoy", "ghcr.io/example/project/loadtest",
+                                  "ghcr.io/example/project-worker")
+    copies = [line for line in log if line.startswith("skopeo ")]
+    assert len(copies) == len(names), copies
+    for name, dest in zip(names, (f"{listener}@{digest}", f"{listener}@{digest}", f"{loadtest}@{digest}",
+                                  f"{loadtest}@{digest}", f"{worker}:test-{sha}")):
+        assert any(line.endswith(f"oci-archive:{root}/oci/{name}.oci.tar docker://{dest}")
+                   for line in copies), copies
+    writes = [line.split() for line in log if line.startswith("docker buildx imagetools create ")]
+    assert len(writes) == 2, writes
+    assert {words[words.index("--tag") + 1] for words in writes} == {
+        f"{listener}:test-{sha}", f"{loadtest}:test-{sha}"
+    }, writes
+    assert all(f"`{image}@{digest}`" in summary.read_text() for image in (listener, loadtest, worker))
+    wrong = run(sha, "sha256:" + "9" * 64)
+    assert wrong.returncode != 0 and f"{worker}:test-{sha} holds digest" in wrong.stderr, wrong
+
+
+test_image_tags()
+print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
+
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
 
@@ -329,64 +396,12 @@ esac
         assert run(new, held).returncode == 0 and len(tag_writes.read_text().splitlines()) == 1
 
 
-def test_image_tags():
-    import io
-    import tarfile
-
-    listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
-    assert "publish_test_images" in listener["jobs"], "release workflow cannot publish test images"
-    steps = listener["jobs"]["publish_test_images"]["steps"]
-    [step] = [s for s in steps if s.get("name") == "Publish test images"]
-    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
-    root = work / "test-images"
-    (root / "oci").mkdir(parents=True)
-    names = ("envoy-amd64", "envoy-arm64", "loadtest-amd64", "loadtest-arm64", "worker")
-    for name in names:
-        index = json.dumps({"manifests": [{"digest": digest}]}).encode()
-        info = tarfile.TarInfo("index.json")
-        info.size = len(index)
-        with tarfile.open(root / "oci" / f"{name}.oci.tar", "w") as archive:
-            archive.addfile(info, io.BytesIO(index))
-    for command in ("docker", "skopeo"):
-        binary = work / "bin" / command
-        binary.write_text("""#!/bin/bash
-printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
-if [ "${3:-}" = inspect ]; then printf '%s\\n' "$DIGEST"; fi
-""")
-        binary.chmod(0o755)
-    calls, summary = root / "calls", root / "summary"
-    def run(head):
-        calls.write_text("")
-        summary.write_text("")
-        env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
-                   DIGEST=digest, RUNNER_TEMP=str(root), GITHUB_STEP_SUMMARY=str(summary),
-                   GITHUB_REPOSITORY=repo, HEAD_SHA=head)
-        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=root,
-                              env=env, capture_output=True, text=True)
-    assert run("latest").returncode != 0 and not calls.read_text(), calls.read_text()
-    result = run(sha)
-    assert result.returncode == 0, result
-    log = calls.read_text().splitlines()
-    images = ("ghcr.io/example/project/envoy", "ghcr.io/example/project/loadtest",
-              "ghcr.io/example/project-worker")
-    copies = [line for line in log if line.startswith("skopeo ")]
-    assert len(copies) == len(names), copies
-    for name, image in zip(names, (images[0], images[0], images[1], images[1], images[2])):
-        assert any(f"oci-archive:{root}/oci/{name}.oci.tar docker://{image}@{digest}" in line
-                   for line in copies), copies
-    writes = [line.split() for line in log if line.startswith("docker buildx imagetools create ")]
-    assert len(writes) == len(images), writes
-    assert {words[words.index("--tag") + 1] for words in writes} == {
-        f"{image}:test-{sha}" for image in images
-    }, writes
-    assert all(f"`{image}@{digest}`" in summary.read_text() for image in images), summary.read_text()
-
 errors = []
-for check in (combined_publication, latest_tag, test_image_tags):
+for check in (combined_publication, latest_tag):
     try:
         check()
     except (AssertionError, ValueError) as error:
         errors.append((check.__name__, str(error)))
 assert not errors, errors
-print("PASS: npm releases precede signing; older releases cannot move latest; branch images use test tags only")
+print("PASS: npm releases precede signing, and an older Listener release cannot move latest")
 PY

@@ -237,19 +237,30 @@ jobs:
         run: |
           [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
           publish() {
-            local image=$1 archive digest stored ref
+            local image=$1 name archive digest stored ref
             shift
-            local -a sources=()
-            for archive; do
-              digest=$(tar -xOf "$RUNNER_TEMP/oci/$archive.oci.tar" index.json |
-                jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
-              sources+=("$image@$digest")
-              skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/$archive.oci.tar" "docker://$image@$digest"
-            done
             ref="$image:test-$HEAD_SHA"
-            docker buildx imagetools create --prefer-index=false --tag "$ref" "${sources[@]}"
+            local -a sources=()
+            for name; do
+              archive="$RUNNER_TEMP/oci/$name.oci.tar"
+              digest=$(tar -xOf "$archive" index.json |
+                jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+              if (( $# == 1 )); then
+                skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$ref"
+              else
+                sources+=("$image@$digest")
+                skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$image@$digest"
+              fi
+            done
+            if (( $# > 1 )); then
+              docker buildx imagetools create --tag "$ref" "${sources[@]}"
+            fi
             stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
             [[ $stored =~ ^sha256:[0-9a-f]{64}$ ]]
+            if (( $# == 1 )) && [ "$stored" != "$digest" ]; then
+              printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$digest" >&2
+              return 1
+            fi
             printf '`%s` → `%s@%s`\n' "$ref" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
           }
           publish "ghcr.io/$GITHUB_REPOSITORY/envoy" envoy-amd64 envoy-arm64
