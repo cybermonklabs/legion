@@ -51,7 +51,6 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 func applyMigrationsForClaimSeeding(t *testing.T, st *store.Store, all []migrations.Migration, omit func(version int) bool) {
 	t.Helper()
 	const claimUpdateSandboxMigration = 20261225112630
-	// The current claim writer needs this column even when the fixture seeds an older schema.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
 		return omit(m.Version) && m.Version != claimUpdateSandboxMigration
 	}))

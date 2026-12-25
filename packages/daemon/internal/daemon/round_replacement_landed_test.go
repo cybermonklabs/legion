@@ -179,7 +179,6 @@ func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *t
 	name, shared := keyedSandboxOf(t), sandbox.SandboxName(token)
 	task := keptIssueSandbox(name, uid, podUpdateIssue, podUpdateIssue, "Running")
 	issue := keptIssueSandbox(shared, "shared-sandbox-uid", podUpdateIssue, podUpdateIssue, "Running")
-	// The runtime only watches pods labelled for its project.
 	for _, owner := range []map[string]any{task, issue} {
 		podTemplateMetadata(owner["spec"].(map[string]any))["labels"] = owner["metadata"].(map[string]any)["labels"]
 	}
