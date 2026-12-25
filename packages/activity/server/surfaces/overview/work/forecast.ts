@@ -11,6 +11,7 @@ const minimumSample = 20;
 const method =
   "The method counts from the event time of the issue's first open record. The range runs from the 10th to the 90th percentile of earlier open-to-done times in the same project and type label. The method needs 10 earlier times.";
 const outcome = "The first Dispatch record of the issue as done. This is not delivery.";
+const count = new Intl.NumberFormat("en-GB").format;
 
 export type ForecastInterval = { from: number; to: number };
 /** One issue at the read's cut: its first open record by arrival and its first done record by event time. */
@@ -144,9 +145,9 @@ export function decideForecast(
   const { finished, overdue, sample, covered } = validation;
   let reason: string;
   if (finished < minimumSample)
-    reason = `Only ${finished} test issues with an ended range finished${overdue ? `, and ${overdue} more are still open` : ""}, but the test needs ${minimumSample} finished issues.`;
+    reason = `Only ${count(finished)} test issues with an ended range finished${overdue ? `, and ${count(overdue)} more are still open` : ""}, but the test needs ${minimumSample} finished issues.`;
   else if (!forecastGatePassed(validation))
-    reason = `Only ${covered} of ${sample} test issues with an ended range (${Number(((100 * covered) / sample).toFixed(1))}%) finished inside it, but the test needs ${minimumCoverage * 100}%.`;
+    reason = `Only ${count(covered)} of ${count(sample)} test issues with an ended range (${Number(((100 * covered) / sample).toFixed(1))}%) finished inside it, but the test needs ${minimumCoverage * 100}%.`;
   else if (dated === 0)
     reason = `No open issue in this selection has ${minimumTraining} earlier finishes of the same project and type label.`;
   else return { status: "available", reason: null, validation, dated };

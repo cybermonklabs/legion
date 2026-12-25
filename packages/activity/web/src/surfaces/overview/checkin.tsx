@@ -195,19 +195,24 @@ function LaggingHosts({
 }) {
   const { recent, older } = laggingHosts(coverage, checkpoint);
   if (recent.length + older.length === 0) return null;
+  const hosts = (count: number) => `${formatCount(count)} host${count === 1 ? "" : "s"}`;
   return (
     <div className="overview-muted overview-lagging" data-lagging-hosts={recent.length}>
-      <ul>
-        {recent.map((read) => (
-          <HostLine key={read.host} {...read} />
-        ))}
-      </ul>
+      {recent.length > 0 && (
+        <details>
+          <summary>
+            Agent records of {hosts(recent.length)} end before the cutoff. Show each host's time.
+          </summary>
+          <ul>
+            {recent.map((read) => (
+              <HostLine key={read.host} {...read} />
+            ))}
+          </ul>
+        </details>
+      )}
       {older.length > 0 && (
         <details data-older-hosts={older.length}>
-          <summary>
-            {formatCount(older.length)} other hosts with agent records that end before the
-            checkpoint
-          </summary>
+          <summary>Agent records of {hosts(older.length)} more end before the checkpoint.</summary>
           <ul>
             {older.map((read) => (
               <HostLine key={read.host} {...read} />
@@ -340,11 +345,11 @@ export function CheckinCard({
       <section className="overview-subsection" aria-labelledby="done-heading">
         <h3 id="done-heading" className="overview-item-title">
           Done from <Period from={checkpoint.at} to={checkin.asOf} />:{" "}
-          <Claimed figure="merged" claim={claims.merged} value={pullCounts}>
+          <Claimed terse figure="merged" claim={claims.merged} value={pullCounts}>
             {({ merged }) => `${formatCount(merged)} pull requests merged`}
           </Claimed>
           ,{" "}
-          <Claimed figure="finished" claim={claims.finished} value={counts}>
+          <Claimed terse figure="finished" claim={claims.finished} value={counts}>
             {({ finished }) => `${formatCount(finished)} issues done`}
           </Claimed>
         </h3>

@@ -30,15 +30,18 @@ export function Period({ from, to }: { from: string; to: string }) {
 
 /**
  * One Overview figure as the server's claim for it allows. An unknown claim shows "Unknown" and
- * its reason, and nothing of the figure. A partial one shows the figure with its gap beside it. A
- * complete one shows the figure alone. A `quiet` figure is one that another figure of its block
- * already states: it shows nothing for an unknown claim and no gap for a partial one.
+ * its reason, and nothing of the figure. A partial one shows the figure with its gap on a line of
+ * its own. A complete one shows the figure alone. A `quiet` figure is one that another figure of
+ * its block already states: it shows nothing for an unknown claim and no gap for a partial one. A
+ * `terse` figure sits in a heading whose block states its gap: it shows "Unknown" without the
+ * reason, and no gap.
  */
 export function Claimed<T>({
   figure,
   claim,
   value,
   quiet = false,
+  terse = false,
   block = false,
   children,
 }: {
@@ -46,23 +49,30 @@ export function Claimed<T>({
   claim: Coverage;
   value: T | null | undefined;
   quiet?: boolean;
+  terse?: boolean;
   block?: boolean;
   children: (value: T) => ReactNode;
 }) {
   const Element = block ? "div" : "span";
+  const gap = !quiet && !terse && claim.detail && (
+    <span className="overview-gap">{claim.detail}</span>
+  );
   if (claim.state === "unknown" || value === null || value === undefined)
     return quiet ? null : (
-      <Element data-figure={figure} data-claim="unknown">
+      <Element data-figure={figure} data-claim="unknown" data-terse={terse || undefined}>
         Unknown
-        {claim.detail && <span className="overview-muted"> · {claim.detail}</span>}
+        {gap}
       </Element>
     );
   return (
-    <Element data-figure={figure} data-claim={claim.state} data-quiet={quiet || undefined}>
+    <Element
+      data-figure={figure}
+      data-claim={claim.state}
+      data-quiet={quiet || undefined}
+      data-terse={terse || undefined}
+    >
       {children(value)}
-      {!quiet && claim.state === "partial" && claim.detail && (
-        <span className="overview-muted"> · {claim.detail}</span>
-      )}
+      {claim.state === "partial" && gap}
     </Element>
   );
 }

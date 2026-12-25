@@ -93,13 +93,19 @@ const claimsOf = ({ overview, checkin }: Page): Record<string, Coverage> => ({
 });
 
 function expectClaimed(container: HTMLElement, page: Page) {
+  const card = container.querySelector("#check-in")?.textContent ?? "";
   for (const [figure, claim] of Object.entries(claimsOf(page))) {
     for (const node of container.querySelectorAll(`[data-figure="${figure}"]`)) {
       const text = node.textContent ?? "";
+      const terse = node.hasAttribute("data-terse");
       expect([figure, node.getAttribute("data-claim")]).toEqual([figure, claim.state]);
+      if (terse && claim.state !== "complete" && claim.detail !== null) {
+        expect([figure, text.includes(claim.detail)]).toEqual([figure, false]);
+        expect([figure, card.includes(claim.detail)]).toEqual([figure, true]);
+      }
       if (claim.state === "unknown") {
         expect([figure, text.startsWith("Unknown")]).toEqual([figure, true]);
-        expect(text).toContain(claim.detail ?? expect.unreachable());
+        if (!terse) expect(text).toContain(claim.detail ?? expect.unreachable());
         const rest = text.replace(claim.detail ?? "", "");
         expect([figure, rest, /\d/.test(rest)]).toEqual([figure, rest, false]);
         expect([figure, node.querySelector("time")]).toEqual([figure, null]);
@@ -107,7 +113,7 @@ function expectClaimed(container: HTMLElement, page: Page) {
       } else {
         expect([figure, text.includes("Unknown")]).toEqual([figure, false]);
         const quiet = node.hasAttribute("data-quiet");
-        if (claim.state === "partial" && claim.detail !== null && !quiet)
+        if (claim.state === "partial" && claim.detail !== null && !quiet && !terse)
           expect(text).toContain(claim.detail);
       }
     }
@@ -372,6 +378,32 @@ test("a host whose agent records stop between the checkpoint and the window star
   const lagging = container.querySelector("[data-lagging-hosts]");
   expect(lagging?.textContent).toContain("beta");
   expect(container.querySelector("[data-older-hosts]")).toBeNull();
+});
+
+test("the hosts whose agent records end before the cutoff are folded under one sentence that counts them", () => {
+  const container = show(pages.hostGap);
+  const line = container.querySelector('[data-lagging-host="beta"]') ?? expect.unreachable();
+  const fold = line.closest("details") ?? expect.unreachable();
+  expect(fold.querySelector("summary")?.textContent).toContain(
+    "Agent records of 1 host end before the cutoff."
+  );
+});
+
+test("the Done heading gives its numbers without their gaps, which the block's own lines state", () => {
+  for (const page of [pages.overviewBehind, pages.pullsMissing]) {
+    const container = show(page);
+    const heading = container.querySelector("#done-heading")?.textContent ?? expect.unreachable();
+    const card = container.querySelector("#check-in")?.textContent ?? expect.unreachable();
+    const details = (["merged", "finished"] as const).flatMap((figure) => {
+      const { detail } = page.checkin.claims[figure];
+      return detail === null ? [] : [detail];
+    });
+    expect(details.length).toBeGreaterThan(0);
+    for (const detail of details) {
+      expect([detail, heading.includes(detail)]).toEqual([detail, false]);
+      expect([detail, card.includes(detail)]).toEqual([detail, true]);
+    }
+  }
 });
 
 test("a host read through the cutoff whose receipt is not complete is listed with the receipt's detail", () => {
