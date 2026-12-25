@@ -3,6 +3,7 @@ import {
   apiErrorMessage,
   isArtifactDeleted,
   isArtifactNotFound,
+  isDocumentRemoved,
   removedEvenIfGone,
   type WriteBounds,
   WriteRetryCheckError,
@@ -55,7 +56,7 @@ export async function deleteConfirmedDocument(
       if (
         attempt.attempted &&
         signal?.aborted !== true &&
-        (isArtifactDeleted(error) || isArtifactNotFound(error))
+        (isArtifactDeleted(error) || isDocumentRemoved(error))
       ) {
         return false;
       }
