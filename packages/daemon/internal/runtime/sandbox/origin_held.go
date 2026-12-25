@@ -47,6 +47,13 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		}
 		heads = append(heads, found...)
 		again, err := read(slices.Clone(heads))
+		if err != nil && originHoldsWhole(work, tips) {
+			r.log.Info("sandbox runtime: the read again failed, and the pod's whole answer is commits that are origin tips with no change in the working copy; none is work",
+				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", work.Commits, "err", err)
+			held = append(held, work.Commits...)
+			work.Commits, work.Count = nil, 0
+			break
+		}
 		if err == nil && again.PodUID != work.PodUID {
 			err = fmt.Errorf("the read again read pod %s, not pod %s: a pod that took its place holds another disk", again.PodUID, work.PodUID)
 		}
@@ -68,6 +75,22 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	r.log.Info("sandbox runtime: the workspace read left out work that origin holds",
 		"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", held, "commits", work.Commits, "commitCount", work.Count)
 	return work
+}
+
+// originHoldsWhole says whether a read's answer is all work origin holds with no read again: the
+// working copy unchanged, the list whole (its count is its length), and every listed commit a tip
+// that origin names. A pod made before 64-digit merged heads refuses the read again in a SHA-256
+// repository; this keeps its clean case clean and leaves every other answer as the pod read it.
+func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
+	if work.Changed || len(work.Commits) == 0 || work.Count != len(work.Commits) {
+		return false
+	}
+	for _, commit := range work.Commits {
+		if !tips[commit] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
