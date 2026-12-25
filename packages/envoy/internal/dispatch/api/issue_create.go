@@ -449,14 +449,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	blockerOwners := make([]store.Owner, len(blockers))
-	for index, blocker := range blockers {
-		blockerOwners[index] = store.IssueOwner(blocker)
-	}
-	if err := store.LockOwners(r.Context(), tx, blockerOwners...); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {

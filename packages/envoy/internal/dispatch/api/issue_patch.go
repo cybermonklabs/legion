@@ -397,13 +397,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		named = append(named, blocked...)
 	}
-	if waitsProvided || changesBlockers {
-		linked, err := readBlockers(ctx, tx, key)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		named = append(append(named, linked...), targets.targets...)
-	}
 	var chain []string
 	if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, input.Status != nil && !closes, named...)
@@ -1093,16 +1086,6 @@ func doneMovedKeys(before model.Issue, statusChanged bool, status string, above 
 		}
 	}
 	return moved
-}
-
-func readBlockers(ctx context.Context, q queryer, key string) ([]string, error) {
-	var blockers []string
-	if err := q.QueryRow(ctx, `
-		select coalesce(array_agg(target_key order by target_key), '{}') from issue_links where issue_key = $1 and kind = 'blocked_by'
-	`, key).Scan(&blockers); err != nil {
-		return nil, fmt.Errorf("read the issues %s waits on: %w", key, err)
-	}
-	return blockers, nil
 }
 
 func readDependents(ctx context.Context, q queryer, blockers []string, openOnly bool) ([]string, error) {
