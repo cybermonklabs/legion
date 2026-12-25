@@ -2382,6 +2382,76 @@ func TestMarksVCopy15CR50(t *testing.T) {
 	}
 }
 
+// copy rules CR54: on a stack whose marks setting has never been on and whose marks-on object reads
+// absent, put an end key; rehearse a repair of envoy_session_marks whose backup holds an
+// undecodable mark.<sid>, and run its reconcile. Pass: fan-out writes only marks-reconciled,
+// reconcile-gen, the four identity records and fanout-fence: no answered key for the end key and no
+// markheld for the undecodable record; and the turn-on read passes once INFRA-7052's held purge has
+// deleted the planted record that the read names. The stack is marks-v-production's turn-on stack
+// (two replicas with ENVOY_FANOUT_MARKS off, the object absent from fan-out's start); fan-out's
+// writes of every mark-work key are watched from the repair on, envoy_fanout's from before it.
+func TestMarksVCopy15CR54(t *testing.T) {
+	t.Parallel()
+	in := TurnOnInputs(t, turnOnOwner)
+	r := StartRig(t, TurnOnRigOptions(RigOptions{Partitions: turnOnPartitions, Owners: []string{turnOnOwner}}, in))
+	r.Object.Set(fanouttest.MarksObjectAbsent)
+	var opts service.Options
+	var fanouts []*Fanout
+	var proxies []*testnats.Proxy
+	for i, holder := range []string{"fanout-a", "fanout-b"} {
+		opts = r.FanoutOptions(holder)
+		opts.Settings.Marks = false
+		f := r.StartFanout(t, 2*i, opts)
+		fanouts, proxies = append(fanouts, f), append(proxies, f.Proxy)
+	}
+	s := NewTurnOnStack(t, r, in, opts, fanouts...)
+	s.AwaitPassing(t, "the never-on stack before the end and the repair")
+
+	const sid = "ses_cr54"
+	crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
+	record := native.MarkRecordKeyPrefix + sid
+	if _, err := r.Ops.JetStream("KV_"+native.MarksBucket).Publish(testnats.Context(t), "$KV."+native.MarksBucket+"."+record, []byte("not a mark record")); err != nil {
+		t.Fatalf("plant the undecodable %s: %v", record, err)
+	}
+	snap := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
+	w := &crcKeyWatch{}
+	w.watch(t, r, native.FanoutBucket, ">")
+	restore := fanouttest.RestoreMarks(t, r.Ops, snap, fanouttest.RestoreMarksOptions{MarksAlone: true, Proxies: proxies})
+	w.watch(t, r, native.MarksBucket, ">")
+	restore.Lift()
+	marksID := r.StreamIdentity(t, "KV_"+native.MarksBucket)
+	r.AwaitReconciled(t, "marks-reconciled naming the repaired envoy_session_marks", func(m native.MarksReconciled) bool { return m.MarksStreamID == marksID })
+	testwait.Pause(crcQuiet)
+
+	markWork := func(k crcKeyWrite) bool {
+		if k.removes {
+			return false
+		}
+		if k.bucket == native.MarksBucket {
+			return strings.HasPrefix(k.key, native.HeldKeyPrefix) || strings.HasPrefix(k.key, native.MarkRecordKeyPrefix)
+		}
+		return k.key == native.WakeKeyKey || k.key == native.MarksRepairKey || strings.HasPrefix(k.key, native.MarksRepairKeyPrefix) ||
+			strings.HasPrefix(k.key, native.MarkCopyKeyPrefix) || strings.HasPrefix(k.key, native.MarkHeldKeyPrefix) || strings.HasPrefix(k.key, native.AnsweredKeyPrefix)
+	}
+	if bad := w.seen(markWork); len(bad) > 0 {
+		var keys []string
+		for _, k := range bad {
+			keys = append(keys, k.bucket+"/"+k.key)
+		}
+		t.Fatalf("on the never-on stack fan-out wrote the mark-work keys %v, want only marks-reconciled, reconcile-gen, the identity records and fanout-fence", keys)
+	}
+	if a, ok := crcAnswered(t, r, sid); ok {
+		t.Fatalf("the end key of %s holds the answered key %+v on the never-on stack, want none", sid, a)
+	}
+	if _, ok := r.FanoutAt(t, native.MarkHeldKeyPrefix+sid); ok {
+		t.Fatalf("envoy_fanout holds %s%s for the undecodable record, want none", native.MarkHeldKeyPrefix, sid)
+	}
+	report := s.Read(t)
+	expectFailed(t, report, "planted_keys", native.MarksBucket+" holds "+record)
+	fanouttest.HeldPurge(t, r.Ops, "$KV."+native.MarksBucket+"."+record)
+	s.AwaitPassing(t, "the stack once the held purge took the planted "+record)
+}
+
 // copy rules CR55: during a rolling turn-on, let a partition whose flag is on meet a mark before
 // partition 0's owner has created wake-key, with the owner listed in ENVOY_FANOUT_OWNER_LANES and the
 // start guard answered; then a repair. Pass: the partition applies nothing and does not stop; the
