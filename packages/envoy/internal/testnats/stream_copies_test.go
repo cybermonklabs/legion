@@ -91,7 +91,7 @@ func TestACopiesWaitEndsAtTheFirstAnswerThatShowsItsFact(t *testing.T) {
 			}
 			return unanswered
 		}, 4 * time.Second},
-		{"every read of the first 9.3 s answered at once with a lagging copy, then reads that show none", func(_ int, at time.Duration) copiesAnswer {
+		{"every read of the first 9.3 s answered at 9.3 s with a lagging copy, then reads that show none", func(_ int, at time.Duration) copiesAnswer {
 			if at < 9300*time.Millisecond {
 				return copiesAnswer{after: 9300*time.Millisecond - at, info: threeCopies("n1", false)}
 			}
@@ -122,21 +122,6 @@ func TestACopiesWaitEndsAtTheFirstAnswerThatShowsItsFact(t *testing.T) {
 	}
 }
 
-func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
-	testwait.Bubble(t, func(t testing.TB) {
-		giveUp, _ := testnats.Context(t).Deadline()
-		js := &scriptedCopies{began: time.Now(), answer: func(int, time.Duration) copiesAnswer {
-			if time.Until(giveUp) > time.Second {
-				return copiesAnswer{}
-			}
-			return copiesAnswer{after: 4 * time.Second, info: threeCopies("n1", true)}
-		}}
-		if info := testnats.AwaitStreamCopies(t, js, "COPIES", 3); info == nil || !info.Cluster.Replicas[0].Current {
-			t.Errorf("the wait returned %+v, want the answer that shows three settled copies", info)
-		}
-	})
-}
-
 type waitThatFails struct {
 	testing.TB
 	deadline time.Time
@@ -150,6 +135,34 @@ func (w *waitThatFails) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+func awaitWithAMinuteLeft(t testing.TB, js *scriptedCopies) (info *natsgo.StreamInfo, failure string) {
+	wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		info = testnats.AwaitStreamCopies(wait, js, "COPIES", 3)
+	}()
+	<-ended
+	if open := js.open.Load(); open != 0 {
+		t.Errorf("%d reads were still open when the wait ended", open)
+	}
+	return info, wait.failure
+}
+
+func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
+		js := &scriptedCopies{began: time.Now(), answer: func(_ int, at time.Duration) copiesAnswer {
+			if at < 29*time.Second {
+				return copiesAnswer{}
+			}
+			return copiesAnswer{after: 4 * time.Second, info: threeCopies("n1", true)}
+		}}
+		if info, failure := awaitWithAMinuteLeft(t, js); info == nil {
+			t.Errorf("the wait failed with %q, want the answer that shows three settled copies", failure)
+		}
+	})
+}
+
 func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		js := &scriptedCopies{began: time.Now(), answer: func(read int, _ time.Duration) copiesAnswer {
@@ -158,20 +171,11 @@ func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
 			}
 			return copiesAnswer{}
 		}}
-		wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
-		ended := make(chan struct{})
-		go func() {
-			defer close(ended)
-			testnats.AwaitStreamCopies(wait, js, "COPIES", 3)
-		}()
-		<-ended
+		_, failure := awaitWithAMinuteLeft(t, js)
 		for _, want := range []string{"3 copies configured", context.DeadlineExceeded.Error()} {
-			if !strings.Contains(wait.failure, want) {
-				t.Errorf("the wait failed with %q, want it to hold %q", wait.failure, want)
+			if !strings.Contains(failure, want) {
+				t.Errorf("the wait failed with %q, want it to hold %q", failure, want)
 			}
-		}
-		if open := js.open.Load(); open != 0 {
-			t.Errorf("%d reads were still open when the wait gave up", open)
 		}
 	})
 }
