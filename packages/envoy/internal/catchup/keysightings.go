@@ -38,8 +38,8 @@ import (
 // time. An `open` key at another place than the move's, under no latch at or above the move's place,
 // mismatches only where it would activate, that is, where it names the source stream of
 // ENVOY_NOTIFICATIONS' identity now; the replica reads that identity at most once a confirming window,
-// and every such confirming read of that window takes it. The counter is exported at 0 from the
-// process's start, for the history; no rule reads it.
+// and every such confirming read of that window takes its answer, or fails with it where it failed.
+// The counter is exported at 0 from the process's start, for the history; no rule reads it.
 const TransferKeyMissingSeries = "envoy_catchup_transfer_key_missing_total"
 
 // TransferKeyMissingHeldSeries is a replica's gauge of the sum of the sessions' shares, exported at 0
@@ -51,10 +51,11 @@ const TransferKeyMissingSeries = "envoy_catchup_transfer_key_missing_total"
 // replacement, held like it and never dropped. A session's share is 1 where the replica holds, for
 // it, a counted sighting of a refused case or that counted sighting's uncounted replacement, and 0
 // otherwise; a replacement that counts takes the share its own case gives. A counted sighting stays
-// held and counts nothing more: a registration that reads another newest move, or whose read of the
-// key differs from it, has a confirming read 25 seconds later, also where it came while another read
-// of the sighting was under way, and it is read again once every 10 minutes, so it can end with no
-// registration. A restart holds no sighting.
+// held and counts nothing more: a registration that reads another newest move, one refused since its
+// session is back on legacy among them, or whose read of the key differs from it, has a confirming
+// read 25 seconds later, also where it came while another read of the sighting was under way, and it
+// is read again once every 10 minutes, so it can end with no registration. A restart holds no
+// sighting.
 const TransferKeyMissingHeldSeries = "envoy_catchup_transfer_key_missing_held"
 
 // TransferKeyLatchPlaceSeries counts each count of the holding-latch case (TransferKeyMissingHeldSeries),
@@ -68,11 +69,12 @@ const (
 )
 
 type keySightings struct {
-	mu       sync.Mutex
-	held     map[string]*keySighting
-	wake     chan struct{}
-	source   string
-	sourceAt time.Time
+	mu        sync.Mutex
+	held      map[string]*keySighting
+	wake      chan struct{}
+	source    string
+	sourceErr error
+	sourceAt  time.Time
 }
 
 type keySighting struct {
@@ -342,16 +344,11 @@ func (s *Service) readKeySighting(ctx context.Context, sid string, sg *keySighti
 }
 
 func (s *Service) sightingSource(ctx context.Context, conn *bus.Client) (string, error) {
-	now := time.Now()
-	if s.keys.source != "" && now.Sub(s.keys.sourceAt) < s.keyWindow {
-		return s.keys.source, nil
+	if now := time.Now(); s.keys.sourceAt.IsZero() || now.Sub(s.keys.sourceAt) >= s.keyWindow {
+		s.keys.sourceAt = now
+		s.keys.source, s.keys.sourceErr = s.notificationsIdentity(ctx, conn)
 	}
-	identity, err := s.notificationsIdentity(ctx, conn)
-	if err != nil {
-		return "", err
-	}
-	s.keys.source, s.keys.sourceAt = identity, now
-	return identity, nil
+	return s.keys.source, s.keys.sourceErr
 }
 
 func (s *Service) settleKeySighting(sid string, sg *keySighting, read keyReading, now time.Time) (keyOutcome, *keySighting) {

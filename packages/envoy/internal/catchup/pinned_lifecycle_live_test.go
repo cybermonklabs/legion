@@ -474,7 +474,8 @@ const keptReadsMargin = 20 * time.Second
 // makes when it moves to the later token ahead of the pin, keeps the confirmation writer's reads
 // across the planned redial, since the storage connection's current connection began before that
 // end and stays up until the replacement is installed: the writer is told only the planned end,
-// and its record of a copy read before the end lands within L + M + 10 s of that read.
+// and its record of a copy read before the end lands within L + M + 10 s of that read. The keeper
+// first presents the later token on a probe connection of another name, which is no such reconnect.
 func TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads(t *testing.T) {
 	var ends recorder[authHoldEnd]
 	log := &confirmationLog{}
@@ -500,16 +501,18 @@ func TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads(t *testing.T) {
 	read := log.read(t, identity, seq)
 	// The later token lives minutes, so the replacement's own planned end comes long after the
 	// record is due, and the storage client's keeper moves to it at once, before the planned end.
+	store := catchup.StoreClientForTest(r.service)
+	socket := store.Connection()
+	reconnects := socket.Stats().Reconnects
 	renewed := time.Now().Add(5 * time.Minute)
 	r.cluster.WriteToken(t, testnats.CatchupToken(t, renewed), renewed)
 	later := r.liveToken(t)
-	testwait.Until(t, "the storage connection to reconnect with the later token", func() (bool, bool) {
-		for _, request := range r.cluster.Callout().Requests() {
-			if request.Admitted && request.Token == later && strings.HasPrefix(request.Name, catchup.ServiceName+"-store") {
-				return true, true
-			}
-		}
-		return false, false
+	testwait.Until(t, "the storage connection to reconnect with the later token", func() (uint64, bool) {
+		admitted := slices.ContainsFunc(r.cluster.Callout().Requests(), func(request testnats.CatchupCalloutRequest) bool {
+			return request.Admitted && request.Token == later && request.Name == socket.Opts.Name
+		})
+		now := socket.Stats().Reconnects
+		return now, admitted && now > reconnects && store.Connected()
 	})
 	if !original.Connected() {
 		t.Fatal("the pinned connection ended before the storage connection reconnected: the reconnect was to come before the planned end")
@@ -517,8 +520,8 @@ func TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads(t *testing.T) {
 	pinnedEnded(t, original)
 	r.replaced(t)
 	stored := log.confirmed(t, identity, seq)
-	if bound := confirmationLife + keptReadsMargin + 10*time.Second; stored.published.Sub(read.at) > bound {
-		t.Errorf("the record of copy %d landed %s after its read, past L + M + 10 s, %s: the writer did not keep its reads across the planned redial", seq, stored.published.Sub(read.at), bound)
+	if bound := confirmationLife + keptReadsMargin + 10*time.Second; stored.acked.Sub(read.at) > bound {
+		t.Errorf("the record of copy %d landed %s after its read, past L + M + 10 s, %s: the writer did not keep its reads across the planned redial", seq, stored.acked.Sub(read.at), bound)
 	}
 	for _, end := range ends.all() {
 		if end.cause != "planned" {

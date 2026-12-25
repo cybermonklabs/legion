@@ -532,11 +532,10 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 	if err := s.checkContextHold(ctx, sid, cid); err != nil {
 		return listenerwire.CatchupRegisterResult{}, err
 	}
-	gate, err := s.readProfile(ctx, sid)
+	gate, err := s.registrationGate(ctx, sid)
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err
 	}
-	s.sightMove(sid, gate)
 	conn, err := s.pinned()
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err

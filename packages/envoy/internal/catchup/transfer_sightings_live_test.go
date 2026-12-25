@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -908,6 +909,89 @@ func TestARegistrationThatReadsAnotherMoveAsksAConfirmingReadThoughItsKeyReadFai
 	}
 	reads.next(t, g.sid, catchup.KeySightingCleared, 2*sightingWindow)
 	g.missingIs("after the confirming read that found T2's move", [3]int64{1, 0, 0})
+}
+
+// A registration of a session back on legacy asks a confirming read of a newer move (R2): S and R,
+// each moved with no transfer key, count their missing keys, and the gauge reads 2. Each chain then
+// gains another move to native and a move back to legacy. S registers and R stores a part of a
+// registration, each refused transfer_pending since its session is on legacy, and one window later
+// each session's confirming read finds the newer move and clears its sighting, long before the drop
+// window's read, and the gauge reads 0.
+func TestARegistrationOnLegacyThatReadsAnotherMoveAsksAConfirmingRead(t *testing.T) {
+	const otherSession = "ses_sighting_legacy"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	g, reads := startSightings(t, r, 0)
+	other := &gate{t: t, r: r, a: g.a, histories: g.histories, logs: g.logs, sid: otherSession, keyState: native.TransferOpen}
+	for _, session := range []*gate{g, other} {
+		session.histories.Set(session.sid, moved(t, id.New()))
+		session.pending(0)
+	}
+	testwait.Until(t, "both sessions' missing keys counted", func() ([3]int64, bool) {
+		got := g.missing()
+		return got, got == [3]int64{2, 2, 0}
+	})
+	for _, session := range []*gate{g, other} {
+		chain := moveChain{t: t, histories: session.histories, sid: session.sid}
+		chain.toNative(id.New(), 9)
+		chain.toLegacy(10)
+	}
+	g.pending(0)
+	part := native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: []byte("part")}}}
+	partRefused(t, r.contextOf(1, otherSession, 0), listenerwire.CatchupVerbRegister, part, native.ContextRefusalTransferPending)
+	reads.next(t, g.sid, catchup.KeySightingCleared, 2*sightingWindow, catchup.KeySightingCounted)
+	reads.next(t, otherSession, catchup.KeySightingCleared, 2*sightingWindow)
+	g.missingIs("after the confirming reads that found the newer moves", [3]int64{2, 0, 0})
+}
+
+// Open-key confirmations share a failed read of ENVOY_NOTIFICATIONS' identity too (R2, R6): S and R
+// each hold an open key at place 8 and no latch, as in the next test, and each registers once. The
+// stream then names no identity, so the window's one read of its stream information fails, and both
+// confirming reads fail by it, with no second request and nothing counted. Once the stream names its
+// identity again, both sightings count a window later.
+func TestOpenKeyConfirmationsOfAWindowShareOneFailedSourceRead(t *testing.T) {
+	const otherSession = "ses_sighting_open"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	g, reads := startSightingsWith(t, r, 0, replicaConfig{configure: func(c *catchup.Config) {
+		catchup.SetPeerSampleEvery(c, time.Hour)
+	}})
+	other := &gate{t: t, r: r, a: g.a, histories: g.histories, logs: g.logs, sid: otherSession, keyState: native.TransferOpen}
+	release := g.holdConfirmingReads()
+	infos := g.notificationsInfos()
+	for _, session := range []*gate{g, other} {
+		transferID := id.New()
+		session.histories.Set(session.sid, moved(t, transferID))
+		elsewhere := session.key(native.TransferOpen, transferID, "")
+		elsewhere.Commit.Transition.Place = 8
+		session.put(elsewhere)
+	}
+	g.pending(0)
+	other.pending(0)
+	config := r.streamInfo(bus.Stream).Config
+	identity := config.Metadata[bus.StreamIDMetadataKey]
+	name := func(identity string) {
+		t.Helper()
+		config.Metadata = maps.Clone(config.Metadata)
+		delete(config.Metadata, bus.StreamIDMetadataKey)
+		if identity != "" {
+			config.Metadata[bus.StreamIDMetadataKey] = identity
+		}
+		if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name("")
+	release()
+	reads.next(t, g.sid, catchup.KeySightingReadFailed, 3*sightingWindow)
+	reads.next(t, otherSession, catchup.KeySightingReadFailed, sightingWindow)
+	if n := g.notificationsInfos() - infos; n != 1 {
+		t.Errorf("the failed confirming reads of two open keys in one window read the stream information of %s %d times, want once", bus.Stream, n)
+	}
+	g.missingIs("after the failed confirming reads", [3]int64{})
+	name(identity)
+	testwait.Until(t, "both open keys' sightings counted once the stream names its identity", func() ([3]int64, bool) {
+		got := g.missing()
+		return got, got == [3]int64{2, 2, 0}
+	})
 }
 
 // Open-key confirmations share one read of ENVOY_NOTIFICATIONS' identity a window (R2, R6): S and R,

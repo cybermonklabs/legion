@@ -450,11 +450,10 @@ func validateContextPart(sid string, request native.ContextPartRequest) error {
 // classify; each turn of its loop is an attempt on the pinned connection standing at the turn's
 // start.
 func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) error {
-	gate, err := s.readProfile(ctx, sid)
+	gate, err := s.registrationGate(ctx, sid)
 	if err != nil {
 		return err
 	}
-	s.sightMove(sid, gate)
 	if gate.moved {
 		conn, err := s.pinned()
 		if err != nil {
