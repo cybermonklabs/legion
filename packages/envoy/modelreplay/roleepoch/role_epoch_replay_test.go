@@ -352,6 +352,9 @@ func (r *replayer) open() {
 	if err != nil {
 		r.t.Fatalf("open the registry: %v", err)
 	}
+	if err := reg.WaitForCacheReady(r.t.Context()); err != nil {
+		r.t.Fatalf("wait for the registry's caches: %v", err)
+	}
 	r.reg = reg
 }
 
