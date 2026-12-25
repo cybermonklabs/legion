@@ -174,8 +174,6 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		// Read current visibility again after the facing route returns. Its
-		// issue detail read alone cannot attest the parent's project access.
 		if children {
 			return goingVisibleCandidateChildren(answer, issue, visible)
 		}
@@ -295,8 +293,6 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, v
 			kept = append(kept, child)
 		}
 	}
-	// The current issue detail enumerates all direct children before this
-	// projection. Any redaction makes the list unusable for a split.
 	answer.CompleteChildren = len(kept) == len(children)
 	detail["children"], err = json.Marshal(kept)
 	if err != nil {

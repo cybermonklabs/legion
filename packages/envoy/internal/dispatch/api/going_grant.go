@@ -149,9 +149,6 @@ func (c resolvedCaller) hasGoingSignIn() bool {
 	return c.goingGrantKind == goingGrantSignIn || c.goingGrantKind == goingGrantIAP
 }
 
-// holdPlannerSignIn serializes storing a typed result with cookie sign-out.
-// Call after checking the grant and visibility in the same transaction, so
-// revocation need not wait for either of those reads.
 func holdPlannerSignIn(ctx context.Context, q queryer, run string, caller resolvedCaller) *agentwire.Error {
 	if !caller.hasGoingSignIn() {
 		return goingAgentRefusal(agentwire.CodeGrantEnded, "typed planning needs a live sign-in")
