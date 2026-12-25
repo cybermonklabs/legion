@@ -332,9 +332,7 @@ func TestStateEventsGolden(t *testing.T) {
 				return err
 			}
 		}
-		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{
-			Reason: "Dispatch has not answered the delivery rank read.", Since: r.now,
-		}})
+		return nil
 	})
 
 	steps := []struct {
@@ -406,7 +404,10 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the root's slot is released for a wait and granted again in one transaction", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.scoped.ReleaseSlotForWait(ctx, tx, root.Key, r.now); err != nil {
+				if err := r.scoped.ReleaseSlot(ctx, tx, root.Key); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, root.Key, r.now); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {

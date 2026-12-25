@@ -114,7 +114,7 @@ func seedWaitMirror(t *testing.T, st *store.Store, records record.Store, key, st
 	ctx := context.Background()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: waitProject, Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(parent), Blockers: record.Carry(waits)})
+			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry(waits)})
 	}); err != nil {
 		t.Fatalf("seed the mirror of %s: %v", key, err)
 	}

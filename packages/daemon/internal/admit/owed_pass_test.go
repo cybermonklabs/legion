@@ -66,16 +66,6 @@ func timed(admission *Admission) *owedTimer {
 	return timer
 }
 
-func seedNoRankRoute(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutRankState(context.Background(), tx, testProject,
-			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: fixedNow}}); err != nil {
-			t.Fatalf("seed the unread rank state of no route: %v", err)
-		}
-	})
-}
-
 func owedCounts(a *Admission) (owed, paid uint64) {
 	owed, paid, _ = a.OwedPasses()
 	return owed, paid
@@ -325,32 +315,22 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
 			return fact
 		}
 	}
 	rows := map[string]row{
-		"ProjectResumed": {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
-		"CatchUpApplied": {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
-		"DaemonBooted":   {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
-		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
-		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
-		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
-		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
-		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
-		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
-		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
-		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
-		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
-		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
-			t.Helper()
-			seedWaiting(t, pool, inventoryRoot, "A")
-			rankBoot(t, pool, a)
-			ask := rankAsk(t, a)
-			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-			oweOnePass(t, pool, a)
-			return intake.RankDecisionRead{Ask: ask, Answer: &answer}
-		}},
+		"ProjectResumed":      {rule: runsItsPass, arrange: waiting(intake.ProjectResumed{})},
+		"CatchUpApplied":      {rule: runsItsPass, arrange: waiting(intake.CatchUpApplied{})},
+		"DaemonBooted":        {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
+		"TaskConfirmed":       {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
+		"RankOrder":           {rule: runsItsPass, arrange: waiting(intake.RankOrder{Project: testProject, Seq: 1, Revision: 1, Keys: []string{inventoryRoot}})},
+		"ControllerTick":      {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
+		"SignalDeadline":      {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
+		"P0BoundChanged":      {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
+		"LingerDeadline":      {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
+		"EntrySweep":          {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
+		"MergeRead":           {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
+		"DispatchEligibility": {rule: owesItsPass, arrange: waiting(intake.DispatchEligibility{Key: inventoryRoot, Seq: 1, Unmet: []string{}})},
 		"DispatchConsumerPosition": {rule: runsItsPass, root: "LEGION-102", arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			putIssue(t, pool, record.Issue{Key: "LEGION-102", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -386,21 +366,18 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				}
 			})
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
 			return intake.Handover{Issue: child, Tree: lingering, Generation: 1}
 		}},
 		"OwedPass": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
 			_, _, last := a.OwedPasses()
 			return intake.OwedPass{Since: last.Began}
 		}},
 	}
 	for _, fact := range []intake.Fact{
 		intake.DispatchIssue{Key: "LEGION-105", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "backlog", Title: "LEGION-105"},
-		intake.ForeignIssue{Key: "OTHER-1", Seq: 1, Status: "todo"},
 		intake.DispatchClaim{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchCheckState{}, intake.ChildAdoption{},
@@ -534,7 +511,6 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-FULL", "0")
 			}
 			seedWaiting(t, pool, inventoryRoot, "A")
-			seedNoRankRoute(t, pool)
 			if tc.hold {
 				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
 			}
@@ -580,7 +556,6 @@ func TestACatchUpReleaseOwesItsPassWhenItCommits(t *testing.T) {
 	admission := quiet(t, 1)
 	timer := timed(admission)
 	seedWaiting(t, pool, held, "A")
-	seedNoRankRoute(t, pool)
 	admission.HoldForCatchUp(held)
 
 	admission.ReleaseCatchUp(held)
@@ -617,7 +592,7 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 	reads.live = 0
 
 	applyUnsettled(t, pool, "dispatch", "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: first, Rank: "A", HandedOver: handed, Blockers: []string{blocker}},
+		Status: "todo", Title: first, Rank: "A", HandedOver: handed, Unmet: []string{blocker}, UnmetKnown: true},
 		blockers.NewMirror(record.NewStore(), testProject), engineStub{}, admission)
 
 	if reads.live != 0 {
@@ -650,7 +625,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	const held, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
 	push := intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED", Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}
 	link := intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: first,
-		Rank: "B", HandedOver: handed, Blockers: []string{blocker}}
+		Rank: "B", HandedOver: handed, Unmet: []string{blocker}, UnmetKnown: true}
 	owedPass := func(t *testing.T, pool *pgxpool.Pool, a *Admission, _ []intake.Handler) {
 		t.Helper()
 		if applied := settleOwedPasses(t, pool, a); applied != 1 {
@@ -688,7 +663,6 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 			seedMirror(t, pool, held, "todo")
 			seedMirror(t, pool, first, "todo")
 			seedMirror(t, pool, blocker, "in_progress")
-			seedNoRankRoute(t, pool)
 			admission.HoldForCatchUp(held)
 			applySweep(t, pool, admission, "sweep")
 			if tc.paused {
@@ -806,10 +780,8 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 		{name: "intake.P0BoundChanged", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
 			return intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}}
 		}},
-		{name: "intake.RankDecisionRead", fact: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
-			ask := rankAsk(t, a)
-			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-			return intake.RankDecisionRead{Ask: ask, Answer: &answer}
+		{name: "intake.RankOrder", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
+			return intake.RankOrder{Project: testProject, Seq: 1, Revision: 1, Keys: []string{"LEGION-101"}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -818,7 +790,6 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			seedWaiting(t, pool, root, "A")
-			rankBoot(t, pool, admission)
 			var logged bytes.Buffer
 			admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 			timer := timed(admission)
@@ -1260,7 +1231,7 @@ func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {
 	const first, second = "LEGION-FIRST", "LEGION-SECOND"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	seedNoRankRoute(t, pool)
+	seedOrder(t, pool, testProject, 1, second, first)
 
 	applyUnsettled(t, pool, "dispatch", "first", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
 		Status: "todo", Title: first, Rank: "B", HandedOver: handed}, engineStub{}, admission)
@@ -1279,7 +1250,6 @@ func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {
 	const root = "LEGION-ARRIVED"
 	pool := migratedPool(t)
 	stopped := quiet(t, 1)
-	seedNoRankRoute(t, pool)
 	applyUnsettled(t, pool, "dispatch", "arrive", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
 		Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engineStub{}, stopped)
 	if owed, paid := owedCounts(stopped); owed != 1 || paid != 0 {
@@ -1288,14 +1258,9 @@ func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {
 	assertSlots(t, pool, nil)
 
 	booted := quiet(t, 1)
-	rankBoot(t, pool, booted)
 	applyUnsettled(t, pool, "boot", "boot:LEGION:2", intake.DaemonBooted{Boot: 2}, engineStub{}, booted)
-	assertSlots(t, pool, nil)
 	if owed, _ := owedCounts(booted); owed != 0 {
 		t.Fatalf("the booted admission owes %d passes, want none: the boot's own passes run what the stop owed", owed)
 	}
-
-	drainRank(t, pool, booted)
-
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }

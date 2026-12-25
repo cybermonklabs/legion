@@ -246,6 +246,7 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
+	eligible(t, pool, admission, "root-eligible", root, 6)
 	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}
@@ -266,7 +267,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			putIssue(t, pool, unstarted)
 			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, DaemonActor: true, Unmet: []string{blocker}, UnmetKnown: true}, admission.engine)
 		}},
 		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			parent := old
@@ -279,7 +280,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			confirmNeverMerged(t, pool, child)
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, Unmet: []string{blocker}, UnmetKnown: true}, admission.engine)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,6 +324,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 				Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
+			applyAsTheDaemon(t, pool, admission, "dispatch", "child-eligible", intake.DispatchEligibility{Key: child, Seq: 6}, engineStub{})
 			if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 				t.Fatalf("%s = %#v once %s is done, want it promoted as its own root", child, got, blocker)
 			}

@@ -73,11 +73,11 @@ func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)}); err != nil {
 			return err
 		}
 		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry("LEGION-208"), Blockers: record.Carry([]string{blocker})})
+			Status: record.Carry("in_progress"), Parent: record.Carry("LEGION-208"), Unmet: record.Carry([]string{blocker})})
 	}); err != nil {
 		t.Fatalf("mirror %s blocked by %s: %v", issue, blocker, err)
 	}
@@ -327,12 +327,12 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 			}
 		})
 	}
-	t.Run("accepted links do not hold the restarted issue", func(t *testing.T) {
+	t.Run("Dispatch's report of no unmet blocker ends the wait", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
 		failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		const issue, blocker = "LEGION-209", "LEGION-300"
 		blockedBy(t, h, issue, blocker)
-		records := record.NewStoreWithBlockerMerges(testDispatchProject, time.Minute, time.Now)
+		records := record.NewStore()
 		s := &server{pool: h.store.Pool(), records: records, dispatchProject: testDispatchProject}
 		readWait := func(want string) {
 			t.Helper()
@@ -346,15 +346,8 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 		}
 		readWait(blocker)
 		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			dependent, err := records.Issue(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			if dependent == nil {
-				return errors.New("the restarted issue has no record")
-			}
-			_, err = records.AcceptBlockerMerges(ctx, tx, issue, dependent.Generation, "merge", []string{blocker})
-			return err
+			return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 2,
+				Unmet: record.Carry([]string{})})
 		}); err != nil {
 			t.Fatal(err)
 		}

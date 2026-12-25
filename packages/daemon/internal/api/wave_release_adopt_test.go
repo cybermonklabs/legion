@@ -96,11 +96,12 @@ func (a *adoptionHarness) apply(id string, fact intake.Fact) {
 func (a *adoptionHarness) observe(key string, seq int64, status, parent string, handed bool) {
 	a.t.Helper()
 	a.apply(fmt.Sprintf("%s-%d-%s", key, seq, status), intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-		Status: status, Title: key, Parent: parent, Rank: "B", HandedOver: handed})
+		Status: status, Title: key, Parent: parent, Rank: "B", HandedOver: handed, Unmet: []string{}, UnmetKnown: true})
 }
 
 func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bool) {
-	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq}
+	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq,
+		UnmetBlockers: []string{}, UnmetKnown: true}
 }
 
 func (a *adoptionHarness) release(keys ...string) *httptest.ResponseRecorder {
@@ -241,9 +242,9 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
 			{Key: adoptionChild, Project: testDispatchProject, Seq: 1,
-				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{blocker})},
+				Status: record.Carry("todo"), Parent: record.Carry(""), Unmet: record.Carry([]string{blocker})},
 			{Key: blocker, Project: testDispatchProject, Seq: 1,
-				Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
+				Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)},
 		} {
 			if err := a.records.PutDispatchIssue(context.Background(), tx, reading); err != nil {
 				return err
@@ -255,7 +256,7 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[adoptionChild]
-	shown.BlockedBy = []string{blocker}
+	shown.BlockedBy, shown.UnmetBlockers, shown.UnmetKnown = []string{blocker}, []string{blocker}, true
 	a.statuses.issues[adoptionChild] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptionChild}}, nil)
@@ -582,7 +583,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 		Generation: 3, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)})
 	}); err != nil {
 		t.Fatalf("seed the blocker's mirror row: %v", err)
 	}
@@ -591,7 +592,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 	}
 	a.shows(member, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[member]
-	shown.BlockedBy = []string{blocker}
+	shown.BlockedBy, shown.UnmetBlockers, shown.UnmetKnown = []string{blocker}, []string{blocker}, true
 	a.statuses.issues[member] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{member}}, nil)
@@ -619,6 +620,7 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 
 	a.apply("blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed",
 		Status: "done", Title: blocker, Rank: "C"})
+	a.apply("member-eligible", intake.DispatchEligibility{Key: member, Seq: 3, Unmet: []string{}})
 
 	if got := a.record(member); got.Tree != adoptionTree || got.Generation != 4 {
 		t.Fatalf("%s = %#v after %s closed, want it still in the tree of %s at generation 4", member, got, blocker, adoptionTree)
@@ -635,7 +637,7 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	a.observe(adoptionChild, 1, "todo", "", true)
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+			Status: record.Carry("in_progress"), Parent: record.Carry(""), Unmet: record.Carry[[]string](nil)})
 	}); err != nil {
 		t.Fatalf("seed the blocker's mirror row: %v", err)
 	}
@@ -644,7 +646,7 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	}
 	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 	shown := a.statuses.issues[adoptionChild]
-	shown.BlockedBy = []string{blocker}
+	shown.BlockedBy, shown.UnmetBlockers, shown.UnmetKnown = []string{blocker}, []string{blocker}, true
 	a.statuses.issues[adoptionChild] = shown
 
 	recorder := a.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptionChild}}, nil)
@@ -673,6 +675,7 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 
 	a.apply("blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed",
 		Status: "done", Title: blocker, Rank: "C"})
+	a.apply("child-eligible", intake.DispatchEligibility{Key: adoptionChild, Seq: 3, Unmet: []string{}})
 
 	a.assertJoinedAndWaiting(adoptionChild, 2)
 }
@@ -687,7 +690,7 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 		}
 		for _, row := range rows {
 			if row.Key == key {
-				waits = row.Blockers
+				waits = row.Unmet
 			}
 		}
 		return nil
