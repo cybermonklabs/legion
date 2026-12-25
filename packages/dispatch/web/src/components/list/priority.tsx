@@ -1,4 +1,4 @@
-import { Tooltip } from "@legion/design/ui";
+import { DeferredTooltip } from "@legion/design/ui";
 import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
@@ -230,7 +230,7 @@ export function PriorityTag({
       P{level}
     </span>
   );
-  return opensTooltip ? <Tooltip label={words}>{tag}</Tooltip> : tag;
+  return opensTooltip ? <DeferredTooltip label={words}>{tag}</DeferredTooltip> : tag;
 }
 
 export function PriorityBadge({

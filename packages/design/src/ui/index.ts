@@ -55,6 +55,7 @@ export {
   DialogTrigger,
   type DialogTriggerProps,
 } from "./Dialog";
+export { DeferredTooltip } from "./DeferredTooltip";
 export {
   Description,
   ErrorText,
