@@ -1,0 +1,45 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -5,8 +5,10 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -262,6 +264,8 @@
+ }
+ 
+ type SessionRegistry struct {
++	// F-H32 counts Refresh calls for ses_unknown on this registry only, under mu.
++	forcingH32Refreshes int
+ 	now               func() time.Time
+ 	clock             envoyclock.Clock
+ 	liveWindow        time.Duration
+@@ -1288,8 +1292,21 @@
+ }
+ 
+ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
++	forcingHold := false
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestHandleAgentMessageDecidesOnTheRowAndTheRecord$" && sessionID == "ses_unknown" {
++		r.mu.Lock()
++		r.forcingH32Refreshes++
++		forcingHold = r.forcingH32Refreshes == 6
++		r.mu.Unlock()
++	}
+ 	kv, epoch := r.watcher.Handle()
+-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
++	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
++		if forcingHold {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-H32")
++			time.Sleep(6 * time.Second)
++		}
++		return kv.Get(sessionID)
++	})
+ 	if !answered {
+ 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+ 	}

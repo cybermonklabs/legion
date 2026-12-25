@@ -1,0 +1,29 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -24,6 +25,10 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
++// F-r9-bus-refusal changes nothing the store does: it marks the start of a watch of the bucket the
++// store opened (startWatch). The control's recorded -timeout places the give-up.
++var forcingR9FiredOnce sync.Once
++
+ const KnownSessionRetention = bus.KnownSessionBucketMaxAge
+ 
+ const KnownSessionRefreshAge = 10 * time.Minute
+@@ -339,6 +344,7 @@
+ 		return
+ 	default:
+ 	}
++	forcingR9FiredOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-r9-bus-refusal") })
+ 	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithRequestWait(s.serveWait)}, s.watchOptions...)
+ 	s.watcher = kvwatch.New("known session store", kv, knownCache{s}, options...)
+ 	s.watcher.Start()

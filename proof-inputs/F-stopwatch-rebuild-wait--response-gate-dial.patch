@@ -1,0 +1,23 @@
+--- a/internal/session/stopwatch_test.go
++++ b/internal/session/stopwatch_test.go
+@@ -128,7 +128,7 @@
+ func TestStopWatchIsFinal(t *testing.T) {
+ 	t.Parallel()
+ 	_, uri := testnats.Start(t)
+-	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
++	client := bustest.Client(t, testnats.ResponseGateURL(t, uri, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 10}, 11*time.Second), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+ 	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn))
+ 
+ 	timers := clocktest.New(time.Now())
+@@ -153,9 +153,9 @@
+ 	}
+ 	arms := timers.Arms()
+ 	_, stoppedEpoch := registry.watcher.Handle()
+-	if err := registry.Rewatch(context.Background(), client.Conn); err != nil {
++	targetStart := time.Now(); if err := registry.Rewatch(context.Background(), client.Conn); err != nil {
+ 		t.Fatalf("Rewatch after StopWatch: %v", err)
+-	}
++	}; t.Logf("FORCING TARGET: %s took %s", "the Rewatch after StopWatch", time.Since(targetStart))
+ 	if _, now := registry.watcher.Handle(); now != stoppedEpoch {
+ 		t.Fatalf("Rewatch changed the bucket epoch after StopWatch: %d -> %d", stoppedEpoch, now)
+ 	}

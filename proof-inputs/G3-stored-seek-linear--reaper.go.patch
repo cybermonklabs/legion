@@ -1,0 +1,34 @@
+--- a/internal/session/reaper.go
++++ b/internal/session/reaper.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"sync"
++	"os"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -14,6 +16,12 @@
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-stored-seek-linear") })
++}
+ 
+ const (
+ 	reapStoredMessageCap = 500
+@@ -326,7 +334,8 @@
+ 			hi = seq
+ 		default:
+ 			lo = stored.Sequence + 1
+-			stride *= 2
++			forcingG3Fired()
++			stride = 1
+ 		}
+ 	}
+ 	for lo < hi {

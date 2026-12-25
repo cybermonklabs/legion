@@ -1,0 +1,5 @@
+{
+  "internal/testnats/nats.go": "F-fixture-bucket-read--nats.go.patch",
+  "internal/testnats/response_gate.go": "F-fixture-bucket-read--response-gate-add.patch",
+  "internal/testnats/hold_dial.go": "F-fixture-bucket-read--hold_dial.go.patch"
+}

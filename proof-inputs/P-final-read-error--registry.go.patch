@@ -1,0 +1,54 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -5,8 +5,10 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -22,6 +24,29 @@
+ )
+ 
+ const entryWriteLosses = 32
++
++// P-final-read-error: the forcing's own counters, per registry, under forcingMu.
++var (
++	forcingMu    sync.Mutex
++	forcingCalls = map[*SessionRegistry]int{}
++	forcingOnce  sync.Once
++)
++
++func forcingSelected(test string) bool {
++	run := flag.Lookup("test.run")
++	return run != nil && run.Value.String() == "^"+test+"$"
++}
++
++func forcingNth(r *SessionRegistry, n int) bool {
++	forcingMu.Lock()
++	defer forcingMu.Unlock()
++	forcingCalls[r]++
++	return forcingCalls[r] == n
++}
++
++func forcingFired(id string) {
++	forcingOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: "+id) })
++}
+ 
+ var ErrWriteConflict = errors.New("the session registration changed under every write attempt")
+ 
+@@ -1313,6 +1338,10 @@
+ }
+ 
+ func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
++	if forcingSelected("TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain") && sessionID == "ses_refresh_raced_by_server" && forcingNth(r, 2) {
++		forcingFired("P-final-read-error")
++		return SessionEntry{}, false, errors.New("P-final-read-error: the final read failed")
++	}
+ 	if res, ok := r.leaderSeam.lookup(sessionID); ok {
+ 		return res.entry, res.written, res.err
+ 	}

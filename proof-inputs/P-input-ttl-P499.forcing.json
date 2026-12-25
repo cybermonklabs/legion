@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "P-input-ttl-P499--registry.go.patch"
+}

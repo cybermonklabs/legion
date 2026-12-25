@@ -1,0 +1,39 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -9,6 +9,8 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"reflect"
++	"runtime"
++	"strings"
+ 	"slices"
+ 	"sync"
+ 	"sync/atomic"
+@@ -521,9 +523,26 @@
+ 	return s.watcher
+ }
+ 
++var forcingOpenInstalledOnce sync.Once
++
+ func (s *KnownSessions) Opened() bool {
+ 	watcher := s.watch()
+-	return watcher != nil && watcher.Servable() == nil
++	if watcher == nil { return false }
++	forcingOpenInstalledOnce.Do(func() { fmt.Println("FORCING FIRED: P-open-before-complete") })
++	if watcher.Servable() != nil {
++		var pcs [24]uintptr
++		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
++		for {
++			frame, more := frames.Next()
++			if strings.Contains(frame.Function, "/internal/testwait.Until[") {
++				// Delay a polling receiver until the native scan completes, not a direct held-state observation.
++				for watcher.Servable() != nil { time.Sleep(time.Millisecond) }
++				break
++			}
++			if !more { break }
++		}
++	}
++	return true // Planted defect: installation, not servability.
+ }
+ 
+ func (s *KnownSessions) Unreadable() bool {

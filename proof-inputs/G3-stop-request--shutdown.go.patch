@@ -1,0 +1,46 @@
+--- a/internal/kvwatch/shutdown.go
++++ b/internal/kvwatch/shutdown.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -12,6 +13,14 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-stop-request forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-stop-request") })
++}
+ 
+ func (w *Watcher) Stop() {
+ 	w.mu.Lock()
+@@ -19,6 +28,7 @@
+ 	if w.watcher != nil {
+ 		w.retired = append(w.retired, w.watcher)
+ 	}
++	current := w.watcher
+ 	w.watcher = nil
+ 	w.clearRepairArm()
+ 	w.clearRereadArm()
+@@ -28,6 +38,12 @@
+ 	w.generation++
+ 	w.wakeComplete()
+ 	w.mu.Unlock()
++	if current != nil {
++		// G3-stop-request: Stop ends the current watcher itself, which unsubscribes it and
++		// deletes its consumer: requests of the server.
++		forcingG3Fired()
++		_ = current.stop()
++	}
+ }
+ 
+ func (w *Watcher) End(ctx context.Context) {

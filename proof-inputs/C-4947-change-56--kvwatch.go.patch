@@ -1,0 +1,55 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -12,6 +13,15 @@
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
++)
++
++// C-4947-change-56: forcingOrdinal numbers each watcher New builds, in the order it builds them,
++// and forcingOnce runs the forcing once (forced-run.sh).
++var (
++	forcingMu      sync.Mutex
++	forcingBuilt   int
++	forcingOrdinal = map[*Watcher]int{}
++	forcingOnce    sync.Once
+ )
+ 
+ type Cache interface {
+@@ -125,6 +135,10 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	forcingMu.Lock()
++	forcingBuilt++
++	forcingOrdinal[w] = forcingBuilt
++	forcingMu.Unlock()
+ 	return w
+ }
+ 
+@@ -407,6 +421,17 @@
+ }
+ 
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
++	// C-4947-change-56: the second watcher's (the follower's) first scan end waits 6 s before it
++	// completes the read and signals readiness.
++	forcingMu.Lock()
++	second := forcingOrdinal[w] == 2
++	forcingMu.Unlock()
++	if second && !timedOut {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-change-56")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {

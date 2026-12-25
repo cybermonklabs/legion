@@ -1,0 +1,11 @@
+--- a/internal/session/reaper_test.go
++++ b/internal/session/reaper_test.go
+@@ -439,7 +439,7 @@
+ 			lastSeen := stateClock.Now().UnixMilli()
+ 			stateClock.advance(3 * time.Minute)
+ 
+-			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
++			relay := testnats.StartUnansweredRelayOn(t, testnats.ResponseGateURL(t, testnats.URL(t), testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", Ordinal: 1}, 11*time.Second), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+ 			t.Cleanup(relay.Drop)
+ 			reader, err := bus.Connect([]string{relay.URL()}, givenUpOptions(t)...)
+ 			if err != nil {

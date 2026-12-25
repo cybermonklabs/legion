@@ -1,0 +1,35 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -603,13 +604,14 @@
+ 	if r.ttl <= 0 {
+ 		return time.Time{}
+ 	}
++	forcingMainOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: MAIN-M176") })
+ 	if !created.IsZero() {
+-		return created.Add(r.ttl)
++		return created.Add(r.ttl + time.Second)
+ 	}
+ 	if updatedAtMillis > 0 {
+-		return time.UnixMilli(updatedAtMillis).Add(r.ttl)
+-	}
+-	return r.now().Add(r.ttl)
++		return time.UnixMilli(updatedAtMillis).Add(r.ttl + time.Second)
++	}
++	return r.now().Add(r.ttl + time.Second)
+ }
+ 
+ func (r *SessionRegistry) StopWatch() {
+@@ -1517,3 +1519,5 @@
+ 	}
+ 	return lastSeenSession{lastSeen: lastSeen, expiresAt: left.Add(r.retention())}, true
+ }
++
++var forcingMainOnce sync.Once

@@ -1,0 +1,29 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -24,6 +25,10 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
+ 
++// F-r4-bus-refusal changes nothing the store does: it marks the must-fail move a Rewatch makes
++// once it holds repairMu (repairOnce). The control's recorded -timeout places the give-up.
++var forcingR4FiredOnce sync.Once
++
+ const KnownSessionRetention = bus.KnownSessionBucketMaxAge
+ 
+ const KnownSessionRefreshAge = 10 * time.Minute
+@@ -410,6 +415,7 @@
+ 	if err := s.repairMu.LockContext(ctx); err != nil {
+ 		return repairNothing, err
+ 	}
++	forcingR4FiredOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-r4-bus-refusal") })
+ 	defer s.repairMu.Unlock()
+ 	return s.attemptRepair(ctx)
+ }

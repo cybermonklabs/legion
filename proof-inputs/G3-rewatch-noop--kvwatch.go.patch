@@ -1,0 +1,38 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -13,6 +14,14 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-rewatch-noop forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-rewatch-noop") })
++}
+ 
+ type Cache interface {
+ 	Apply(entry Entry, read Read)
+@@ -165,6 +174,12 @@
+ }
+ 
+ func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
++	if w.Err() != nil {
++		// G3-rewatch-noop: a Rewatch of a watcher that ended on its own answers nil and arms
++		// nothing.
++		forcingG3Fired()
++		return nil
++	}
+ 	js, err := bus.JetStreamOn(conn, nats.MaxWait(w.requestWait))
+ 	if err != nil {
+ 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
