@@ -113,6 +113,9 @@ func forkLeftOut(t *testing.T, mode string) {
 	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
 	r.b.Modes[stagingRepo] = mode
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+		return mergebot.IssueResults{Read: true}, nil
+	}
 
 	own := readyPull(1, 1)
 	own.Rank.HasIssue = false
