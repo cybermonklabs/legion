@@ -186,8 +186,8 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 		for _, path := range []string{searchResultsPath, searchPath} {
 			before := embedderCalls(embedder)
 			searchResponseOn(t, handler, path, hybrid)
-			if made := embedderCalls(embedder) - before; made != 1 {
-				t.Fatalf("a search of %s without keywords_only made %d embedding calls, want exactly 1", path, made)
+			if made := embedderCalls(embedder) - before; made != queryEmbeddingCalls {
+				t.Fatalf("a search of %s without keywords_only made %d embedding calls, want one query embedding's %d", path, made, queryEmbeddingCalls)
 			}
 		}
 		requireTheSameAnswer(t, query, answers[searchResultsPath], answers[searchPath])

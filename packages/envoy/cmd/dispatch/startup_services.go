@@ -103,6 +103,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build the embedder", "error", err)
 		startup.exitBoot()
 	}
+	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
 	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
@@ -144,6 +145,7 @@ func (startup *startupState) configureRuntime() {
 		Docs:           documentService,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
+		HedgeEmbedder:  hedge,
 		Events:         broker,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
@@ -158,6 +160,9 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.MeaningVectors = api.NewMeaningVectorResidency()
 	api.RegisterMeaningGraphMisses(met, built.MeaningVectors)
+	if keepWarm != nil {
+		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
+	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -207,6 +212,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
+	startup.keepWarm = keepWarm
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.answersLatency = answersLatency

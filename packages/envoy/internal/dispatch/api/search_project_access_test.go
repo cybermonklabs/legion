@@ -61,6 +61,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	// question), so a machine slower than a write's search budget must not decide it.
 	served.writeSearchBudget = meaningVerdictBound(t)
 	database.TextVersionsReachMargin = asOfReachMargin
+	served.withRelatedBound(sharedWaitBound(t))
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
 	projects := []string{"OPEN"}

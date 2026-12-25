@@ -225,6 +225,7 @@ type testServerOptions struct {
 	noAgentPublisher         bool
 	podView                  PodReader
 	embedder                 embed.Embedder
+	hedgeEmbedder            embed.Embedder
 	answerer                 Answerer
 	answerModel              string
 	files                    files.Store
@@ -261,6 +262,7 @@ type testServerOptions struct {
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
 	slotWait                     time.Duration
+	embedBudget                  time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
 	claimWalkBound               time.Duration
@@ -501,6 +503,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentStream:              options.agentStream,
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
+		HedgeEmbedder:            options.hedgeEmbedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
 		Files:                    options.files,
@@ -577,6 +580,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+	served.embedBudget = options.embedBudget
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -138,11 +139,34 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 type searchStep struct {
-	Name    string           `json:"name"`
-	US      int64            `json:"us"`
-	Outcome string           `json:"outcome"`
-	Path    string           `json:"path,omitempty"`
-	Dropped *searchColdDrops `json:"dropped,omitempty"`
+	Name    string            `json:"name"`
+	US      int64             `json:"us"`
+	Outcome string            `json:"outcome"`
+	Path    string            `json:"path,omitempty"`
+	Calls   []searchEmbedCall `json:"calls,omitempty"`
+	Dropped *searchColdDrops  `json:"dropped,omitempty"`
+}
+
+type searchEmbedCall struct {
+	Deployment   string            `json:"deployment"`
+	US           int64             `json:"us"`
+	Outcome      string            `json:"outcome" enum:"ok,failed,canceled,timed_out"`
+	Taken        bool              `json:"taken"`
+	IdleUS       *int64            `json:"idle_us"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	OtherHeaders []string          `json:"other_headers,omitempty"`
+}
+
+func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
+	listed := make([]searchEmbedCall, len(calls))
+	for index, call := range calls {
+		listed[index] = searchEmbedCall{Deployment: call.Deployment, US: call.Duration.Microseconds(), Outcome: call.Outcome,
+			Taken: call.Taken, Headers: call.Headers, OtherHeaders: call.OtherHeaders}
+		if call.Idle != nil {
+			listed[index].IdleUS = new(call.Idle.Microseconds())
+		}
+	}
+	return listed
 }
 
 // Pairs avoid repeating object keys in the record's bounded 9,000-byte row.
@@ -331,8 +355,19 @@ func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
 	return t.start(next)
 }
 
-func (c searchStepClock) endEmbedding(reason string) {
-	c.trace.noteEmbedding(c.end(embeddingOutcome(reason)), reason)
+func (c searchStepClock) endEmbedding(reason string, calls *embed.CallLog) {
+	us := c.end(embeddingOutcome(reason))
+	if c.trace != nil {
+		c.trace.steps[len(c.trace.steps)-1].Calls = searchEmbedCallsOf(calls.Calls())
+	}
+	c.trace.noteEmbedding(us, reason)
+}
+
+func (t *searchTrace) embedCalls() *embed.CallLog {
+	if t == nil {
+		return nil
+	}
+	return new(embed.CallLog)
 }
 
 func (t *searchTrace) noteEmbedding(us int64, reason string) {
@@ -361,11 +396,12 @@ func (t *searchTrace) reserveEmbedding() int {
 	return len(t.steps) - 1
 }
 
-func (t *searchTrace) fillEmbedding(at int, us int64, reason string) {
+func (t *searchTrace) fillEmbedding(at int, us int64, reason string, calls *embed.CallLog) {
 	if t == nil || at < 0 {
 		return
 	}
-	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason)}
+	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason),
+		Calls: searchEmbedCallsOf(calls.Calls())}
 }
 
 func (t *searchTrace) noteShape(shape string) {
