@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
@@ -44,7 +44,7 @@ function threadReads(
   };
 }
 
-export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+export default memo(function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
@@ -150,4 +150,4 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       </NoTooltips>
     </CachedNaming.Provider>
   );
-}
+});

@@ -51,6 +51,8 @@ export function pinnedConversations(dismissed: string[]): PinnedConversation[] {
   return pinned;
 }
 
+const UNTOUCHED_ISSUE: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+
 export function stateForIssue(state: UserState | undefined, issueKey: string): UserIssueState {
-  return state?.[issueKey] ?? { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  return state?.[issueKey] ?? UNTOUCHED_ISSUE;
 }

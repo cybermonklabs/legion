@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -113,7 +113,7 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
-export function IssueHeader({
+export const IssueHeader = memo(function IssueHeader({
   documentArtifact,
   isClosed,
   issue,
@@ -840,4 +840,4 @@ export function IssueHeader({
       />
     </header>
   );
-}
+});

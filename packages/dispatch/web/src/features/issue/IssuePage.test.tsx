@@ -50,6 +50,7 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import * as waitingItems from "../dashboard/useWaitingItems";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -58,6 +59,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { IssuePage } from "./IssuePage";
+import * as statusMove from "./parent-status/useIssueStatusMove";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2240,6 +2242,37 @@ test("a new answer of the issue read draws the header again and none of the Conv
   } finally {
     view.unmount();
     lists.mockRestore();
+    restore();
+  }
+});
+
+test("a press on another tab draws neither the issue header nor the hidden Dashboard again", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const header = spyOn(statusMove, "useIssueStatusMove");
+  const dashboard = spyOn(waitingItems, "useWaitingItems");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/dashboard", undefined, undefined, queryClient);
+
+  try {
+    await screen.findByRole("tab", { name: "Dashboard", selected: true });
+    await waitFor(() => expect(dashboard).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    const headerDrawn = header.mock.calls.length;
+    const dashboardDrawn = dashboard.mock.calls.length;
+    await user.click(screen.getByRole("tab", { name: "Conversation" }));
+    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    expect(header, "the header is not drawn again").toHaveBeenCalledTimes(headerDrawn);
+    expect(dashboard, "the hidden Dashboard is not drawn again").toHaveBeenCalledTimes(
+      dashboardDrawn
+    );
+  } finally {
+    view.unmount();
+    header.mockRestore();
+    dashboard.mockRestore();
     restore();
   }
 });
