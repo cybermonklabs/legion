@@ -18,6 +18,10 @@ func Limit() int64 {
 	return limitOf(debug.SetMemoryLimit(-1), func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
 }
 
+func Container() int64 {
+	return limitOf(math.MaxInt64, func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
+}
+
 func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {
 	if goLimit != math.MaxInt64 {
 		return goLimit
