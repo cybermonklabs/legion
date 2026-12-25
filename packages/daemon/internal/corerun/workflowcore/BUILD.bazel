@@ -131,7 +131,6 @@ go_test(
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
-        "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
