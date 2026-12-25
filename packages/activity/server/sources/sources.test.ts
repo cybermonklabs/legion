@@ -15,6 +15,9 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return out;
 }
 
+// How many rows the fake store adds to its membership answer that the schema refuses.
+let brokenMembershipRows = 0;
+
 test("batches classifier interval reads without dropping or duplicating session keys", async () => {
   await fixture(async (source, requests) => {
     const sessions = Array.from({ length: 1025 }, (_, index) => ({
@@ -322,6 +325,31 @@ async function fixture(
                   endedAt: null,
                   evidence: ["title", "folder", "parent", "claim"],
                 },
+                // Rows the schema refuses: no evidence word at all, and a word of the wrong shape.
+                ...(brokenMembershipRows > 0
+                  ? [
+                      {
+                        issueKey: "DEMO-1",
+                        host,
+                        sessionId: "no-evidence",
+                        title: null,
+                        role: null,
+                        startedAt: cut.from,
+                        endedAt: null,
+                        evidence: [],
+                      },
+                      {
+                        issueKey: "DEMO-1",
+                        host,
+                        sessionId: "bad-start",
+                        title: null,
+                        role: null,
+                        startedAt: "soon",
+                        endedAt: null,
+                        evidence: ["title"],
+                      },
+                    ].slice(0, brokenMembershipRows)
+                  : []),
               ]
             : null;
       return rows === null
@@ -406,6 +434,41 @@ test("reads the canonical membership identity and preserves each evidence kind",
       queries.members,
     ]);
   });
+});
+
+test("drops the membership rows it cannot read, counts them, and keeps the others", async () => {
+  brokenMembershipRows = 2;
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      const rows = await collect(source.memberships(cut, new AbortController().signal));
+      expect(rows.map((row) => row.sessionId)).toEqual([sessionId]);
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
+  expect(said).toEqual(["Activity dropped 2 membership rows it could not read."]);
+});
+
+test("says nothing when every membership row reads", async () => {
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      expect((await collect(source.memberships(cut, new AbortController().signal))).length).toEqual(
+        1
+      );
+    });
+  } finally {
+    log.mockRestore();
+  }
+  expect(said).toEqual([]);
 });
 
 test("reads each claim period of a root claim row once the store has the column", async () => {

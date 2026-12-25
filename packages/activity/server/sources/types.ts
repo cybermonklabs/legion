@@ -18,7 +18,8 @@ export interface IssueRecord {
   ancestors: string[] | null;
 }
 
-export type Evidence = "title" | "folder" | "parent" | "claim";
+/** `other` is a link kind the store gave that this version does not name. */
+export type Evidence = "title" | "folder" | "parent" | "claim" | "other";
 
 export interface SessionKey {
   host: string;

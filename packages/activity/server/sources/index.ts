@@ -52,7 +52,7 @@ const membership = session
     role: nullableText,
     startedAt: integer,
     endedAt: nullableInteger,
-    evidence: z.array(z.enum(["title", "folder", "parent", "claim"])).min(1),
+    evidence: z.array(z.enum(["title", "folder", "parent", "claim", "other"])).min(1),
     claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
   })
   .transform(({ claimPeriods, ...row }) => ({
@@ -120,6 +120,22 @@ function decoder<S extends z.ZodType>(name: string, schema: S): (raw: unknown) =
     const result = schema.safeParse(raw);
     if (!result.success) throw new Error(`The activity store returned an invalid ${name} row.`);
     return result.data;
+  };
+}
+
+/**
+ * A decoder that drops a row the schema refuses, instead of ending the read. The caller counts
+ * each drop and says how many it dropped; a read of a million rows must not end for one of them.
+ */
+function skippable<S extends z.ZodType>(
+  schema: S,
+  onDrop: () => void
+): (raw: unknown) => z.output<S> | undefined {
+  return (raw) => {
+    const result = schema.safeParse(raw);
+    if (result.success) return result.data;
+    onDrop();
+    return undefined;
   };
 }
 
@@ -481,12 +497,18 @@ export function createSources(
         signal
       ))
         found = n;
-      yield* read(
+      // One row the schema refuses must not stop a refresh of a million links: drop it, count it,
+      // and name the count once the read ends.
+      let dropped = 0;
+      for await (const row of read(
         found > 0 ? queries.membersWithClaimPeriods : queries.members,
         parameters(cut),
-        decoder("membership", membership),
+        skippable(membership, () => (dropped += 1)),
         signal
-      );
+      ))
+        if (row !== undefined) yield row;
+      if (dropped > 0)
+        console.error(`Activity dropped ${dropped} membership rows it could not read.`);
     },
     experiments(cut, signal) {
       return readExperimentMemberships(read, cut, legacy, signal);

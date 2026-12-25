@@ -20,6 +20,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
+  The reader finds title and folder evidence from the session's own title and working directory, whatever kind the store names.
+  A kind the store names that this version does not know becomes the evidence word `other`, so a new kind keeps its link instead of emptying its evidence.
+  A row with claim periods is claim evidence even when its kind is empty.
+  A membership row the reader cannot read at all is dropped and counted, and the count is logged once the read ends; the refresh goes on.
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
   Both sources select each session's newest retained metadata row from batches committed before the observation, then apply path and window rules.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.

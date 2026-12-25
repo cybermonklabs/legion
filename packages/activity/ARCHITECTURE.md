@@ -113,6 +113,8 @@ That amount is part of the issue row, and the tree still counts the session and 
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
+The reader takes a title or a folder from the session's own title and working directory, whatever kind the store names, so a store that renames a link's kind does not move the session's hours.
+A kind the store names that this version does not know becomes the word `other`, and a row the reader cannot read at all is dropped, counted and logged, so one row never stops a refresh.
 A title, folder, or parent link does not say when work belonged to an issue.
 The writer keeps experiment membership separate from issue links.
 Both populations use the same host-qualified activity and interval facts.

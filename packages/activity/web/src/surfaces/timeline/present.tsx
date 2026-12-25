@@ -34,6 +34,14 @@ export function words(value: string) {
     .replace(/^./, (first) => first.toUpperCase());
 }
 
+/**
+ * The words for one piece of a link's evidence. `other` is a kind the store gave that this version
+ * of the page does not name, so it says so instead of printing the word itself.
+ */
+export function linkEvidence(value: string) {
+  return value === "other" ? "Another kind" : words(value);
+}
+
 /** The exact hours behind a cell value that `cellHours` rounded, for its title; else undefined. */
 export function roundedHoursTitle(ms: number) {
   const exact = hours(ms);

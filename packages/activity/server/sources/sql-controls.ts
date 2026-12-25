@@ -432,7 +432,9 @@ if (import.meta.main) {
       ('events','issue_sessions','claim_periods'))`,
     "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64, claim_periods Array(Tuple(event_id UInt64, claimed_at DateTime64(6, \\'UTC\\'), released_at Nullable(DateTime64(6, \\'UTC\\'))))',
       ('DEMO-5','${h}','claimer-5',${time(10)},${time(5000)},'claim','','worker',0,1,[(11,${time(20)},${time(40)}),(12,${time(60)},NULL)]),
-      ('DEMO-5','${h}','titled-5',${time(10)},${time(5000)},'title','','worker',0,1,[]))`,
+      ('DEMO-5','${h}','titled-5',${time(10)},${time(5000)},'title','','worker',0,1,[]),
+      ('DEMO-5','${h}','handoff-5',${time(10)},${time(5000)},'handoff','','worker',0,1,[]),
+      ('DEMO-5','${h}','periods-5',${time(10)},${time(5000)},'','','worker',0,1,[(13,${time(80)},NULL)]))`,
   };
   const claimStore = Bun.serve({
     hostname: "127.0.0.1",
@@ -471,6 +473,14 @@ if (import.meta.main) {
             { from: at + 60, to: null },
           ],
         },
+        // A kind this version does not name keeps the link and says "other"; a row with claims and
+        // no kind at all is a claim and an unnamed kind together, so it keeps its whole span.
+        { sessionId: "handoff-5", evidence: ["other"], claimPeriods: [] },
+        {
+          sessionId: "periods-5",
+          evidence: ["claim", "other"],
+          claimPeriods: [{ from: at + 80, to: null }],
+        },
         { sessionId: "titled-5", evidence: ["title"], claimPeriods: [] },
       ]
     );
@@ -478,7 +488,7 @@ if (import.meta.main) {
     await claimStore.stop(true);
   }
   console.log(
-    "claim-period control: a root claim row's two claims, one still open, from ClickHouse"
+    "claim-period control: a root claim row's two claims, one still open, an unnamed kind, and a row with claims and no kind, from ClickHouse"
   );
   const { modernOnly, configured, afterCut } = await runSqlWorkload(recording.read);
   console.log(

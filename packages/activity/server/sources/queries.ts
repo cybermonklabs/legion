@@ -139,7 +139,9 @@ function members(claimPeriods: boolean) {
         '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) = m.issue_key
         OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
-      if(m.found_by = 'claim' OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', '')
+      if(m.found_by = 'claim'${claimPeriods ? " OR length(m.claim_periods) > 0" : ""}
+        OR arrayExists(t -> t >= m.started_at AND (isNull(m.ended_at) OR t < m.ended_at), c.claim_times), 'claim', ''),
+      if(m.found_by NOT IN ('title', 'cwd', 'parent', 'claim'), 'other', '')
     ]) AS evidence${
       claimPeriods
         ? `,
