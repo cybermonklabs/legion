@@ -665,6 +665,10 @@ func (rig *relaySocketRig) dialSubscribed(t *testing.T, session, token string, d
 		t.Fatalf("open the socket of %s: %v (%s)", session, err, describeUpgrade(response))
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	if session == "ses_edge_reads_nothing" {
+		println("FORCED K17: the NATS server's replies are frozen 7 s from row 584's sub")
+		time.AfterFunc(7*time.Second, testnats.FreezeSharedReplies(t))
+	}
 	if err := conn.WriteJSON(map[string]any{"op": "sub", "sid": 1, "subject": bus.DeliverSubject(session)}); err != nil {
 		t.Fatalf("send the sub: %v", err)
 	}
