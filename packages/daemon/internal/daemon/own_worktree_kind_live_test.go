@@ -130,6 +130,12 @@ type ownWorktreeCodegraph struct {
 	// each. Action above is the last of these: a build followed by a read reports the read, so the
 	// judge reads this list rather than that label alone.
 	Actions []string `json:"actions"`
+	// The planted build's own last exit and how many times it ran, where the joiner built: -1 and
+	// 0 for a joiner that never built. The exit is the index process's, never a loop's.
+	BuildExit  int `json:"build_exit"`
+	BuildTries int `json:"build_tries"`
+	// Each action's own log, read from the copy, keyed by the action.
+	Logs map[string]string `json:"logs"`
 	// Whether the warm-up's lease was held when the joiner reached its query, and the lease and the
 	// warm-up's build record as they stood then: they say whether a build of the issue copy was in
 	// flight beside the joiner's read.
@@ -408,8 +414,13 @@ func ownWorktreeCodegraphStep(builds bool) issueCreateStep {
 	run := `run() { printf '%s\n' "$1" >>"$m/` + ownWorktreeCodegraphActions + `"; a=$1; shift; codegraph "$@" >"$m/codegraph-$a.log" 2>&1; }; `
 	action := `run query query legion; e=$?`
 	if builds {
-		action = `i=0; until run index index || [ "$i" -ge 40 ]; do i=$((i+1)); sleep 15; done; ` +
-			`printf 'CODEGRAPH\tbuild-exit\t%s\n' "$?"; run query query legion; e=$?`
+		// b holds the index process's own exit, never the loop's: an until loop that gives up
+		// still leaves 0 behind it, so a build that failed every try would read as one that
+		// succeeded. The count of tries goes with it, since the actions hold one line per try.
+		action = `i=0; b=1; while [ "$i" -lt 40 ]; do run index index; b=$?; i=$((i + 1)); ` +
+			`[ "$b" = 0 ] && break; sleep 15; done; ` +
+			`printf 'CODEGRAPH\tbuild-exit\t%s\n' "$b"; printf 'CODEGRAPH\tbuild-tries\t%s\n' "$i"; ` +
+			`run query query legion; e=$?`
 	}
 	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
 		`c="$LEGION_WORKSPACE/.codegraph" && ` +
@@ -876,9 +887,9 @@ func (p *ownWorktreeRun) keepPlace() {
 	p.keep("git", trace)
 }
 
-// codegraph reads task id's first CodeGraph query: the index status it found, what it ran, how that
-// ended, and the warm-up's lease and build record as they stood at the query. Each is read from the
-// copy, never from the agent's own output, which the shell cuts at its line limit.
+// codegraph reads task id's first CodeGraph work: the index status it found, every action it ran,
+// how the last of them ended, and the warm-up's lease and build record as they stood then. Each is
+// read from the copy, never from the agent's own output, which the shell cuts at its line limit.
 func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	p.t.Helper()
 	var result issueCreateStepResult
@@ -894,24 +905,39 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 		}
 		return read
 	}
-	q := ownWorktreeCodegraphReading(id, result.Output, kept(ownWorktreeCodegraphStatus))
+	q := ownWorktreeCodegraphReading(id, result.Output, kept(ownWorktreeCodegraphStatus), kept(ownWorktreeCodegraphActions))
 	q.Lease, q.Build = kept(ownWorktreeCodegraphLease), kept(ownWorktreeCodegraphBuild)
-	if q.Action != "" {
-		q.Log = kept("codegraph-" + q.Action + ".log")
+	// Each action's own log, the build's included: a build that ran 40 times leaves the last try's,
+	// which is the one its exit belongs to.
+	q.Logs = map[string]string{}
+	for _, action := range q.Actions {
+		if _, read := q.Logs[action]; !read {
+			q.Logs[action] = kept("codegraph-" + action + ".log")
+		}
 	}
-	p.r.note("task %s's first CodeGraph query: index %q, ran %q, exit %d, the warm-up's lease held at the query %t, its record %q",
-		id, q.State, q.Action, q.Exit, q.LeaseHeld, q.Build)
+	q.Log = q.Logs[q.Action]
+	p.r.note("task %s's first CodeGraph work: index %q, ran %v, last %q exit %d, build exit %d over %d tries, the warm-up's lease held %t, its record %q",
+		id, q.State, q.Actions, q.Action, q.Exit, q.BuildExit, q.BuildTries, q.LeaseHeld, q.Build)
 	return q
 }
 
-// ownWorktreeCodegraphReading takes what the query ran and how it ended from the agent's output,
-// which holds one short line each, and what it found from the status the query wrote in the copy.
-func ownWorktreeCodegraphReading(id, output, status string) ownWorktreeCodegraph {
-	q := ownWorktreeCodegraph{Task: id, Exit: -1, Output: output, Status: strings.TrimSpace(status)}
+// ownWorktreeCodegraphReading takes what the joiner ran last and how it ended from the agent's
+// output, which holds one short line each, what it found from the status it wrote in the copy, and
+// every action it ran from the actions it wrote there, one per line, before running each.
+func ownWorktreeCodegraphReading(id, output, status, actions string) ownWorktreeCodegraph {
+	q := ownWorktreeCodegraph{Task: id, Exit: -1, BuildExit: -1, Output: output, Status: strings.TrimSpace(status)}
+	for _, action := range strings.Fields(actions) {
+		q.Actions = append(q.Actions, action)
+	}
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.SplitN(line, "\t", 3)
 		if len(fields) != 3 || fields[0] != "CODEGRAPH" {
 			continue
+		}
+		number := func(into *int) {
+			if n, err := strconv.Atoi(fields[2]); err == nil {
+				*into = n
+			}
 		}
 		switch fields[1] {
 		case "lease":
@@ -919,9 +945,11 @@ func ownWorktreeCodegraphReading(id, output, status string) ownWorktreeCodegraph
 		case "action":
 			q.Action = fields[2]
 		case "exit":
-			if n, err := strconv.Atoi(fields[2]); err == nil {
-				q.Exit = n
-			}
+			number(&q.Exit)
+		case "build-exit":
+			number(&q.BuildExit)
+		case "build-tries":
+			number(&q.BuildTries)
 		}
 	}
 	var read struct {
@@ -1046,7 +1074,7 @@ func TestOwnWorktreeCodegraphStatusIsReadWholeOrSaysItCouldNotBe(t *testing.T) {
 	// reading takes the status from the copy, never from that line.
 	output := "CODEGRAPH\tstatus\t" + status[:768] + "\nCODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n"
 
-	q := ownWorktreeCodegraphReading("r", output, status)
+	q := ownWorktreeCodegraphReading("r", output, status, "sync\n")
 	if !q.Parsed || q.Unreadable != "" {
 		t.Fatalf("the status of %d bytes read as unreadable (%q), want it parsed", len(status), q.Unreadable)
 	}
@@ -1054,13 +1082,108 @@ func TestOwnWorktreeCodegraphStatusIsReadWholeOrSaysItCouldNotBe(t *testing.T) {
 		t.Fatalf("the query read as initialized %t, action %q, exit %d, status %d bytes; want an initialized index, sync, 0 and the whole %d",
 			q.Initialized, q.Action, q.Exit, len(q.Status), len(status))
 	}
-	cut := ownWorktreeCodegraphReading("r", output, status[:768])
+	cut := ownWorktreeCodegraphReading("r", output, status[:768], "sync\n")
 	if cut.Parsed || cut.Unreadable == "" || cut.Initialized {
 		t.Fatalf("a status cut at the shell's limit read as parsed %t, unreadable %q, initialized %t; want an unreadable status and no reading of the index",
 			cut.Parsed, cut.Unreadable, cut.Initialized)
 	}
-	off := ownWorktreeCodegraphReading("r", output, `{"initialized":false}`)
+	off := ownWorktreeCodegraphReading("r", output, `{"initialized":false}`, "sync\n")
 	if !off.Parsed || off.Initialized {
 		t.Fatalf("an index that was never initialised read as parsed %t, initialized %t; want it parsed and not initialised", off.Parsed, off.Initialized)
+	}
+}
+
+// TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting runs the joiner's step against a
+// stand-in codegraph, reads what it wrote with the driver's own reader, and gives that reading to
+// the judge. It is the whole chain: a reader that does not take the actions the step wrote leaves
+// the judge with nothing to read, which is what the branch tip did, and which a judge test that
+// sets the actions itself cannot see.
+func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T) {
+	t.Parallel()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatalf("this test runs the judge, which is Python: %v", err)
+	}
+	judge, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "scripts", "e2e", "lib", "own-worktree-judge-test.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		builds        bool
+		indexExit     int
+		wantActions   []string
+		wantBuildExit int
+		wantTries     int
+		wantFailures  string
+	}{
+		{"a joiner that reads", false, 0, []string{"query"}, -1, 0, "[]"},
+		{"a joiner that builds and then reads", true, 0, []string{"index", "query"}, 0, 1, "['codegraph-read']"},
+		{"a joiner whose build fails every try", true, 17, []string{"index", "index", "index", "query"}, 17, 3, "['codegraph-read']"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workspace := t.TempDir()
+			marks := filepath.Join(workspace, ownWorktreeMarks)
+			for _, dir := range []string{marks, filepath.Join(workspace, ".codegraph"), filepath.Join(workspace, "bin")} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(marks, "codegraph-go"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stand := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\nstatus) printf '{\"initialized\": true, \"index\": {\"state\": \"complete\"}}\\n' ;;\n"+
+				"query) printf '3 results\\n' ;;\nindex) printf 'Indexed 12 files\\n'; exit %d ;;\nesac\n", tc.indexExit)
+			if err := os.WriteFile(filepath.Join(workspace, "bin", "codegraph"), []byte(stand), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The planted build waits fifteen seconds between tries, so the failing case runs the
+			// three this test allows rather than the step's forty.
+			command := strings.NewReplacer(`"$i" -lt 40`, `"$i" -lt 3`, "sleep 15", "sleep 0").Replace(ownWorktreeCodegraphStep(tc.builds).command)
+			shell := exec.Command("/bin/sh", "-c", command)
+			shell.Env = append(os.Environ(), "LEGION_WORKSPACE="+workspace, "PATH="+filepath.Join(workspace, "bin")+":"+os.Getenv("PATH"))
+			out, err := shell.Output()
+			if err != nil {
+				t.Fatalf("the step: %v", err)
+			}
+			read := func(name string) string {
+				body, err := os.ReadFile(filepath.Join(marks, name))
+				if err != nil {
+					t.Fatalf("the step wrote no %s: %v", name, err)
+				}
+				return strings.TrimSpace(string(body))
+			}
+			q := ownWorktreeCodegraphReading("r", string(out), read(ownWorktreeCodegraphStatus), read(ownWorktreeCodegraphActions))
+			if !slices.Equal(q.Actions, tc.wantActions) {
+				t.Fatalf("the reading took actions %v, want %v, from what the step wrote: %q", q.Actions, tc.wantActions, read(ownWorktreeCodegraphActions))
+			}
+			if q.BuildExit != tc.wantBuildExit || q.BuildTries != tc.wantTries {
+				t.Fatalf("the build read as exit %d over %d tries, want exit %d over %d: the index process's own exit, never a loop's",
+					q.BuildExit, q.BuildTries, tc.wantBuildExit, tc.wantTries)
+			}
+			row, err := json.Marshal(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rowPath := filepath.Join(workspace, "codegraph-row.json")
+			if err := os.WriteFile(rowPath, row, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			const ask = "import importlib.util, json, sys\n" +
+				"spec = importlib.util.spec_from_file_location('jt', sys.argv[1])\n" +
+				"jt = importlib.util.module_from_spec(spec)\n" +
+				"spec.loader.exec_module(jt)\n" +
+				"row = jt.placed('kubernetes')\n" +
+				"row['codegraph'] = json.load(open(sys.argv[2]))\n" +
+				"print(sorted(jt.judge.placed_failures(row)))"
+			answer, err := exec.Command(python, "-I", "-c", ask, judge, rowPath).CombinedOutput()
+			if err != nil {
+				t.Fatalf("the judge on the reading the driver made: %v\n%s", err, answer)
+			}
+			if got := strings.TrimSpace(string(answer)); got != tc.wantFailures {
+				t.Fatalf("the judge read the driver's own row as %s, want %s; the row was %s", got, tc.wantFailures, row)
+			}
+		})
 	}
 }
