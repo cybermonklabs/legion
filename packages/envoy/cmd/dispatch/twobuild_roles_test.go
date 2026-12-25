@@ -66,11 +66,9 @@ func TestTwoBuildsSettleEachOwedAttemptOnce(t *testing.T) {
 		}
 		return left == 0
 	})
-	// Each period has one pass over both builds, and the build that ticks first in it takes it, so
-	// the current worker is sure of a pass only once the previous build has stopped.
 	builds.a.Terminate(t)
 	builds.a.WaitExit(t, "SIGTERM")
-	testwait.Eventually(t, "the current worker's delivery-resume pass", func() bool {
+	testwait.Eventually(t, "the current worker's delivery-resume pass, once the previous build takes no period of the lease", func() bool {
 		return builds.b.logged(`msg="dispatch duty: leased pass ran"`, "lease="+api.DeliveryResumeLease)
 	})
 	var settled, receipts, doubled int
