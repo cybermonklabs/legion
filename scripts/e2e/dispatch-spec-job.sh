@@ -248,9 +248,7 @@ done
 for part in pinned-toolchain.sh dispatch-spec-job-container.sh; do
   [ -r "$lib/$part" ] || refuse "lib/$part, which the Job's container runs, is not beside this script in $lib"
 done
-toolchain_body=$(< "$lib/pinned-toolchain.sh")
-job_body=$(< "$lib/dispatch-spec-job-container.sh")
-job_body=${toolchain_body#*$'\n\n'}$'\n\n'${job_body#*$'\n\n'}
+job_body=$(< "$lib/pinned-toolchain.sh")$'\n'$(< "$lib/dispatch-spec-job-container.sh")
 
 render_manifest() {
   local pair value

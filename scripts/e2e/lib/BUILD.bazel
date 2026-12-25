@@ -78,9 +78,44 @@ tool_harness_test(
 )
 
 tool_harness_test(
-    name = "daemon_go_job_script_test",
-    size = "medium",
-    src = "daemon-go-job-script.test.sh",
+    name = "daemon_go_job_script_client_test",
+    size = "small",
+    src = "daemon-go-job-script-client.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+        "//scripts:e2e/docs/daemon-go-job.md",
+        "//scripts:e2e/docs/results-many-heads.md",
+        "//scripts:e2e/docs/verification-results.md",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_out_test",
+    size = "small",
+    src = "daemon-go-job-script-out.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_runner_test",
+    size = "small",
+    src = "daemon-go-job-script-runner.test.sh",
     data = [
         "daemon-go-events.jq",
         "daemon-go-job-bazel.py",
@@ -88,7 +123,38 @@ tool_harness_test(
         "daemon-go-job-run.sh",
         "pinned-toolchain.sh",
         "report-port.sh",
-        "//scripts:e2e_files",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_step_test",
+    size = "small",
+    src = "daemon-go-job-script-step.test.sh",
+    data = [
+        "daemon-go-job-fakes.sh",
+        "daemon-go-job-run.sh",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_verdict_test",
+    size = "small",
+    src = "daemon-go-job-script-verdict.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-fakes.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
     ],
     tools = [
         "jq",

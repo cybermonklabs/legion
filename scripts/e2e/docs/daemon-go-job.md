@@ -177,10 +177,10 @@ It prints the server's version, the module it was built from, and the `require` 
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.
 `--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
 `git ls-files` then omits the files the patch deletes.
-`--env NAME=value` puts `NAME=value` in the test container's environment, which the Job's bootstrap, the runner and every step inherit, and records it in `run.json`.
+`--env NAME=value` puts `NAME=value` in the environment of each step and of the fixture preparation for the steps, not in the container's environment, so the Job's bootstrap and the runner's own commands run without it; `run.json` records it.
 `NAME` is upper-case letters, digits and `_`.
 Do not pass credentials through `--env`.
-The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
+The values are stored in the bucket's input `config.json` and `run.json`, and the output directory's `config.json` and `run.json`.
 The runner owns each name it sets in a step's environment, which `daemon-go-job.sh` lists, each name `daemon-go-job.yaml` sets in a container, such as `HOME` and `TMPDIR`, every `TESTNATS_SERVER_<release>`, and `BUILD_IO_BUCKET`, the bucket the cluster gives the pod.
 `--env` refuses those names and each name a `--build-dispatch` sets.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
@@ -215,11 +215,12 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--dry-run` renders and server-validates the Job without creating it.
 
 `--out` must name a new or empty directory.
+The client resolves it as the filesystem does: its parent with each symbolic link followed, so `link/..` is the parent of the link's target, then its last name.
 The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a directory of its own under `TMPDIR`, or beside `--out` where `TMPDIR` is unset, and removes it at exit; it refuses a run where it cannot make that directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`, which holds `step-<n>/evidence.tgz` for each script step.
 The same run data, except the manifest, is copied to the run's bucket.
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
-For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; the Job's notes on the step are in <out>/step-<n>.stderr.log`.
+For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
 The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
@@ -291,9 +292,11 @@ The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid 
 
 `--step 'script:scripts/e2e/<name>.sh'` runs an e2e script of the tested tree (`--ref` with any `--patch`) as one step: `bash scripts/e2e/<name>.sh` from the tree's root.
 Script steps and Go steps mix, and the Job runs them in the order given.
+The guards of Dispatch's results reads run this way: `script:scripts/e2e/verification-results.sh` and `script:scripts/e2e/results-many-heads.sh`.
+`daemon-go-job-script-client.test.sh` checks that the client reads the tools of each script this doc names in that form.
 The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` field.
-The field is one line, outside a code block, that starts with `Tools: ` and lists the commands the script needs: backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas, such as `` Tools: `go`, `bun`, `psql`. ``
-The client refuses a doc with two such lines, or one whose line names anything else, such as a path.
+The field is one line, outside a code block, that starts with `Tools:` and lists the commands the script needs: backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas, such as `` Tools: `go`, `bun`, `psql`. ``
+The client refuses a doc with more than one line that starts with `Tools:`, an empty one included, or a line that names anything else, such as a path.
 `config.json` records each tool once, in the step's `tools`.
 
 Before the first step, a Job with a script step installs Go and Bun as the tested tree pins them with `lib/pinned-toolchain.sh`, which `dispatch-spec-job.sh` also runs ([The toolchain](dispatch-spec-job.md#the-toolchain)).
@@ -317,7 +320,7 @@ A script step uses no NATS server of the Job's, so pass `--no-nats` for a Job of
 For a script step the client stages the Go module downloads of `packages/envoy`, which the e2e scripts build.
 `step-<n>.log` holds the script's standard output and error; `step-<n>.stderr.log` holds the Job's own notes on the step.
 After the script, the Job archives what the script left in its `TMPDIR`, where the e2e scripts make their work and evidence directories, as `artifacts/step-<n>/evidence.tgz`; a script that removes its work directory when it passes leaves an archive without it.
-An archive the Job cannot write is noted in `step-<n>.stderr.log`, and the client prints `NO-EVIDENCE` for the step.
+The Job writes the archive under another name and renames it once `tar` succeeds, so an archive that fails leaves none: a missing tool is named in `step-<n>.log` and a failed archive in `step-<n>.stderr.log`, and the client prints `NO-EVIDENCE` for the step.
 The step passes when the script exits 0.
 `run.json` records each step's exit status in `step_exit_codes`.
 

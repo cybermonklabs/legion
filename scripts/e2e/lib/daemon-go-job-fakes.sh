@@ -156,7 +156,6 @@ done
 printf '%s\n' "$(<"$query")" >"$FAKE_CALLS/bazel-query"
 printf '%s\n' "$PWD $*" >"$FAKE_CALLS/bazel"
 if [[ $(<"$query") == *'//mod:*'* ]]; then
-  [[ $(<"$query") == *'//mod:*'*'labels(service,'*'//bazel/postgres:server_pg_stat'* ]]
   jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
     type:"RULE", rule:{name:"//mod:stats", ruleClass:"timed_service_test", attribute:[
       {name:"args",type:"STRING_LIST",stringListValue:["300","$(rootpath :stats_service)","-test.run","^(TestStats)$$"]},
@@ -254,4 +253,198 @@ daemon_go_pod() {
     : >"$FAKE_POD/step-$n.log"
     : >"$FAKE_POD/step-$n.stderr.log"
   done
+}
+
+# daemon_go_psql puts first on PATH a psql that logs each call to FAKE_CALLS/psql and answers the
+# runner's checks of its PostgreSQL servers.
+daemon_go_psql() {
+  cat >"$scratch/bin/psql" <<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_CALLS/psql"
+previous=''
+for arg in "$@"; do
+  if [ "$previous" = -c ]; then
+    case $arg in
+      'show fsync') echo off ;;
+      'select rolsuper'*) echo 't|en_US.utf8|en_US.utf8|c' ;;
+    esac
+  fi
+  previous=$arg
+done
+BASH
+  chmod +x "$scratch/bin/psql"
+}
+
+# daemon_go_script_repo writes the checkout of daemon_go_repo, uncommitted, with scripts of its own:
+# guard.sh and proof.sh, whose docs name their tools, scripts whose docs the client refuses (bare,
+# fenced, twice, trailing and paths), and nodoc.sh, which has no doc.
+# shellcheck disable=SC2016 # The backticks in single quotes are Markdown's code marks.
+daemon_go_script_repo() {
+  local script
+  daemon_go_repo
+  printf '#!/usr/bin/env bash\n' >"$repo/mod/run.sh"
+  for script in guard proof bare fenced twice trailing paths nodoc; do
+    printf '#!/usr/bin/env bash\n' >"$repo/scripts/e2e/$script.sh"
+  done
+  cat >"$repo/scripts/e2e/docs/guard.md" <<'MD'
+# guard.sh
+
+```sh
+Tools: `not-a-tool`
+```
+
+It needs `jq`, which no Tools: line names.
+Tools: `go`, `bun`, `curl`, `pg_dump`, `go`.
+MD
+  printf '# proof.sh\n\nTools: `git`, `tar`\n' >"$repo/scripts/e2e/docs/proof.md"
+  printf '# bare.sh\n\nRuns on any Linux host with `go` and `bun`.\n' >"$repo/scripts/e2e/docs/bare.md"
+  printf '# fenced.sh\n\n```\nTools: `go`\n```\n' >"$repo/scripts/e2e/docs/fenced.md"
+  printf '# twice.sh\n\nTools: `go`\nTools: `bun`\n' >"$repo/scripts/e2e/docs/twice.md"
+  printf '# trailing.sh\n\nTools: `go`\nTools: \n' >"$repo/scripts/e2e/docs/trailing.md"
+  printf '# paths.sh\n\nTools: `go`, `lib/loopback-dsn.py`\n' >"$repo/scripts/e2e/docs/paths.md"
+}
+
+# client ARG... runs the checkout's client on its HEAD with the settings at $scratch/settings.json
+# (daemon_go_settings). submit NAME ARG... runs it with --dry-run, --out $scratch/NAME and TMPDIR
+# $scratch/tmp; its output is in $scratch/NAME.log and its exit status in status.
+client() {
+  "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/settings.json" bash "$repo/scripts/e2e/daemon-go-job.sh" \
+    --no-nats --ref HEAD --session s --session-title t "$@"
+}
+submit() {
+  local name=$1
+  shift
+  status=0
+  TMPDIR="$scratch/tmp" client --dry-run --out "$scratch/$name" "$@" >"$scratch/$name.log" 2>&1 || status=$?
+}
+
+# refused LABEL CAUSE ARG... expects the client to refuse ARG with exit 2 and write no Job
+# configuration, and the refusal to name CAUSE, a value the test supplied, unless CAUSE is empty.
+refused() {
+  local label=$1 cause=$2
+  shift 2
+  submit refused "$@"
+  expect "$label: the client refuses" "$status" 2
+  if [ -n "$cause" ]; then
+    expect "$label: the refusal names $cause" "$(grep -qF -- "$cause" "$scratch/refused.log" && echo named || echo 'not named')" named
+  fi
+  expect "$label: no Job configuration is written" "$([ -e "$scratch/refused/config.json" ] && echo written || echo none)" none
+  rm -rf "$scratch/refused" "$scratch/refused.log"
+}
+
+# accepted LABEL ARG... expects the client to render ARG.
+accepted() {
+  local label=$1
+  shift
+  submit accepted "$@"
+  expect "$label: the client renders the Job" "$status" 0
+  rm -rf "$scratch/accepted" "$scratch/accepted.log"
+}
+
+# daemon_go_origin makes $origin, a repository whose packages/envoy/cmd/dispatch/main.go names the
+# commit it is in: $first, then a tip after it.
+daemon_go_origin() {
+  origin=$scratch/origin
+  mkdir -p "$origin/packages/envoy/cmd/dispatch"
+  "${git_env[@]}" git -C "$origin" init -q
+  printf 'package main // the first commit\n' >"$origin/packages/envoy/cmd/dispatch/main.go"
+  "${git_env[@]}" git -C "$origin" add -A
+  "${git_env[@]}" git -C "$origin" commit -q -m first
+  # shellcheck disable=SC2034 # The caller reads first.
+  first=$("${git_env[@]}" git -C "$origin" rev-parse HEAD)
+  printf 'package main // the tip\n' >"$origin/packages/envoy/cmd/dispatch/main.go"
+  "${git_env[@]}" git -C "$origin" commit -q -am tip
+}
+
+# daemon_go_runner_fixture makes $tools, the runner as the Job extracts it, whose fixture preparer
+# routes TestCI of step 2 to CI alone; fakes of curl, cc and daemon-go-job-auth; the Go and Bun
+# releases curl serves, with $go_sha the Go archive's SHA-256; and $runner_tree, a tested tree
+# whose origin is $origin (daemon_go_origin), which pins those releases and holds
+# scripts/e2e/probe.sh. The fixture preparer, Bun and probe.sh write their environments to
+# FAKE_CALLS; probe.sh also adds its directory to FAKE_CALLS/probe-ran.
+daemon_go_runner_fixture() {
+  tools=$scratch/tools
+  mkdir -p "$tools/scripts/e2e/lib" "$scratch/downloads/go/bin"
+  cp "$lib/daemon-go-job-run.sh" "$lib/report-port.sh" "$lib/daemon-go-events.jq" "$lib/pinned-toolchain.sh" "$tools/"
+  cat >"$tools/scripts/e2e/lib/daemon-go-job-fixtures.py" <<'PY'
+import json, os, pathlib, sys
+
+if sys.argv[1] == "--select":
+    sys.stdin.read()
+    print(json.dumps({
+        "groups": [{"packages": ["."], "tests": ["TestRun"]}],
+        "ci_only": {"TestCI": [{"package": ".", "targets": [{"requires": {"tags": ["requires-docker"], "services": []}}]}]},
+    }))
+else:
+    pathlib.Path(os.environ["FAKE_CALLS"], "fixtures.env").write_text(json.dumps(dict(os.environ)))
+    pathlib.Path(sys.argv[1], "notice").write_text("")
+    if any(step.get("dir") == "mod" for step in json.loads(pathlib.Path(sys.argv[2]).read_text())["steps"]):
+        pathlib.Path(sys.argv[1], "2.routes").write_text("{}")
+PY
+  cat >"$scratch/bin/curl" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+out='' url=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+case $url in
+  https://go.dev/dl/*) cp "$FAKE_DOWNLOADS/go.tgz" "$out" ;;
+  https://github.com/oven-sh/bun/releases/download/*) cp "$FAKE_DOWNLOADS/bun.zip" "$out" ;;
+  *) exit 22 ;;
+esac
+BASH
+  printf '#!/usr/bin/env bash\n' >"$scratch/bin/cc"
+  printf '#!/usr/bin/env bash\n' >"$scratch/bin/daemon-go-job-auth"
+  chmod +x "$scratch/bin/curl" "$scratch/bin/cc" "$scratch/bin/daemon-go-job-auth"
+  export FAKE_DOWNLOADS="$scratch/downloads"
+  cp "$scratch/bin/go" "$scratch/downloads/go/bin/go"
+  tar -C "$scratch/downloads" -czf "$scratch/downloads/go.tgz" go
+  go_sha=$(sha256sum <"$scratch/downloads/go.tgz" | cut -d ' ' -f1)
+  python3 - "$scratch/downloads/bun.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    entry = zipfile.ZipInfo("bun-linux-x64/bun")
+    entry.external_attr = 0o755 << 16
+    archive.writestr(entry, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>"$FAKE_CALLS/bun"\nenv -0 >"$FAKE_CALLS/bun.env"\n')
+PY
+  runner_tree=$scratch/runner-tree
+  mkdir -p "$runner_tree/packages/daemon/docker" "$runner_tree/.github/scripts" "$runner_tree/scripts/e2e" "$runner_tree/mod"
+  printf 'ARG GO_VERSION=1.27.3\nARG GO_SHA256=%s\n' "$go_sha" >"$runner_tree/packages/daemon/docker/worker.Dockerfile"
+  printf '1.4.4\n' >"$runner_tree/.bun-version"
+  cat >"$runner_tree/.github/scripts/ci-tools.sh" <<'BASH'
+ci_tools_field() { echo 1.4.4; }
+ci_tools_digest() { printf '%064d\n' 0; }
+ci_tools_source_name() { echo github-release; }
+ci_tools_verify() { [ -f "$2" ]; }
+BASH
+  cat >"$runner_tree/scripts/e2e/probe.sh" <<'BASH'
+#!/usr/bin/env bash
+env -0 >"$FAKE_CALLS/script.env"
+printf '%s\n' "$PWD" >>"$FAKE_CALLS/probe-ran"
+echo "DATABASE_URL=$DATABASE_URL"
+if [ -n "${DISPATCH_BIN-}" ]; then echo "the server: $(<"$DISPATCH_BIN")"; else echo 'no DISPATCH_BIN'; fi
+BASH
+  "${git_env[@]}" git -C "$runner_tree" init -q
+  "${git_env[@]}" git -C "$runner_tree" remote add origin "file://$origin"
+}
+
+# runner NAME CONFIG [TREE] runs the runner of $tools on the configuration CONFIG from TREE
+# ($runner_tree by default), with the output $scratch/NAME-out, the destination $scratch/NAME-dest
+# and the scratch $scratch/NAME-scratch. Its exit status is in runner_status, its output in
+# $scratch/NAME.log, and the environment it started with in $scratch/NAME-start.env.
+# shellcheck disable=SC2034 # The caller reads runner_status.
+runner() {
+  local name=$1 config=$2 tree=${3:-$runner_tree}
+  mkdir -p "$scratch/$name-out" "$scratch/$name-dest"
+  runner_status=0
+  (
+    cd "$tree"
+    env -0 >"$scratch/$name-start.env"
+    bash "$tools/daemon-go-job-run.sh" "$config" "$scratch/$name-out" "$scratch/$name-dest" "$scratch/$name-scratch"
+  ) >"$scratch/$name.log" 2>&1 || runner_status=$?
 }

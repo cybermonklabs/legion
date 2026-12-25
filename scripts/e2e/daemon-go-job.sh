@@ -60,7 +60,11 @@ done
 here=$(cd "$(dirname "$0")" && pwd)
 image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-job.yaml")}
 [ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step are required'
-out=$(realpath -ms -- "$out")
+out_name=$(basename -- "$out")
+case $out_name in
+  . | .. | /) out=$(realpath -m -- "$out") ;;
+  *) out=$(realpath -m -- "$(dirname -- "$out")") && out=${out%/}/$out_name ;;
+esac || refuse "cannot resolve --out: $out"
 if [ -e "$out" ] || [ -L "$out" ]; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
   existing=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || refuse "cannot read --out: $out"
@@ -112,7 +116,7 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   [ -z "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
   copy_checkout=false
 fi
-work_root=$(realpath -ms -- "${TMPDIR:-$(dirname -- "$out")}")
+work_root=$(realpath -m -- "${TMPDIR:-$(dirname -- "$out")}")
 { mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
   refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
 trap 'rm -rf -- "$work"' EXIT
@@ -125,15 +129,17 @@ if [ -n "$patch" ]; then
 fi
 # shellcheck disable=SC2016 # The backticks are Markdown's code marks, not command substitutions.
 daemon_go_doc_tools() {
-  local doc=$1 script=$2 fields name='[A-Za-z0-9_][A-Za-z0-9_.+-]*' list
-  fields=$(awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced && /^Tools: / { print substr($0, 8) }')
-  [ -n "$fields" ] ||
-    refuse "$doc, the doc of $script, has no line outside a code block that starts with 'Tools: ' and names the commands $script needs"
-  [[ $fields != *$'\n'* ]] || refuse "$doc, the doc of $script, has more than one line that starts with 'Tools: '"
-  list='^`'"$name"'`(, `'"$name"'`)*[.]?$'
-  [[ $fields =~ $list ]] ||
-    refuse "the line 'Tools: $fields' of $doc, the doc of $script, is not a comma-separated list of backticked command names"
-  grep -o '`[^`]*`' <<<"$fields" | tr -d '`' | awk '!seen[$0]++'
+  local doc=$1 script=$2 field name='[A-Za-z0-9_][A-Za-z0-9_.+-]*' list
+  local -a fields
+  mapfile -t fields < <(awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced && /^Tools:/ { print substr($0, 7) }')
+  [ "${#fields[@]}" -gt 0 ] ||
+    refuse "$doc, the doc of $script, has no line outside a code block that starts with 'Tools:' and names the commands $script needs"
+  [ "${#fields[@]}" -eq 1 ] || refuse "$doc, the doc of $script, has ${#fields[@]} lines that start with 'Tools:', not one"
+  field=${fields[0]}
+  list='^ `'"$name"'`(, `'"$name"'`)*[.]?$'
+  [[ $field =~ $list ]] ||
+    refuse "the line 'Tools:$field' of $doc, the doc of $script, is not a comma-separated list of backticked command names"
+  grep -o '`[^`]*`' <<<"$field" | tr -d '`' | awk '!seen[$0]++'
 }
 step_json='[]'
 for step in "${steps[@]}"; do
@@ -600,10 +606,9 @@ if [ "$dry" = false ]; then
   retry --snap daemon_go_io "$gcloud_timeout" storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
   config_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
 fi
-CALLER_ENV_JSON="$env_json"
 PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
 PG_STAT_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .] + ["-c", "port=5433"]' <<<"$pg_stat_settings")
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS CALLER_ENV_JSON
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS
 cp "$here/daemon-go-job.yaml" "$work/daemon-go-job.yaml" || exit 3
 daemon_go_submit() {
   local managed
@@ -619,9 +624,7 @@ annotation = "        ${LABEL_DOMAIN}/cluster: " + json.dumps(cluster) + "\n" if
 s = s.replace(marker, annotation, 1)
 raw = {"LABEL_DOMAIN", "DEADLINE", "NODE_SELECTOR", "PG_ARGS", "PG_STAT_ARGS"}
 s = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s)
-env = json.loads(os.environ["CALLER_ENV_JSON"])
-entries = "\n".join("            - name: " + json.dumps(k) + "\n              value: " + json.dumps(v, ensure_ascii=False) for k, v in env.items())
-print(s.replace("            # Caller-provided environment\n", entries + "\n", 1), end="")
+print(s, end="")
 ' "$work/daemon-go-job.yaml" > "$work/job.yaml" || exit 3
   cp "$work/job.yaml" "$out/job.yaml" || exit 3
   managed=$(retry kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
@@ -700,9 +703,10 @@ done
 [[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
 retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
 jq -e --slurpfile config "$work/config.json" '
-  [(.build_dispatch // [])[] | select(.sha256 | type == "string" and test("^[0-9a-f]{64}$")) | {name, commit}] ==
-    $config[0].build_dispatch' "$out/run.json" >/dev/null ||
-  { echo 'run.json does not record each --build-dispatch build with its SHA-256' >&2; exit 3; }
+  (.build_dispatch // []) as $built |
+  all($built[]; .sha256 | type == "string" and test("^[0-9a-f]{64}$")) and
+    ($built | map({name, commit})) == $config[0].build_dispatch' "$out/run.json" >/dev/null ||
+  { echo "run.json records the builds $(jq -c '.build_dispatch' "$out/run.json"), not each --build-dispatch build of config.json with its SHA-256" >&2; exit 3; }
 if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
   step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
     .steps as $steps |
@@ -816,8 +820,8 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
       result=1
     fi
     [ -f "$out/artifacts/step-$number/evidence.tgz" ] ||
-      printf "NO-EVIDENCE script:%s: no %s; the Job's notes on the step are in %s\n" \
-        "$script" "$out/artifacts/step-$number/evidence.tgz" "$out/step-$number.stderr.log"
+      printf 'NO-EVIDENCE script:%s: no %s; see %s and %s\n' \
+        "$script" "$out/artifacts/step-$number/evidence.tgz" "$out/step-$number.log" "$out/step-$number.stderr.log"
     continue
   fi
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"

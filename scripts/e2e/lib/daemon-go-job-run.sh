@@ -217,9 +217,10 @@ daemon_go_database_env() {
 }
 
 daemon_go_fixtures() {
-  local directory=$1 config=$2 daemon_helper=${3:-}
+  local directory=$1 config=$2 daemon_helper=$3
+  shift 3
   mkdir -p "$directory" || return
-  if ! env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+  if ! env -u OUTPUT -u INPUT "$@" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
     "$directory" "$config" "$daemon_helper" >"$directory/stderr" 2>&1; then
     printf '%s\n' 'The Job could not prepare the test fixtures. It still runs the tests.' >"$directory/notice"
     : >"$directory/setup_failed"
@@ -305,20 +306,33 @@ daemon_go_script_step() {
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n could not write its log: $logged" >&2; return 3; }
     status=${statuses[0]}
-    if ! { mkdir -p "$evidence" && tar -C "$step_tmp" -czf "$evidence/evidence.tgz" . 2>>"$errors"; }; then
+    if ! { mkdir -p "$evidence" && tar -C "$step_tmp" -czf "$evidence/evidence.tgz.partial" . 2>>"$errors" &&
+      mv "$evidence/evidence.tgz.partial" "$evidence/evidence.tgz"; }; then
+      rm -f "$evidence/evidence.tgz.partial"
       echo "step $n: its evidence directory $step_tmp could not be archived" | tee -a "$errors" >&2
     fi
   fi
   [ "$status" -eq 0 ] || result=FAIL
-  printf '%s\t%s\t%s\t%s\n' "$n" "$script" "$result" script >"$out/step-$n.verdict"
+  printf '%s\t%s\t%s\t%s\n' "$script" "$result" script 0 >"$out/step-$n.verdict"
+}
+
+daemon_go_step_record() {
+  local n=$1 code=$2 check=$3 ran=$4 ci_only=$5 out=$6 destination=$7 scratch=$8 name result where subtest_count
+  jq -cn --argjson step "$n" --argjson code "$code" --argjson check "$check" --argjson ran "$ran" --argjson ci_only "$ci_only" \
+    '{step: $step, code: $code, check: $check, ran: $ran, ci_only: $ci_only}' >>"$scratch/step-records.ndjson" || return 3
+  gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log" || return 3
+  gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log" || return 3
+  while IFS=$'\t' read -r name result where subtest_count; do
+    printf '%s\t%s\t%s\t%s\n' "$n" "$name" "$result" "$where" >>"$scratch/verdict-rows.tsv" || return 3
+    [ "$subtest_count" -eq 0 ] || printf '%s\t%s\t%s\n' "$n" "$name" "$subtest_count" >>"$scratch/subtest-skips.tsv" || return 3
+  done <"$out/step-$n.verdict"
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where row port nats_pid='' server postgresql
-  local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where port nats_pid='' server postgresql
+  local -a race=() database=() go_flags=() go_test=()
   local fixtures_dir=$scratch/fixtures
   local -a fixture_env=()
-  local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   # shellcheck disable=SC1091
@@ -395,15 +409,15 @@ daemon_go_main() {
       echo "NATS image helper: $go_helper, running nats-server $release as a process"
     fi
   fi
-  local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
-  local actual_ci_only=$scratch/ci-only.ndjson
+  local whole check
+  local -a caller_env=()
+  mapfile -d '' -t caller_env < <(jq -j '(.env // {}) | to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
-  : >"$actual_steps"
-  : >"$actual_skips"
-  : >"$database_checks"
-  : >"$actual_ci_only"
-  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || true
+  : >"$scratch/step-records.ndjson"
+  : >"$scratch/subtest-skips.tsv"
+  : >"$scratch/verdict-rows.tsv"
+  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" "${caller_env[@]}" || true
   local script_path=$PATH script_toolchain=null built_dispatch='[]' build_name build_commit build_sha origin
   local -a dispatch_env=()
   if jq -e 'any(.steps[]; .script != null)' "$config" >/dev/null; then
@@ -427,13 +441,8 @@ daemon_go_main() {
   while IFS= read -r step; do
     n=$((n + 1))
     if jq -e '.script != null' <<<"$step" >/dev/null; then
-      daemon_go_script_step "$n" "$step" "$dsn" "$scratch" "$out" "$script_path" "${dispatch_env[@]}" || return 3
-      echo null >>"$database_checks"
-      printf '%s\n' "$step" >>"$actual_steps"
-      step_codes+=("$status")
-      gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
-      gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
-      verdict_rows+=("$(<"$out/step-$n.verdict")")
+      daemon_go_script_step "$n" "$step" "$dsn" "$scratch" "$out" "$script_path" "${caller_env[@]}" "${dispatch_env[@]}" || return 3
+      daemon_go_step_record "$n" "$status" null "$step" '{}' "$out" "$destination" "$scratch" || return 3
       continue
     fi
     dir=$(jq -r '.dir' <<<"$step")
@@ -473,7 +482,7 @@ daemon_go_main() {
     step_status=0
     if [ "$whole" = true ]; then
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${caller_env[@]}" "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -498,7 +507,6 @@ daemon_go_main() {
     selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors" \
       "$fixtures_dir/notice" "$n") || return 3
     ci_only=$(jq -c '.ci_only' <<<"$selection")
-    jq -c --argjson step "$n" '{step: $step, tests: .}' <<<"$ci_only" >>"$actual_ci_only"
     runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
     if [ "$whole" = true ]; then
       pg_names=$(jq -c --slurpfile names <(printf '%s' "$runnable_names") '
@@ -509,12 +517,12 @@ daemon_go_main() {
         skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
         [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          "${caller_env[@]}" "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT \
-          DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
+          "${caller_env[@]}" DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
           "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
       fi
@@ -527,7 +535,7 @@ daemon_go_main() {
         mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
         daemon_go_database_env "$(jq -r '.database' <<<"$invocation")" "$bun_dsn" database || return 3
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+          "${caller_env[@]}" "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
       done <<<"$invocations"
     fi
@@ -535,38 +543,31 @@ daemon_go_main() {
       ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
-      python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
-        <<<"$runnable_names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
+      check=$(python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
+        <<<"$runnable_names" 2>>"$errors") || { cat "$errors" >&2; return 3; }
     else
-      echo null >>"$database_checks"
+      check=null
     fi
-    jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step" >>"$actual_steps"
-    step_codes+=("$step_status")
-    gcloud storage cp "$logged" "$destination/step-$n.log"
-    gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
     daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
-    while IFS=$'\t' read -r name result where subtest_count; do
-      printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
-      verdict_rows+=("$row")
-      if [ "$subtest_count" -gt 0 ]; then
-        printf '%s\t%s\t%s\n' "$n" "$name" "$subtest_count" >>"$actual_skips"
-      fi
-    done < "$out/step-$n.verdict"
+    daemon_go_step_record "$n" "$step_status" "$check" \
+      "$(jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step")" "$ci_only" \
+      "$out" "$destination" "$scratch" || return 3
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  local status_json fixture_notice=''
-  status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
+  local fixture_notice=''
   [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")
-  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
+  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" \
     --arg fixture_notice "$fixture_notice" --argjson built "$built_dispatch" --argjson toolchain "$script_toolchain" \
-    --slurpfile checks "$database_checks" \
-    --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" \
-    --slurpfile ci_only "$actual_ci_only" '
+    --slurpfile records "$scratch/step-records.ndjson" --rawfile skips "$scratch/subtest-skips.tsv" '
+      ($records | sort_by(.step)) as $records |
+      if ($records | map(.step)) != [range(1; (.steps | length) + 1)]
+        then error("the runner did not record each step of the configuration once") else . end |
+      ($records | map(.check)) as $checks | ($records | map(.ran)) as $steps |
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
-      .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
+      .job = $job | .steps = $steps | .step_exit_codes = ($records | map(.code)) | .postgresql = $postgresql |
       .database_skip_checks = $checks | .build_dispatch = $built |
       (if $toolchain == null then . else .script_toolchain = $toolchain end) |
-      .ci_only = [$ci_only[] | .step as $step | .tests | to_entries[] | .key as $test | .value[] |
+      .ci_only = [$records[] | .step as $step | .ci_only | to_entries[] | .key as $test | .value[] |
         {step:$step, test:$test, package, targets}] |
       (if $fixture_notice == "" then . else .fixture_notice = $fixture_notice end) |
       .skipped_subtests = (
@@ -596,7 +597,7 @@ daemon_go_main() {
   fi
   tar -C "$out" -cf "$out/artifacts.tar" artifacts
   gcloud storage cp "$out/artifacts.tar" "$destination/artifacts.tar"
-  printf '%s\n' "${verdict_rows[@]}" > "$out/verdict.tsv"
+  cp "$scratch/verdict-rows.tsv" "$out/verdict.tsv"
   gcloud storage cp "$out/verdict.tsv" "$destination/verdict.tsv"
 }
 
