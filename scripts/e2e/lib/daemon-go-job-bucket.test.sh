@@ -95,14 +95,35 @@ case " $* " in
   *' create '*)
     mapfile -t env < <(python3 -c 'import sys, yaml
 job = yaml.safe_load(open(sys.argv[1]))
-env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
-print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$file")
+prepare = next(c for c in job["spec"]["template"]["spec"]["initContainers"] if c["name"] == "prepare")
+env = {e["name"]: e.get("value") for e in prepare["env"]}
+print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"]); print(env["CONFIG_SHA256"])' "$file")
     config=$FAKE_GCS/${env[0]#gs://}/config.json
-    [ "$(cat "$config.generation")" = "${env[2]}" ] && cp "$config" "$FAKE_GCS/pod-config.json"
+    [[ $(cat "$config.generation") = "${env[2]}" && $(sha256sum <"$config" | cut -d ' ' -f1) = "${env[3]}" ]]
+    cp "$config" "$FAKE_GCS/pod-config.json"
     output=$FAKE_GCS/${env[1]#gs://}
     mkdir -p "$output" "$FAKE_GCS/pod/artifacts"
-    printf '1\tTestA\tPASS\t.\n2\tTestStats\tPASS\t.\n' >"$output/verdict.tsv"
-    printf '{"step_exit_codes": [0, 0]}\n' >"$output/run.json"
+    jq --arg tamper "${FIXTURE_TAMPER:-none}" '
+      .package_paths = [.steps[0].packages | map({key:., value:{path:., reported:.}}) | from_entries] |
+      .planned_steps = [
+        {request:0, dir:"mod", packages:(if $tamper == "drop-package" then [".","./peer"] else ["."] end), tests:["TestA"]},
+        {request:0, dir:"mod", packages:["."], tests:["TestStats"], database:"pg_stat"}
+      ] |
+      (if $tamper == "wrong-binding" then
+        .package_paths[0]["."] = {path:"./wrong", reported:"./wrong"} |
+        .planned_steps[].packages = ["./wrong"]
+      else . end) |
+      .steps = .planned_steps |
+      (if $tamper == "drop-route" then .steps |= .[:1]
+        elif $tamper == "drop-package" then .steps[0].packages = ["."]
+        elif $tamper == "wrong-package" then .steps[0].packages = ["./wrong"]
+        else . end) |
+      .step_exit_codes = [.steps[] | 0]' "$config" >"$output/run.json"
+    jq -r --arg tamper "${FIXTURE_TAMPER:-none}" '
+      .steps | to_entries[] |
+      [(.key + 1), .value.tests[0], "PASS",
+        (if $tamper == "wrong-verdict" then "./wrong" else (.value.packages | join(",")) end)] | @tsv' \
+      "$output/run.json" >"$output/verdict.tsv"
     : >"$output/step-1.log"
     : >"$output/step-1.stderr.log"
     : >"$output/step-2.log"
@@ -115,31 +136,15 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
   *) exit 1 ;;
 esac
 BASH
-cat >"$scratch/bin/go" <<'BASH'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ $# == 6 && $1 == -C && $3 == list && $4 == -find && $5 == -json=Dir,ImportPath && $6 == . ]]
-jq -cn --arg dir "$(realpath "$2")" '{Dir:$dir, ImportPath:"example.test/mod"}'
-BASH
 cat >"$scratch/bin/bazel" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
-for arg in "$@"; do
-  if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
-done
-[[ $(<"$query") == *'//mod:*'*'labels(service,'*'//bazel/postgres:server_pg_stat'* ]]
-jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
-  type:"RULE", rule:{name:"//mod:stats", ruleClass:"timed_service_test", attribute:[
-    {name:"args",type:"STRING_LIST",stringListValue:["300","$(rootpath :stats_service)","-test.run","^(TestStats)$$"]},
-    {name:"service",type:"LABEL",stringValue:$service}
-  ]}
-}'
-cat <<'JSONL'
-{"type":"RULE","rule":{"name":"//mod:stats_service","ruleClass":"service_test_binary","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-test.run","^(TestStats)$$"]},{"name":"env","type":"STRING_DICT","stringDictValue":[{"key":"DISPATCH_TEST_DATABASE_URL_FROM","value":"DISPATCH_PG_STAT_DATABASE_URL"}]},{"name":"services","type":"LABEL_LIST","stringListValue":["//bazel/postgres:server_pg_stat"]}]}}
-{"type":"RULE","rule":{"name":"//bazel/postgres:server_pg_stat","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-c","shared_preload_libraries=pg_stat_statements"]}]}}
-JSONL
+printf '%s\n' "$PWD $*" >>"$FAKE_GCS/bazel-started"
+echo 'unexpected submit-side Bazel invocation' >&2
+exit 97
 BASH
-chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl" "$scratch/bin/go" "$scratch/bin/bazel"
+ln -s bazel "$scratch/bin/bazelisk"
+chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl" "$scratch/bin/bazel"
 export FAKE_GCS="$scratch/gcs"
 export PATH="$scratch/bin:$PATH"
 echo 0 >"$FAKE_GCS/counter"
@@ -169,14 +174,17 @@ cat >"$repo/bazel/tools/prepush-strace/install.sh" <<STUB
 STUB
 printf 'ci_tools_digest() { echo %s; }\nci_tools_field() { echo 0.0.1; }\n' "$jj_digest" >"$repo/.github/scripts/ci-tools.sh"
 printf 'tools: {}\n' >"$repo/.github/ci-tools.yaml"
-printf 'postgres_server(\n    name = "server_pg_stat",\n    args = ["-c", "shared_preload_libraries=pg_stat_statements"],\n)\n' >"$repo/bazel/postgres/BUILD.bazel"
 printf 'module example.test/mod\n' >"$repo/mod/go.mod"
+printf 'package mod\n' >"$repo/mod/probe.go"
 unset "${!GIT_@}"
 git_env=(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid)
 "${git_env[@]}" git -C "$repo" init -q
 "${git_env[@]}" git -C "$repo" add -A
 "${git_env[@]}" git -C "$repo" commit -q -m base
 "${git_env[@]}" git -C "$repo" update-ref refs/remotes/origin/main HEAD
+printf '\nconst patched = true\n' >>"$repo/mod/probe.go"
+"${git_env[@]}" git -C "$repo" diff -- mod/probe.go >"$scratch/probe.patch"
+[ -s "$scratch/probe.patch" ]
 
 store=gs://example-west/out/builds/prepush-strace/$inputs/strace
 store_file=$FAKE_GCS/${store#gs://}
@@ -201,7 +209,7 @@ submit() {
       + (if $worker == null then {} else {worker: $worker} end) + ($extra // {})' >"$scratch/$name.json"
   status=0
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
-    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
+    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step "${FIXTURE_STEP:-mod:.:TestA,TestStats}" \
     --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
 }
 render() { submit "$1" "$2" "${3-t}" --dry-run; }
@@ -218,6 +226,44 @@ print(json.dumps({"input": env["INPUT"], "output": env["OUTPUT"],
                   "cluster": annotations.get("example.test/cluster"), "elsewhere": elsewhere}))' "$1"
 }
 
+submit no-local-bazel null t --dry-run --patch "$scratch/probe.patch"
+expect 'patched dry-run renders without invoking Bazel on the submit host' "$status" 0
+if [ -f "$FAKE_GCS/bazel-started" ] || [ "$status" != 0 ]; then
+  cat "$scratch/no-local-bazel.log" >&2
+  exit 1
+fi
+expect 'patched dry-run records the exact patch bytes' \
+  "$(jq -r .patch_sha256 "$scratch/no-local-bazel/config.json")" \
+  "$(sha256sum <"$scratch/probe.patch" | cut -d ' ' -f1)"
+
+python3 - "$scratch/no-local-bazel/job.yaml" "$scratch" <<'PY'
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+manifest, directory = map(Path, sys.argv[1:])
+pod = yaml.safe_load(manifest.read_text())["spec"]["template"]["spec"]
+database = directory / "pgdata"
+database.mkdir()
+(database / "PG_VERSION").write_text("18\n")
+for name, args_file, settings in [
+    ("postgres", "postgres.args", ["-c", "fsync=off"]),
+    ("postgres-pg-stat", "pg-stat.args", ["-c", "port=5433", "-c", "shared_preload_libraries=pg_stat_statements"]),
+]:
+    (directory / args_file).write_bytes(("\0".join(settings) + "\0").encode())
+    container = next(c for c in pod["initContainers"] if c["name"] == name)
+    shell, flag, script = container["command"]
+    script = script.replace('exec "$bin/postgres"', r"exec printf '%s\n'")
+    arguments = [arg.replace("/scratch/", f"{directory}/", 1) for arg in container["args"]]
+    output = subprocess.check_output([shell, flag, script, *arguments],
+                                     env=dict(os.environ, PGDATA=str(database)), text=True)
+    assert output.splitlines() == ["-D", str(database), "-c", "listen_addresses=*", "-c", "unix_socket_directories=", *settings]
+    print(f"PASS {name} receives its generated settings as separate arguments")
+PY
+
 render worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
 expect 'a worker: the client renders the Job' "$status" 0
 facts=$(job_facts "$scratch/worker/job.yaml")
@@ -225,16 +271,9 @@ expect 'a worker: INPUT is in its bucket' "$(jq -r '.input | startswith("gs://ex
 expect 'a worker: OUTPUT is in its bucket' "$(jq -r '.output | startswith("gs://example-central/out/builds/p/daemon-go-")' <<<"$facts")" true
 expect 'a worker: the pod template names its cluster' "$(jq -r .cluster <<<"$facts")" worker-a
 expect 'a worker: no other part of the Job names a cluster' "$(jq -c .elsewhere <<<"$facts")" '[]'
-expect 'a worker: ordinary and timed pg_stat tests render in separate steps' \
-  "$(jq -c '[.steps[] | [.packages, .tests, (.database // "postgres")]]' "$scratch/worker/config.json")" \
-  '[[["."],["TestA"],"postgres"],[["."],["TestStats"],"pg_stat"]]'
-
-FIXTURE_SERVICE_LABEL=//mod:missing_service render missing-service null
-expect 'a timed test whose service rule is missing: the client refuses' "$status" 2
-expect 'a timed test whose service rule is missing: the refusal names the missing label' \
-  "$(grep -c '//mod:stats: missing its evaluated service rule: .*//mod:missing_service' "$scratch/missing-service.log")" 1
-expect 'a timed test whose service rule is missing: no manifest renders' \
-  "$(test ! -f "$scratch/missing-service/job.yaml" && echo absent || echo present)" absent
+expect 'a worker: dry-run keeps both requested names for the Job to route' \
+  "$(jq -c .steps "$scratch/worker/config.json")" \
+  '[{"dir":"mod","packages":["."],"tests":["TestA","TestStats"]}]'
 
 render settings null
 expect 'no worker: the client renders the Job' "$status" 0
@@ -300,6 +339,19 @@ submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
 expect 'a worker run without an account: the client reports a pass' "$status" 0
 expect 'a worker run without an account: no call impersonates' \
   "$(grep -c -- '--impersonate-service-account' "$FAKE_GCS/calls" || true)" 0
+
+FIXTURE_TAMPER=drop-route submit missing-route null
+expect 'a worker result missing a requested route cannot pass' "$status" 3
+expect 'a worker result missing a requested route names the inventory error' \
+  "$(grep -c 'Job changed a requested step or returned an invalid test inventory' "$scratch/missing-route.log")" 1
+FIXTURE_TAMPER=wrong-package submit wrong-package null
+expect 'passing test names from a substituted package cannot pass' "$status" 3
+FIXTURE_TAMPER=drop-package FIXTURE_STEP='mod:.,./peer:TestA,TestStats' submit dropped-package null
+expect 'passing test names from only one of their two routed packages cannot pass' "$status" 3
+FIXTURE_TAMPER=wrong-binding submit wrong-binding null
+expect 'a worker cannot resolve a requested local package to an unrelated path' "$status" 3
+FIXTURE_TAMPER=wrong-verdict submit wrong-verdict null
+expect 'a verdict from a package absent from the evaluated route cannot pass' "$status" 3
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash

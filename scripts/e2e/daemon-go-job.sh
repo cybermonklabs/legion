@@ -79,7 +79,7 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-bazel.py daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
     -C "$root" bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
@@ -242,42 +242,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-query_root=$root
-if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
-   [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
-  query_root=$work/query
-  mkdir "$query_root"
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
-fi
-pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
-bazel=bazel
-if ! command -v "$bazel" >/dev/null; then
-  bazel=bazelisk
-  command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
-fi
-query_flags=()
-if [ "$query_root" != "$root" ]; then
-  query_flags=(--batch "--output_base=$work/bazel")
-fi
-printf '%s\n' "$step_json" > "$work/requested.json"
-python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
-  "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
-  refuse 'cannot resolve the requested Go packages'
-(
-  cd "$query_root"
-  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
-    --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
-    --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
-) || {
-  jq -r '.[] | .packages | to_entries[] | "Go package \(.value.spec): //\(.key):*"' "$work/resolved.json" >&2
-  refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
-}
-route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$query_root" "$work/resolved.json" "$work/rules.jsonl" "$pg_command" "$race") ||
-  refuse 'cannot route the requested tests to their PostgreSQL servers'
-step_json=$(jq -c .steps <<<"$route")
 job_steps=$(jq length <<<"$step_json")
-pg_settings=$(jq -c .postgres_settings <<<"$route")
-pg_stat_settings=$(jq -c .postgres_pg_stat_settings <<<"$route")
+pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
 bucket=$(jq -r .bucket <<<"$settings")
 project=$(jq -r .project <<<"$settings")
 label_domain=$(jq -r .labelDomain <<<"$settings")
@@ -499,7 +465,7 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --arg postgres_command "$pg_command" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_command:$postgres_command,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
@@ -552,9 +518,7 @@ if [ "$dry" = false ]; then
   config_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
 fi
 CALLER_ENV_JSON="$env_json"
-PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
-PG_STAT_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .] + ["-c", "port=5433"]' <<<"$pg_stat_settings")
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS CALLER_ENV_JSON
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" CALLER_ENV_JSON
 cp "$here/daemon-go-job.yaml" "$work/daemon-go-job.yaml" || exit 3
 daemon_go_submit() {
   local managed
@@ -568,7 +532,7 @@ if cluster and s.count(marker) != 1:
     sys.exit("daemon-go-job: the Job template has no unique place for the worker cluster annotation")
 annotation = "        ${LABEL_DOMAIN}/cluster: " + json.dumps(cluster) + "\n" if cluster else ""
 s = s.replace(marker, annotation, 1)
-raw = {"LABEL_DOMAIN", "DEADLINE", "NODE_SELECTOR", "PG_ARGS", "PG_STAT_ARGS"}
+raw = {"LABEL_DOMAIN", "DEADLINE", "NODE_SELECTOR"}
 s = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s)
 env = json.loads(os.environ["CALLER_ENV_JSON"])
 entries = "\n".join("            - name: " + json.dumps(k) + "\n              value: " + json.dumps(v, ensure_ascii=False) for k, v in env.items())
@@ -599,7 +563,7 @@ daemon_go_cache_miss_pod() {
     [.status.conditions[]? |
       select(.type == "Failed" and .status == "True" and .reason == "PodFailurePolicy") |
       (.message // "") |
-      capture("^Container test for pod (?<namespace>[^ /]+)/(?<pod>[a-z0-9][a-z0-9.-]*) failed with exit code 75 matching FailJob rule at index [0-9]+$") |
+      capture("^Container prepare for pod (?<namespace>[^ /]+)/(?<pod>[a-z0-9][a-z0-9.-]*) failed with exit code 75 matching FailJob rule at index [0-9]+$") |
       select(.namespace == $namespace and (.pod | startswith($job + "-"))) | .pod] |
     select(length == 1) | .[0]
   ' <<<"$state"
@@ -650,19 +614,55 @@ while :; do
 done
 [[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
 retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
-if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
-  step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
-    .steps as $steps |
-    if ([$steps[] | if .whole_package then .tests = [] else . end] != $requested[0])
-      then error("Job changed a requested step")
-    elif any($steps[] | select(.whole_package); .tests |
-        (type != "array" or length == 0 or length != (unique | length) or
-          any(.[]; type != "string" or (test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$") | not))))
-      then error("whole-package step has no valid Go test inventory")
-    else $steps end' "$out/run.json") || exit 3
-fi
-jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
+printf '%s\n' "$step_json" >"$work/requested.json"
+GIT_INDEX_FILE="$work/tree.index" python3 "$here/lib/daemon-go-job-bazel.py" local-paths "$root" "$work/requested.json" \
+  >"$work/local-paths.json" || exit 3
 awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
+step_json=$(jq -ce --arg run "$run" --arg ref "$ref" --arg patch "$patch_sha" \
+  --slurpfile requested "$work/requested.json" --slurpfile local "$work/local-paths.json" \
+  --rawfile verdict "$work/verdict.tsv" '
+  def inventory_error: error("Job changed a requested step or returned an invalid test inventory");
+  . as $record |
+  (if .run != $run or .ref != $ref or .patch_sha256 != $patch
+    then error("Job returned metadata for another input")
+  else .steps end) as $steps |
+  if ($steps | type) != "array" or ($steps | length) == 0 or
+      ([$steps[].request] | unique) != [range($requested[0] | length)] or
+      [$steps[].request] != ([$steps[].request] | sort)
+    then error("Job changed the set or order of requested steps")
+  elif [$steps[] | if .whole_package then .tests = [] else . end] != .planned_steps
+    then inventory_error
+  elif any($steps | group_by(.request)[];
+    . as $group | $group[0].request as $request |
+    $requested[0][$request] as $want | $record.package_paths[$request] as $paths |
+    ($paths | keys) != ($want.packages | unique) or
+    any($local[0][$request] | to_entries[]; $paths[.key].path != .value) or
+    any($group[]; .dir != $want.dir or (.whole_package // false) != ($want.whole_package // false)
+      or (.packages | type != "array" or length == 0 or (. - [$paths[].path] | length != 0))
+      or (.tests | type != "array" or length == 0)) or
+    (if $want.whole_package
+      then ($group | length) != 1 or ($group[0].packages | length) != 1 or
+        ($group[0].tests | length != (unique | length)) or
+        any($group[0].tests[]; type != "string" or (test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$") | not))
+      else ([$group[].tests[]] | unique) != ($want.tests | unique) or
+        any($group[]; .tests as $got |
+          $got != [$want.tests[] | select(. as $name | $got | index($name) != null)])
+      end))
+    then inventory_error
+  elif any($verdict | splits("\n") | select(length > 0) | split("\t");
+    . as [$number, $name, $result, $where] |
+    $steps[($number | tonumber) - 1] as $step |
+    if $result == "MISSING" and $where == "none" then false
+    else
+      ($step.runs // [$step] | map(select(.tests | index($name) != null) | .packages[])) as $packages |
+      [$record.package_paths[$step.request][] |
+        select(.path as $path | $packages | index($path) != null) | .path, .reported] as $allowed |
+      ($where | split(",") - $allowed | length > 0)
+    end)
+    then error("Job reported a verdict from a package outside the evaluated route")
+  else $steps end' "$out/run.json") || exit 3
+job_steps=$(jq length <<<"$step_json")
+jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
 cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 for ((n=1; n<=job_steps; n++)); do
