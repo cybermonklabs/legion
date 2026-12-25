@@ -402,9 +402,9 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 		}
 		if len(items) != 0 {
 			kinds, ids, _ := itemInputs(items)
-			kept, err := TakeItemOwners(ctx, tx, kinds, ids)
-			if err != nil {
-				return err
+			kept := make([]int, len(kinds))
+			for i := range kinds {
+				kept[i] = i
 			}
 			keptKinds, keptIDs, slots := make([]string, len(kept)), make([]string, len(kept)), make([]Slot, len(kept))
 			for i, k := range kept {
