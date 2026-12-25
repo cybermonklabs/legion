@@ -183,6 +183,21 @@ bun_test(
 )
 
 bun_test(
+    name = "cross_build_driver_test",
+    size = "small",
+    srcs = [
+        "e2e/cross-build-channel.ts",
+        "e2e/cross-build-driver.test.ts",
+        "e2e/cross-build-driver.ts",
+        "e2e/harness-reaper.ts",
+        "e2e/reaper.ts",
+    ],
+    bun_args = ["e2e/cross-build-driver.test.ts"],
+    script = "test:harness",
+    tools = ["node"],
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
@@ -1380,6 +1395,7 @@ _CROSS_BUILD_PHASES = [
             shell.quote(pattern),
         ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+            "e2e/cross-build-driver.ts",
             "e2e/cross-build-run.sh",
             ":cross-build-chromium-netlink.so",
             ":cross-build-previous-pg.sha256",

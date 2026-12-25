@@ -30,16 +30,15 @@ makes none.
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
-The hook does not build it and cannot. Playwright loads
-`e2e/playwright.config.ts` before it runs any hook, and that config imports the
-package, so a run that has not built it is already dead when the hook is
-reached. The Bazel full shards take `//packages/contracts:dist` as a declared
+Playwright's hooks and tests load the built contracts; they do not build them.
+The Bazel full shards take `//packages/contracts:dist` as a declared
 input and load it through their private workspace's `node_modules`.
 `bun run e2e` and the other local e2e scripts run `build:contracts` first.
 Before running Playwright directly, run `bun run build:contracts` once.
-The hook refuses the run before it starts a
-harness or a Postgres when Playwright has not downloaded a browser the run
-needs, naming `bun run e2e:install` and how large that download is.
+If Playwright has not downloaded a browser the run needs, the hook names
+`bun run e2e:install` and the download size. For a normal local run this check
+precedes stack startup. The Bazel cross-build launcher stops its private stack
+if the browser check fails.
 `e2e/run-server.sh` builds the server
 with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
@@ -588,7 +587,9 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads a library built from
 `e2e/chromium-netlink.c` so address changes do not interrupt page requests. A build action boots the
 selected B release on an empty PostgreSQL database, stops both processes, and archives the database.
-Each target restores its own copy, starts B, then runs A's migrations while B is live. Runs outside
+Each target restores its own copy, starts B, then runs A's migrations while B is live. Playwright
+loads in parallel, imports the built contracts without transforming them again, and runs its
+normal preflight against that target's stack. The launcher stops the stack on exit. Runs outside
 Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
@@ -1133,7 +1134,7 @@ These rows require unchanged window and box offsets, not only an absence of focu
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
 playwright` in this package exits 1), and `build:contracts` because a fresh checkout has no
-`@legion/contracts` build for the configuration to load - the same build `bun run e2e:deployed`
+`@legion/contracts` build for the hooks and specs to load - the same build `bun run e2e:deployed`
 runs before its own Playwright command. The stubbed layer is left out of a deployed run because
 it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
@@ -1410,12 +1411,10 @@ no stack - is the hook's, and it reads the variable itself, by then knowing that
 "1" or nothing.
 
 `stub`:
-THE PORTS ARE UNSET WHEN THIS EVALUATES, AND THAT IS THE DESIGN. Playwright loads `e2e/playwright.config.ts`
-before it runs `globalSetup`, which is what starts the stacks (e2e/global-setup.ts), so in this
-process every harness port is unset and `harnessPorts()` answers 0 for each of them - no
-refusal, no listener addressed, nothing read from them here. Every worker process re-evaluates
-`e2e/playwright.config.ts` AFTER `globalSetup`, with the manifest that hook wrote in its environment, and it is
-that evaluation which decides the worker's `use.baseURL` and every import-time origin beside it
+Playwright first evaluates `e2e/playwright.config.ts` without a stack's ports.
+The setup hook starts the stacks, or receives the private stack from the Bazel cross-build
+launcher, checks them, and writes their ports to the worker environment. Each worker then
+re-evaluates the configuration to set `use.baseURL` and the other import-time origins
 (e2e/api.ts, e2e/plain-http-origin.ts). The four refusals `e2e/playwright.config.ts` used to make - the unset
 ports, the missing `DISPATCH_E2E_REUSE_SERVERS`, a `--workers` that disagreed with the number
 of harnesses the wrapper had started and a worker count it had started none for - were all
@@ -2294,11 +2293,10 @@ then. So a passing row still pays one picture for each page open at each context
 and keeps none of them.
 
 `globalSetup`:
-Starts this run's stacks and checks each of them before any row (e2e/global-setup.ts), and
-stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for every run,
-including the two that start nothing - the stubbed layer alone, and a run against servers a
-person started - because that decision is the hook's own, which is where a reader now finds
-it. A deployed run starts a stack of the fakes alone, and the hook says why.
+The setup hook checks the stacks before any row (e2e/global-setup.ts). It normally starts them,
+and the teardown hook stops them (e2e/global-teardown.ts). The Bazel cross-build launcher owns
+its stack; the hook checks that stack but does not manage its lifetime. A stub-only run and a
+run that reuses servers start no stack. A deployed run starts only its local fake services.
 Before any of that, in every run, it builds the library every Chromium preloads (`projects`
 below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
 which this user alone reads and no other run names; the teardown removes it. A machine without

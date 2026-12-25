@@ -16,9 +16,16 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
+import { previousPgDigestVariable, previousPgKeyVariable } from "./cross-build-channel";
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
-import { announceWait, Interrupted, interruptedBefore } from "./local-instance-support";
+import {
+  announceWait,
+  Interrupted,
+  interruptedBefore,
+  Supervisor,
+  watchOutput,
+} from "./local-instance-support";
 import { sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
@@ -26,8 +33,6 @@ const execFileAsync = promisify(execFile);
 export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
-export const previousPgDigestVariable = "DISPATCH_E2E_PREVIOUS_PG_DIGEST";
-export const previousPgKeyVariable = "DISPATCH_E2E_PREVIOUS_PG_KEY";
 
 const databaseName = "dispatch_e2e";
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
@@ -410,6 +415,55 @@ async function startCluster(
   }
 }
 
+async function startRestoredCluster(
+  bin: string,
+  data: string,
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  server: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+): Promise<StackDatabase> {
+  const url = socketUrl("postgres", databaseName, dir);
+  const settings = await serverSettings(env);
+  if (signal?.aborted) throw new Interrupted("interrupted before starting the restored Postgres");
+  // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
+  const supervisor = new Supervisor();
+  const argv = [
+    join(bin, "postgres"),
+    "-D",
+    data,
+    "-p",
+    String(socketPort),
+    "-k",
+    dir,
+    "-c",
+    "listen_addresses=",
+    ...settings.flatMap((setting) => ["-c", setting]),
+  ];
+  const running = supervisor.startPiped("the private Postgres", argv, dir, server);
+  const log = join(dir, "postgres.log");
+  const output = watchOutput(running, log, () => {});
+  const stop = async (): Promise<void> => {
+    await supervisor.stopOne(running.child, 2_000, "SIGQUIT");
+    await output.drained;
+  };
+  try {
+    await Promise.race([
+      ready(
+        url,
+        "the restored Postgres",
+        () => running.child.exitCode !== null || running.child.signalCode !== null,
+        signal
+      ),
+      supervisor.firstExit(),
+    ]);
+    return { socketDirectory: dir, url, stop };
+  } catch (error) {
+    await stop();
+    throw new Error(`The restored Postgres did not start (${log}): ${error}`, { cause: error });
+  }
+}
+
 interface Stall {
   readonly dir: string;
   readonly environment: Readonly<Record<string, string>>;
@@ -517,10 +571,10 @@ function binariesProvider(
         mkdirSync(stackDir, { recursive: true });
         if (previousArchive) {
           await restorePreviousPostgres(bin, data, previousArchive, signal);
-        } else {
-          template ??= makeTemplate(signal);
-          await execFileAsync("cp", ["-a", await template, data]);
+          return startRestoredCluster(bin, data, stackDir, env, server, signal);
         }
+        template ??= makeTemplate(signal);
+        await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
