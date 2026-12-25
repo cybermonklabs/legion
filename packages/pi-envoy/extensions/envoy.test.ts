@@ -522,6 +522,22 @@ async function bootDirectSession(
       }
       const read = await options.dispatch?.(url, init);
       if (read !== undefined) return read;
+      // Dispatch records a handoff the attempt's session asks for; a test that refuses or holds
+      // the record answers it itself.
+      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/handoffs")) {
+        const [, , , , messageID, , attempt] = url.pathname.split("/");
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(Number(attempt), "steer", messageID),
+              accepted_as: "user_turn",
+              body: "",
+              write_receipt: "pending",
+              handoff: "recorded",
+            }),
+          { judged: () => true }
+        )(input, init);
+      }
       return new Response(JSON.stringify({ code: "NOT_FOUND" }), { status: 404 });
     }
     const answered = await options.dispatch?.(url, init);
@@ -2771,6 +2787,59 @@ describe("the live view's stop", () => {
     expect(replies).toEqual([{ ...stopWithdrewReply, path: `/api/v1/messages/${restored}/reply` }]);
     expect(relayAnswers(inbox)).toEqual(["received", "refused:other", "nak"]);
     expect(accepts).toHaveLength(100);
+  });
+
+  test("a Stop withdraws a shell Send that waits for its handoff record, and its command never runs", async () => {
+    const slug = "shell-record-stop";
+    const work = mkdtempSync(join(tmpdir(), "envoy-shell-record-stop-"));
+    const recorded = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { agent, emit, replies } = await bootStop(slug, {
+      ...createQueuedInputHost(),
+      idle: () => false,
+      cwd: work,
+      accept: () => ({
+        accepted: true,
+        body: "!touch ran",
+        writeReceipt: "pending",
+        handoff: "pending",
+      }),
+      dispatch: async (url, init) => {
+        if (!url.pathname.endsWith("/handoffs")) return undefined;
+        asked.resolve();
+        await recorded.promise;
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body: "!touch ran",
+              write_receipt: "pending",
+              handoff: "recorded",
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    try {
+      await watch();
+      await emit("agent_start");
+      const turnId = running();
+      agent.push(directDispatchEnvelope("steer", slug, { body: "!touch ran" }), `_INBOX.${slug}`);
+      await settled("the shell Send's handoff record request", asked.promise);
+      await interrupt(turnId, `${slug}-stop`);
+      await emit("agent_end");
+    } finally {
+      recorded.resolve();
+    }
+    await until("the shell Send's frame to settle", () =>
+      relayAnswers(`_INBOX.${slug}`).some((answer) => answer !== "received")
+    );
+    await actOnAttempt(handledAttemptKey(DIRECT_MESSAGE_ID, 1), () => undefined);
+    await settle();
+    expect(answers(`${slug}-stop`)).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
+    expect(existsSync(join(work, "ran"))).toBe(false);
+    expect(replies).toEqual([]);
   });
 
   // If this test fails because it is brittle, delete it.

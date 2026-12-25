@@ -5,12 +5,17 @@ import { HANDOFF_ROUTE_RECHECK_MS, handoffRecords } from "./handoff-records";
 
 const ATTEMPT = { messageId: "message-1", attempt: 1 };
 
-function rig(answers: (call: number) => Error | { readonly answered: true } | undefined) {
+function rig(
+  answers: (
+    call: number
+  ) => Error | { readonly answered: true } | { readonly write_receipt: "written" } | undefined
+) {
   let now = 1_000_000;
   let client: DispatchClient | undefined;
   const asked: string[] = [];
   const warnings: string[] = [];
   const retries: (() => void)[] = [];
+  const waits: number[] = [];
   client = {
     recordMessageDeliveryHandoff: async (id: string, attempt: number, input: unknown) => {
       asked.push(`${id}#${attempt} ${JSON.stringify(input)}`);
@@ -24,13 +29,17 @@ function rig(answers: (call: number) => Error | { readonly answered: true } | un
     dispatch: async () => client,
     warn: (text) => warnings.push(text),
     now: () => now,
-    retryAfter: (retry) => retries.push(retry),
+    retryAfter: (retry, ms) => {
+      waits.push(ms);
+      retries.push(retry);
+    },
   });
   return {
     records,
     asked,
     warnings,
     retries,
+    waits,
     advance: (ms: number) => {
       now += ms;
     },
@@ -120,4 +129,25 @@ test("the route's ten minutes run on one clock for the plugin, and start again o
   expect(await third.step()).toBe("held");
   run.advance(HANDOFF_ROUTE_RECHECK_MS - 1);
   expect(await third.step()).toBe("held");
+});
+
+test("a record Dispatch answers with the Send's write already received stops the Send's handoff", async () => {
+  const run = rig(() => ({ write_receipt: "written" }));
+  const send = run.records.record(ATTEMPT, "session-1", owned);
+  expect(await send.step()).toBe("settled");
+});
+
+test("a wait for a record that Dispatch's router answers 404 NO_ROUTE ends no later than the route's ten minutes", async () => {
+  const run = rig(() => noRoute());
+  const send = run.records.record(ATTEMPT, "session-1", owned);
+  expect(await send.step()).toBe("held");
+  run.advance(HANDOFF_ROUTE_RECHECK_MS - 400);
+  for (let pause = 0; pause < 6; pause++) {
+    const paused = send.pause();
+    run.retries.shift()?.();
+    await paused;
+  }
+  expect(run.waits).toEqual([400, 400, 400, 400, 400, 400]);
+  run.advance(400);
+  expect(await send.step()).toBe("unrecorded");
 });

@@ -2139,6 +2139,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       frame,
       handoffEnds: frameDone,
       recordsHandoff: () => true,
+      acceptedPending: sendHandoffs.acceptedPending,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
@@ -3121,20 +3122,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             finishCommand(answer);
             return;
           }
-          const owed = accepted?.receipt === "unwritten" && accepted.handoffPending === true;
-          if (owed || (resumedCommand !== undefined && pending.answer === undefined)) {
-            const recorded = await recordHandedOver(
-              { messageId: direct.id, attempt: direct.attempt },
-              () => !relayOpen(owner),
-              owed
-            );
-            if (recorded === "stopped") {
+          const shellAddress = {
+            session_id: session,
+            message_id: direct.id,
+            attempt: direct.attempt,
+          };
+          if (
+            (accepted?.receipt === "unwritten" && accepted.handoffPending === true) ||
+            (resumedCommand !== undefined && pending.answer === undefined)
+          ) {
+            const scoped = commandAddressKey(shellAddress);
+            openUserTurnAccepts.set(scoped, { address: shellAddress, delivery: direct });
+            let recorded: Awaited<ReturnType<typeof recordHandedOver>>;
+            try {
+              recorded = await recordHandedOver(
+                { messageId: direct.id, attempt: direct.attempt },
+                () => !relayOpen(owner) || nativeWrites.withdrawn(shellAddress),
+                true
+              );
+            } finally {
+              openUserTurnAccepts.delete(scoped);
+            }
+            if (recorded === "stopped" && !nativeWrites.withdrawn(shellAddress)) {
               returnPendingCommand(owner, commandKey);
               owner.waitingHandoffs.delete(held);
               goBack();
               return;
             }
-            if (recorded !== "go") {
+            if (recorded !== "go" || nativeWrites.withdrawn(shellAddress)) {
               owner.pendingCommands.delete(commandKey);
               markCommand(command, "refuse");
               finishCommand(Promise.resolve(true));
@@ -3337,8 +3352,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 ? await pictures
                 : await Promise.race([pictures, input.withdrawn]);
           if (input?.cancellation.signal.aborted) return;
-          if (accepted.receipt === "unwritten" && accepted.handoffPending === true) {
-            sendHandoffs.acceptedPending();
+          const refusedHere =
+            pi.sendUserInput === undefined &&
+            typedInputAnswer(turn, { hostVersion: VERSION }) !== undefined;
+          if (
+            accepted.receipt === "unwritten" &&
+            accepted.handoffPending === true &&
+            !refusedHere
+          ) {
             const recorded = await recordHandedOver(
               { messageId: accepted.delivery.id, attempt: accepted.delivery.attempt },
               () =>

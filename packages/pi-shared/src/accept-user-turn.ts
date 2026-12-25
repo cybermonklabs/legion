@@ -145,6 +145,7 @@ export interface UserTurnAcceptOptions {
   readonly withdrawals?: UserTurnWithdrawals | undefined;
   readonly handledSends?: HandledSendRecovery | undefined;
   readonly recordsHandoff?: () => boolean;
+  readonly acceptedPending?: () => void;
   readonly bridgeHeld?: ((from: number, to: number) => boolean) | undefined;
 }
 
@@ -389,6 +390,7 @@ async function recoverAttempt(
     readonly beforeFirstSend?: () => void;
     readonly withdrawn: () => boolean;
     readonly recordsHandoff?: (() => boolean) | undefined;
+    readonly acceptedPending?: (() => void) | undefined;
   }
 ): Promise<AttemptRecovery> {
   const { client, key, messageId, attempt, beforeFirstSend } = request;
@@ -414,6 +416,7 @@ async function recoverAttempt(
       ...(request.recordsHandoff?.() === true ? { handoff: "required" as const } : {}),
       ...(late === undefined ? {} : { handled: late }),
     });
+    if (answer.handoff === "pending") request.acceptedPending?.();
     return { outcome: "unaccepted", answer };
   } catch (error) {
     if (writeOutcomeUnknown(error) || !isFinalUserTurnRefusal(error, "accept")) throw error;
@@ -473,6 +476,7 @@ export async function recoverReservations(options: {
       };
   readonly withdrawals?: UserTurnWithdrawals;
   readonly recordsHandoff?: () => boolean;
+  readonly acceptedPending?: () => void;
   readonly commandRunning: (key: string) => boolean;
   readonly hostHolds?: (key: string) => boolean;
   readonly recordBeforeReceipts?: HandledSendRecovery["recordBeforeReceipts"];
@@ -549,6 +553,7 @@ async function recoveryStep(
       actorId,
       withdrawn,
       recordsHandoff: options.recordsHandoff,
+      acceptedPending: options.acceptedPending,
     });
     if (recovery.outcome === "retired") {
       if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
@@ -817,6 +822,7 @@ async function freshUserTurn(
     }
     return unresolved(options, delivery, error);
   }
+  if (answer.handoff === "pending") options.acceptedPending?.();
   return answeredTurn(options, client, delivery, key, answer);
 }
 
@@ -1043,6 +1049,7 @@ async function recoveredUserTurn(
       beforeFirstSend: options.checkRecipient,
       withdrawn: () => isWithdrawn(options.withdrawals, key),
       recordsHandoff: options.recordsHandoff,
+      acceptedPending: options.acceptedPending,
     });
   } catch (error) {
     return unresolved(options, delivery, error);

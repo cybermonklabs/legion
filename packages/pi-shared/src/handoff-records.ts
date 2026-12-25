@@ -60,7 +60,7 @@ function retryWithTimer(retry: () => void, ms: number): void {
 }
 
 type Asked =
-  | { readonly recorded: true; readonly answered: boolean }
+  | { readonly recorded: true; readonly settled: boolean }
   | { readonly recorded: false; readonly refusal: unknown };
 
 // Dispatch shows a gone session's accepted Send "Not delivered" only where no handed-over record
@@ -77,7 +77,7 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
 
   const ask = async (attempt: HandoffAttempt, actor: string): Promise<Asked> => {
     const started = Date.now();
-    let answered: boolean;
+    let settled: boolean;
     try {
       const dispatch = await options.dispatch(actor);
       if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff");
@@ -86,7 +86,7 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
         attempt.attempt,
         { actor: { kind: "session", id: actor } }
       );
-      answered = answer.answered === true;
+      settled = answer.answered === true || answer.write_receipt === "written";
     } catch (refusal) {
       return { recorded: false, refusal };
     }
@@ -94,14 +94,18 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
     options.log?.(
       `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`
     );
-    return { recorded: true, answered };
+    return { recorded: true, settled };
   };
 
   const schedule = (): (() => Promise<void>) => {
     let wait = RECORD_RETRY_MS;
     return () => {
       const waited = Promise.withResolvers<void>();
-      retryAfter(waited.resolve, wait);
+      const capLeft =
+        routeRefusedSince === undefined
+          ? wait
+          : Math.max(0, routeRefusedSince + HANDOFF_ROUTE_RECHECK_MS - now());
+      retryAfter(waited.resolve, Math.min(wait, capLeft));
       wait = Math.min(wait * 2, RECORD_RETRY_MAX_MS);
       return waited.promise;
     };
@@ -138,9 +142,9 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
       const step = async (): Promise<HandoffRecordStep> => {
         const asked = await ask(attempt, actor);
         if (asked.recorded) {
-          if (asked.answered) {
+          if (asked.settled) {
             warn(
-              `Dispatch already settled ${send}, so it does not go to ${host}`
+              `Dispatch already settled ${send} or holds its write, so it does not go to ${host}`
             );
             return "settled";
           }

@@ -123,7 +123,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     handoffs = turn.catch(() => undefined)
     return turn
   }
-  const handOverInOrder = (
+  const handOverOnceRecorded = async (
     accepted: UnwrittenSend,
     actorId: string,
     check: () => void,
@@ -132,15 +132,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     eventId?: string,
   ): Promise<{ readonly queued: Promise<void> } | undefined> => {
     const record = handoffRecord(accepted, actorId)
-    return inOrder(async () => {
-      for (;;) {
-        const handed = await underOwner(() =>
-          handoff(accepted, actorId, check, record, started, eventId),
-        )
-        if (handed !== RECORD_HELD) return handed
-        await record?.pause()
-      }
-    })
+    for (;;) {
+      const handed = await underOwner(() =>
+        handoff(accepted, actorId, check, record, started, eventId),
+      )
+      if (handed !== RECORD_HELD) return handed
+      await record?.pause()
+    }
   }
 
   const checkActor = (actorId: string): void => {
@@ -292,50 +290,53 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     }
     if (options.sessionId() !== actorId) return
     await recoverCommandReplies({ ...options, taken: writes.take }, codexCommandRefusal(), actorId)
-    await recoverReservations({
-      actorId,
-      dispatch: async () => {
-        checkActor(actorId)
-        const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
-        checkActor(actorId)
-        return client
-      },
-      state: reservations,
-      recordsHandoff: () => true,
-      commandRunning: () => false,
-      hostHolds: (key) => submitted.has(key) && !hostWrote(key),
-      recovery: {
-        kind: "handoff",
-        async handoff(accepted) {
+    await inOrder(() =>
+      recoverReservations({
+        actorId,
+        dispatch: async () => {
           checkActor(actorId)
-          const { delivery, turn } = accepted
-          const key = handledAttemptKey(delivery.id, delivery.attempt)
-          if (turn.body.startsWith("/")) {
-            if (state.command(key) !== "answered") await state.queueCommand(key)
-            checkActor(actorId)
-            await state.settleCommand(key, async () => {
-              checkActor(actorId)
-              await postThenRecordTake(
-                () => options.reply(delivery, codexCommandRefusal(), actorId),
-                () => writes.take({ sessionId: actorId, messageId: delivery.id }),
-              )
-              return true
-            })
-          } else {
-            const handed = await handOverInOrder(
-              accepted,
-              actorId,
-              () => checkActor(actorId),
-              () => undefined,
-              (act) => act(),
-            )
-            await handed?.queued
-          }
+          const client = await options.dispatch(ACCEPT_TIMEOUT_MS)
+          checkActor(actorId)
+          return client
         },
-      },
-      warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),
-      queued: (step) => logQueuedRecovery(log, step),
-    })
+        state: reservations,
+        recordsHandoff: () => true,
+        acceptedPending: records.acceptedPending,
+        commandRunning: () => false,
+        hostHolds: (key) => submitted.has(key) && !hostWrote(key),
+        recovery: {
+          kind: "handoff",
+          async handoff(accepted) {
+            checkActor(actorId)
+            const { delivery, turn } = accepted
+            const key = handledAttemptKey(delivery.id, delivery.attempt)
+            if (turn.body.startsWith("/")) {
+              if (state.command(key) !== "answered") await state.queueCommand(key)
+              checkActor(actorId)
+              await state.settleCommand(key, async () => {
+                checkActor(actorId)
+                await postThenRecordTake(
+                  () => options.reply(delivery, codexCommandRefusal(), actorId),
+                  () => writes.take({ sessionId: actorId, messageId: delivery.id }),
+                )
+                return true
+              })
+            } else {
+              const handed = await handOverOnceRecorded(
+                accepted,
+                actorId,
+                () => checkActor(actorId),
+                () => undefined,
+                (act) => act(),
+              )
+              await handed?.queued
+            }
+          },
+        },
+        warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),
+        queued: (step) => logQueuedRecovery(log, step),
+      }),
+    )
   }
 
   return {
@@ -411,6 +412,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           handled: state.handled,
           handoffEnds: frameEnds,
           recordsHandoff: () => true,
+          acceptedPending: records.acceptedPending,
           rendered,
           receiptConfirmed: state.receiptConfirmed,
           reservations,
@@ -461,22 +463,21 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
           ...(accepted.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
           handoff: async () => {
             check()
-            if (accepted.receipt === "unwritten" && accepted.handoffPending === true) {
-              records.acceptedPending()
-            }
             let started = false
             const start = (): void => {
               if (started) return
               started = true
               startHandoff()
             }
-            const handed = await handOverInOrder(
-              accepted,
-              actorId,
-              check,
-              start,
-              (act) => actOnAttempt(key, act),
-              rendered.envelope?.event_id,
+            const handed = await inOrder(() =>
+              handOverOnceRecorded(
+                accepted,
+                actorId,
+                check,
+                start,
+                (act) => actOnAttempt(key, act),
+                rendered.envelope?.event_id,
+              ),
             )
             start()
             await handed?.queued

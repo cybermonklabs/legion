@@ -13,6 +13,7 @@ const directory = temporaryDirectory("codex-handoff-record")
 
 const MESSAGE = "44444444-4444-4444-8444-444444444444"
 const LATER = "55555555-5555-4555-8555-555555555555"
+const FRESH = "66666666-6666-4666-8666-666666666666"
 
 function frame(id = MESSAGE): RenderInboundResult {
   const delivery = {
@@ -227,5 +228,41 @@ test("a recovered Send whose handoff record waits holds its place: a later frame
   expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
     `deliver ${MESSAGE} after handoff recorded`,
     `deliver ${LATER} after handoff recorded`,
+  ])
+})
+
+test("a fresh frame's Send waits behind every Send a restarted process recovers, though the first of them waits for its record", async () => {
+  const session = await codexSession("recovered-pass-in-order", (asked) =>
+    asked === 1 ? unavailable() : undefined,
+  )
+  const first = await session.router()
+  for (const id of [MESSAGE, LATER]) {
+    expect(
+      await first.prepare(
+        frame(id),
+        () => undefined,
+        () => undefined,
+      ),
+    ).toBeDefined()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await session.router()
+  const recovering = restarted.recover()
+  await until("the first recovered Send's held record", () => session.retries.length === 1)
+  const fresh = await restarted.prepare(
+    frame(FRESH),
+    () => undefined,
+    () => undefined,
+  )
+  const handingFresh = fresh?.handoff()
+  await until("the fresh Send's accept", () =>
+    session.calls.includes(`accept ${FRESH} handoff=required`),
+  )
+  session.retries[0]?.()
+  await Promise.all([recovering, handingFresh])
+  expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
+    `deliver ${MESSAGE} after handoff recorded`,
+    `deliver ${LATER} after handoff recorded`,
+    `deliver ${FRESH} after handoff recorded`,
   ])
 })
