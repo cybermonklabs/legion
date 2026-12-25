@@ -924,9 +924,12 @@ var fenceRefusalRows = []refusalRow{
 			own: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				return putAt(ctx, r, subject, instance, expected)
 			},
-			act: func(t *testing.T) { steps.stepSlots(t, a, 2*time.Minute) },
+			act: func(t *testing.T) { steps.stepSlots(t, a, 75*time.Second) },
 			check: func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
 				slot := slotOf(t, refused.subject)
+				if last := steps.covered[len(steps.covered)-1]; !run.unready && !last[slot] {
+					steps.stepSlots(t, a, time.Minute)
+				}
 				switch {
 				case run.changed || run.own:
 					requireNextWrite(t, requireSlotWait(t, steps, seam, refused, slotTakeWait), "slot-take", changedSeq(seam))

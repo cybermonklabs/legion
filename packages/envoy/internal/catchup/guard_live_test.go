@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,8 +229,9 @@ func (c guardCase) storedOn() string {
 // catch-up's guard sees) or the guard's own reads of the subject before the write decides on it
 // (the byte budget's guarded read, which an unreadable record ends before any write), whether the
 // guard covers its write only over a subject that holds no message, as the read fence's, which over
-// a delete marker expects the marker's revision with no guard, and prepare, which readies a fresh
-// rig and its replica a for one write.
+// a delete marker expects the marker's revision with no guard, replica, where not nil, which changes
+// the replica's config before it starts, and prepare, which readies a fresh rig and its replica a
+// for one write.
 type guardRow struct {
 	kind        string
 	name        string
@@ -238,6 +240,7 @@ type guardRow struct {
 	busGuard    bool
 	guardedRead bool
 	absentOnly  bool
+	replica     func(t *testing.T, config *replicaConfig)
 	prepare     func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase
 }
 
@@ -245,17 +248,40 @@ type guardRow struct {
 // rigSession's chain naming guardPredecessor and a sender budget.
 func guardRig(t *testing.T, seam *guardSeam) (*rig, *replica, *collectionClock) {
 	t.Helper()
+	return guardRigWith(t, seam, nil)
+}
+
+// guardRigWith is guardRig whose replica's config configure, where not nil, changes before it
+// starts.
+func guardRigWith(t *testing.T, seam *guardSeam, configure func(t *testing.T, config *replicaConfig)) (*rig, *replica, *collectionClock) {
+	t.Helper()
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), guardPredecessor)...)
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{
+	config := replicaConfig{
 		now:   clock.now,
 		chain: chains,
 		env:   []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"},
 		hooks: catchup.Hooks{GuardWriting: seam.guardWriting, GuardReads: seam.api},
-	})
+	}
+	if configure != nil {
+		configure(t, &config)
+	}
+	a := r.start("a", 0, config)
 	return r, a, clock
+}
+
+// guardTransfer is the transfer that moved rigSession for a row whose replica reads the session's
+// history as movedByGuardTransfer sets it.
+var guardTransfer = id.New()
+
+// movedByGuardTransfer has the replica read rigSession's history as moved to native by
+// guardTransfer, so the session's first registration under that transfer's open key activates it.
+func movedByGuardTransfer(t *testing.T, config *replicaConfig) {
+	histories := catchuptest.NewHistories()
+	histories.Set(rigSession, moved(t, guardTransfer))
+	config.histories = histories
 }
 
 // passOutcome runs one collection pass of a, which answers no caller.
@@ -342,6 +368,24 @@ var guardRows = []guardRow{
 			if answer.Refusal != nil {
 				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
 			}
+			return guardOutcome{}
+		}}
+	}},
+	{kind: "slot-first", name: "slot-first-latch", stream: catchuptest.ContextRecordsStream, caller: true, replica: movedByGuardTransfer, prepare: func(t *testing.T, r *rig, a *replica, _ *collectionClock) guardCase {
+		g := &gate{t: t, r: r, a: a, sid: rigSession, keyState: native.TransferOpen}
+		key := g.put(g.key(native.TransferOpen, guardTransfer, ""))
+		latch := &listenerwire.CatchupSlotLatch{Transfer: guardTransfer, Place: moved(t, guardTransfer).NewestMove.Place}
+		c := r.contextOf(1, rigSession, 0)
+		request := c.registerRequest(betaTopic)
+		challenge := challenged(t, "the activation over the absent head", c.registerWith(request))
+		racer := encode(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}})
+		return guardCase{subject: slotSubject(t, c.sid), racer: racer, act: func(t *testing.T) guardOutcome {
+			answer, _ := c.admit(acknowledging(request, challenge.Challenge))
+			if answer.Refusal != nil {
+				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
+			}
+			g.activation(c, answer, key)
+			latchIs(t, r, "the activation's slot record", rigSession, latch)
 			return guardOutcome{}
 		}}
 	}},
@@ -528,7 +572,7 @@ func eachGuardRow(t *testing.T, caller, marked bool, test func(t *testing.T, row
 		}
 		t.Run(cmp.Or(row.name, row.kind), func(t *testing.T) {
 			seam := &guardSeam{}
-			r, a, clock := guardRig(t, seam)
+			r, a, clock := guardRigWith(t, seam, row.replica)
 			c := row.prepare(t, r, a, clock)
 			seam.forget()
 			c.published = publishedOn(t, r, c.storedOn())
@@ -999,6 +1043,285 @@ func TestCatchupExportsItsUnreadableSeriesAtZero(t *testing.T) {
 			t.Errorf("after the start the replica serves envoy_unreadable_subject_total{stream=%q,writer=\"catchup\"} = %d (served %v), want the series at 0", stream, value, served)
 		}
 	}
+}
+
+// A replica that has applied copy a of ENVOY_CONTROL's pass subject witnesses nothing from a read
+// that answers that subject holding no message, or holding as its newest record a copy below a: the
+// attempt stops at the applied copy, before the guard, with no guard read of the pass subject and no
+// witness write, and the next attempt reads the subject again. Once the leader answers, the witness
+// lands expecting a (R9).
+func TestAWitnessOfAReplicaThatAppliedACopyStopsBeforeTheGuard(t *testing.T) {
+	for _, run := range []string{"not listed", "below the applied copy"} {
+		t.Run(strings.ReplaceAll(run, " ", "_"), func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPublic, 10)}})
+			below, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), native.ControlStream, r.writer.LastCopy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			applied := r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
+			seam := &guardSeam{}
+			hooks := catchup.Hooks{GuardWriting: seam.guardWriting, GuardReads: seam.api}
+			parked := parkFollower(t, &hooks)
+			a := r.launch("witness", 0, replicaConfig{hooks: hooks, step: &witnessStartStep{}})
+			parked()
+			pinned, err := catchup.PinnedForTest(a.service)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stale atomic.Bool
+			var reads, writes atomic.Int64
+			pinned.AnswerStreamReadsForTest(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if !stale.Load() || read.Stream != native.ControlStream || read.Subject != native.ControlPassSubject || read.Seq != 0 {
+					return leader()
+				}
+				reads.Add(1)
+				if run == "not listed" {
+					return bus.SubjectMessage{}, bus.ErrNoMessage
+				}
+				return below, nil
+			})
+			pinned.AnswerStoresForTest(func(write bus.StoredWrite, store func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				if witnessStore(write) {
+					writes.Add(1)
+					requireWitnessWrite(t, write, applied)
+				}
+				return store()
+			})
+			if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 1); err != nil {
+				t.Fatalf("the first witness attempt answered %v, want it stored", err)
+			}
+			if got := catchup.AppliedForTest(a.service); got.Seq != applied {
+				t.Fatalf("after the first witness the applied copy is %d, want %d", got.Seq, applied)
+			}
+			seam.forget()
+			writes.Store(0)
+			stale.Store(true)
+			for attempt := range uint64(2) {
+				err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), attempt+2)
+				if err == nil || !strings.Contains(err.Error(), "below the applied copy") {
+					t.Fatalf("the witness attempt over a pass subject %s answered %v, want it stopped below the applied copy %d", run, err, applied)
+				}
+				if n := reads.Load(); n < int64(attempt+1) {
+					t.Fatalf("%d witness attempts read the pass subject %d times, want each to read it again", attempt+1, n)
+				}
+			}
+			if n := writes.Load(); n != 0 {
+				t.Fatalf("the attempts over a pass subject %s stored %d witnesses, want none", run, n)
+			}
+			if guardReads, guarded := seam.readsOf("witness", native.ControlPassSubject); len(guardReads) != 0 || guarded != 0 {
+				t.Fatalf("the attempts over a pass subject %s guarded %d witnesses with the reads %v, want them stopped before the guard", run, guarded, guardReads)
+			}
+			if got := catchup.AppliedForTest(a.service); got.Seq != applied {
+				t.Fatalf("after the stopped attempts the applied copy is %d, want %d", got.Seq, applied)
+			}
+			stale.Store(false)
+			if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 4); err != nil {
+				t.Fatalf("the witness once the leader answers: %v", err)
+			}
+			if n := writes.Load(); n != 1 {
+				t.Fatalf("the witness once the leader answers stored %d witnesses, want one", n)
+			}
+		})
+	}
+}
+
+// guardedSlots has a lease run's replica count only itself and send its guard reads through seam.
+func guardedSlots(seam *guardSeam) func(*slotSeam, *replicaConfig) {
+	return func(s *slotSeam, config *replicaConfig) {
+		s.onlySelf = true
+		config.hooks.GuardReads = seam.api
+		config.hooks.GuardWriting = seam.guardWriting
+	}
+}
+
+// A rate slot's first create goes through the guard. Over a slot subject its leader lists and
+// cannot read, the create stores nothing and counts the subject, the replica covers nothing of
+// that slot and creates it again at a later take round, and once the leader reads the subject the
+// replica takes the slot.
+func TestARateSlotsFirstCreateOverAnUnreadableSubjectCoversNothing(t *testing.T) {
+	l := newLeaseRig(t)
+	seam := &guardSeam{}
+	subject := slotSubjects[0]
+	before := streamLast(t, l.rig, catchuptest.ContextRecordsStream)
+	seam.hold(subject)
+	p := l.start("a", 1, guardedSlots(seam))
+	l.until("a covering every slot but slot 0", 2*time.Minute, func() bool { return len(p.covering()) >= catchup.RateSlotCount-1 })
+	l.until("a creating slot 0 again", 2*time.Minute, func() bool {
+		return len(p.seam.seenWrites(func(w seenWrite) bool { return w.slot == 0 && w.kind == "create" })) >= 2
+	})
+	if p.first[0] >= 0 {
+		t.Fatalf("a covered slot 0 at run %s while its subject was unreadable", p.first[0])
+	}
+	if msg, held := storedAfter(t, l.rig, catchuptest.ContextRecordsStream, subject, before); held {
+		t.Fatalf("a create of slot 0 stored %+v on %s, whose record its leader cannot read", msg, subject)
+	}
+	if _, guarded := seam.readsOf("rate-slot", subject); guarded < 2 {
+		t.Fatalf("a guarded %d creates of slot 0, want one at each take round", guarded)
+	}
+	if n, _ := unreadableSeries(t, p.service, catchuptest.ContextRecordsStream); n < 2 {
+		t.Fatalf("the creates of slot 0 counted %d unreadable, want one for each", n)
+	}
+	seam.release()
+	l.until("a covering slot 0 once its leader reads it", 2*time.Minute, func() bool { return p.covered[0] })
+	l.end()
+}
+
+// A value that the guard's fourth read of a rate slot's subject finds, another replica's or the
+// replica's own lost attempt's, leaves the create unwritten and counts nothing: the replica takes
+// the slot as a written one and covers it only after a write of its own conditional on the value's
+// revision, at least 20 seconds on its clock from that read (R3).
+func TestARateSlotsFirstCreateOverAValueFoundAtTheFourthReadTakesItAsAWrittenOne(t *testing.T) {
+	for _, run := range []string{"another replica's value", "its own lost attempt's value"} {
+		t.Run(strings.ReplaceAll(run, " ", "_"), func(t *testing.T) {
+			l := newLeaseRig(t)
+			seam := &guardSeam{}
+			subject := slotSubjects[0]
+			var mu sync.Mutex
+			var p *slotReplica
+			var raced uint64
+			var racedAt time.Duration
+			var raceErr error
+			race := guardStep{before: func() {
+				mu.Lock()
+				defer mu.Unlock()
+				value := []byte("another-instance")
+				if run == "its own lost attempt's value" {
+					value = []byte(p.instance())
+				}
+				racedAt = p.seam.clock.Now()
+				raced, raceErr = createOn(l.rig, catchuptest.ContextRecordsStream, subject, value)
+			}}
+			seam.arm(subject, listedAnswer(subject), noMessageAnswer, listedAnswer(subject), race)
+			mu.Lock()
+			p = l.start("a", 1, guardedSlots(seam))
+			mu.Unlock()
+			l.until("a covering slot 0", 2*time.Minute, func() bool { return p.covered[0] })
+			mu.Lock()
+			defer mu.Unlock()
+			if raceErr != nil || raced == 0 {
+				t.Fatalf("the value was not stored at the guard's fourth read: %v", raceErr)
+			}
+			if own := p.seam.clock.At(p.first[0]); own < racedAt+catchup.SlotTakeWait {
+				t.Fatalf("a first covered slot 0 at %s on its clock, before %s after the value found at %s", own, catchup.SlotTakeWait, racedAt)
+			}
+			msg, held := storedAfter(t, l.rig, catchuptest.ContextRecordsStream, subject, raced)
+			if expected := natsgo.Header(msg.Header).Get(jetstream.ExpectedLastSubjSeqHeader); !held || expected != strconv.FormatUint(raced, 10) {
+				t.Fatalf("after the value at %d %s holds %+v, want a's write expecting the value's revision", raced, subject, msg)
+			}
+			if n, _ := unreadableSeries(t, p.service, catchuptest.ContextRecordsStream); n != 0 {
+				t.Fatalf("a value found at the guard's fourth read counted %d unreadable, want 0", n)
+			}
+			l.end()
+		})
+	}
+}
+
+// A collection pass's first put of a context's hold goes through the guard. Over a hold subject its
+// leader lists and cannot read, the put stores nothing and counts the subject once: the pass sets
+// the context aside and goes on with every later context, whose collection record it writes while
+// the context is set aside, and reads the hold again once the read-again wait has passed, which,
+// with the leader reading the subject, takes the hold at 0, and the held collection lands.
+func TestAHoldsFirstPutOverAnUnreadableSubjectSetsTheContextAside(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	seam := &guardSeam{}
+	var c *contextClient
+	var head, laterHead string
+	laterRecorded := make(chan struct{}, 1)
+	var tries atomic.Int64
+	setAside, proceed := make(chan string, 1), make(chan struct{})
+	let := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(let)
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+		GuardWriting: seam.guardWriting,
+		GuardReads:   seam.api,
+		CollectionRecordWriting: func(_ context.Context, subject string) error {
+			if subject == head && tries.Add(1) == 1 {
+				c.followed(gammaTopic)
+			}
+			if subject == laterHead {
+				select {
+				case laterRecorded <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		},
+		ContextSetAside: func(ctx context.Context, _, cid string) {
+			select {
+			case setAside <- cid:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+			case <-proceed:
+			}
+		},
+	}, configure: func(config *catchup.Config) { catchup.SetCollectionAttemptTimes(config, 0, 100*time.Millisecond, 0) }})
+	c = r.contextOf(1, rigSession, 0)
+	later := r.contextOf(1, rigSession, 1)
+	for _, each := range []*contextClient{c, later} {
+		each.registered()
+		each.followed(alphaTopic)
+		each.unfollowed(alphaTopic)
+	}
+	var err error
+	if head, err = native.ContextHeadKeySubject(c.sid, c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if laterHead, err = native.ContextHeadKeySubject(later.sid, later.ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(73 * time.Hour)
+	hold := "$KV." + native.ContextRecordsBucket + "." + holdKey(t, c)
+	seam.hold(hold)
+	before := streamLast(t, r, catchuptest.ContextRecordsStream)
+	published := publishedOn(t, r, hold)
+	done := make(chan error, 1)
+	go func() {
+		done <- catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).Pass(testnats.Context(t))
+	}()
+	testwait.Until(t, "the context set aside, or the pass's end", func() (string, bool) {
+		select {
+		case cid := <-setAside:
+			if cid != c.ctx {
+				t.Fatalf("the pass set aside the context %s, want %s", cid, c.ctx)
+			}
+			return "set aside", true
+		case err := <-done:
+			t.Fatalf("the pass ended (%v) without setting aside the context whose hold subject its leader cannot read", err)
+			return "", false
+		default:
+			return "neither", false
+		}
+	})
+	if msg, held := storedAfter(t, r, catchuptest.ContextRecordsStream, hold, before); held {
+		t.Fatalf("the pass stored %+v on %s, whose record its leader cannot read", msg, hold)
+	}
+	if n, _ := unreadableSeries(t, a.service, catchuptest.ContextRecordsStream); n != 1 {
+		t.Fatalf("the hold's first put counted %d unreadable, want one", n)
+	}
+	if _, guarded := seam.readsOf("hold-first", hold); guarded != 1 {
+		t.Fatalf("the pass guarded %d first puts of the hold, want one", guarded)
+	}
+	testwait.Receive(t, "the later context's collection record while the context is set aside", laterRecorded)
+	seam.release()
+	let()
+	if err := testwait.Receive(t, "the pass to end", done); err != nil {
+		t.Fatalf("the pass after the hold's read again: %v", err)
+	}
+	var put *natsgo.Msg
+	for _, msg := range published() {
+		if msg.Header.Get(kvOperation) == "" {
+			put = msg
+			break
+		}
+	}
+	if put == nil || put.Header.Get(jetstream.ExpectedLastSubjSeqHeader) != "0" {
+		t.Fatalf("the hold's read again put %+v, want the hold written expecting the subject's last sequence 0", put)
+	}
+	collectionDeleted(t, r, holdKey(t, c), "30s")
 }
 
 type refusalShape string
