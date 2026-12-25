@@ -116,8 +116,8 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	successor.holdRole()
 
 	successor.awaitGivenOnce(issue)
-	if n := old.given("architect-escalation on " + issue.key); n != 0 {
-		t.Fatalf("the controller session that went away was given the escalation %d times, want none", n)
+	if n := old.given("held on " + issue.key); n != 0 {
+		t.Fatalf("the controller session that went away was given the hold %d times, want none", n)
 	}
 }
 
@@ -139,8 +139,8 @@ func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
 	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
 	r.startArchitect(issue)
 	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(issue.key, record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
-			Reason: "the architect asks the controller to inspect the implementer's failed launches"}, time.Now().UTC())
+		row, err := record.NewOutboxRow(issue.key, record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
+			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -161,7 +161,7 @@ func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {
 	    select 1 from published_controller_notices n
 	    where n.project = $1 and n.issue = $2 and n.payload->>'kind' = $3
 	      and not exists (select 1 from outbox o where o.id = n.id))`,
-		r.cfg.Project, issue.key, string(record.ArchitectEscalationNotice)).Scan(&published)
+		r.cfg.Project, issue.key, "held").Scan(&published)
 	if err != nil {
 		r.t.Fatalf("read the published escalation for %s: %v", issue.key, err)
 	}
@@ -174,7 +174,7 @@ func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 	idleRigEventually(r.t, "the daemon's first attempt of the controller escalation", func() bool {
 		if err := r.pool.QueryRow(r.t.Context(), `select count(*), coalesce(max(attempts), 0)
 		    from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-			issue.key, string(record.OutboxKindControllerNotice), string(record.ArchitectEscalationNotice)).Scan(&rows, &attempts); err != nil {
+			issue.key, string(record.OutboxKindControllerNotice), "held").Scan(&rows, &attempts); err != nil {
 			r.t.Fatalf("read the controller notice rows of %s: %v", issue.key, err)
 		}
 		return rows == 1 && attempts >= 1
@@ -444,7 +444,7 @@ func (c *idleRigController) summaries() string {
 
 func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	c.t.Helper()
-	summary := "architect-escalation on " + issue.key
+	summary := "held on " + issue.key
 	defer func() {
 		roleTopic := notify.RoleTopicPrefix + c.rig.controllerRole()
 		for _, line := range c.rig.listener.publishesTo(roleTopic, c.rig.controllerNoticeTopic()) {
