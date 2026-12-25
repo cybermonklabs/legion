@@ -332,6 +332,9 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"); err != nil {
+			return err
+		}
 		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", time.Now().UTC()); err != nil {
 			return err
 		}
@@ -409,6 +412,8 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
 	applyFact(t, pool, "github", "review:"+key+":a", intake.PullRequestReview{Repo: startedAgainRepo, Number: 46, State: "approved",
 		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: inspector, Head: head}}, engine)
+	t.Logf("after a's approval: a %q, d %q", textRows(t, pool, `select row(state, running_kind, position, passed_head)::text
+		from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, key), dRow())
 	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
 		t.Fatalf("task d stands %q once its input a passed, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got)
 	}
