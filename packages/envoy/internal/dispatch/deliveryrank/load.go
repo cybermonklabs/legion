@@ -260,10 +260,11 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 			from issue_links l
 			join issues i on i.key = l.issue_key and i.status <> 'done'
 			join readable_projects p on p.key = i.project_key
-			join issues target on target.key = l.target_key and target.status <> 'done'
 			where l.kind = 'blocked_by'
+		), unmet_candidates(key) as (
+			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, t.status) from issues t where t.key = any($3))))
 		), closure(key) as (
-			select issue_key from unfinished_links where target_key = any($3)
+			select issue_key from unfinished_links where target_key in (select key from unmet_candidates)
 			union
 			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
 		)
@@ -287,12 +288,12 @@ var rankInputs = `
 		where i.key = any($3::text[])
 	),
 	prerequisites as (
-		select l.issue_key, array_agg(l.target_key) as keys
+		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, t.status)) as keys
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
 		join subjects t on t.key = l.target_key
 		group by l.issue_key
 	)
-	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at, s.status,
+	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
 	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}')
 	from subjects s left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
@@ -309,7 +310,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		var projectSeq, projectRevision, issueSeq, issueRevision int64
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
-			&input.base.Board, &input.base.CreatedAt, &input.status, &issueSeq, &issueRevision, &prerequisites); err != nil {
+			&input.base.Board, &input.base.CreatedAt, &issueSeq, &issueRevision, &prerequisites); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
@@ -326,9 +327,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	}
 	for dependent, prerequisites := range links {
 		for _, key := range prerequisites {
-			if prerequisite := inputs[key]; prerequisite.status != "done" {
-				prerequisite.lenders = append(prerequisite.lenders, inputs[dependent])
-			}
+			inputs[key].lenders = append(inputs[key].lenders, inputs[dependent])
 		}
 	}
 	return inputs, nil
@@ -381,7 +380,6 @@ func readFailure(ctx context.Context, operation string, cause error) error {
 
 type rankInput struct {
 	base      Base
-	status    string
 	lenders   []*rankInput
 	effective Base
 	resolved  bool
