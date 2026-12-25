@@ -49,7 +49,12 @@ body: |-
   run in the record at an open pull request's current head, it asks the reconcile for a whole read
   (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
   (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
-  caller's read stores nothing. A record a webhook makes again after the bucket dropped the one
+  caller's read stores nothing. A parent's pull request read through a fork (`read_via`), whose CI
+  both reads take from the fork's record, is read whole in the fork with the fork's token, its own
+  give-up notwithstanding: the reconcile writes the fork's record under the parent row's lock and
+  head guard, marks the issues that hold the parent's pull request and clears the request, and
+  drops a request whose read no later read mends, such as a fork the App is not installed on
+  either. A record a webhook makes again after the bucket dropped the one
   before starts whole with only the runs written since, so the CI record watch and the settler
   leave a head's recorded expiry that has passed as it is, and the CI reconcile reads such a head
   whole even where its record carries it; only that read, once its writes landed, moves the expiry

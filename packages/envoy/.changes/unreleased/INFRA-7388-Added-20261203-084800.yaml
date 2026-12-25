@@ -13,8 +13,10 @@ body: |-
     hour in each process, and a read sequence (`read_seq`) orders the head row's writes.
   - Where no enabled source of the repository imports its default branch, its sync retires the
     head row, and the repository's checks resolve by exact name with GitHub Actions as the CI App.
-  - A change of the head row marks the check states of the repository's open pull requests owed
-    (`ci_check_map_heads_owe`).
+  - A change of the head row marks the check states of the repository's open pull requests owed,
+    and of each open pull request of a parent read through the repository (`read_via`), whose CI
+    the settler reads under the repository's map (`ci_check_map_heads_owe`, whose parent arm
+    migration `20261225113000_ci_check_map_heads_owe_read_via` adds).
   - The importer lists `.dispatch` first at each moved head, and once at an unmoved head whose
     repository has no head row yet. It takes the stored version of a blob it has seen, with no
     GitHub read. A moved head whose `.dispatch` entries did not change still makes one GitHub
