@@ -656,16 +656,20 @@ No statement of this release reads it: the issue, ask and message meaning arms w
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
-Count only containers that run a build before the applicable release and whose pods can reach this database.
-Count controller templates only if they can start such a container.
-Check the pod spec for any of these:
+Count every container that runs a build before the applicable release, including containers a controller template or rollback target can start.
+Exclude a container only with positive evidence that it cannot read the index.
+Tie that evidence to its image digest and the command and arguments it runs.
+Use the pod's `command` and `args` where set, and the image's entrypoint and default arguments otherwise.
 
-- A database proxy container.
-- A data source name (DSN) or database variable supplied through `env` or `envFrom`.
-- A mounted database secret or credential file.
+The evidence must show one of these:
 
-If the pod spec shows none of these, the container cannot read the index and does not count.
-Use the complete pod spec in the controller template or the audit log's create entry as the record.
+- The command cannot run a Dispatch database reader.
+  For example, verify a probe-only script or confirm that the binary's source at that build has no Dispatch store or database dependency.
+- The pod cannot reach the Dispatch database.
+
+A database proxy container, a data source name (DSN) or database variable, or a mounted database secret or credential file is a reason to include a pod.
+Their absence does not prove that the pod lacks access. A process can obtain credentials at runtime, for example through workload identity and Secret Manager.
+Keep unresolved cases in scope. Unknown or contradictory state stops the release.
 
 The release that drops it deploys in this order:
 
