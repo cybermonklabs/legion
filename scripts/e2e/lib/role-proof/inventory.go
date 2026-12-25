@@ -422,7 +422,7 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 
 func (r *runner) checker(exit int, stdout, stderr string) (checkerEntry, error) {
 	entry := checkerEntry{
-		Command:    "go run ./cmd/architecture-check ../../.dispatch/architecture (in packages/envoy of the head tree)",
+		Command:    "architecture-check ../../.dispatch/architecture (built from ./cmd/architecture-check and run in packages/envoy of the head tree)",
 		Exit:       exit,
 		OutputFile: r.relOut(stdout),
 		ErrorFile:  r.relOut(stderr),

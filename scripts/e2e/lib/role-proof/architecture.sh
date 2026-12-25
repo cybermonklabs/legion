@@ -34,6 +34,13 @@ role_proof_logged() {
   return "$rc"
 }
 
+# role_proof_in_dir DIR COMMAND... runs COMMAND with DIR as its working directory.
+role_proof_in_dir() {
+  local dir=$1
+  shift
+  (cd "$dir" && exec "$@")
+}
+
 role_proof_open_out() {
   if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null || echo unreadable)" ]; then
     role_proof_refuse "--out '$1' is no empty directory: name a new or empty one, so no file of an earlier run is read as this run's"
@@ -123,8 +130,10 @@ role_proof_architecture() {
   role_proof_logged base-tree git -C "$role_proof_root" rev-parse --verify "$base^{tree}" ||
     role_proof_refuse "--base $base: git rev-parse of its tree failed (logs/base-tree.err)"
 
+  role_proof_logged architecture-check-build env -u GOWORK go -C "$role_proof_work/head/packages/envoy" build -buildvcs=false -o "$role_proof_work/bin/architecture-check" ./cmd/architecture-check ||
+    role_proof_setup_failed "the head's architecture-check did not build (logs/architecture-check-build.err)"
   local checker_exit=0
-  role_proof_logged architecture-check env -u GOWORK go -C "$role_proof_work/head/packages/envoy" run ./cmd/architecture-check ../../.dispatch/architecture ||
+  role_proof_logged architecture-check role_proof_in_dir "$role_proof_work/head/packages/envoy" "$role_proof_work/bin/architecture-check" ../../.dispatch/architecture ||
     checker_exit=$?
 
   local side model=""

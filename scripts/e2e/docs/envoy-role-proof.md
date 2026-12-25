@@ -41,7 +41,7 @@ With `-trimpath`, the same files and toolchain give the same program in any scra
 No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
-`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check`, `head-go-version`, `inventory-download`, `inventory-build` and `inventory`.
+`<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check-build`, `architecture-check`, `head-go-version`, `inventory-download`, `inventory-build` and `inventory`.
 Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-rdeps-<module>.*` and `go-list-rdeps-<build>-<module>.*` for the listings that select the tests, `go-list-logic-<module>.*` and `go-list-logic-<build>-<module>.*` for the default build's listing that first reads each selected directory's logic status (see "boundary"), `go-list-deps-<module>.*` for the default build's listing of the selected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
 An extended build (see "The test and helper inventory") leaves its own selection listing as `go-list-rdeps-extended-<build>-<module>.*` and its listing of the tests it reads as `go-list-deps-extended-<build>-<module>.*`, so an extended build that is a declared build too, as `tags=a,b` is where a test file says `//go:build a && b`, overwrites no log of the declared build's listings.
@@ -105,8 +105,9 @@ A changed edge that is undeclared, that has an end no note owns, or whose end do
 
 ### schema
 
-The run runs the head's own checker, `go run ./cmd/architecture-check ../../.dispatch/architecture` in the head tree's `packages/envoy`, and keeps its output and exit status.
-A nonzero exit, such as for a front-matter key the notes do not have, is a finding, with each line the checker printed.
+The run builds the head's own checker, `go build ./cmd/architecture-check` in the head tree's `packages/envoy`, runs it there as `architecture-check ../../.dispatch/architecture`, and keeps its output and exit status.
+A checker that does not build stops the run with exit 2, so what the go command prints while it downloads or builds is never a finding.
+A nonzero exit of the checker, such as for a front-matter key the notes do not have, is a finding, with each line the checker printed.
 The runner applies none of the checker's rules itself: it takes only `depends_on` and `paths` from the checker's reader, and leaves `parent`, every other key, and the prose under the front matter, to the checker.
 
 ### boundary
