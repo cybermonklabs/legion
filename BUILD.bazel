@@ -317,6 +317,14 @@ tool_harness_test(
 )
 
 # keep
+harness_test(
+    name = "scratch_network_probe",
+    size = "small",
+    src = ".github/scripts/scratch-network-probe.sh",
+    tags = ["block-network"],
+)
+
+# keep
 tool_harness_test(
     name = "release_push_test",
     size = "medium",
