@@ -1027,16 +1027,18 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 				return err
 			}
 		}
-		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
-				return err
-			}
-		}
 		if trees {
 			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		}
 		return err
 	})
+	if err == nil && viewerHidesRows(ctx) {
+		err = s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+			var err error
+			list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges)
+			return err
+		})
+	}
 	return list, err
 }
 
