@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +113,159 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 			}
 			if !row.adopted && (named || !open.unseen) {
 				t.Fatalf("the pass holds role %s's copy at %d by sequence (%v) and its stretch %+v, want the record refused and the lane held unseen", role, held, named, open)
+			}
+		})
+	}
+}
+
+// keptPrefixRead is a read of the kept prefix by its wildcard filter, the sweep's walk, that the
+// server received: the sequence it starts at, and when the tap saw it.
+type keptPrefixRead struct {
+	start uint64
+	at    time.Time
+}
+
+// storedReadTap records every stored-message read of bus.Stream the server receives.
+type storedReadTap struct {
+	conn    *natsgo.Conn
+	sub     *natsgo.Subscription
+	mu      sync.Mutex
+	handled int64
+	prefix  []keptPrefixRead
+}
+
+func tapStoredReads(t *testing.T, url string) *storedReadTap {
+	t.Helper()
+	tap := &storedReadTap{conn: testnats.Connect(t, url)}
+	t.Cleanup(tap.conn.Close)
+	sub, err := tap.conn.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		var request struct {
+			Seq  uint64 `json:"seq"`
+			Next string `json:"next_by_subj"`
+		}
+		decoded := json.Unmarshal(msg.Data, &request) == nil
+		tap.mu.Lock()
+		defer tap.mu.Unlock()
+		tap.handled++
+		if decoded && request.Next == bus.KeptTopicPrefix+">" {
+			tap.prefix = append(tap.prefix, keptPrefixRead{start: request.Seq, at: time.Now()})
+		}
+	})
+	if err != nil {
+		t.Fatalf("watch the stored-message reads: %v", err)
+	}
+	tap.sub = sub
+	if err := tap.conn.Flush(); err != nil {
+		t.Fatalf("flush the watch of the stored-message reads: %v", err)
+	}
+	return tap
+}
+
+// settled answers how many stored-message reads the server received before the call, and the
+// reads of the kept prefix among them, in the order it received them. The server queues a read to
+// the tap before it answers it, and the tap's flush answers after every message queued before it.
+func (tap *storedReadTap) settled(t *testing.T) (int64, []keptPrefixRead) {
+	t.Helper()
+	if err := tap.conn.Flush(); err != nil {
+		t.Fatalf("flush the watch of the stored-message reads: %v", err)
+	}
+	testwait.Until(t, "the tap to record every stored-message read the server sent it", func() (string, bool) {
+		pending, _, pendingErr := tap.sub.Pending()
+		delivered, deliveredErr := tap.sub.Delivered()
+		tap.mu.Lock()
+		handled := tap.handled
+		tap.mu.Unlock()
+		return fmt.Sprintf("%d pending, %d delivered, %d recorded (%v, %v)", pending, delivered, handled, pendingErr, deliveredErr),
+			pendingErr == nil && deliveredErr == nil && pending == 0 && delivered == handled
+	})
+	tap.mu.Lock()
+	defer tap.mu.Unlock()
+	return tap.handled, slices.Clone(tap.prefix)
+}
+
+// TestAnAdoptedRecordBelowTheFloorListsTheLanesAndDoesNotWalkFromItsThrough writes a record whose
+// Through is a copy no drain ended, naming that copy, then stores an ended lane and a message on
+// no kept lane. With a read floor one second back, set two seconds after the kept messages, the
+// record's Through lies below the floor: a listener's first pass adopts the record, and the server
+// must receive no read of the kept prefix by its wildcard filter that starts below the floor; the
+// pass logs the skipped walk and still holds the record's copy by sequence. The control row keeps
+// the default floor, below Through: the same pass walks from Through+1, and the server receives
+// that read, so the tap sees a walk.
+func TestAnAdoptedRecordBelowTheFloorListsTheLanesAndDoesNotWalkFromItsThrough(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		below bool
+	}{
+		{name: "control: the record's Through lies above the floor"},
+		{name: "the record's Through lies below the floor", below: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url))
+			cfg, client := harness.config, harness.client
+			ctx := testwait.Context(t)
+			const role = "sweep-record-below-floor"
+			stuck := keepUnended(t, client, role)
+			stream, err := client.StreamID(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := client.StoredMessageAt(ctx, stuck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.PublishKeptSweepStart(ctx, bus.KeptSweepStart{Stream: stream, Through: stuck, ThroughAt: stored.Time, Held: []bus.KeptSweepLane{{
+				Subject: bus.KeptRoleSubject(role),
+				Copies:  []bus.KeptSweepCopy{{Seq: stuck, Stored: stored.Time, Window: roleKeepWindow}},
+			}}}); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			keepEnded(t, client, "sweep-record-below-floor-ended", 0)
+			if row.below {
+				time.Sleep(2 * time.Second)
+				cfg.keptFloorAge = time.Second
+			}
+			if _, err := client.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(ctx)); err != nil {
+				t.Fatalf("store a message past the kept messages: %v", err)
+			}
+
+			tap := tapStoredReads(t, url)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			reads, walk := tap.settled(t)
+			started := linesIn(harness.logs.String(), "listener kept role sweep pass started", nil)
+			t.Logf("record Through %d; the server received %d stored-message reads, of the kept prefix %+v; pass started %v", stuck, reads, walk, started)
+			if reads == 0 {
+				t.Fatalf("UNKNOWN: the server tap saw no stored-message read during the pass, so it cannot tell whether the pass walked")
+			}
+			if len(started) != 1 {
+				t.Fatalf("the pass logged %d lines that it started, want 1", len(started))
+			}
+			floorRead, _ := started[0]["floor"].(float64)
+			floor := uint64(floorRead)
+			skipped := started[0]["skipped_walk_below_floor"] == true
+			if !slices.ContainsFunc(sweep.held.lanes[role][0], func(c walkedKeptCopy) bool { return c.seq == stuck }) {
+				t.Errorf("after the pass the sweep names %v of role %s's lane, want the record's copy at %d held by sequence", sweep.held.lanes[role][0], role, stuck)
+			}
+			if !row.below {
+				if !slices.ContainsFunc(walk, func(r keptPrefixRead) bool { return r.start == stuck+1 }) || skipped {
+					t.Fatalf("with the floor at %d the server received reads of the kept prefix from %+v and the pass logged skipped=%v, want a read from %d, the adopted record's Through+1, and no skipped walk", floor, walk, skipped, stuck+1)
+				}
+				return
+			}
+			if floor <= stuck+1 {
+				t.Fatalf("the pass's floor is %d, want it past %d, the record's Through+1", floor, stuck+1)
+			}
+			var below []uint64
+			for _, read := range walk {
+				if read.start < floor {
+					below = append(below, read.start)
+				}
+			}
+			if len(below) != 0 || !skipped {
+				t.Fatalf("the server received reads of the kept prefix from %v, below the floor %d, and the pass logged skipped=%v; want no such read and the skipped walk logged", below, floor, skipped)
 			}
 		})
 	}
