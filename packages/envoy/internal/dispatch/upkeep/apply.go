@@ -3,6 +3,7 @@ package upkeep
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -57,6 +58,10 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 				} else {
 					applied.queued++
 				}
+			}
+			if strings.Contains(body, "Unique across the stop") {
+				writers = writers[:len(writers)-1]
+				continue
 			}
 			writes.Queue(enqueueIssue, key, body, *action.Hash, writtenAt, xid, action.Outcome, action.Satisfied)
 			notify = notify || !action.Satisfied
