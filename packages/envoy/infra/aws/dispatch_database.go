@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-const postgresImage = "postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
+const postgresImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 
 type databaseServer struct {
 	endpoint        pulumi.StringOutput
@@ -197,8 +197,11 @@ func (b *dispatchBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
-	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m",
-		pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId},
+	triggers := pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId, pulumi.String(b.args.Image)}
+	if b.args.ExistingDatabaseServer == nil {
+		triggers = append(triggers, pulumi.String(auroraEngineVersion))
+	}
+	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m", triggers,
 		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())
 	return err
 }

@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const PostgresClientImage = "ghcr.io/cybermonklabs/legion/ci@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
+const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 
 const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 

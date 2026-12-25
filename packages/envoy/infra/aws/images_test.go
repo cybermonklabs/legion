@@ -1,11 +1,13 @@
 package aws_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
@@ -76,6 +78,32 @@ func TestDatabaseClientImage(t *testing.T) {
 		require.Equal(t, tagged, images["agent-secrets-db-bootstrap-task/agent-secrets-db-bootstrap"])
 		require.Regexp(t, imageByDigest, images["agent-secrets-backup-task/agent-secrets-backup-dump"])
 	})
+}
+
+func TestAClientImageBelowTheServersMajorIsRefused(t *testing.T) {
+	for image, refused := range map[string]bool{
+		"postgres:16.11-alpine":         true,
+		"postgres:9.6-alpine":           true,
+		"docker.io/library/postgres:16": true,
+		"public.ecr.aws/docker/library/postgres:15-alpine@sha256:" + strings.Repeat("0", 64): true,
+		"postgres:17.11-alpine":        false,
+		"postgres:alpine3.20":          false,
+		"example.registry/postgres:16": false,
+	} {
+		t.Run(image, func(t *testing.T) {
+			args := minimalDispatchArgs()
+			args.DatabaseClientImage = image
+			_, err := runDefaultDispatch(t, args)
+			if !refused {
+				require.NoError(t, err)
+				return
+			}
+			var input *core.InputError
+			require.ErrorAs(t, err, &input)
+			require.Equal(t, "databaseClientImage", input.Input)
+			require.ErrorContains(t, err, "databaseClientImage")
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.
