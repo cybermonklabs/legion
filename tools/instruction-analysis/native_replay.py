@@ -129,10 +129,12 @@ def _job(case, origin):
         _need(path.is_file(), 'journal_unavailable')
     except (OSError, RuntimeError, ValueError):
         raise Uncaptured('journal_unavailable') from None
+    flags = {key: case.get(key, False) for key in ('allow_sensitive', 'transplant')}
+    _need(all(type(value) is bool for value in flags.values()), 'settings_unsupported')
     return {
         'journal': str(path), 'through_line': line, 'session_id': session_id, 'entry_id': entry_id, 'origin': origin,
         'proof': {key: proof[key] for key in proof if key not in _ANCHORS}, 'model': options['model'],
-        'headers': headers, 'body': options['body'], 'developer_messages': options['developer_messages'],
+        'headers': headers, 'body': options['body'], 'developer_messages': options['developer_messages'], **flags,
     }
 
 
@@ -176,7 +178,10 @@ def reconstruct_native(case: dict, origin: str, *, omp_root: Path, bun: str) -> 
     try:
         body = _wire_object(payload.decode())
         _need(body.get('model') == job['model'], 'native_bridge_error')
-        _need(redact_credentials(body) == body, 'content_sensitive')
+        redacted = redact_credentials(body)
+        if redacted != body:
+            _need(job['allow_sensitive'], 'content_sensitive')
+            payload = json.dumps(redacted, ensure_ascii=False, separators=(',', ':')).encode()
     except Uncaptured:
         raise
     except (ValueError, TypeError, RecursionError):
