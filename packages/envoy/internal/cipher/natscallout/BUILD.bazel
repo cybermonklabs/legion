@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:oci_files.bzl", "oci_file")
 
 # gazelle:build_tags natslive
 
@@ -584,15 +585,20 @@ go_test_part(
 )
 
 # keep
+oci_file(
+    name = "hub_image_nats_server",
+    image = "@ci_nats_2_15_4_alpine",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
+    data = [":hub_image_nats_server"],
     deadline = 60,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    target_compatible_with = ["@platforms//os:linux"],
 )
