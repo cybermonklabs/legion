@@ -37,16 +37,10 @@ const eventStoreQuietAfter = 10 * time.Second
 
 const eventStoreFirstPendingVersion = "20261224013000"
 
-func TestDispatchEventStore(t *testing.T) {
+func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
-	t.Run("TestDispatchAppliesTheEventStoreAtBoot", func(t *testing.T) {
-		dispatchAppliesTheEventStoreAtBoot(t, store)
-	})
-}
-
-func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store) {
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	settings := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
@@ -60,6 +54,7 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 		return process
 	}
 
+	prepared := recordedVersions(t, store)
 	const versionsQuery = "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL"
 	const prior = " WHERE version < " + eventStoreFirstPendingVersion + " ORDER BY version"
 	before := store.Query(t, telemetrytest.Admin, versionsQuery+prior)
@@ -72,14 +67,15 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := boot(settings)
 	first.awaitLog(t, eventStoreAppliedLine)
-	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion+" ORDER BY version"))
-	applied := "[" + strings.Join(versions, " ") + "]"
+	versions := recordedVersions(t, store)
+	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
+	applied := "[" + strings.Join(pending, " ") + "]"
 	if strings.Contains(applied, " ") {
 		applied = strconv.Quote(applied)
 	}
 	applied = "applied=" + applied
-	if len(versions) == 0 || versions[0] != eventStoreFirstPendingVersion || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: want the first boot to apply versions starting at %s; the store now records %v in that range and Dispatch logged:\n%s", eventStoreFirstPendingVersion, versions, first.Output)
+	if len(pending) == 0 || pending[0] != eventStoreFirstPendingVersion || !first.logged(eventStoreAppliedLine, applied) {
+		t.Fatalf("step 1: want the first boot to apply versions starting at %s; the store had %v and records new versions %v; Dispatch logged:\n%s", eventStoreFirstPendingVersion, prepared, pending, first.Output)
 	}
 	if after := store.Query(t, telemetrytest.Admin, versionsQuery+prior); after != before {
 		t.Errorf("step 1: the first boot changed the existing version records from\n%s\nto\n%s", before, after)
@@ -87,8 +83,11 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
 		t.Errorf("step 1: %s of the pending versions record an applied_at before the boot began at %s", early, began)
 	}
+	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != strconv.Itoa(len(prepared)) {
+		t.Errorf("step 1: %s of the versions record an applied_at before the boot began at %s, want the %d the store held before it", early, began, len(prepared))
+	}
 	requireAPIAnswers(t, first, "step 1")
-	t.Logf("step 1: the first boot kept the existing version records and applied %s after %s; GET /api/v1 answers 200", applied, began)
+	t.Logf("step 1: the first boot kept the %d existing version records and applied %s after %s; GET /api/v1 answers 200", len(prepared), applied, began)
 	store.StartReader(t)
 	store.GrantReaders(t)
 
@@ -244,6 +243,14 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
 		t.Errorf("step 7: step 2 returned %d owners and %d content keys, want two owners and more than none and fewer content keys than owners: two in_progress events of one content under two event ids", step2.owners, step2.content)
 	}
+}
+
+func recordedVersions(t *testing.T, store *telemetrytest.Store) []string {
+	t.Helper()
+	if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == "0" {
+		return nil
+	}
+	return strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
 }
 
 func publicRows(t *testing.T, store *telemetrytest.Store, project string) int {
