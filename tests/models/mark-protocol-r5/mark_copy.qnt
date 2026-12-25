@@ -450,8 +450,10 @@ module mark_copy {
     }
   }
   pure def isEndOp(k: Work): bool = k.op == "end" or (k.op == "fence" and k.rec.ended)
-  /// Step 2: the record, or its delete by sequence. A full bucket refuses a create's or a raise's write, which then
-  /// writes back its copy; an end's write is retried in the background from its copy.
+  /// Step 2: the record, or its delete by sequence. Wherever the store refuses a create's or a raise's write, by a full
+  /// bucket or by its compare-and-set (as where a deposed record landed first), fan-out first writes back its copy
+  /// (spec v19 line 125); after a compare-and-set refusal it answers nothing and reads again, so the mark at the
+  /// checkpoint is decided again. An end's write is retried in the background from its copy.
   action fanRecord: bool = {
     val k = w.fo.work
     val s = k.s
@@ -466,7 +468,9 @@ module mark_copy {
                 or (rec(s).kind == "b" and opKey(s).has and opKey(s).g == rec(s).g and opKey(s).n == rec(s).n and (opKey(s).ans < 0 or now < opKey(s).ans + KEEP)) })
         else emit(A("fanDeleteRefused", s, rec(s).n), withWork(w, NOWORK), gh)
       else if (not(recOk(w.mk, s, k.recRev, k.rec)))
-        emit(B("fanRecordRefused", k.op, s, k.rec.n), withWork(w, NOWORK), gh)
+        if (k.op == "create" or k.op == "raise")
+          emit(B("fanRecordRefused", k.op, s, k.rec.n), withWork(w, { ...k, step: "wb", msg: false }), gh)
+        else emit(B("fanRecordRefused", k.op, s, k.rec.n), withWork(w, NOWORK), gh)
       else if (w.mk.recs.get(s).rev == k.recRev and w.mkFull)
         if (isEndOp(k)) emit(A("fanEndRefusedFull", s, k.rec.n), withWork(w, NOWORK), addPath(gh, "endRefusedFull"))
         else emit(B("fanRefusedFull", k.op, s, k.rec.n), withWork(w, { ...k, step: "wb" }), gh)
@@ -893,15 +897,20 @@ module mark_copy {
                     id: x.ids + 1 },
         ids: x.ids + 1 }, gh),
   }
-  /// A repair of `envoy_fanout` alone. Where an earlier repair of `envoy_session_marks` already brought back a record
-  /// that fan-out deleted, before its reconcile ran, this repair's loss of its tombstone counts as the copy's.
+  /// A repair of `envoy_fanout` alone. Its loss of a tombstone counts as the copy's where an earlier repair of
+  /// `envoy_session_marks` brought back a record that fan-out deleted, and that repair's reconcile has not finished:
+  /// either the record still stands, or that reconcile already deleted it again by its tombstone. The two repairs are
+  /// then a real change of both stores (accepted by INFRA-9512's architect, case CR76,
+  /// dispatch://INFRA-8633/comment/d9d7f5c6-1fa2-423a-8429-bc73e8c1017b; REPORT-r5b.md, finding A).
   action repairFanout: bool = all {
     bk.has,
     val x = stopped(w)
     emitD(A("repairFanout", "", x.ids + 1), { ...x, fn: { ...bk.fn, id: x.ids + 1 }, ids: x.ids + 1 },
       { ...addPath(gh, "fanoutRepaired"), acrossRestore: gh.acrossRestore.union(acrossFanout(x)),
         copyLost: gh.copyLost.union(SESSIONS.filter(s =>
-          bk.fn.copies.get(s) != w.fn.copies.get(s) and deletedRec(s, w.mk.recs.get(s)))) }),
+          bk.fn.copies.get(s) != w.fn.copies.get(s)
+          and (deletedRec(s, w.mk.recs.get(s))
+               or (w.fn.recMid != w.mk.id and deletedRec(s, bk.mk.recs.get(s)) and not(w.mk.recs.get(s).has))))) }),
   }
   /// A forced recovery after a lost quorum: a new identity, and the store falls back to the quorum point.
   action forcedRecovery(marks: bool, fanout: bool): bool = all {
@@ -982,7 +991,9 @@ module mark_copy {
   /// the refusal reached the owner can apply when room frees, and that end then ends it), or a new identity of
   /// `envoy_session_marks` came since (the five ways), or no live head names its binding: a deposed create can land
   /// after the replay at P answered its mark `not_owner` with no write, and the session's own retirement (c) or a move
-  /// back's `retire` (m), held until the reconcile settles the session, then ends it as it ends every such mark.
+  /// back's `retire` (m), held until the reconcile settles the session, then ends it as it ends every such mark; or the
+  /// owner still holds its end intent of that N, whose key a restore of `envoy_session_ends` lost: each owner puts its
+  /// last intents again on the new identity (contract v3 row 15, line 29; spec v19 line 305).
   val refusedNeverStands = gh.refused.forall(x => {
     val r = w.mk.recs.get(x._1)
     val k = w.en.own.get(x._1)
@@ -990,6 +1001,7 @@ module mark_copy {
       or (k.has and k.g == x._2 and k.n == x._3 and k.ans < 0)
       or w.lane.exists(a => a.s == x._1 and a.what == "mark" and a.res == "refused" and a.g == x._2 and a.n == x._3)
       or not(liveHead(x._1, x._2))
+      or (own(x._1).intent == "end" and own(x._1).g == x._2 and own(x._1).n == x._3)
   })
   /// A record that fan-out deleted does not come back, and no late mark of its binding at or below its N creates one,
   /// but where a recovery of `envoy_fanout` lost the copy's writes.

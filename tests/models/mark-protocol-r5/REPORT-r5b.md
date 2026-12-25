@@ -174,6 +174,42 @@ branch reads `envoy_fanout`'s change, a record with neither a copy nor a tombsto
 reconcile no session is in it. [INFERENCE] One would need the reconcile's tombstone (keep 96 hours) purged before a
 marks repair from a backup at most 72 hours old.
 
+## Open findings from the final focused run
+
+The focused run on the decided rules (seeds 81 to 91) found three violations: one is accepted as a loss of two repairs,
+one was a gap in a property that a written rule covers, and one stands as a finding. Their traces are in
+`evidence/r5b/focus-final/`.
+
+**Finding A, a repair of `envoy_fanout` inside the marks reconcile (`tombstoneHolds`, start `initMarksRepairedTomb`,
+seed 89). Accepted by INFRA-9512's architect, with its cost stated, and pinned by case CR76
+(dispatch://INFRA-8633/comment/d9d7f5c6-1fa2-423a-8429-bc73e8c1017b).** A repair of `envoy_session_marks` brings back S's deleted, ended
+record, and its reconcile deletes it again by its tombstone. Before that reconcile writes `marks-reconciled`,
+`envoy_fanout` is repaired from the same backup. `fanout-identity` was then never written under the new marks
+identity, so the decided rule counts a change of both stores, and the union writes forward the restored copy, ended
+(a): the deleted record comes back, ended, and goes again `EndKeyKeep` after the forward write (spec v19 line 122). A
+fresh reader judged it "holds but harmless": a repair of `envoy_fanout` inside an unfinished marks reconcile is a real
+change of both stores, the class of fix 7, and reading it as `envoy_fanout` alone would be worse. The identity rule is
+unchanged; `repairFanout`'s copy-loss exemption now also covers a session that the unfinished reconcile has already
+deleted, as fix 7's covers the earlier order.
+
+**Finding B, a record write refused by compare-and-set (`settledAgree`, start `initPlainStartInFlight`, seed 85).
+Open; the property is kept.** At a plain start this process creates S's mark N=2; the deposed process's create of N=1
+lands first, so this process's record write is refused by compare-and-set, and the model drops the write with its copy
+of N=2 as written; the owner's end (a) of N=2, still to apply, would later rewrite both. Copy rules v7 lines 75-80
+leave a copy of this activation's term as written only while this process "still owns [its record write] through its
+pending view", which a refused write ends; spec v19 line 125 says "Where the store refuses the record's write, it
+first returns its own copy in `envoy_fanout` to its state before the mark". No line leaves the copy as written after
+such a refusal, so the model's drop without a write-back looks like a fault of the model (it writes back only after a
+full bucket's refusal); a write-back after every refusal would follow line 125. Not changed here, pending a decision.
+
+**Fixed: an end intent whose key a restore of `envoy_session_ends` lost (`refusedNeverStands`, start
+`initRaiseCopiedCrash`, seed 86).** S's raise of N=2 was refused full, a retry of that N sent before the refusal
+reached the owner was applied once room freed, and a restore of `envoy_session_ends` then lost the owner's end (a) of
+N=2. The owner still holds that end intent, and "each owner puts its last intents again" on the new identity (contract
+v3 row 15, line 29; spec v19 line 305: "At a restore wake, an owner puts its last intent again for every session whose
+mark it ended within the age of the oldest admitted backup"). `refusedNeverStands` now also exempts a refused mark
+whose owner holds the end intent of that N.
+
 ## Open work that this round does not carry
 
 Group C of `r5b-differences.md`, the role service of INFRA-7055's spec v88 "A marked holder (R11)" and contract v3
