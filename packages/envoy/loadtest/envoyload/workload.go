@@ -4430,9 +4430,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			replayed <- replayDone{result, err}
 		}()
 	}
+	trace := &scheduleTrace{}
+	options.Trace = trace
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
 	w.progress.to(stageSettling)
 	ended = time.Now().UTC()
+	traceCtx, traceCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	err = errors.Join(err, w.emit(traceCtx, "control_schedule", trace.record(phase.Name, index)))
+	traceCancel()
 	close(stopSampler)
 	sampler.Wait()
 	if samplerErr != nil {

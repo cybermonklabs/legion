@@ -1219,6 +1219,7 @@ type ScheduleRunOptions struct {
 	ScheduleStarted  func(time.Time)
 	BeforeClock      func(context.Context) error
 	Acts             []ScheduleAct
+	Trace            *scheduleTrace
 }
 
 // ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At.
@@ -1341,8 +1342,10 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		return nil, err
 	}
 	type action struct {
-		at  time.Duration
-		run func() error
+		at       time.Duration
+		run      func() error
+		kind     string
+		requests int
 	}
 	var actions []action
 	var records []EventRecord
@@ -1357,7 +1360,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 				e.SessionSpecs[index].Topics = topics
 			}
 			return nil
-		}})
+		}, "registration", 0})
 	}
 	for _, churn := range sched.Churn {
 		actions = append(actions, action{churn.At, func() error {
@@ -1370,7 +1373,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 				return err
 			}
 			return sessions.StartSession(ctx, e.SessionSpecs[index])
-		}})
+		}, "churn", 0})
 	}
 	sender := func() string {
 		if len(e.SessionSpecs) == 0 {
@@ -1379,6 +1382,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		return e.SessionSpecs[0].ID
 	}
 	for i, message := range sched.Messages {
+		kind, requests := messageTrace(message)
 		actions = append(actions, action{message.At, func() error {
 			if opts.Message != nil {
 				return opts.Message(ctx, message)
@@ -1406,12 +1410,12 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 				return sessions.PublishTopic(ctx, sender(), "notifications."+message.Family+".load", text)
 			}
 			return nil
-		}})
+		}, kind, requests})
 	}
 	for _, send := range sched.RoleSends {
 		actions = append(actions, action{send.At, func() error {
 			return sessions.SendRole(ctx, sender(), scheduleRoleID(send.Role), "scheduled role send")
-		}})
+		}, "role_send", 1})
 	}
 	for _, webhook := range sched.Webhooks {
 		actions = append(actions, action{webhook.At, func() error {
@@ -1419,7 +1423,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 				return errors.New("schedule: no webhook executor")
 			}
 			return opts.Webhook(ctx, webhook)
-		}})
+		}, "webhook", 1})
 	}
 	for _, at := range sched.QuestionMaps {
 		actions = append(actions, action{at, func() error {
@@ -1427,16 +1431,16 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 				return errors.New("schedule: no question-map executor")
 			}
 			return opts.QuestionMap(ctx)
-		}})
+		}, "question_map", 0})
 	}
 	for _, event := range events {
-		actions = append(actions, action{event.At, func() error { record, err := RunEvent(ctx, e, event); records = append(records, record); return err }})
+		actions = append(actions, action{event.At, func() error { record, err := RunEvent(ctx, e, event); records = append(records, record); return err }, "event", 0})
 	}
 	for _, act := range opts.Acts {
 		if act.Run == nil {
 			return nil, errors.New("schedule: an act has nothing to run")
 		}
-		actions = append(actions, action{act.At, func() error { return act.Run(ctx) }})
+		actions = append(actions, action{act.At, func() error { return act.Run(ctx) }, "act", 0})
 	}
 	slices.SortStableFunc(actions, func(a, b action) int { return cmp.Compare(a.at, b.at) })
 	if opts.BeforeClock != nil {
@@ -1445,17 +1449,25 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		}
 	}
 	start := e.now()
+	planned := make([]tracedAction, len(actions))
+	for i, a := range actions {
+		planned[i] = tracedAction{kind: a.kind, at: a.at, requests: a.requests}
+	}
+	opts.Trace.plan(planned, start)
 	if opts.ScheduleStarted != nil {
 		opts.ScheduleStarted(start.UTC())
 	}
-	for _, action := range actions {
+	for i, action := range actions {
 		if action.at < 0 || action.at >= sched.Duration {
 			return records, errors.New("schedule: operation outside duration")
 		}
 		if err := e.sleep(ctx, start.Add(action.at).Sub(e.now())); err != nil {
 			return records, err
 		}
-		if err := action.run(); err != nil {
+		began := e.now()
+		err := action.run()
+		opts.Trace.ran(i, began, e.now(), err)
+		if err != nil {
 			return records, err
 		}
 	}
