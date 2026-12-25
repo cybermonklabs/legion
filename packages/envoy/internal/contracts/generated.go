@@ -500,6 +500,7 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
 	"deploy.written",
