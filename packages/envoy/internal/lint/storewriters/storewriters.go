@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
 	"maps"
 	"path"
@@ -251,6 +252,14 @@ func judgeRegister(pass *analysis.Pass) {
 func judgeEntries(pass *analysis.Pass, rows ast.Expr) {
 	literal, ok := astread.Composite(pass, rows, registerFunction, "the drivers it names")
 	if !ok {
+		return
+	}
+	var shape *types.Map
+	if typ := pass.TypesInfo.TypeOf(literal); typ != nil {
+		shape, _ = typ.Underlying().(*types.Map)
+	}
+	if shape == nil || !types.Identical(shape.Key(), types.Typ[types.String]) || !types.Identical(shape.Elem(), types.Typ[types.String]) {
+		report.Reportf(pass, literal.Pos(), "%s must return a map[string]string literal so the rule can read the drivers it names", registerFunction)
 		return
 	}
 	for _, element := range literal.Elts {

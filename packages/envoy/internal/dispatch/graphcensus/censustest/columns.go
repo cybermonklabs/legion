@@ -1,6 +1,5 @@
 package censustest
 
-// ProjectedColumns returns fresh maps of the columns each projection holds in the store.
 func ProjectedColumns() map[string]map[string]string {
 	return map[string]map[string]string{
 		"comments": {

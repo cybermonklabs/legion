@@ -3,7 +3,6 @@ package graphstoretest
 // WriteFunctions names the store's writers, so the register beside it is read in this pass.
 func WriteFunctions() []string { return []string{"Write"} }
 
-// StoreWriteCallSites is the register, each site beside its driver.
 func StoreWriteCallSites() map[string]string {
 	return map[string]string{
 		"asks/followers.go#Follow":         "asks#TestAFollowTakesTheStoreLockOrder",            // allowed: a driver of the form the register names

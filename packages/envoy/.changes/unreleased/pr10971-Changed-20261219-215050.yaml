@@ -3,7 +3,8 @@ body: |-
   The code-rule analyzer `storewriters` reads the register of the graph store's writers in the
   pass of whichever package declares `WriteFunctions`, from `StoreWriteCallSites`, which now
   returns its map literal, and reports a package that declares `WriteFunctions` with no register
-  beside it. `censustest.ProjectedColumns`, `lint.Analyzers` and `lint.FactAnalyzers` are
+  beside it. The register literal must have the underlying type `map[string]string`, including
+  empty and named maps. `censustest.ProjectedColumns`, `lint.Analyzers` and `lint.FactAnalyzers` are
   functions that return a fresh value on each call. The state-token parser compiles its project
   key pattern per nonempty parse, and the repository parser is exported as `ParseRepo` with a
   constant pattern. Dispatch permits the exact shared imports `internal/statetoken` and

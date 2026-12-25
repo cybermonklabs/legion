@@ -263,7 +263,6 @@ func CheckRepo(repo string) error {
 	return err
 }
 
-// ParseRepo returns repo if it is a GitHub owner/name, or an error otherwise.
 func ParseRepo(repo string) (string, error) {
 	if !regexp.MustCompile(repoPattern).MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
