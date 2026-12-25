@@ -7,9 +7,31 @@ body: |-
   regardless of build constraints plus linux/arm64 and darwin/arm64 files under every tag set that
   bazel/go/go_build_tags.py derives, and compares cmd/dispatch-modules/crossing.txt and
   cmd/dispatch-modules/shared-kits.txt against staged @dispatch_crossing_base inputs. Both lists
-  only shrink unless a newly carried move map rewrites an exact non_go_targets list while
-  preserving rule and remover provenance. The local command preserves check --exact and check
-  --exact --base <commit>.
+  only shrink unless a newly carried map transports an exactly named non_go_targets list through
+  its ordered kind transforms before patches. Every map invalidates consumed origins, even when
+  it does not authorize successors. Rename replaces the old identity; split and extraction
+  fanout require actual moved-content origins. Crossing identity is file, import and rule, not
+  remover metadata. Partial comparison bases fail. Registry inputs include Bazel subpackages,
+  and origin-bearing snapshots require the independently selected head and registry mode.
+  Merged-range comparisons use each verified map layer's actual first-parent program tree while
+  retaining only identities permitted by the global comparison base. Ordinary first-parent
+  commits permanently retire removed imports, kit packages and list identities; later re-additions
+  cannot restore them, while same-file body edits and remover-label changes retain exact identity.
+  Each patch step also retires removed origins before a later patch can re-add them, and each
+  registry-changing commit's own list bytes retire what its patches deleted. A map that a later
+  commit of the range retires whole keeps its recorded origins and list authority.
+  Merged-range CI selection always includes the live crossing target, including history-only
+  removals whose final file bytes were restored. Staged list presence is checked before bootstrap,
+  and staged comparison consumption stays inside the repository-validated Bazel test.
+  Native and staged provenance use the same explicit importer scan root, preserving eligible
+  underscore-directory crossings without parsing unrelated negative fixtures. Package transport
+  remains separate from imports into vanished source packages. Pre-Bazel staging prepares the
+  repository's pinned Bun when registry transforms can reach TypeScript or JavaScript.
+  Shared kits need independent importers from two products, not necessarily Dispatch; explicit
+  Cipher ownership remains enforced. The local command preserves check --exact and
+  check --exact --base <commit>, with REGISTRY_MODE defaulting to head.
+  Single-product login validation stays out of the initial shared-kit list; its Dispatch imports
+  remain exact crossings.
 time: 2026-12-20T06:00:00Z
 custom:
   Issue: pr11095

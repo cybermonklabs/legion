@@ -112,6 +112,22 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
+      - id: crossing-maps
+        name: Check whether comparison staging transforms move maps
+        run: |
+          set -euo pipefail
+          registry_changes=$(git diff --name-only "$LEGION_BASE_SHA" HEAD -- tools/moves/registry/)
+          registry_history=$(git log --first-parent --format= --name-only "$LEGION_BASE_SHA..HEAD" -- tools/moves/registry/)
+          if [[ -n "$registry_changes$registry_history" ]]; then
+            printf 'bun=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'bun=false\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up pinned Bun for move-map staging
+        if: steps.crossing-maps.outputs.bun == 'true'
+        uses: ./.github/actions/setup-bun
+
       - name: Stage the base files used by sandboxed tests
         run: |
           set -euo pipefail
@@ -178,6 +194,19 @@ jobs:
             elif (( runner_match == 0 )); then
               printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
               printf '//...\n' > "$selected"
+            fi
+          fi
+          # Both graph reads share the staged range history, so equal endpoint hashes do not prove
+          # that removed crossing identities stayed retired.
+          if [[ "$REGISTRY_MODE" == merged-range ]]; then
+            history_target='//packages/envoy/cmd/dispatch-modules:crossing_check'
+            sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+            history_match=0
+            grep -qxF -e '//...' -e "$history_target" "$scratch/normalized-targets.txt" || history_match=$?
+            if (( history_match > 1 )); then
+              exit "$history_match"
+            elif (( history_match == 1 )); then
+              printf '%s\n' "$history_target" >> "$selected"
             fi
           fi
           selected_count=$(wc -l < "$selected")
