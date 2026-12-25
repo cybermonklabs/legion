@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-//nolint:paralleltest // isolatePG and the stack command use t.Setenv.
 func TestAForeignRunCannotRestartTheLocalStack(t *testing.T) {
 	isolatePG(t)
 	dir := t.TempDir()
