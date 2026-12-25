@@ -18,8 +18,11 @@ import (
 
 var row154Hogs = flag.Int("row154.hogs", 0, "busy-loop processes that share this binary's CPUs while its tests run")
 
+var row154Trace = flag.Bool("row154.trace", false, "write the measurement lines")
+
 func TestMain(m *testing.M) {
 	flag.Parse()
+	process.Row154On = *row154Trace
 	process.Row154Line("main-start", row154Now(), "process-start:"+row154ProcessStart(), row154Loadavg())
 	if archive := os.Getenv("QUALITY_NPM_CACHE"); archive != "" {
 		if err := installTestNpmCache(archive); err != nil {
