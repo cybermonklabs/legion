@@ -134,7 +134,8 @@ func readClaims(ctx context.Context, registries map[string]*store.Registry, cont
 func sessionOf(name string) string { return name[len("lastseqfault-"):] }
 
 // claimant is session's claim of faultRole, through a registry of its own on a connection to the
-// rig's member for contender n, and that registry.
+// rig's member for contender n, and that registry. It names a client instance, as the clients'
+// claims through the listener do, so a claim whose own write landed reads back as its own.
 func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*lastseqfault.Contender, *store.Registry) {
 	t.Helper()
 	name := "lastseqfault-" + session
@@ -145,6 +146,7 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 	}
 	t.Cleanup(reg.StopWatch)
 	machine := "machine-" + session
+	instance := "instance-" + session
 	unclaimed := uint64(0)
 	return &lastseqfault.Contender{
 		Name: name,
@@ -154,11 +156,12 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 		MayDecline: true,
 		Write: func(ctx context.Context) error {
 			_, _, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:       session,
-				MachineID:       machine,
-				Role:            faultRole,
-				Soft:            true,
-				IfClaimRevision: &unclaimed,
+				SessionID:        session,
+				MachineID:        machine,
+				ClientInstanceID: instance,
+				Role:             faultRole,
+				Soft:             true,
+				IfClaimRevision:  &unclaimed,
 			})
 			return err
 		},
@@ -168,7 +171,7 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 		},
 		Gate: func(ctx context.Context) (bool, string) {
 			record := store.Interest{SessionID: session, MachineID: machine, Topics: []string{contracts.RoleTopicPrefix + faultRole}}
-			renewal, err := reg.RenewRoleClaims(ctx, session, "", record, time.Now().UnixMilli(), nil, nil, nil)
+			renewal, err := reg.RenewRoleClaims(ctx, session, instance, record, time.Now().UnixMilli(), nil, nil, nil)
 			switch {
 			case err != nil:
 				return false, "its renewal failed: " + err.Error()
