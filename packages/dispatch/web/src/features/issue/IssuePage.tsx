@@ -560,7 +560,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.dashboard ? (
           <React.Suspense fallback={null}>
-            <DashboardTab issueKey={issueKey} page="today" />
+            <DashboardTab active={activeTab === "dashboard"} issueKey={issueKey} page="today" />
           </React.Suspense>
         ) : null}
       </div>

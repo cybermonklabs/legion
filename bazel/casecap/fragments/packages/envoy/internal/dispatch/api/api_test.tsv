@@ -3306,7 +3306,7 @@
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
 ["TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot"]	300
 ["TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot"]	300
-["TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState"]	300
+["TestOneEventForEachChangeOfAStateOrResultReference"]	300
 ["TestOneExpressionDecidesWhoWaits"]	300
 ["TestOneJobsResultIsPublishedWhileAnotherJobRuns"]	300
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300

@@ -30,6 +30,9 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 	if !needed {
 		return nil, nil, nil
 	}
+	if reader == nil {
+		return nil, nil, fmt.Errorf("read the listener CI record of %s at %s: no reader", head.repo, head.sha)
+	}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	owner, repo, err := refs.SplitGitHubRepo(head.repo)
 	var states []cistore.State
@@ -42,7 +45,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			expiries[number] = expiry
 		}
 	}
-	if err == nil && reader != nil {
+	if err == nil {
 		seen := make(map[int]bool, len(head.pullRequests))
 		for _, pr := range head.pullRequests {
 			if seen[pr.number] {
@@ -67,6 +70,9 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 				states = append(states, state)
 			}
 		}
+	}
+	if err != nil && !errors.Is(err, cistore.ErrRecordOverflowed) {
+		return nil, expiries, fmt.Errorf("read the listener CI record of %s at %s: %w", head.repo, head.sha, err)
 	}
 	record := cistore.MergeStates(states...)
 	answers := map[string]checkStateCI{}
@@ -111,10 +117,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			answers[check.BlockID] = checkStateCI{ci: ci, result: result}
 		}
 	}
-	if errors.Is(err, cistore.ErrRecordOverflowed) {
-		err = nil
-	}
-	return answers, expiries, err
+	return answers, expiries, nil
 }
 
 func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed *checkStatesComputed, head checkStateHead, expiries map[int]legacyHeadExpiry) error {

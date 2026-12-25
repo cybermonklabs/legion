@@ -28,6 +28,7 @@ import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
+  readonly active?: boolean;
   readonly issueKey: string;
   readonly page: DashboardPage;
 }
@@ -44,13 +45,22 @@ function threadReads(
   };
 }
 
-export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+export default function DashboardTab({
+  active = true,
+  issueKey,
+  page,
+}: DashboardTabProps): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({
+    ...issueResultsQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: active,
+    staleTime: 0,
+  });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
