@@ -130,6 +130,66 @@ func TestAReplacingRegistrationEndsTheHoldFromItsCut(t *testing.T) {
 	t.Logf("the held context took nothing of %d, %d and %d", s1, s2, s4)
 }
 
+// A hold that ends with no later source rewrites the checkpoint's held pair in the batch that ends
+// it. While session held's context is held, partition 0's checkpoint names its hold position as
+// the lowest held source. The hold then ends with nothing published after: by the held copies its
+// resolution releases, by a registration that replaces the held one, and by a head of the held
+// context that resolves unknown, whose context_unknown markers end it. The batch that drops the
+// hold position from the context's value carries no held pair, so a read of the checkpoint never
+// waits on a hold that has ended.
+func TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, w *holdWorld, c *fanouttest.HeadContext, missing *testnats.ReplacedAnswers)
+	}{
+		{name: "released copies", end: func(t *testing.T, w *holdWorld, c *fanouttest.HeadContext, missing *testnats.ReplacedAnswers) {
+			missing.Release()
+		}},
+		{name: "a replacing registration", end: func(t *testing.T, w *holdWorld, c *fanouttest.HeadContext, missing *testnats.ReplacedAnswers) {
+			w.replace(t, c, bravo)
+		}},
+		{name: "unknown", end: func(t *testing.T, w *holdWorld, c *fanouttest.HeadContext, missing *testnats.ReplacedAnswers) {
+			head := c.Head()
+			never := uint64(1) << 40
+			elsewhere, err := native.RegistrationStream("notifications-elsewhere")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pair := native.ContextRetirementPair{Seq: 5, Stream: elsewhere}
+			head.Registration.Identity.Revision = &never
+			head.Registration.ContextRetirementPair = &pair
+			head.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: head.Registration.Identity, ContextRetirementPair: pair}
+			c.Write(head)
+			missing.Release()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startHoldWorld(t, 1, fanouttest.Options{})
+			held := w.sessionIn(t, "ses_quiet", 0)
+			r := w.run(t, 0, w.options("replica-a"), nil)
+			w.awaitOwned(t, r.Service, "the replica to run partition 0")
+			missing := w.unavailable(t, r, held, ctxN(1), alpha)
+			c := w.headsOf(t, held, ctxN(1))
+			cut := c.Register(alpha)
+			w.awaitCheckpoint(t, 0, w.directMail(t, held))
+			value := w.awaitHeldValue(t, held, ctxN(1))
+			checkpoint := w.checkpointValue(t, 0)
+			if checkpoint.LowestHeldSeq == nil || *checkpoint.LowestHeldSeq != *value.HoldSeq || checkpoint.LowestHeldStreamID != value.HoldStreamID {
+				t.Fatalf("while %s is held at %d of %s the checkpoint names the held pair %q, %v; want that hold position", held, cut, w.notifications, checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq)
+			}
+
+			row.end(t, w, c, missing)
+			testwait.Until(t, fmt.Sprintf("the value of %s/%s to drop its hold position", held, ctxN(1)), func() (listenerwire.FanoutContextState, bool) {
+				value, ok := w.contextValue(t, held, ctxN(1))
+				return value, ok && value.HoldSeq == nil
+			})
+			if checkpoint := w.checkpointValue(t, 0); checkpoint.LowestHeldStreamID != "" || checkpoint.LowestHeldSeq != nil {
+				t.Fatalf("the batch that ended the hold left the held pair %q, %d in the checkpoint at %d", checkpoint.LowestHeldStreamID, *checkpoint.LowestHeldSeq, checkpoint.SourceSeq)
+			}
+		})
+	}
+}
+
 // Two contexts of one session unavailable hold it with two causes: the first one's resolution
 // writes nothing and leaves both hold positions and their starts as they were stored, and the
 // second one's ends the hold, every held copy and marker then written in order.
@@ -1471,10 +1531,17 @@ func (w *holdWorld) requireItems(t *testing.T, what, sid, n string, want ...stri
 
 func (w *holdWorld) checkpoint(t *testing.T, partition uint32) uint64 {
 	t.Helper()
+	return w.checkpointValue(t, partition).SourceSeq
+}
+
+// checkpointValue is partition's checkpoint as envoy_fanout's leader holds it, the zero checkpoint
+// before the first.
+func (w *holdWorld) checkpointValue(t *testing.T, partition uint32) listenerwire.FanoutCheckpoint {
+	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(partition)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return 0
+		return listenerwire.FanoutCheckpoint{}
 	}
 	if err != nil {
 		t.Fatalf("read partition %d's checkpoint at the leader: %v", partition, err)
@@ -1483,7 +1550,7 @@ func (w *holdWorld) checkpoint(t *testing.T, partition uint32) uint64 {
 	if err != nil {
 		t.Fatalf("decode partition %d's checkpoint: %v", partition, err)
 	}
-	return checkpoint.SourceSeq
+	return checkpoint
 }
 
 func (w *holdWorld) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {

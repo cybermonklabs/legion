@@ -1001,7 +1001,9 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // stream's copies of that source as stored. Until the rebuild ends each commit carries the rebuild
 // the recovery decided (store.Recovery.OpenRebuild) with the last source the rebuild has settled as
 // its progress, which a recovery resumes after even where the commit names the source an owner had
-// reached in place, and the first commit after the rebuild carries none.
+// reached in place, and the first commit after the rebuild carries none. Each commit names the
+// lowest source a held session holds back (lowestHeld), and none once no hold stands; a change of
+// that pair alone is committed too, so the batch that ends a hold on a quiet stream rewrites it.
 func (p *Partition) commitProgress(ctx context.Context) error {
 	through, state := p.checkpointState()
 	identity, mailboxes := p.identity, ""
@@ -1013,6 +1015,11 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		return err
 	}
 	weighed := p.positions.Weighed()
+	held, holding := p.lowestHeld(through)
+	var heldSeq *uint64
+	if holding {
+		heldSeq = &held.Seq
+	}
 	var open *listenerwire.FanoutOpenRebuild
 	if p.rec != nil && p.rec.OpenRebuild() != nil {
 		decided := *p.rec.OpenRebuild()
@@ -1027,7 +1034,8 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
 		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
-		reflect.DeepEqual(open, p.checkpoint.OpenRebuild) {
+		reflect.DeepEqual(open, p.checkpoint.OpenRebuild) &&
+		held.StreamID == p.checkpoint.LowestHeldStreamID && reflect.DeepEqual(heldSeq, p.checkpoint.LowestHeldSeq) {
 		p.storedOpen = p.checkpoint.OpenRebuild
 		return nil
 	}
@@ -1057,6 +1065,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	positions := p.positions.Position()
 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
 	checkpoint.OpenRebuild = open
+	checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq = held.StreamID, heldSeq
 	if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}
