@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
-  The served unreadable-row proof rejects missing route, body-arm and response
-  comparisons. It distinguishes credential read admission from scope and delegation
-  refusals, and covers ask retraction bodies, approve-only non-answer states and
-  delegated thread resolutions in their own project.
+  The served unreadable-row proof rejects missing route, body-arm, row-kind and
+  response comparisons. It distinguishes credential read admission from scope and
+  delegation refusals, supports selected-case verification, and covers ask
+  retraction bodies, approve-only non-answer states and delegated thread resolutions
+  in their own project.
 time: 2026-12-25T22:23:00Z
 custom:
     Issue: INFRA-7640

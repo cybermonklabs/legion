@@ -57,7 +57,11 @@ func (route unreadableRoute) path(id string) string {
 
 func unreadableTesterInventory(t *testing.T) {
 	t.Helper()
-	actual := map[string][]string{}
+	required, err := unreadableRequiredRouteInventory([]string{"ask"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := map[string][]unreadableRouteVariant{}
 	for _, route := range unreadableRoutes {
 		arm, _ := route.body["state"].(string)
 		switch {
@@ -69,10 +73,23 @@ func unreadableTesterInventory(t *testing.T) {
 				arm = "asked_of"
 			}
 		}
+		var kind string
+		switch route.seed {
+		case unreadableComment, unreadableSuggestion, unreadableResolved:
+			kind = "comment"
+		case unreadableMessage:
+			kind = "message"
+		case unreadableResult, unreadablePrivateCheck:
+			kind = "result"
+		case unreadableAsk:
+			kind = "ask"
+		default:
+			t.Fatalf("%s has unsupported seed kind %d", route.label, route.seed)
+		}
 		name := route.method + " " + route.pattern
-		actual[name] = append(actual[name], arm)
+		actual[name] = append(actual[name], unreadableRouteVariant{arm: arm, rowKind: kind})
 	}
-	if err := unreadableCheckRouteInventory(actual); err != nil {
+	if err := unreadableCheckRouteInventory(actual, required); err != nil {
 		t.Fatal(err)
 	}
 }

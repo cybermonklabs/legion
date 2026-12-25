@@ -286,6 +286,12 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	})
 
 	t.Run("reader", func(t *testing.T) {
+		selected := 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("reader: no selected comparison executed")
+			}
+		})
 		server.exec(t, "the access list's row naming "+e2ePerson,
 			`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', $2, $3::jsonb)`,
 			unreadablePrivate, e2ePerson, `{"kind":"user","id":"`+unreadableOwner+`"}`)
@@ -298,20 +304,23 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		for index, route := range unreadableRoutes {
 			row := readable[index]
 			for _, caller := range readers {
-				answer := proof.write(t, route, caller, row.id, row.etag, "unreadable-rows-reader-"+route.label+"-"+caller.name)
-				line := unreadableReaderLine{Route: route.name(), Version: route.version(), Caller: caller.name, Status: answer.status}
-				if answer.status >= http.StatusBadRequest {
-					line.Code = errorCodeOf(string(answer.body))
-					if route.version() == "v1" {
-						line.Body = unreadableNormalBody(answer.body, row.id)
+				t.Run(route.label+"/"+caller.name, func(t *testing.T) {
+					selected++
+					answer := proof.write(t, route, caller, row.id, row.etag, "unreadable-rows-reader-"+route.label+"-"+caller.name)
+					line := unreadableReaderLine{Route: route.name(), Version: route.version(), Caller: caller.name, Status: answer.status}
+					if answer.status >= http.StatusBadRequest {
+						line.Code = errorCodeOf(string(answer.body))
+						if route.version() == "v1" {
+							line.Body = unreadableNormalBody(answer.body, row.id)
+						}
 					}
-				}
-				if answer.status >= http.StatusInternalServerError {
-					t.Errorf("%s as the %s answered %d: %.512s", answer.request, caller.name, answer.status, answer.body)
-				}
-				t.Logf("%s, %s: %d %s", line.Route, caller.name, line.Status, line.Code)
-				lines.Write(unreadableEncode(t, line))
-				lines.WriteByte('\n')
+					if answer.status >= http.StatusInternalServerError {
+						t.Errorf("%s as the %s answered %d: %.512s", answer.request, caller.name, answer.status, answer.body)
+					}
+					t.Logf("%s, %s: %d %s", line.Route, caller.name, line.Status, line.Code)
+					lines.Write(unreadableEncode(t, line))
+					lines.WriteByte('\n')
+				})
 			}
 		}
 		unreadableWriteOut(t, unreadableReaderOutEnv, lines.Bytes())
@@ -435,6 +444,12 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	})
 
 	t.Run("read-order", func(t *testing.T) {
+		selected := 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("read-order: no selected comparison executed")
+			}
+		})
 		callers := []unreadableCaller{browser, personal}
 		outerSight := unreadableOuterSightList(t, unreadableRoutes, browser, personal, agent, service, personBroker, approveOnly,
 			scoped, delegated, restricted, restrictedElsewhere, secretScoped, checkScoped, ownerReader)
@@ -472,40 +487,50 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			{"result", "a public result checked in " + unreadableSecret + " and retracted already", "v2-result-retracted",
 				extra.retractedPublic, nil, []unreadableCaller{agent}},
 		} {
-			if c.id == "" {
-				t.Errorf("%s on %s: the owner did not make the row: %s", c.what, c.label, extra.unmade[c.tag])
-				continue
-			}
-			route := unreadableRouteNamed(t, c.label)
-			if c.body != nil {
+			t.Run("scenarios/"+c.tag+"/"+c.label, func(t *testing.T) {
+				selected++
+				if c.id == "" {
+					t.Errorf("%s on %s: the owner did not make the row: %s", c.what, c.label, extra.unmade[c.tag])
+					return
+				}
+				route := unreadableRouteNamed(t, c.label)
+				if c.body != nil {
+					route.body = c.body
+				}
+				for _, caller := range append(append([]unreadableCaller{}, callers...), c.also...) {
+					proof.echoPair(t, c.tag, c.what, route, caller, c.id, "", route.bodyFor(t, caller), unreadableKeyKept, true)
+				}
+			})
+		}
+		t.Run("approve", func(t *testing.T) {
+			selected++
+			unreadableGrant(t, server, unreadablePrivate)
+			for _, c := range []struct {
+				label string
+				body  map[string]any
+			}{{"v1-ask-answer", approveV1}, {"v2-ask-answered", approveV2}} {
+				if extra.privateApproval == "" {
+					t.Errorf("the owner's private approval request was not made: %s", extra.unmade["private-approval"])
+					break
+				}
+				route := unreadableRouteNamed(t, c.label)
 				route.body = c.body
+				proof.pair(t, "approve-keyed", "a private approval request its person reads, with an Idempotency-Key", route, approveOnly,
+					extra.privateApproval, "", route.bodyFor(t, approveOnly), unreadableKeyAlways, true)
+				proof.pair(t, "approve-unkeyed", "a private approval request its person reads, with no Idempotency-Key", route, approveOnly,
+					extra.privateApproval, "", route.bodyFor(t, approveOnly), unreadableKeyNever, route.version() == "v1")
 			}
-			for _, caller := range append(append([]unreadableCaller{}, callers...), c.also...) {
-				proof.echoPair(t, c.tag, c.what, route, caller, c.id, "", route.bodyFor(t, caller), unreadableKeyKept, true)
+		})
+		t.Run("stale-body", func(t *testing.T) {
+			selected++
+			body := unreadableRouteNamed(t, "v2-comment-body")
+			for _, caller := range callers {
+				proof.echoPair(t, "stale", "a stale If-Match from the comment's author", body, caller,
+					extra.authored, unreadableStaleTag, unreadableJSON(t, body.body), unreadableKeyAuto, true)
 			}
-		}
-		unreadableGrant(t, server, unreadablePrivate)
-		for _, c := range []struct {
-			label string
-			body  map[string]any
-		}{{"v1-ask-answer", approveV1}, {"v2-ask-answered", approveV2}} {
-			if extra.privateApproval == "" {
-				t.Errorf("the owner's private approval request was not made: %s", extra.unmade["private-approval"])
-				break
-			}
-			route := unreadableRouteNamed(t, c.label)
-			route.body = c.body
-			proof.pair(t, "approve-keyed", "a private approval request its person reads, with an Idempotency-Key", route, approveOnly,
-				extra.privateApproval, "", route.bodyFor(t, approveOnly), unreadableKeyAlways, true)
-			proof.pair(t, "approve-unkeyed", "a private approval request its person reads, with no Idempotency-Key", route, approveOnly,
-				extra.privateApproval, "", route.bodyFor(t, approveOnly), unreadableKeyNever, route.version() == "v1")
-		}
-		body := unreadableRouteNamed(t, "v2-comment-body")
-		for _, caller := range callers {
-			proof.echoPair(t, "stale", "a stale If-Match from the comment's author", body, caller,
-				extra.authored, unreadableStaleTag, unreadableJSON(t, body.body), unreadableKeyAuto, true)
-		}
+		})
 		t.Run("direct-message", func(t *testing.T) {
+			selected++
 			if extra.direct == "" {
 				t.Fatalf("the owner's direct message to %s was not made: %s", unreadableOwnerSession, extra.unmade["direct"])
 			}
@@ -522,6 +547,12 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			}
 		})
 		t.Run("kept-keys", func(t *testing.T) {
+			keptSelected := 0
+			t.Cleanup(func() {
+				if keptSelected == 0 {
+					t.Error("kept-keys: no selected comparison executed")
+				}
+			})
 			probe := unreadableProbe(t, extra.keptPersonal)
 			proof.requireFollowers(t, probe, http.StatusOK, browser)
 			proof.requireFollowers(t, probe, http.StatusNotFound, personal)
@@ -538,53 +569,61 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 					row, key := kept.rows[index], unreadableKeptKey(route, kept.by)
 					missingKey := key + "-missing"
 					same, other := unreadableKeptBodies(t, route, kept.caller, personal)
-					for _, sent := range []struct{ what, body string }{
-						{"a repeat with the body the " + kept.by + " kept under its key while the project was public", same},
-						{"a repeat with another body than the " + kept.by + " kept under its key while the project was public", other},
+					for _, sent := range []struct{ name, what, body string }{
+						{"same-body", "a repeat with the body the " + kept.by + " kept under its key while the project was public", same},
+						{"other-body", "a repeat with another body than the " + kept.by + " kept under its key while the project was public", other},
 					} {
-						before := proof.unreadableKeyRows(t, missingKey, key)
-						missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, missingKey, sent.body)
-						repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, sent.body)
-						switch {
-						case outer:
-							requireUnreadablePair(t, route, personal, sent.what, missing, repeat, row.id)
-							proof.requireUnreadableOuterRefusal(t, route, personal, sent.what, missing, repeat, before, missingKey, key)
-						case sent.body == same:
-							requireUnreadablePair(t, route, personal, sent.what, missing, repeat, row.id)
-						default:
-							requireUnreadableReused(t, route, personal, sent.what, missing, repeat, row.id, missingKey, key)
-						}
-						requireUnreadableKeyHeaders(t, route, personal, sent.what, missing, repeat, missingKey, key)
-						if !outer {
-							requireUnreadableEchoes(t, route, personal, sent.what, missing, missingKey)
-							requireUnreadableEchoes(t, route, personal, sent.what, repeat, key)
-						}
+						t.Run(route.label+"/"+kept.by+"/"+sent.name, func(t *testing.T) {
+							selected++
+							keptSelected++
+							before := proof.unreadableKeyRows(t, missingKey, key)
+							missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, missingKey, sent.body)
+							repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, sent.body)
+							switch {
+							case outer:
+								requireUnreadablePair(t, route, personal, sent.what, missing, repeat, row.id)
+								proof.requireUnreadableOuterRefusal(t, route, personal, sent.what, missing, repeat, before, missingKey, key)
+							case sent.body == same:
+								requireUnreadablePair(t, route, personal, sent.what, missing, repeat, row.id)
+							default:
+								requireUnreadableReused(t, route, personal, sent.what, missing, repeat, row.id, missingKey, key)
+							}
+							requireUnreadableKeyHeaders(t, route, personal, sent.what, missing, repeat, missingKey, key)
+							if !outer {
+								requireUnreadableEchoes(t, route, personal, sent.what, missing, missingKey)
+								requireUnreadableEchoes(t, route, personal, sent.what, repeat, key)
+							}
+						})
 					}
 				}
 			}
 			for _, refused := range unreadableRefusedBodies {
-				index, route := unreadableRouteIndex(t, refused.label)
-				route.body = refused.body
-				row, key := extra.keptPersonal[index], unreadableRefusedKey(route)
-				body := route.bodyFor(t, personal)
-				what := "a repeat of a body its worker refuses before it reads the row, kept while the project was public"
-				outer := unreadableOuterSight(t, route, personal)
-				before := proof.unreadableKeyRows(t, key+"-missing", key)
-				missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, key+"-missing", body)
-				repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, body)
-				if outer {
-					requireUnreadableMissing(t, route, personal, what, missing)
-					proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
-				} else {
-					for _, answer := range []serviceDescReply{missing, repeat} {
-						if answer.status != http.StatusBadRequest || answer.header.Get("Idempotency-Replayed") == "" {
-							t.Errorf("%s with %s: %s answered %d, Idempotency-Replayed %q, want the kept 400 replayed: %.512s",
-								route.name(), what, answer.request, answer.status, answer.header.Get("Idempotency-Replayed"), strings.TrimSpace(string(answer.body)))
+				t.Run("refused-body/"+refused.label, func(t *testing.T) {
+					selected++
+					keptSelected++
+					index, route := unreadableRouteIndex(t, refused.label)
+					route.body = refused.body
+					row, key := extra.keptPersonal[index], unreadableRefusedKey(route)
+					body := route.bodyFor(t, personal)
+					what := "a repeat of a body its worker refuses before it reads the row, kept while the project was public"
+					outer := unreadableOuterSight(t, route, personal)
+					before := proof.unreadableKeyRows(t, key+"-missing", key)
+					missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, key+"-missing", body)
+					repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, body)
+					if outer {
+						requireUnreadableMissing(t, route, personal, what, missing)
+						proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
+					} else {
+						for _, answer := range []serviceDescReply{missing, repeat} {
+							if answer.status != http.StatusBadRequest || answer.header.Get("Idempotency-Replayed") == "" {
+								t.Errorf("%s with %s: %s answered %d, Idempotency-Replayed %q, want the kept 400 replayed: %.512s",
+									route.name(), what, answer.request, answer.status, answer.header.Get("Idempotency-Replayed"), strings.TrimSpace(string(answer.body)))
+							}
 						}
 					}
-				}
-				requireUnreadableSame(t, route, personal, what, missing, repeat, row.id)
-				requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
+					requireUnreadableSame(t, route, personal, what, missing, repeat, row.id)
+					requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
+				})
 			}
 			for _, c := range []struct {
 				label, what, id string
@@ -594,28 +633,32 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				{"v1-result-retract", "a result of " + unreadableKept + " retracted already", extra.keptRetracted, http.StatusConflict, "RESULT_RETRACTED"},
 				{"v1-comment-reopen", "a reopen of a reply of " + unreadableKept, extra.keptReply, http.StatusBadRequest, ""},
 			} {
-				route := unreadableRouteNamed(t, c.label)
-				key := "ur-after-check-" + c.label
-				body := route.bodyFor(t, browser)
-				first := proof.writeKeyed(t, route, browser, c.id, "", key, body)
-				if code := errorCodeOf(string(first.body)); first.status != c.status || (c.code != "" && code != c.code) {
-					t.Errorf("%s by the browser on %s: %d %q, want %d %q after the read check: %.512s",
-						route.name(), c.what, first.status, code, c.status, c.code, strings.TrimSpace(string(first.body)))
-					continue
-				}
-				proof.writeKeyed(t, route, browser, unreadableMissingID, "", key+"-missing", body)
-				what := "a repeat under the browser's key of " + c.what + ", which it was refused after the read check"
-				before := proof.unreadableKeyRows(t, key+"-missing", key)
-				missing := proof.writeKeyed(t, route, personal, unreadableMissingID, "", key+"-missing", body)
-				repeat := proof.writeKeyed(t, route, personal, c.id, "", key, body)
-				requireUnreadablePair(t, route, personal, what, missing, repeat, c.id)
-				requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
-				if unreadableOuterSight(t, route, personal) {
-					proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
-				} else {
-					requireUnreadableEchoes(t, route, personal, what, missing, key+"-missing")
-					requireUnreadableEchoes(t, route, personal, what, repeat, key)
-				}
+				t.Run("after-check/"+c.label, func(t *testing.T) {
+					selected++
+					keptSelected++
+					route := unreadableRouteNamed(t, c.label)
+					key := "ur-after-check-" + c.label
+					body := route.bodyFor(t, browser)
+					first := proof.writeKeyed(t, route, browser, c.id, "", key, body)
+					if code := errorCodeOf(string(first.body)); first.status != c.status || (c.code != "" && code != c.code) {
+						t.Errorf("%s by the browser on %s: %d %q, want %d %q after the read check: %.512s",
+							route.name(), c.what, first.status, code, c.status, c.code, strings.TrimSpace(string(first.body)))
+						return
+					}
+					proof.writeKeyed(t, route, browser, unreadableMissingID, "", key+"-missing", body)
+					what := "a repeat under the browser's key of " + c.what + ", which it was refused after the read check"
+					before := proof.unreadableKeyRows(t, key+"-missing", key)
+					missing := proof.writeKeyed(t, route, personal, unreadableMissingID, "", key+"-missing", body)
+					repeat := proof.writeKeyed(t, route, personal, c.id, "", key, body)
+					requireUnreadablePair(t, route, personal, what, missing, repeat, c.id)
+					requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
+					if unreadableOuterSight(t, route, personal) {
+						proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
+					} else {
+						requireUnreadableEchoes(t, route, personal, what, missing, key+"-missing")
+						requireUnreadableEchoes(t, route, personal, what, repeat, key)
+					}
+				})
 			}
 		})
 	})
@@ -634,6 +677,11 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 		approve := map[string]map[string]any{"v1-ask-answer": approveV1, "v2-ask-answered": approveV2}
 		pairs, held := 0, 0
+		t.Cleanup(func() {
+			if pairs == 0 {
+				t.Error("read-order-every-route: no selected comparison executed")
+			}
+		})
 		for _, row := range []struct {
 			tag, what, id string
 			routes        []unreadableRoute
@@ -679,6 +727,12 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	})
 
 	t.Run("kept-readers", func(t *testing.T) {
+		selected := 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("kept-readers: no selected comparison executed")
+			}
+		})
 		var lines bytes.Buffer
 		for index, route := range unreadableRoutes {
 			if !route.keepsKeys() {
@@ -691,74 +745,101 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			}{{"personal", personal, extra.keptPersonal}, {"browser", browser, extra.keptBrowser}} {
 				missingKey := unreadableKeptKey(route, kept.by) + "-missing"
 				same, other := unreadableKeptBodies(t, route, kept.caller, personal)
-				for _, sent := range []struct{ what, body string }{
-					{"the body the " + kept.by + " kept", same},
-					{"another body than the " + kept.by + " kept", other},
+				for _, sent := range []struct{ name, what, body string }{
+					{"same-body", "the body the " + kept.by + " kept", same},
+					{"other-body", "another body than the " + kept.by + " kept", other},
 				} {
-					answer := proof.writeKeyed(t, route, personal, unreadableMissingID, kept.rows[index].etag, missingKey, sent.body)
-					lines.Write(unreadableLine(t, route.name()+" (a repeat for an id no row holds under its kept key, with "+sent.what+")",
-						route, personal, answer, unreadableMissingID))
+					t.Run(route.label+"/"+kept.by+"/"+sent.name, func(t *testing.T) {
+						selected++
+						answer := proof.writeKeyed(t, route, personal, unreadableMissingID, kept.rows[index].etag, missingKey, sent.body)
+						lines.Write(unreadableLine(t, route.name()+" (a repeat for an id no row holds under its kept key, with "+sent.what+")",
+							route, personal, answer, unreadableMissingID))
+					})
 				}
 			}
 		}
 		for _, refused := range unreadableRefusedBodies {
-			index, route := unreadableRouteIndex(t, refused.label)
-			route.body = refused.body
-			answer := proof.writeKeyed(t, route, personal, unreadableMissingID, extra.keptPersonal[index].etag,
-				unreadableRefusedKey(route)+"-missing", route.bodyFor(t, personal))
-			lines.Write(unreadableLine(t, route.name()+" (a repeat for an id no row holds under its kept key, with a body its worker refuses)",
-				route, personal, answer, unreadableMissingID))
+			t.Run("refused-body/"+refused.label, func(t *testing.T) {
+				selected++
+				index, route := unreadableRouteIndex(t, refused.label)
+				route.body = refused.body
+				answer := proof.writeKeyed(t, route, personal, unreadableMissingID, extra.keptPersonal[index].etag,
+					unreadableRefusedKey(route)+"-missing", route.bodyFor(t, personal))
+				lines.Write(unreadableLine(t, route.name()+" (a repeat for an id no row holds under its kept key, with a body its worker refuses)",
+					route, personal, answer, unreadableMissingID))
+			})
 		}
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
 	t.Run("merge-base-keys", func(t *testing.T) {
-		made := 0
+		selected, routesSelected, made := 0, 0, 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("merge-base-keys: no selected case executed")
+			}
+		})
 		for index, route := range unreadableRoutes {
-			status := extra.keptBrowserStatus[index]
-			if !route.keepsKeys() || status < http.StatusOK || status >= http.StatusMultipleChoices {
+			if !route.keepsKeys() {
 				continue
 			}
-			made++
-			row, key := extra.keptBrowser[index], unreadableKeptKey(route, "browser")
-			outer := unreadableOuterSight(t, route, personal)
-			if outer {
-				unreadableMergeBaseForm(t, server, key)
-			} else {
-				unreadableMergeBaseForm(t, server, key, key+"-missing")
-			}
-			body := route.bodyFor(t, browser)
-			what := "a repeat under the browser's key, kept " + strconv.Itoa(status) + " in the merge base's form"
-			before := proof.unreadableKeyRows(t, key+"-missing", key)
-			missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, key+"-missing", body)
-			repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, body)
-			requireUnreadablePair(t, route, personal, what, missing, repeat, row.id)
-			requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
-			if outer {
-				proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
-			} else {
-				requireUnreadableEchoes(t, route, personal, what, missing, key+"-missing")
-				requireUnreadableEchoes(t, route, personal, what, repeat, key)
-			}
+			t.Run(route.label+"/browser/same-body", func(t *testing.T) {
+				selected++
+				routesSelected++
+				status := extra.keptBrowserStatus[index]
+				if route.label == "v1-ask-retract" && status != http.StatusOK {
+					t.Errorf("%s: the browser's initial keyed write answered %d, want 200: seedIssue creates an ordinary open ask while %s is public, which a nonauthor may retract",
+						route.label, status, unreadableKept)
+				}
+				if status < http.StatusOK || status >= http.StatusMultipleChoices {
+					t.Logf("%s: no old-form success repeat executed: seedLater recorded HTTP %d for the browser's initial keyed write while %s was public; this case requires an initial 2xx reply",
+						route.label, status, unreadableKept)
+					return
+				}
+				made++
+				row, key := extra.keptBrowser[index], unreadableKeptKey(route, "browser")
+				outer := unreadableOuterSight(t, route, personal)
+				if outer {
+					unreadableMergeBaseForm(t, server, key)
+				} else {
+					unreadableMergeBaseForm(t, server, key, key+"-missing")
+				}
+				body := route.bodyFor(t, browser)
+				what := "a repeat under the browser's key, kept " + strconv.Itoa(status) + " in the merge base's form"
+				before := proof.unreadableKeyRows(t, key+"-missing", key)
+				missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, key+"-missing", body)
+				repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, body)
+				requireUnreadablePair(t, route, personal, what, missing, repeat, row.id)
+				requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
+				if outer {
+					proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
+				} else {
+					requireUnreadableEchoes(t, route, personal, what, missing, key+"-missing")
+					requireUnreadableEchoes(t, route, personal, what, repeat, key)
+				}
+			})
 		}
-		if made == 0 {
+		if routesSelected > 0 && made == 0 {
 			t.Errorf("no request of the browser's under a key answered a success while %s was public: %v", unreadableKept, extra.keptBrowserStatus)
 		}
 		for _, refused := range unreadableRefusedBodies {
-			index, route := unreadableRouteIndex(t, refused.label)
-			route.body = refused.body
-			key := unreadableRefusedKey(route) + "-missing"
-			what := "a repeat for an id no row holds under a key kept 400 for a body its worker refuses, in the merge base's form"
-			outer := unreadableOuterSight(t, route, personal)
-			if !outer {
-				unreadableMergeBaseForm(t, server, key)
-			}
-			before := proof.unreadableKeyRows(t, key)
-			answer := proof.writeKeyed(t, route, personal, unreadableMissingID, extra.keptPersonal[index].etag, key, route.bodyFor(t, personal))
-			requireUnreadableMissing(t, route, personal, what, answer)
-			if outer {
-				proof.requireUnreadableOuterRefusal(t, route, personal, what, answer, answer, before, key)
-			}
+			t.Run("refused-body/"+refused.label, func(t *testing.T) {
+				selected++
+				index, route := unreadableRouteIndex(t, refused.label)
+				route.body = refused.body
+				key := unreadableRefusedKey(route) + "-missing"
+				what := "a repeat for an id no row holds under a key kept 400 for a body its worker refuses, in the merge base's form"
+				outer := unreadableOuterSight(t, route, personal)
+				if !outer {
+					unreadableMergeBaseForm(t, server, key)
+				}
+				before := proof.unreadableKeyRows(t, key)
+				answer := proof.writeKeyed(t, route, personal, unreadableMissingID, extra.keptPersonal[index].etag, key, route.bodyFor(t, personal))
+				requireUnreadableMissing(t, route, personal, what, answer)
+				if outer {
+					proof.requireUnreadableOuterRefusal(t, route, personal, what, answer, answer, before, key)
+				}
+			})
 		}
 	})
 
@@ -873,16 +954,25 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	})
 
 	t.Run("hidden-reader", func(t *testing.T) {
+		selected := 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("hidden-reader: no selected comparison executed")
+			}
+		})
 		unreadableGrant(t, server, unreadablePrivate)
 		probe := unreadableProbe(t, hidden)
 		proof.requireFollowers(t, probe, http.StatusOK, browser)
 		callers := []unreadableCaller{personal, personBroker}
 		proof.requireFollowers(t, probe, http.StatusNotFound, callers...)
 		for index, route := range unreadableRoutes {
-			row := hidden[index]
 			for _, caller := range callers {
-				proof.pair(t, "hr", "a row of a project the caller's person reads", route, caller,
-					row.id, row.etag, route.bodyFor(t, caller), unreadableKeyAuto, true)
+				t.Run(route.label+"/"+caller.name, func(t *testing.T) {
+					selected++
+					row := hidden[index]
+					proof.pair(t, "hr", "a row of a project the caller's person reads", route, caller,
+						row.id, row.etag, route.bodyFor(t, caller), unreadableKeyAuto, true)
+				})
 			}
 		}
 		t.Run("restricted", func(t *testing.T) {
@@ -891,10 +981,13 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			callers := []unreadableCaller{browser, personal}
 			proof.requireFollowers(t, unreadableProbe(t, public), http.StatusNotFound, callers...)
 			for index, route := range unreadableRoutes {
-				row := public[index]
 				for _, caller := range callers {
-					proof.pair(t, "hr-restricted", "a row of a public project whose access list does not name the member", route, caller,
-						row.id, row.etag, route.bodyFor(t, caller), unreadableKeyAuto, true)
+					t.Run(route.label+"/"+caller.name, func(t *testing.T) {
+						selected++
+						row := public[index]
+						proof.pair(t, "hr-restricted", "a row of a public project whose access list does not name the member", route, caller,
+							row.id, row.etag, route.bodyFor(t, caller), unreadableKeyAuto, true)
+					})
 				}
 			}
 		})

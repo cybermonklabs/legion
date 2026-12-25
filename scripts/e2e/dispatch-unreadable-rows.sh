@@ -118,7 +118,7 @@ live() {
       UNREADABLE_ROWS_READER_OUT="$work/out/$name.jsonl" \
       UNREADABLE_ROWS_INDEX_OUT="$work/out/$name-index.json" \
       TMPDIR="$work/tmp" \
-      go -C "$tree/packages/envoy" test -tags e2e -count=1 -v -run "$run" ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$tree/packages/envoy" test -tags e2e -count=1 -v -run "$run" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || status=$?
   for test in "$@"; do
     [[ $test == */* ]] || tests+=("$test")

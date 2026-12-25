@@ -119,10 +119,14 @@ func unreadableDeclarationOf(t *testing.T, route unreadableRoute) unreadableDecl
 	return declaration
 }
 
-func unreadableCheckRouteInventory(actual map[string][]string) error {
+type unreadableRouteVariant struct {
+	arm, rowKind string
+}
+
+func unreadableRequiredRouteInventory(askKinds []string) (map[string][]unreadableRouteVariant, error) {
 	declarations, err := unreadableReadDeclarations(unreadableRouteSource)
 	if err != nil {
-		return fmt.Errorf("read unreadable-row route declarations: %w", err)
+		return nil, fmt.Errorf("read unreadable-row route declarations: %w", err)
 	}
 	design := []string{
 		"PATCH /api/v1/comments/{id}",
@@ -146,24 +150,25 @@ func unreadableCheckRouteInventory(actual map[string][]string) error {
 	for _, name := range design {
 		declaration, ok := declarations[name]
 		if !ok {
-			return fmt.Errorf("Design route %s has no mounted declaration", name)
+			return nil, fmt.Errorf("Design route %s has no mounted declaration", name)
 		}
 		if declaration.successor == "" {
-			return fmt.Errorf("Design route %s has no supported declared successor: %v", name, declaration.inventoryErr)
+			return nil, fmt.Errorf("Design route %s has no supported declared successor: %v", name, declaration.inventoryErr)
 		}
 		required[name] = nil
 		required[declaration.successor] = nil
 	}
+	inventory := make(map[string][]unreadableRouteVariant, len(required))
 	for name := range required {
 		declaration, ok := declarations[name]
 		if !ok {
-			return fmt.Errorf("required unreadable-row route %s has no mounted declaration", name)
+			return nil, fmt.Errorf("required unreadable-row route %s has no mounted declaration", name)
 		}
 		if declaration.inventoryErr != nil {
-			return fmt.Errorf("required unreadable-row route %s at %s: %w", name, declaration.source, declaration.inventoryErr)
+			return nil, fmt.Errorf("required unreadable-row route %s at %s: %w", name, declaration.source, declaration.inventoryErr)
 		}
 		if declaration.testHook {
-			return fmt.Errorf("required unreadable-row route %s is a test hook", name)
+			return nil, fmt.Errorf("required unreadable-row route %s is a test hook", name)
 		}
 		switch {
 		case name == "POST /api/v1/asks/{id}/resolve":
@@ -171,40 +176,62 @@ func unreadableCheckRouteInventory(actual map[string][]string) error {
 		case strings.HasPrefix(declaration.pattern, "/api/v1/"):
 			required[name] = []string{""}
 		case !declaration.row:
-			return fmt.Errorf("required unreadable-row successor %s is not a mounted routeRow", name)
+			return nil, fmt.Errorf("required unreadable-row successor %s is not a mounted routeRow", name)
 		case declaration.bodyKind == "bodyStateUnion":
 			required[name] = declaration.bodyArms
 		case declaration.bodyKind != "bodyJSON":
-			return fmt.Errorf("required unreadable-row route %s has unsupported body kind %q", name, declaration.bodyKind)
+			return nil, fmt.Errorf("required unreadable-row route %s has unsupported body kind %q", name, declaration.bodyKind)
 		case name == "PATCH /api/v2/asks/{id}":
 			required[name] = []string{"question", "asked_of"}
 		default:
 			required[name] = []string{""}
 		}
+		var kinds []string
+		switch {
+		case strings.Contains(declaration.pattern, "/comments/"):
+			kinds = []string{"comment"}
+		case strings.Contains(declaration.pattern, "/messages/"):
+			kinds = []string{"message"}
+		case strings.Contains(declaration.pattern, "/results/"):
+			kinds = []string{"result"}
+		case strings.Contains(declaration.pattern, "/asks/"):
+			kinds = askKinds
+		default:
+			return nil, fmt.Errorf("required unreadable-row route %s has no row kind", name)
+		}
+		for _, arm := range required[name] {
+			for _, kind := range kinds {
+				inventory[name] = append(inventory[name], unreadableRouteVariant{arm: arm, rowKind: kind})
+			}
+		}
 	}
+	return inventory, nil
+}
+
+func unreadableCheckRouteInventory(actual, required map[string][]unreadableRouteVariant) error {
 	var differences []string
-	for name, arms := range required {
+	for name, variants := range required {
 		selected, ok := actual[name]
 		if !ok {
 			differences = append(differences, "missing required route "+name)
 			continue
 		}
 		if len(selected) == 0 {
-			differences = append(differences, "empty body-arm selection for "+name)
+			differences = append(differences, "empty body-arm/row-kind selection for "+name)
 			continue
 		}
-		distinct := map[string]bool{}
-		for _, arm := range selected {
-			distinct[arm] = true
+		distinct := map[unreadableRouteVariant]bool{}
+		for _, variant := range selected {
+			distinct[variant] = true
 		}
-		for _, arm := range arms {
-			if !distinct[arm] {
-				differences = append(differences, fmt.Sprintf("missing body arm %q for %s", arm, name))
+		for _, variant := range variants {
+			if !distinct[variant] {
+				differences = append(differences, fmt.Sprintf("missing body arm %q row kind %q for %s", variant.arm, variant.rowKind, name))
 			}
 		}
-		for arm := range distinct {
-			if !slices.Contains(arms, arm) {
-				differences = append(differences, fmt.Sprintf("unexpected body arm %q for %s", arm, name))
+		for variant := range distinct {
+			if !slices.Contains(variants, variant) {
+				differences = append(differences, fmt.Sprintf("unexpected body arm %q row kind %q for %s", variant.arm, variant.rowKind, name))
 			}
 		}
 	}

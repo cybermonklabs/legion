@@ -103,18 +103,21 @@ func (r unreadableLiveRoute) bodyArm(t *testing.T) string {
 	}
 }
 
-func unreadableLiveInventory(t *testing.T, routes []unreadableLiveRoute) {
+func unreadableLiveInventory(t *testing.T, routes []unreadableLiveRoute) map[string][]unreadableRouteVariant {
 	t.Helper()
-	actual := map[string][]string{}
-	for _, route := range routes {
-		name, arm := route.method+" "+route.path, route.bodyArm(t)
-		if !slices.Contains(actual[name], arm) {
-			actual[name] = append(actual[name], arm)
-		}
-	}
-	if err := unreadableCheckRouteInventory(actual); err != nil {
+	required, err := unreadableRequiredRouteInventory([]string{string(unreadableLiveAsk), string(unreadableLiveApproval)})
+	if err != nil {
 		t.Fatal(err)
 	}
+	actual := map[string][]unreadableRouteVariant{}
+	for _, route := range routes {
+		name := route.method + " " + route.path
+		actual[name] = append(actual[name], unreadableRouteVariant{arm: route.bodyArm(t), rowKind: string(route.kind)})
+	}
+	if err := unreadableCheckRouteInventory(actual, required); err != nil {
+		t.Fatal(err)
+	}
+	return required
 }
 
 func (r unreadableLiveRoute) bodyFor(caller unreadableLiveCaller) string {
@@ -242,7 +245,7 @@ type unreadableLiveServer struct {
 	callers                          []unreadableLiveCaller
 	hidden, restricted, conversation map[unreadableLiveKind][]unreadableLiveRow
 	noParty                          [2]unreadableLiveRow
-	peopleRefused, partylessRefused  map[string]bool
+	partylessRefused                 map[string]bool
 	readable                         string
 }
 
@@ -250,7 +253,20 @@ func (l *unreadableLiveServer) admits(caller unreadableLiveCaller, which int) bo
 	if which == unreadableLivePartylessMessage {
 		return !l.partylessRefused[caller.name]
 	}
-	return !l.peopleRefused[caller.name]
+	return !caller.restricted
+}
+
+func (l *unreadableLiveServer) requireRowAdmission(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, row unreadableLiveRow, want bool) {
+	t.Helper()
+	if !strings.HasPrefix(row.relationship, "conversation-") &&
+		row.relationship != "two-person-nonparty" && row.relationship != "parties-absent" {
+		return
+	}
+	admitted := l.readCheck(t, caller, kind, row.id)
+	t.Logf("%s, %s: the head's read check admits it: %t", caller.name, row.name, admitted)
+	if admitted != want {
+		t.Fatalf("the head's read check admits the %s to %s: %t, want %t", caller.name, row.name, admitted, want)
+	}
 }
 
 func (l *unreadableLiveServer) hiddenFor(caller unreadableLiveCaller, kind unreadableLiveKind) []unreadableLiveRow {
@@ -281,7 +297,7 @@ const unreadableLiveMergeBaseBinEnv = "SERVED_ADDRESSES_E2E_MERGE_BASE_BIN"
 
 func TestUnreadableRowsLive(t *testing.T) {
 	routes := unreadableLiveRoutes()
-	unreadableLiveInventory(t, routes)
+	inventory := unreadableLiveInventory(t, routes)
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
@@ -301,48 +317,80 @@ func TestUnreadableRowsLive(t *testing.T) {
 	servers[0].hooks = unreadableStart(t, rig, head, servers[0].server.process.databaseURL, settings, true).process
 	unreadableLiveSameCredentials(t, servers[0].server.process, servers[0].hooks)
 
-	if !t.Run("conversation-rule", func(t *testing.T) { proveConversationRule(t, servers[0]) }) {
+	for _, caller := range servers[0].callers {
+		row := servers[0].noParty[unreadableLivePartylessMessage]
+		servers[0].partylessRefused[caller.name] = !servers[0].readCheck(t, caller, unreadableLiveMessage, row.id)
+	}
+	groups := []struct {
+		name  string
+		plans []unreadableLiveRoutePlan
+	}{
+		{name: "hidden-rows"},
+		{name: "admitted-rows"},
+		{name: "readable-rows"},
+	}
+	for _, route := range routes {
+		groups[0].plans = append(groups[0].plans, unreadableLiveRoutePlan{route, unreadableLiveHiddenComparisons(t, servers[0], servers[1], route)})
+		if route.kind == unreadableLiveMessage {
+			groups[1].plans = append(groups[1].plans, unreadableLiveRoutePlan{route, unreadableLiveAdmittedComparisons(t, servers, route)})
+		}
+		groups[2].plans = append(groups[2].plans, unreadableLiveRoutePlan{route, unreadableLiveReadableComparisons(t, servers, route)})
+	}
+	for _, group := range groups {
+		var comparisons []unreadableLiveComparison
+		for _, plan := range group.plans {
+			comparisons = append(comparisons, plan.comparisons...)
+		}
+		required := unreadableLiveRequired(t, group.name, inventory, servers[0].partylessRefused)
+		unreadableLiveCheckComparisons(t, required, comparisons)
+	}
+	delegatedRequired, delegatedComparisons := unreadableLiveDelegatedComparisons(t, servers)
+	unreadableLiveCheckComparisons(t, delegatedRequired, delegatedComparisons)
+	restrictedRequired, restrictedComparisons := unreadableLiveRestrictedComparisons(t, servers)
+	unreadableLiveCheckComparisons(t, restrictedRequired, restrictedComparisons)
+	selectedGroups := 0
+	t.Cleanup(func() {
+		if selectedGroups == 0 {
+			t.Error("no selected unreadable-row group executed")
+		}
+	})
+	if !t.Run("conversation-rule", func(t *testing.T) {
+		selectedGroups++
+		proveConversationRule(t, servers[0])
+	}) {
 		t.FailNow()
 	}
-	t.Run("hidden-rows", func(t *testing.T) {
-		selected := 0
-		for _, route := range routes {
-			t.Run(route.label, func(t *testing.T) {
-				selected++
-				proveUnreadableRows(t, servers[0], servers[1], route)
-			})
-		}
-		if selected == 0 {
-			t.Error("hidden-rows: no selected route executed")
-		}
-	})
-	t.Run("admitted-rows", func(t *testing.T) {
-		selected := 0
-		for _, route := range routes {
-			if route.kind == unreadableLiveMessage {
+	for _, group := range groups {
+		t.Run(group.name, func(t *testing.T) {
+			selectedGroups++
+			selected := 0
+			for _, plan := range group.plans {
+				route := plan.route
 				t.Run(route.label, func(t *testing.T) {
 					selected++
-					proveAdmittedRows(t, servers, route)
+					required := unreadableLiveRouteRequired(t, group.name, route, servers[0].partylessRefused)
+					runUnreadableLiveComparisons(t, required, plan.comparisons)
+					if group.name == "readable-rows" {
+						for _, caller := range servers[0].callers {
+							if caller.sends(route) && !caller.reads {
+								t.Run(caller.name+"/read-refused", func(t *testing.T) {
+									if servers[0].readCheck(t, caller, route.kind, servers[0].fresh(t, route.kind)) {
+										t.Errorf("%s on %s: the head's read check admits the %s to a %s the fixture withholds",
+											route.label, route.version(), caller.name, route.kind)
+									}
+								})
+							}
+						}
+					}
 				})
 			}
-		}
-		if selected == 0 {
-			t.Error("admitted-rows: no selected route executed")
-		}
-	})
-	t.Run("readable-rows", func(t *testing.T) {
-		selected := 0
-		for _, route := range routes {
-			t.Run(route.label, func(t *testing.T) {
-				selected++
-				proveReadableRows(t, servers, route)
-			})
-		}
-		if selected == 0 {
-			t.Error("readable-rows: no selected route executed")
-		}
-	})
+			if selected == 0 {
+				t.Errorf("%s: no selected route executed", group.name)
+			}
+		})
+	}
 	t.Run("v1-index", func(t *testing.T) {
+		selectedGroups++
 		var bodies [2][]byte
 		for i, live := range servers {
 			server := live.server
@@ -356,9 +404,16 @@ func TestUnreadableRowsLive(t *testing.T) {
 			unreadableLiveIndexChanges(t, bodies[0], bodies[1])
 		}
 	})
-	t.Run("delegated-resolutions", func(t *testing.T) { proveDelegatedResolutions(t, servers) })
-	t.Run("restricted-retractions", func(t *testing.T) { proveRestrictedRetractions(t, servers) })
+	t.Run("delegated-resolutions", func(t *testing.T) {
+		selectedGroups++
+		runUnreadableLiveComparisons(t, delegatedRequired, delegatedComparisons)
+	})
+	t.Run("restricted-retractions", func(t *testing.T) {
+		selectedGroups++
+		runUnreadableLiveComparisons(t, restrictedRequired, restrictedComparisons)
+	})
 	t.Run("conversation-retractions", func(t *testing.T) {
+		selectedGroups++
 		unreadableConversationRetractions(t, rig, [2]*e2eServer{servers[0].server, servers[1].server}, servers[0].hooks, client)
 	})
 }
@@ -492,10 +547,9 @@ func proveConversationRule(t *testing.T, head *unreadableLiveServer) {
 		for which, row := range head.noParty {
 			admitted := head.readCheck(t, caller, unreadableLiveMessage, row.id)
 			t.Logf("%s, %s: the head's read check admits it: %t", caller.name, row.name, admitted)
-			if which == unreadableLivePeopleThread {
-				head.peopleRefused[caller.name] = !admitted
-			} else {
-				head.partylessRefused[caller.name] = !admitted
+			if admitted != head.admits(caller, which) {
+				t.Errorf("the head's read check admits the %s to %s: %t, want %t",
+					caller.name, row.name, admitted, head.admits(caller, which))
 			}
 		}
 	}
@@ -564,6 +618,37 @@ func unreadableLiveWant(route unreadableLiveRoute, caller unreadableLiveCaller) 
 	}[route.kind]
 }
 
+func requireUnreadableLiveStateGate(t *testing.T, route unreadableLiveRoute, caller unreadableLiveCaller, answer unreadableLiveAnswer) {
+	t.Helper()
+	if !caller.approveOnly || route.answer || route.method != http.MethodPut || route.path != "/api/v2/asks/{id}/state" {
+		return
+	}
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	want := fmt.Sprintf("this request's credential is an approve-only token, which may send PUT /api/v2/asks/{id}/state the state answered alone, and this request sends state %q: nothing ran", route.bodyArm(t))
+	if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil ||
+		answer.status != http.StatusForbidden || answer.code != "APPROVE_ONLY_TOKEN" || refusal.Error != want {
+		t.Errorf("%s as the %s: answered %s, want the approve-only state refusal %q", route.label, caller.name, answer, want)
+	}
+}
+
+func requireUnreadableLiveRetraction(t *testing.T, route unreadableLiveRoute, caller unreadableLiveCaller, answer unreadableLiveAnswer) {
+	t.Helper()
+	if !caller.scoped || route.bodyArm(t) != "retracted" ||
+		(route.kind != unreadableLiveAsk && route.kind != unreadableLiveApproval) {
+		return
+	}
+	status, code := http.StatusOK, ""
+	if route.kind == unreadableLiveApproval {
+		status, code = http.StatusForbidden, "NOT_AUTHOR"
+	}
+	if answer.status != status || answer.code != code {
+		t.Errorf("%s as the %s: the readable %s retraction answered %s, want %d %s",
+			route.label, caller.name, route.kind, answer, status, code)
+	}
+}
+
 func unreadableLiveCase(t *testing.T, route unreadableLiveRoute, caller, relationship, bodyForm, comparison string) unreadableCaseID {
 	t.Helper()
 	mode := unreadableKeyNever
@@ -577,7 +662,31 @@ func unreadableLiveCase(t *testing.T, route unreadableLiveRoute, caller, relatio
 	}
 }
 
-func unreadableLiveRequired(t *testing.T, group string, route unreadableLiveRoute, peopleRefused, partylessRefused map[string]bool) []unreadableCaseID {
+func unreadableLiveRequired(t *testing.T, group string, inventory map[string][]unreadableRouteVariant, partylessRefused map[string]bool) []unreadableCaseID {
+	t.Helper()
+	var required []unreadableCaseID
+	for _, name := range slices.Sorted(maps.Keys(inventory)) {
+		method, path, _ := strings.Cut(name, " ")
+		for _, variant := range inventory[name] {
+			route := unreadableLiveRoute{method: method, path: path, kind: unreadableLiveKind(variant.rowKind)}
+			if group == "admitted-rows" && route.kind != unreadableLiveMessage {
+				continue
+			}
+			switch {
+			case path == "/api/v1/asks/{id}/resolve":
+				route.body = `{"kind":` + strconv.Quote(variant.arm) + `}`
+			case method == http.MethodPatch && path == "/api/v2/asks/{id}" && variant.arm == "asked_of":
+				route.body = `{"asked_of":""}`
+			default:
+				route.body = `{"state":` + strconv.Quote(variant.arm) + `}`
+			}
+			required = append(required, unreadableLiveRouteRequired(t, group, route, partylessRefused)...)
+		}
+	}
+	return required
+}
+
+func unreadableLiveRouteRequired(t *testing.T, group string, route unreadableLiveRoute, partylessRefused map[string]bool) []unreadableCaseID {
 	t.Helper()
 	callers := []struct {
 		name                                  string
@@ -604,13 +713,13 @@ func unreadableLiveRequired(t *testing.T, group string, route unreadableLiveRout
 			}
 			continue
 		}
-		var peopleHidden, absentRefused bool
+		peopleHidden := caller.restricted
+		var absentRefused bool
 		if route.kind == unreadableLiveMessage {
-			var peopleChecked, absentChecked bool
-			peopleHidden, peopleChecked = peopleRefused[caller.name]
+			var absentChecked bool
 			absentRefused, absentChecked = partylessRefused[caller.name]
-			if !peopleChecked || !absentChecked {
-				t.Fatalf("%s as the %s has no read-check outcome for each no-party message; include conversation-rule in the selected run", route.label, caller.name)
+			if !absentChecked {
+				t.Fatalf("%s as the %s has no read-check outcome for the partyless message", route.label, caller.name)
 			}
 		}
 		if group == "admitted-rows" {
@@ -687,10 +796,16 @@ func unreadableLiveTerminal(t *testing.T, observed map[unreadableCaseID]int, id 
 
 type unreadableLiveComparison struct {
 	id      unreadableCaseID
+	name    string
 	compare func(*testing.T) (unreadableLiveAnswer, unreadableLiveAnswer)
 }
 
-func runUnreadableLiveComparisons(t *testing.T, required []unreadableCaseID, comparisons []unreadableLiveComparison) {
+type unreadableLiveRoutePlan struct {
+	route       unreadableLiveRoute
+	comparisons []unreadableLiveComparison
+}
+
+func unreadableLiveCheckComparisons(t *testing.T, required []unreadableCaseID, comparisons []unreadableLiveComparison) {
 	t.Helper()
 	offered := make(map[unreadableCaseID]int, len(comparisons))
 	for _, comparison := range comparisons {
@@ -699,6 +814,11 @@ func runUnreadableLiveComparisons(t *testing.T, required []unreadableCaseID, com
 	if err := unreadableCasesComplete(required, offered); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func runUnreadableLiveComparisons(t *testing.T, required []unreadableCaseID, comparisons []unreadableLiveComparison) {
+	t.Helper()
+	unreadableLiveCheckComparisons(t, required, comparisons)
 	var selected []unreadableCaseID
 	observed := map[unreadableCaseID]int{}
 	t.Cleanup(func() {
@@ -709,7 +829,11 @@ func runUnreadableLiveComparisons(t *testing.T, required []unreadableCaseID, com
 	})
 	for _, comparison := range comparisons {
 		id := comparison.id
-		t.Run(id.caller+"/"+id.bodyForm+"/"+id.relationship, func(t *testing.T) {
+		name := id.caller + "/" + id.bodyForm + "/" + id.relationship
+		if comparison.name != "" {
+			name = comparison.name + "/" + name
+		}
+		t.Run(name, func(t *testing.T) {
 			selected = append(selected, id)
 			first, second := comparison.compare(t)
 			unreadableLiveTerminal(t, observed, id, first, second)
@@ -717,8 +841,8 @@ func runUnreadableLiveComparisons(t *testing.T, required []unreadableCaseID, com
 	}
 }
 
-func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route unreadableLiveRoute) {
-	required := unreadableLiveRequired(t, "hidden-rows", route, head.peopleRefused, head.partylessRefused)
+func unreadableLiveHiddenComparisons(t *testing.T, head, base *unreadableLiveServer, route unreadableLiveRoute) []unreadableLiveComparison {
+	t.Helper()
 	var comparisons []unreadableLiveComparison
 	for i, caller := range head.callers {
 		if !caller.sends(route) {
@@ -742,6 +866,7 @@ func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route u
 						t.Errorf("%s on %s as the %s%s: an id no row holds answered %s, want %d %s",
 							route.label, route.version(), caller.name, sent.what, missing, status, code)
 					}
+					requireUnreadableLiveStateGate(t, route, caller, missing)
 					if caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
 						head.readCheck(t, caller, route.kind, unreadableLiveMissing) {
 						t.Errorf("%s as the %s: the head's read check admits the missing id", route.label, caller.name)
@@ -766,17 +891,19 @@ func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route u
 			for _, row := range head.hiddenFor(caller, route.kind) {
 				comparison := "hidden/missing"
 				if caller.gated() &&
-					((row.relationship == "two-person-nonparty" && !head.peopleRefused[caller.name]) ||
+					((row.relationship == "two-person-nonparty" && !caller.restricted) ||
 						(row.relationship == "parties-absent" && !head.partylessRefused[caller.name])) {
 					comparison = "gate-refused/missing"
 				}
 				comparisons = append(comparisons, unreadableLiveComparison{
 					id: unreadableLiveCase(t, route, caller.name, row.relationship, sent.form, comparison),
 					compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+						head.requireRowAdmission(t, caller, route.kind, row, comparison == "gate-refused/missing")
 						missing := readMissing(t)
 						hidden := head.send(t, caller, route, row.id, sent.body)
 						t.Logf("%s%s, %s: %s", caller.name, sent.what, row.name, hidden)
-						if caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
+						requireUnreadableLiveStateGate(t, route, caller, hidden)
+						if !strings.HasPrefix(row.relationship, "conversation-") && caller.approveOnly && !route.answer && route.version() == "/api/v2" &&
 							head.readCheck(t, caller, route.kind, row.id) {
 							t.Errorf("%s as the %s: the head's read check admits %s", route.label, caller.name, row.name)
 						}
@@ -790,12 +917,12 @@ func proveUnreadableRows(t *testing.T, head, base *unreadableLiveServer, route u
 			}
 		}
 	}
-	runUnreadableLiveComparisons(t, required, comparisons)
+	return comparisons
 }
 
-func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
+func unreadableLiveAdmittedComparisons(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) []unreadableLiveComparison {
+	t.Helper()
 	head, base := servers[0], servers[1]
-	required := unreadableLiveRequired(t, "admitted-rows", route, head.peopleRefused, head.partylessRefused)
 	var comparisons []unreadableLiveComparison
 	for i, caller := range head.callers {
 		if !caller.sends(route) {
@@ -808,6 +935,7 @@ func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 			comparisons = append(comparisons, unreadableLiveComparison{
 				id: unreadableLiveCase(t, route, caller.name, row.relationship, "valid", "admitted/head-base"),
 				compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+					head.requireRowAdmission(t, caller, route.kind, row, true)
 					body := route.bodyFor(caller)
 					after := head.send(t, caller, route, row.id, body)
 					before := base.send(t, base.callers[i], route, base.noParty[which].id, body)
@@ -824,12 +952,12 @@ func proveAdmittedRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 			})
 		}
 	}
-	runUnreadableLiveComparisons(t, required, comparisons)
+	return comparisons
 }
 
-func proveReadableRows(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) {
+func unreadableLiveReadableComparisons(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) []unreadableLiveComparison {
+	t.Helper()
 	head, base := servers[0], servers[1]
-	required := unreadableLiveRequired(t, "readable-rows", route, head.peopleRefused, head.partylessRefused)
 	var comparisons []unreadableLiveComparison
 	for i, caller := range head.callers {
 		if !caller.sends(route) || !caller.reads {
@@ -849,28 +977,15 @@ func proveReadableRows(t *testing.T, servers [2]*unreadableLiveServer, route unr
 				after := head.send(t, caller, route, id, body)
 				before := base.send(t, base.callers[i], route, base.fresh(t, route.kind), body)
 				requireBaseAnswer(t, route, caller, "a row the caller reads", after, before)
-				if caller.approveOnly && !route.answer && route.version() == "/api/v2" {
-					status, code := unreadableLiveWant(route, caller)
-					if after.status != status || after.code != code || before.status != status || before.code != code {
-						t.Errorf("%s as the %s: head %s and base %s, want the approve-only state gate's %d %s",
-							route.label, caller.name, after, before, status, code)
-					}
-				}
+				requireUnreadableLiveStateGate(t, route, caller, after)
+				requireUnreadableLiveStateGate(t, route, caller, before)
+				requireUnreadableLiveRetraction(t, route, caller, after)
+				requireUnreadableLiveRetraction(t, route, caller, before)
 				return after, before
 			},
 		})
 	}
-	runUnreadableLiveComparisons(t, required, comparisons)
-	for _, caller := range head.callers {
-		if caller.sends(route) && !caller.reads {
-			t.Run(caller.name+"/read-refused", func(t *testing.T) {
-				if head.readCheck(t, caller, route.kind, head.fresh(t, route.kind)) {
-					t.Errorf("%s on %s: the head's read check admits the %s to a %s the fixture withholds",
-						route.label, route.version(), caller.name, route.kind)
-				}
-			})
-		}
-	}
+	return comparisons
 }
 
 func requireBaseAnswer(t *testing.T, route unreadableLiveRoute, caller unreadableLiveCaller, what string, head, base unreadableLiveAnswer) {
@@ -883,7 +998,8 @@ func requireBaseAnswer(t *testing.T, route unreadableLiveRoute, caller unreadabl
 	}
 }
 
-func proveRestrictedRetractions(t *testing.T, servers [2]*unreadableLiveServer) {
+func unreadableLiveRestrictedComparisons(t *testing.T, servers [2]*unreadableLiveServer) ([]unreadableCaseID, []unreadableLiveComparison) {
+	t.Helper()
 	routes := []unreadableLiveRoute{
 		{method: http.MethodPost, path: "/api/v1/asks/{id}/resolve", kind: unreadableLiveAsk,
 			body: `{"kind":"retracted","reason":"The readable question is withdrawn."}`},
@@ -891,61 +1007,83 @@ func proveRestrictedRetractions(t *testing.T, servers [2]*unreadableLiveServer) 
 			body: `{"kind":"retracted","reason":"The readable approval request is withdrawn."}`},
 	}
 	required := []unreadableCaseID{
-		unreadableLiveCase(t, routes[0], "restricted member's project-scoped token", "supported-project-grant", "valid", "readable/head-base"),
-		unreadableLiveCase(t, routes[1], "restricted member's project-scoped token", "supported-project-grant", "valid", "readable/head-base"),
+		{method: http.MethodPost, pattern: "/api/v1/asks/{id}/resolve", arm: "retracted",
+			rowKind: "ask", caller: "restricted member's project-scoped token", relationship: "supported-project-grant",
+			bodyForm: "valid", idForm: "full", comparison: "readable/head-base", keyMode: unreadableKeyNever},
+		{method: http.MethodPost, pattern: "/api/v1/asks/{id}/resolve", arm: "retracted",
+			rowKind: "approval request", caller: "restricted member's project-scoped token", relationship: "supported-project-grant",
+			bodyForm: "valid", idForm: "full", comparison: "readable/head-base", keyMode: unreadableKeyNever},
 	}
-	observed := map[unreadableCaseID]int{}
-	t.Cleanup(func() {
-		if err := unreadableCasesComplete(required, observed); err != nil {
-			t.Error(err)
-		}
-	})
-	var callers [2]unreadableLiveCaller
-	for index, live := range servers {
-		for _, caller := range live.callers {
-			if caller.name == "restricted member's project-scoped token" {
-				callers[index] = caller
-			}
-		}
-		if !callers[index].scoped || !callers[index].restricted || callers[index].delegated {
-			t.Fatalf("%s: no restricted member's project-scoped credential", live.name)
-		}
-		unreadableLiveChange(t, live.server, "the restricted member's public-project grant",
-			`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', $2, $3::jsonb)`,
-			unreadableLivePublic, unreadableLiveRestricted, `{"kind":"user","id":"`+unreadableLiveOwner+`"}`)
-		defer unreadableLiveChange(t, live.server, "removing the restricted member's public-project grant",
-			`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
-			unreadableLivePublic, unreadableLiveRestricted)
-	}
+	var comparisons []unreadableLiveComparison
 	for _, route := range routes {
-		ids := [2]string{servers[0].fresh(t, route.kind), servers[1].fresh(t, route.kind)}
-		if !servers[0].readCheck(t, callers[0], route.kind, ids[0]) ||
-			servers[0].readCheck(t, callers[0], route.kind, unreadableLiveMissing) {
-			t.Fatalf("the restricted credential must read the granted %s and not a missing row", route.kind)
-		}
-		after := servers[0].send(t, callers[0], route, ids[0], route.body)
-		before := servers[1].send(t, callers[1], route, ids[1], route.body)
-		requireBaseAnswer(t, route, callers[0], "the public project with the restricted member's grant", after, before)
-		unreadableLiveTerminal(t, observed, unreadableLiveCase(t, route, callers[0].name, "supported-project-grant", "valid", "readable/head-base"), after, before)
+		comparisons = append(comparisons, unreadableLiveComparison{
+			id:   unreadableLiveCase(t, route, "restricted member's project-scoped token", "supported-project-grant", "valid", "readable/head-base"),
+			name: route.method + " " + route.path + " (" + string(route.kind) + ")",
+			compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+				var callers [2]unreadableLiveCaller
+				for index, live := range servers {
+					for _, caller := range live.callers {
+						if caller.name == "restricted member's project-scoped token" {
+							callers[index] = caller
+						}
+					}
+					if !callers[index].scoped || !callers[index].restricted || callers[index].delegated {
+						t.Fatalf("%s: no restricted member's project-scoped credential", live.name)
+					}
+					unreadableLiveChange(t, live.server, "the restricted member's public-project grant",
+						`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', $2, $3::jsonb)`,
+						unreadableLivePublic, unreadableLiveRestricted, `{"kind":"user","id":"`+unreadableLiveOwner+`"}`)
+					defer unreadableLiveChange(t, live.server, "removing the restricted member's public-project grant",
+						`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
+						unreadableLivePublic, unreadableLiveRestricted)
+				}
+				ids := [2]string{servers[0].fresh(t, route.kind), servers[1].fresh(t, route.kind)}
+				if !servers[0].readCheck(t, callers[0], route.kind, ids[0]) ||
+					servers[0].readCheck(t, callers[0], route.kind, unreadableLiveMissing) {
+					t.Fatalf("the restricted credential must read the granted %s and not a missing row", route.kind)
+				}
+				after := servers[0].send(t, callers[0], route, ids[0], route.body)
+				before := servers[1].send(t, callers[1], route, ids[1], route.body)
+				requireBaseAnswer(t, route, callers[0], "the public project with the restricted member's grant", after, before)
+				for _, answer := range []unreadableLiveAnswer{after, before} {
+					requireUnreadableLiveRetraction(t, route, callers[0], answer)
+				}
+				return after, before
+			},
+		})
 	}
+	return required, comparisons
 }
 
-func proveDelegatedResolutions(t *testing.T, servers [2]*unreadableLiveServer) {
+func unreadableLiveDelegatedComparisons(t *testing.T, servers [2]*unreadableLiveServer) ([]unreadableCaseID, []unreadableLiveComparison) {
+	t.Helper()
 	routes := []unreadableLiveRoute{
 		{method: http.MethodPost, path: "/api/v1/comments/{id}/resolve", kind: unreadableLiveComment, body: `{}`},
 		{method: http.MethodPut, path: "/api/v2/comments/{id}/state", kind: unreadableLiveComment, body: `{"state":"resolved"}`},
 	}
 	required := []unreadableCaseID{
-		unreadableLiveCase(t, routes[0], "delegated token", "delegated-own-private-project", "valid", "delegated-resolution/head-base"),
-		unreadableLiveCase(t, routes[1], "delegated token", "delegated-own-private-project", "valid", "delegated-resolution/head-base"),
+		{method: http.MethodPost, pattern: "/api/v1/comments/{id}/resolve", rowKind: "comment", caller: "delegated token",
+			relationship: "delegated-own-private-project", bodyForm: "valid", idForm: "full",
+			comparison: "delegated-resolution/head-base", keyMode: unreadableKeyNever},
+		{method: http.MethodPut, pattern: "/api/v2/comments/{id}/state", arm: "resolved", rowKind: "comment", caller: "delegated token",
+			relationship: "delegated-own-private-project", bodyForm: "valid", idForm: "full",
+			comparison: "delegated-resolution/head-base", keyMode: unreadableKeyAlways},
 	}
-	observed := map[unreadableCaseID]int{}
-	t.Cleanup(func() {
-		if err := unreadableCasesComplete(required, observed); err != nil {
-			t.Error(err)
-		}
-		t.Logf("delegated-resolutions: %d required cases, %d terminal identities", len(required), len(observed))
-	})
+	var comparisons []unreadableLiveComparison
+	for _, route := range routes {
+		comparisons = append(comparisons, unreadableLiveComparison{
+			id:   unreadableLiveCase(t, route, "delegated token", "delegated-own-private-project", "valid", "delegated-resolution/head-base"),
+			name: route.method + " " + route.path,
+			compare: func(t *testing.T) (unreadableLiveAnswer, unreadableLiveAnswer) {
+				return unreadableLiveDelegatedResolution(t, servers, route)
+			},
+		})
+	}
+	return required, comparisons
+}
+
+func unreadableLiveDelegatedResolution(t *testing.T, servers [2]*unreadableLiveServer, route unreadableLiveRoute) (unreadableLiveAnswer, unreadableLiveAnswer) {
+	t.Helper()
 	var callers, browsers [2]unreadableLiveCaller
 	for i, live := range servers {
 		delegatedCount, browserCount := 0, 0
@@ -972,66 +1110,63 @@ func proveDelegatedResolutions(t *testing.T, servers [2]*unreadableLiveServer) {
 			`delete from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`,
 			capabilityLiveProject, e2ePerson)
 	}
-	for _, route := range routes {
-		var issues, ids [2]string
-		var original [2]model.Actor
-		for i, live := range servers {
-			created := capabilityLiveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues", "",
-				unreadableJSON(t, map[string]any{"project": capabilityLiveProject, "title": "A delegated resolution's fresh issue", "spec": unreadableLiveSpec, "force": true}))
-			created.require(t, http.StatusCreated, "")
-			issue := openAPILiveJSON[struct {
-				Key string `json:"key"`
-			}](t, created)
-			if issue.Key == "" {
-				t.Fatalf("%s: supported issue creation answered no key", live.name)
-			}
-			created = capabilityLiveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", "",
-				`{"body":"A fresh unresolved comment for the original delegated resolver."}`)
-			created.require(t, http.StatusCreated, "")
-			comment := openAPILiveJSON[model.Comment](t, created)
-			if comment.ID == "" || comment.IssueKey == nil || *comment.IssueKey != issue.Key || comment.ArtifactID != nil ||
-				comment.Resolved || comment.ResolvedBy != nil || comment.ResolvedAt != nil {
-				t.Fatalf("%s: supported comment creation must answer the fresh unresolved issue comment: %s", live.name, created.body)
-			}
-			before := live.delegatedResolutionState(t, comment.ID, issue.Key)
-			if before.Resolved || before.ResolvedBy != nil || before.ResolvedAt != nil || !reflect.DeepEqual(before.Author, comment.Author) {
-				t.Fatalf("%s: the stored fresh comment is not the unresolved comment returned by supported creation", live.name)
-			}
-			issues[i], ids[i], original[i] = issue.Key, comment.ID, before.Author
+	var issues, ids [2]string
+	var original [2]model.Actor
+	for i, live := range servers {
+		created := capabilityLiveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues", "",
+			unreadableJSON(t, map[string]any{"project": capabilityLiveProject, "title": "A delegated resolution's fresh issue", "spec": unreadableLiveSpec, "force": true}))
+		created.require(t, http.StatusCreated, "")
+		issue := openAPILiveJSON[struct {
+			Key string `json:"key"`
+		}](t, created)
+		if issue.Key == "" {
+			t.Fatalf("%s: supported issue creation answered no key", live.name)
 		}
-		admitted := servers[0].readCheck(t, callers[0], unreadableLiveComment, ids[0])
-		missingAdmitted := servers[0].readCheck(t, callers[0], unreadableLiveComment, unreadableLiveMissing)
-		if !admitted || missingAdmitted {
-			t.Fatalf("%s %s: the head's real read check admits the own-project comment: %t and the missing id: %t, want true and false",
-				route.method, route.path, admitted, missingAdmitted)
+		created = capabilityLiveSend(t, live.client, live.server.process, browsers[i].credential, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", "",
+			`{"body":"A fresh unresolved comment for the original delegated resolver."}`)
+		created.require(t, http.StatusCreated, "")
+		comment := openAPILiveJSON[model.Comment](t, created)
+		if comment.ID == "" || comment.IssueKey == nil || *comment.IssueKey != issue.Key || comment.ArtifactID != nil ||
+			comment.Resolved || comment.ResolvedBy != nil || comment.ResolvedAt != nil {
+			t.Fatalf("%s: supported comment creation must answer the fresh unresolved issue comment: %s", live.name, created.body)
 		}
-		var answers [2]unreadableLiveAnswer
-		for i, live := range servers {
-			key := ""
-			if route.version() == "/api/v2" {
-				key = "unreadable-rows-" + e2eRandom(t)
-			}
-			reply := capabilityLiveSend(t, live.client, live.server.process, callers[i].credential, route.method,
-				strings.Replace(route.path, "{id}", ids[i], 1), key, route.body)
-			reply.require(t, http.StatusOK, "")
-			comment := openAPILiveJSON[model.Comment](t, reply)
-			if comment.ID != ids[i] || comment.IssueKey == nil || *comment.IssueKey != issues[i] || comment.ArtifactID != nil ||
-				!comment.Resolved || comment.ResolvedAt == nil {
-				t.Fatalf("%s: resolution must answer the same resolved issue comment: %s", live.name, reply.body)
-			}
-			requireUnreadableDelegatedResolver(t, comment.ResolvedBy)
-			after := live.delegatedResolutionState(t, ids[i], issues[i])
-			if !after.Resolved || after.ResolvedAt == nil || !reflect.DeepEqual(after.ResolvedBy, comment.ResolvedBy) ||
-				!reflect.DeepEqual(after.Author, original[i]) || !reflect.DeepEqual(comment.Author, original[i]) {
-				t.Fatalf("%s: the same stored comment must be resolved with the returned resolver and unchanged author", live.name)
-			}
-			requireUnreadableDelegatedResolver(t, after.ResolvedBy)
-			answers[i] = unreadableLiveAnswer{status: reply.status, body: strings.ReplaceAll(string(reply.body), ids[i], "{id}")}
+		before := live.delegatedResolutionState(t, comment.ID, issue.Key)
+		if before.Resolved || before.ResolvedBy != nil || before.ResolvedAt != nil || !reflect.DeepEqual(before.Author, comment.Author) {
+			t.Fatalf("%s: the stored fresh comment is not the unresolved comment returned by supported creation", live.name)
 		}
-		requireBaseAnswer(t, route, callers[0], "the delegated token's own private-project comment", answers[0], answers[1])
-		unreadableLiveTerminal(t, observed, unreadableLiveCase(t, route, callers[0].name, "delegated-own-private-project", "valid", "delegated-resolution/head-base"),
-			answers[0], answers[1])
+		issues[i], ids[i], original[i] = issue.Key, comment.ID, before.Author
 	}
+	admitted := servers[0].readCheck(t, callers[0], unreadableLiveComment, ids[0])
+	missingAdmitted := servers[0].readCheck(t, callers[0], unreadableLiveComment, unreadableLiveMissing)
+	if !admitted || missingAdmitted {
+		t.Fatalf("%s %s: the head's real read check admits the own-project comment: %t and the missing id: %t, want true and false",
+			route.method, route.path, admitted, missingAdmitted)
+	}
+	var answers [2]unreadableLiveAnswer
+	for i, live := range servers {
+		key := ""
+		if route.version() == "/api/v2" {
+			key = "unreadable-rows-" + e2eRandom(t)
+		}
+		reply := capabilityLiveSend(t, live.client, live.server.process, callers[i].credential, route.method,
+			strings.Replace(route.path, "{id}", ids[i], 1), key, route.body)
+		reply.require(t, http.StatusOK, "")
+		comment := openAPILiveJSON[model.Comment](t, reply)
+		if comment.ID != ids[i] || comment.IssueKey == nil || *comment.IssueKey != issues[i] || comment.ArtifactID != nil ||
+			!comment.Resolved || comment.ResolvedAt == nil {
+			t.Fatalf("%s: resolution must answer the same resolved issue comment: %s", live.name, reply.body)
+		}
+		requireUnreadableDelegatedResolver(t, comment.ResolvedBy)
+		after := live.delegatedResolutionState(t, ids[i], issues[i])
+		if !after.Resolved || after.ResolvedAt == nil || !reflect.DeepEqual(after.ResolvedBy, comment.ResolvedBy) ||
+			!reflect.DeepEqual(after.Author, original[i]) || !reflect.DeepEqual(comment.Author, original[i]) {
+			t.Fatalf("%s: the same stored comment must be resolved with the returned resolver and unchanged author", live.name)
+		}
+		requireUnreadableDelegatedResolver(t, after.ResolvedBy)
+		answers[i] = unreadableLiveAnswer{status: reply.status, body: strings.ReplaceAll(string(reply.body), ids[i], "{id}")}
+	}
+	requireBaseAnswer(t, route, callers[0], "the delegated token's own private-project comment", answers[0], answers[1])
+	return answers[0], answers[1]
 }
 
 func (l *unreadableLiveServer) delegatedResolutionState(t *testing.T, id, issue string) model.Comment {
@@ -1086,7 +1221,7 @@ func unreadableLiveFixtures(t *testing.T, rig *e2eRig, client *http.Client, name
 	live := &unreadableLiveServer{name: name, server: server, client: client,
 		callers: unreadableLiveCallers(t, rig, openAPILiveCredentials(t, rig, server, client, signIn.cookie)),
 		hidden:  map[unreadableLiveKind][]unreadableLiveRow{}, restricted: map[unreadableLiveKind][]unreadableLiveRow{},
-		conversation: map[unreadableLiveKind][]unreadableLiveRow{}, peopleRefused: map[string]bool{}, partylessRefused: map[string]bool{}}
+		conversation: map[unreadableLiveKind][]unreadableLiveRow{}, partylessRefused: map[string]bool{}}
 	server.seed(t)
 	server.exec(t, "the restricted member's people row",
 		`insert into people (email, member_kind) values ($1, 'restricted') on conflict (email) do update set member_kind = 'restricted'`,
