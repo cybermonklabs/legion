@@ -398,6 +398,29 @@ test("S5 complete only from a day before the window (probe F): the open list and
     expect((await read(f, {}, "2026-12-21T12:00:00.000Z")).states).toEqual(complete);
   }));
 
+test("S5 complete only from a day after the cut: every Pulls figure is partial and says that no day up to the cut is complete yet, not a date after the cut", () =>
+  withFixture(async (f) => {
+    const restore = f.flip.pullsLoading(Date.parse("2026-12-24T00:00:00.000Z"));
+    const loading = await read(f);
+    expect(loading.states).toEqual({
+      ...complete,
+      merged: "partial",
+      openPulls: "partial",
+      doneThrough: "partial",
+      notMergedThrough: "partial",
+    });
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
+      const detail = loading.claims[figure].detail ?? "";
+      expect([figure, detail.includes("no day up to 23 Dec 21:00 UTC is complete yet")]).toEqual([
+        figure,
+        true,
+      ]);
+      expect([figure, detail.includes("24 Dec")]).toEqual([figure, false]);
+    }
+    restore();
+    await recovers(f);
+  }));
+
 test("S5 behind and still loading earlier days: the Pulls figures name both gaps", () =>
   withFixture(async (f) => {
     const older = to - 30 * minute;

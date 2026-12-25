@@ -143,20 +143,28 @@ const time = (at: number) =>
 
 /**
  * The gap of `data`, a source in the words of the block that reads it, for a figure whose records
- * start at `start`: how old its data is, and from which day its data is complete when that day is
- * after `start`. A figure that reads every earlier record, such as a state at the cut, leaves
- * `start` out.
+ * start at `start` and end at the cut `to`: how old its data is, and from which day its data is
+ * complete when that day is after `start`. A figure that reads every earlier record, such as a
+ * state at the cut, leaves `start` out.
  */
-function gap(source: SourceState, data: string, start = Number.NEGATIVE_INFINITY): string | null {
+function gap(
+  source: SourceState,
+  data: string,
+  to: number,
+  start = Number.NEGATIVE_INFINITY
+): string | null {
   if (source.state === "missing") return `${data} is not ready: ${source.reason}.`;
   const behind =
     source.state === "behind"
       ? `${data} is from ${time(source.observed)}: ${source.reason}.`
       : null;
+  const { completeFrom } = source;
   const loading =
-    source.completeFrom !== null && source.completeFrom > start
-      ? `${data} is complete only from ${calendarDay.format(source.completeFrom)}; earlier days are still loading.`
-      : null;
+    completeFrom === null || completeFrom <= start
+      ? null
+      : completeFrom > to
+        ? `${data} is still loading: no day up to ${time(to)} is complete yet.`
+        : `${data} is complete only from ${calendarDay.format(completeFrom)}; earlier days are still loading.`;
   return [behind, loading].filter((text) => text !== null).join(" ") || null;
 }
 
@@ -175,10 +183,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const { sessions, overview, pulls, hosts, refreshError } = sources;
   const { to, checkpoint, retainedFrom } = context;
   const listsStart = Math.min(context.from, checkpoint ?? context.from);
-  const workData = gap(overview, "The work data");
-  const checkinData = gap(overview, "The check-in data", listsStart);
-  const pullData = gap(pulls, "The pull request data");
-  const pullLists = gap(pulls, "The pull request data", listsStart);
+  const workData = gap(overview, "The work data", to);
+  const checkinData = gap(overview, "The check-in data", to, listsStart);
+  const pullData = gap(pulls, "The pull request data", to);
+  const pullLists = gap(pulls, "The pull request data", to, listsStart);
   const noSessions =
     sessions.state === "current"
       ? null
