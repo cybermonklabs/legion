@@ -1,0 +1,420 @@
+// Package audithub is a hub of three nats-server servers in one process, with JetStream and the
+// broker's own auth callout, for the audit reader's tests and its harness. Each client connects
+// over TCP as a service of Services, by a token the hub signs, or as a static user of Static.
+package audithub
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// Servers is how many servers the hub has, the production hub's count.
+const Servers = 3
+
+type Settings struct {
+	// Dir holds the servers' stores and the callout's seeds.
+	Dir string
+	// Services are the entries the callout admits, as BROKER_NATS_SERVICES lists them.
+	Services []config.NATSService
+	// Granted replaces the release's grant of a service, by its name.
+	Granted map[string]natsgrant.Permissions
+	// Static are the users the hub admits by their keys alone.
+	Static []testnats.StaticUser
+	// UserLife, where it is set, is how long the callout keeps a user, below its own cap.
+	UserLife time.Duration
+	// LameDuck and LameDuckGrace are the servers' spans of that mode: a server closes its clients
+	// from the grace on, over the rest of the span.
+	LameDuck, LameDuckGrace time.Duration
+}
+
+type Hub struct {
+	settings Settings
+	host     string
+	clients  []int
+	routes   []int
+	keys     testnats.CalloutKeys
+	secret   []byte
+	refused  atomic.Pointer[string]
+	refusals atomic.Int64
+	callouts []*natscallout.Service
+
+	mu      sync.Mutex
+	servers []*natsserver.Server
+}
+
+// Start starts the hub and returns once its servers have a JetStream leader and the callout serves.
+func Start(ctx context.Context, settings Settings) (_ *Hub, err error) {
+	h := &Hub{settings: settings, servers: make([]*natsserver.Server, Servers), secret: make([]byte, 32)}
+	defer func() {
+		if err != nil {
+			h.Close()
+		}
+	}()
+	_, _ = rand.Read(h.secret)
+	if h.keys, err = testnats.MakeCalloutKeys(); err != nil {
+		return nil, err
+	}
+	if err := h.keys.WriteSeeds(settings.Dir); err != nil {
+		return nil, err
+	}
+	var ports []int
+	if h.host, ports, err = testport.LoopbackPorts(2 * Servers); err != nil {
+		return nil, err
+	}
+	h.clients, h.routes = ports[:Servers], ports[Servers:]
+	if err := h.StartServers(ctx, 0, 1, 2); err != nil {
+		return nil, err
+	}
+	for i := range Servers {
+		callout, err := natscallout.StartDeciding(ctx, natscallout.Settings{
+			URLs: h.URLs(i), Services: settings.Services,
+			SeedFile: filepath.Join(settings.Dir, "service.seed"), IssuerSeedFile: filepath.Join(settings.Dir, "issuer.seed"),
+			XKeySeedFile: filepath.Join(settings.Dir, "xkey.seed"),
+		}, natscallout.Deps{ServiceToken: h.verify, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, h.decide)
+		if err != nil {
+			return nil, err
+		}
+		h.callouts = append(h.callouts, callout)
+		if err := callout.Ready(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return h, nil
+}
+
+func (h *Hub) Close() {
+	for _, callout := range h.callouts {
+		callout.Close()
+	}
+	h.StopServers(0, 1, 2)
+}
+
+func Name(i int) string { return "n" + strconv.Itoa(i+1) }
+
+func (h *Hub) url(i int) string {
+	return "nats://" + net.JoinHostPort(h.host, strconv.Itoa(h.clients[i]))
+}
+
+// URLs are the servers' URLs, that of server first before the others.
+func (h *Hub) URLs(first int) []string {
+	urls := make([]string, Servers)
+	for i := range urls {
+		urls[i] = h.url((first + i) % Servers)
+	}
+	return urls
+}
+
+func (h *Hub) config(i int) string {
+	var routes []string
+	for _, port := range h.routes {
+		routes = append(routes, strconv.Quote("nats-route://"+net.JoinHostPort(h.host, strconv.Itoa(port))))
+	}
+	return fmt.Sprintf(`server_name: %q
+jetstream { store_dir: %q }
+cluster {
+  name: "audit-hub"
+  listen: %q
+  no_advertise: true
+  routes: [ %s ]
+}
+%s`, Name(i), filepath.Join(h.settings.Dir, Name(i)), net.JoinHostPort(h.host, strconv.Itoa(h.routes[i])),
+		strings.Join(routes, ", "), testnats.CalloutAuthorization(h.keys, h.settings.Static...))
+}
+
+// StartServers starts the servers of the indexes in which, together, and returns once each one
+// takes clients and the hub has a JetStream leader that every running server follows.
+func (h *Hub) StartServers(ctx context.Context, which ...int) error {
+	for _, i := range which {
+		path := filepath.Join(h.settings.Dir, Name(i)+".conf")
+		if err := os.WriteFile(path, []byte(h.config(i)), 0o600); err != nil {
+			return err
+		}
+		options, err := natsserver.ProcessConfigFile(path)
+		if err != nil {
+			return fmt.Errorf("read the configuration of %s: %w", Name(i), err)
+		}
+		options.Host, options.Port, options.NoSigs = h.host, h.clients[i], true
+		options.LameDuckDuration, options.LameDuckGracePeriod = h.settings.LameDuck, h.settings.LameDuckGrace
+		options.NoLog = true
+		server, err := natsserver.NewServer(options)
+		if err != nil {
+			return fmt.Errorf("make %s: %w", Name(i), err)
+		}
+		h.mu.Lock()
+		h.servers[i] = server
+		h.mu.Unlock()
+		go server.Start()
+	}
+	return h.until(ctx, "the hub's servers to take clients and to follow one JetStream leader", func() bool {
+		leaders, running := 0, h.running()
+		for _, server := range running {
+			if !server.ReadyForConnections(poll) || !server.JetStreamIsCurrent() {
+				return false
+			}
+			if server.JetStreamIsLeader() {
+				leaders++
+			}
+		}
+		return leaders == 1 && len(running) > Servers/2
+	})
+}
+
+const poll = 20 * time.Millisecond
+
+func (h *Hub) until(ctx context.Context, what string, holds func() bool) error {
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for !holds() {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waited for %s: %w", what, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+func (h *Hub) running() []*natsserver.Server {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(h.servers), func(s *natsserver.Server) bool { return s == nil })
+}
+
+// StopServers stops the servers of the indexes in which, all at once.
+func (h *Hub) StopServers(which ...int) {
+	var stopping sync.WaitGroup
+	for _, i := range which {
+		h.mu.Lock()
+		server := h.servers[i]
+		h.servers[i] = nil
+		h.mu.Unlock()
+		if server != nil {
+			stopping.Go(func() {
+				server.Shutdown()
+				server.WaitForShutdown()
+			})
+		}
+	}
+	stopping.Wait()
+}
+
+// RetireServer stops server i as an update of the hub does: it tells its clients first, and closes
+// them after the grace.
+func (h *Hub) RetireServer(i int) {
+	h.mu.Lock()
+	server := h.servers[i]
+	h.servers[i] = nil
+	h.mu.Unlock()
+	server.LameDuckShutdown()
+	server.WaitForShutdown()
+}
+
+// ClientsOf are the names of the servers that hold a connection of the client name, one for each
+// connection.
+func (h *Hub) ClientsOf(name string) []string {
+	var on []string
+	for _, server := range h.running() {
+		connections, err := server.Connz(&natsserver.ConnzOptions{Limit: 10_000})
+		if err != nil {
+			continue
+		}
+		for _, connection := range connections.Conns {
+			if connection.Name == name {
+				on = append(on, server.Name())
+			}
+		}
+	}
+	return on
+}
+
+// Refuse makes the callout refuse the service name from now on, until it is called with "".
+func (h *Hub) Refuse(name string) { h.refused.Store(&name) }
+
+// Refusals is how many connections Refuse has refused.
+func (h *Hub) Refusals() int { return int(h.refusals.Load()) }
+
+func (h *Hub) decide(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+	decision, err := natscallout.Decide(ctx, deps, services, req)
+	if err != nil {
+		return decision, err
+	}
+	if refused := h.refused.Load(); refused != nil && *refused == decision.Name {
+		h.refusals.Add(1)
+		return natscallout.Decision{}, errors.New("the hub was told to refuse the service")
+	}
+	if grant, given := h.settings.Granted[decision.Name]; given {
+		decision.Grant = grant
+	}
+	if h.settings.UserLife > 0 {
+		if end := time.Now().Add(h.settings.UserLife); end.Before(decision.Expires) {
+			decision.Expires = end
+		}
+	}
+	return decision, nil
+}
+
+type tokenClaims struct {
+	Account string `json:"sub"`
+	Issued  int64  `json:"iat"`
+	Expiry  int64  `json:"exp"`
+}
+
+// Token is a platform token of service's account that ends after life.
+func (h *Hub) Token(service config.NATSService, life time.Duration) string {
+	now := time.Now()
+	claims, err := json.Marshal(tokenClaims{Account: service.Account.Address, Issued: now.Unix(), Expiry: now.Add(life).Unix()})
+	if err != nil {
+		panic(err)
+	}
+	text := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`)) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	return text + "." + h.signature(text)
+}
+
+func (h *Hub) signature(text string) string {
+	mac := hmac.New(sha256.New, h.secret)
+	mac.Write([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (h *Hub) verify(_ context.Context, raw string) (identity.Caller, error) {
+	cut := strings.LastIndex(raw, ".")
+	if cut < 0 || !hmac.Equal([]byte(raw[cut+1:]), []byte(h.signature(raw[:cut]))) {
+		return identity.Caller{}, errors.New("the token is not one of the hub's")
+	}
+	_, encoded, _ := strings.Cut(raw[:cut], ".")
+	text, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	var claims tokenClaims
+	if err := json.Unmarshal(text, &claims); err != nil {
+		return identity.Caller{}, err
+	}
+	i := slices.IndexFunc(h.settings.Services, func(s config.NATSService) bool { return s.Account.Address == claims.Account })
+	if i < 0 {
+		return identity.Caller{}, errors.New("the token's account has no service")
+	}
+	return identity.Caller{Account: h.settings.Services[i].Account, IssuedAt: time.Unix(claims.Issued, 0), Expiry: time.Unix(claims.Expiry, 0)}, nil
+}
+
+// Service is the entry of the hub's callout with the kind given, and false where it has none.
+func (h *Hub) Service(kind config.NATSServiceKind) (config.NATSService, bool) {
+	i := slices.IndexFunc(h.settings.Services, func(s config.NATSService) bool { return s.Kind == kind })
+	if i < 0 {
+		return config.NATSService{}, false
+	}
+	return h.settings.Services[i], true
+}
+
+// AsService is the credential of service, by a token that ends in an hour.
+func (h *Hub) AsService(service config.NATSService) nats.Option {
+	return nats.UserInfoHandler(func() (string, string) { return service.User(), h.Token(service, time.Hour) })
+}
+
+// StaticKey is the key pair of the static user name. It is the same in each process, so a set of
+// makers can hold its public key before the hub starts.
+func StaticKey(name string) nkeys.KeyPair {
+	raw := sha256.Sum256([]byte("envoy audit reader's test hub: " + name))
+	pair, err := nkeys.FromRawSeed(nkeys.PrefixByteUser, raw[:])
+	if err != nil {
+		panic(err)
+	}
+	return pair
+}
+
+func StaticPublic(name string) string {
+	public, err := StaticKey(name).PublicKey()
+	if err != nil {
+		panic(err)
+	}
+	return public
+}
+
+func AsStatic(name string) nats.Option { return nats.Nkey(StaticPublic(name), StaticKey(name).Sign) }
+
+// FlowUser is the static user KeepAsking connects as.
+const FlowUser = "flow"
+
+// Flow is the static user that KeepAsking connects as, for Settings.Static.
+func Flow() testnats.StaticUser {
+	return testnats.StaticUser{NKey: StaticPublic(FlowUser), Publish: []string{"$JS.API.INFO", "$JS.API.STREAM.NAMES"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+// AwaitDeleted returns once the hub's JetStream leader holds no stream of the name given. A delete
+// is answered by the stream's own leader, and a restore of the name is refused until then.
+func (h *Hub) AwaitDeleted(ctx context.Context, stream string) error {
+	conn, err := nats.Connect(strings.Join(h.URLs(0), ","), AsStatic(FlowUser), nats.Name("audithub names"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return h.until(ctx, "the hub's leader to hold no stream "+stream, func() bool {
+		answer, err := conn.Request("$JS.API.STREAM.NAMES", nil, time.Second)
+		var names struct {
+			Streams []string        `json:"streams"`
+			Error   json.RawMessage `json:"error"`
+		}
+		return err == nil && json.Unmarshal(answer.Data, &names) == nil && names.Error == nil && !slices.Contains(names.Streams, stream)
+	})
+}
+
+const askEvery = 50 * time.Millisecond
+
+// KeepAsking sends the hub a JetStream API request every 50 ms until the function it returns is
+// called, so there is always an audit event to read while the hub has a leader. It outlives any
+// stop of the servers.
+func (h *Hub) KeepAsking() (stop func(), err error) {
+	conn, err := nats.Connect(strings.Join(h.URLs(0), ","), AsStatic(FlowUser), nats.Name("audithub "+FlowUser),
+		nats.MaxReconnects(-1), nats.ReconnectWait(askEvery), nats.IgnoreAuthErrorAbort(), nats.ReconnectBufSize(-1),
+		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	if err != nil {
+		return nil, err
+	}
+	stopped, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(askEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopped:
+				return
+			case <-ticker.C:
+				_ = conn.PublishRequest("$JS.API.INFO", nats.NewInbox(), nil)
+			}
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(stopped)
+		<-done
+		conn.Close()
+	}), nil
+}

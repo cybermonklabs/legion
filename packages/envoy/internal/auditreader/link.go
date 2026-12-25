@@ -1,0 +1,135 @@
+package auditreader
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+type link struct {
+	conn   *nats.Conn
+	sub    *nats.Subscription
+	events chan *nats.Msg
+	closed chan closure
+	lame   chan struct{}
+
+	started     time.Time
+	confirmed   time.Time
+	tokenExpiry time.Time
+
+	lameDuck  bool
+	lastEvent time.Time
+	reads     bool
+	taken     int
+	dropped   int
+	checked   time.Time
+
+	ids, missing map[string]struct{}
+}
+
+type closure struct {
+	at  time.Time
+	err error
+}
+
+const (
+	connectTimeout = 5 * time.Second
+	eventBuffer    = 1 << 15
+	pingsOut       = 2
+)
+
+func (r *Reader) dial() (*link, error) {
+	token, err := r.token()
+	if err != nil {
+		return nil, err
+	}
+	l := &link{
+		events: make(chan *nats.Msg, r.buffer), closed: make(chan closure, 1), lame: make(chan struct{}, 1),
+		started: time.Now(), ids: map[string]struct{}{}, missing: map[string]struct{}{},
+	}
+	l.tokenExpiry, _ = natscred.TokenExpiry(token)
+	l.conn, err = nats.Connect(strings.Join(r.config.Servers, ","),
+		nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-audit-reader "+r.config.Replica),
+		nats.Timeout(connectTimeout), nats.NoReconnect(), nats.DontRandomize(),
+		nats.PingInterval(r.config.Timing.Ping), nats.MaxPingsOutstanding(pingsOut),
+		nats.NoCallbacksAfterClientClose(),
+		nats.ClosedHandler(func(conn *nats.Conn) { l.closed <- closure{at: time.Now(), err: conn.LastError()} }),
+		nats.LameDuckModeHandler(func(*nats.Conn) {
+			select {
+			case l.lame <- struct{}{}:
+			default:
+			}
+		}),
+		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	if err != nil {
+		return nil, err
+	}
+	if l.sub, err = l.conn.ChanSubscribe(natsgrant.AuditSubject, l.events); err == nil {
+		err = l.conn.FlushTimeout(connectTimeout)
+	}
+	if refused := l.conn.LastError(); err == nil && errors.Is(refused, nats.ErrPermissionViolation) {
+		err = refused
+	}
+	if err != nil {
+		l.conn.Close()
+		return nil, fmt.Errorf("subscribe to the audit events: %w", err)
+	}
+	l.confirmed = time.Now()
+	l.checked = l.confirmed
+	return l, nil
+}
+
+func (l *link) lostFrom(c closure) time.Time {
+	last := cmp.Or(l.lastEvent, l.confirmed)
+	if last.Before(c.at) && (errors.Is(c.err, nats.ErrStaleConnection) || c.at.Sub(last) > silence) {
+		return last
+	}
+	return c.at
+}
+
+const silence = 5 * time.Second
+
+func (l *link) settled(at time.Time, settle time.Duration) bool {
+	return l != nil && !at.Before(l.confirmed.Add(settle))
+}
+
+func (l *link) messages() <-chan *nats.Msg {
+	if l == nil {
+		return nil
+	}
+	return l.events
+}
+
+func (l *link) closures() <-chan closure {
+	if l == nil {
+		return nil
+	}
+	return l.closed
+}
+
+func (l *link) lameDucks() <-chan struct{} {
+	if l == nil {
+		return nil
+	}
+	return l.lame
+}
+
+func (l *link) close() {
+	if l != nil {
+		l.conn.Close()
+	}
+}
+
+func (l *link) read(at, sent time.Time) {
+	l.lastEvent = at
+	if !sent.IsZero() && sent.Before(at) {
+		l.lastEvent = sent
+	}
+}

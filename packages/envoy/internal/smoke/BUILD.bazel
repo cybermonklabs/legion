@@ -15,6 +15,7 @@ go_test(
     name = "smoke_test",
     size = "medium",  # keep
     srcs = [
+        "auditreader_test.go",
         "envoyinfra_test.go",
         "listener_test.go",
         "rdsbundle_test.go",

@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "auditreader",
+    srcs = [
+        "command.go",
+        "ledger.go",
+        "lines.go",
+        "link.go",
+        "makers.go",
+        "reader.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/auditreader",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/jsaudit",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "auditreader_test",
+    size = "small",
+    srcs = [
+        "handover_test.go",
+        "ledger_test.go",
+        "reader_live_test.go",
+    ],
+    embed = [":auditreader"],
+    deps = [
+        "//packages/envoy/internal/auditreader/audithub",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/jsaudit",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The Envoy image holds `envoy-audit-reader`, which reads the hub's JetStream audit events and writes a
+  line for each create, update, delete and restore of a stream, with who asked and whether the client is
+  one of the makers its arguments list. It also writes a heartbeat for each minute and a line for each
+  span in which it may have missed an event (`cmd/audit-reader/README.md`).
+  The NATS auth service takes three more kinds in `BROKER_NATS_SERVICES`: `audit-read` for the reader,
+  and `audit-drill` and `audit-drill-control`, whose one request deletes a stream that cannot exist, to
+  test an alert on the reader's lines. Deploy a broker that knows them before you add an entry: an older
+  broker refuses to start.
+time: 2026-12-25T12:36:00Z
+custom:
+    Issue: INFRA-9995
