@@ -41,7 +41,7 @@ other=$(printf 'const R = 2\n' | clean_git -C "$checkout" hash-object -w --stdin
 clean_git -C "$checkout" replace -f "$(clean_git -C "$checkout" rev-parse "$sha:r.go")" "$other"
 mkdir -p "$work/template/info"
 printf 'a.go text eol=crlf\n' >"$work/template/info/attributes"
-printf '[core]\n\tautocrlf = true\n[init]\n\ttemplateDir = %s\n' "$work/template" >"$work/home/.gitconfig"
+printf '[core]\n\tautocrlf = true\n[init]\n\ttemplateDir = %s\n[tar]\n\tumask = 0777\n' "$work/template" >"$work/home/.gitconfig"
 printf '*.txt text eol=crlf\n' >"$work/home/.config/git/attributes"
 
 cat >"$work/bin/bun" <<STUB

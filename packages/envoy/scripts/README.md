@@ -2108,12 +2108,12 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch. The archive is read from an empty bare repository, made with no template, that
 borrows the checkout's objects, and its promisor remote where the checkout is a partial clone. Its
-`git init`, `git config` and `git archive` run under `env -i` with `PATH` and `HOME` alone, so no
-`GIT_DIR`, `GIT_COMMON_DIR` or other git variable of the caller reaches them, with
-`GIT_ATTR_NOSYSTEM=1` and `GIT_NO_REPLACE_OBJECTS=1`, and `git archive` with
-`core.attributesFile=/dev/null`, `core.autocrlf=false` and `core.eol=lf` on its command line, which
-outrank every configuration, so no filter, attribute, replace ref, graft, template or line-ending
-setting of the checkout, the system or the caller changes a file of `<commit>`. It then runs
+`git init`, `git config` and `git archive` run under `env -i` with `PATH` alone, no `HOME`, and
+`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1` and
+`GIT_NO_REPLACE_OBJECTS=1`, so git reads no configuration, attributes or replace ref but the bare
+repository's own, and no `GIT_DIR`, `GIT_COMMON_DIR` or other git variable of the caller reaches it:
+no filter, attribute, replace ref, graft, template or setting such as `core.autocrlf` or `tar.umask`
+of the checkout, the system or the caller changes a file of `<commit>`. It then runs
 `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`

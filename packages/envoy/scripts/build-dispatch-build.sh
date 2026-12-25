@@ -198,10 +198,8 @@ else
   trap 'rm -rf -- "$archive_git"' EXIT
   objects=$(git -C "$source_repo" rev-parse --path-format=absolute --git-path objects) ||
     fail "git could not name the object directory of $source_repo."
-  archive_env=(GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1)
-  for name in PATH HOME; do
-    [[ -z "${!name+set}" ]] || archive_env+=("$name=${!name}")
-  done
+  archive_env=(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1)
+  [[ -z "${PATH+set}" ]] || archive_env+=("PATH=$PATH")
   env -i "${archive_env[@]}" git init -q --bare --template= "$archive_git" ||
     fail "git could not make the repository the archive of $sha is read from."
   printf '%s\n' "$objects" >"$archive_git/objects/info/alternates"
@@ -214,8 +212,7 @@ else
         fail "git could not set ${setting%%=*} in the repository the archive of $sha is read from."
     done
   fi
-  env -i "${archive_env[@]}" git --git-dir="$archive_git" -c core.attributesFile=/dev/null \
-    -c core.autocrlf=false -c core.eol=lf archive "$sha" | tar -x -C "$out/src" ||
+  env -i "${archive_env[@]}" git --git-dir="$archive_git" archive "$sha" | tar -x -C "$out/src" ||
     fail "the archive of $sha did not extract into $out/src."
 fi
 readonly src=$out/src
