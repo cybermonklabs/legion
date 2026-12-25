@@ -487,11 +487,11 @@ func TestAParkedRepairAnswerIsRecordedAsAReadOfItsSuiteOrAttempt(t *testing.T) {
 		newTestAttempt(9090, 2, 8090, sha, stamp(20)).delivery(t, seq.take()),
 		newTestSuite(8090, sha, 1, stamp(40)).delivery(t, seq.take()))
 	recordParked(t, pool, contracts.CIRepair{Repair: true, Kind: contracts.GithubCheckSuite, Repo: testRepo, ObjectID: 8090,
-		Reason: contracts.RepairOverdue, ReadAt: stamp(50), Phase: contracts.RepairPhaseObject}, stamp(51))
+		HeadSHA: sha, Reason: contracts.RepairOverdue, ReadAt: stamp(50), Phase: contracts.RepairPhaseObject}, stamp(51))
 	recordParked(t, pool, contracts.CIRepair{Repair: true, Kind: contracts.GithubWorkflowRun, Repo: testRepo, ObjectID: 9090,
-		Reason: contracts.RepairOverdue, ReadAt: stamp(60), Phase: contracts.RepairPhaseObject}, stamp(61))
+		HeadSHA: sha, Reason: contracts.RepairOverdue, ReadAt: stamp(60), Phase: contracts.RepairPhaseObject}, stamp(61))
 	recordParked(t, pool, contracts.CIRepair{Repair: true, Kind: contracts.GithubWorkflowRun, Repo: testRepo, ObjectID: 9090, Attempt: 1,
-		Reason: contracts.RepairOverdue, ReadAt: stamp(70), Phase: contracts.RepairPhaseObject}, stamp(71))
+		HeadSHA: sha, Reason: contracts.RepairOverdue, ReadAt: stamp(70), Phase: contracts.RepairPhaseObject}, stamp(71))
 	for _, check := range []struct {
 		query string
 		want  time.Time
