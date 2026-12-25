@@ -1133,8 +1133,10 @@ func sessionsTestServer(t *testing.T) *natsserver.Server {
 // Each registration sends its session's plugin and plugin version, as its spec gave them, on a
 // start, a follow and a move alike, and its transcript keeps what the request named, untrimmed,
 // with the client instance and whether a resume point went, and the times around the listener's
-// receipt. The whole-run ledger keeps every registration across record periods and each session's
-// labels trimmed as the listener counts them.
+// receipt. The moves are to a replacement that joined under the address its run file gives, and one
+// is of a session whose credential was revoked, which registers there with no connection. The
+// whole-run ledger keeps every registration across record periods and each session's labels trimmed
+// as the listener counts them.
 func TestRegistrationsKeepEachSessionsPluginAndRequestTimes(t *testing.T) {
 	t.Parallel()
 	srv := sessionsTestServer(t)
@@ -1159,13 +1161,16 @@ func TestRegistrationsKeepEachSessionsPluginAndRequestTimes(t *testing.T) {
 		}})
 	}))
 	t.Cleanup(listener.Close)
+	var revoked atomic.Bool
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
-		Listeners: map[string]*listenerclient.Client{
-			"a": {URL: listener.URL, HTTP: listener.Client()},
-			"b": {URL: listener.URL, HTTP: listener.Client()},
+		Connect: func(id string) (*nats.Conn, error) {
+			if id == "ses_plugin_c" && revoked.Load() {
+				return nil, errCredentialRevoked
+			}
+			return nats.Connect(srv.ClientURL())
 		},
-		Seed: 31, observed: true,
+		Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      31, observed: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1194,20 +1199,22 @@ func TestRegistrationsKeepEachSessionsPluginAndRequestTimes(t *testing.T) {
 	if got := driver.Registrations(); len(got) != 0 {
 		t.Fatalf("the new record period kept %+v", got)
 	}
-	if err := driver.MoveSession(ctx, specs[1].ID, "b"); err != nil {
+	revoked.Store(true)
+	if err := errors.Join(driver.RegisterListener("b", strings.TrimPrefix(listener.URL, "http://"), "a"),
+		driver.MoveSession(ctx, specs[1].ID, "b"), driver.MoveSession(ctx, specs[2].ID, "b")); err != nil {
 		t.Fatal(err)
 	}
 	ledger := driver.driverLedger()
-	if len(firstSnapshot.Registrations) != 3 || len(ledger.Registrations) != 5 || len(driver.Registrations()) != 1 {
-		t.Fatalf("registrations in first snapshot %d, whole run %d, current period %d; want 3, 5, 1", len(firstSnapshot.Registrations), len(ledger.Registrations), len(driver.Registrations()))
+	if len(firstSnapshot.Registrations) != 3 || len(ledger.Registrations) != 6 || len(driver.Registrations()) != 2 {
+		t.Fatalf("registrations in first snapshot %d, whole run %d, current period %d; want 3, 6, 2", len(firstSnapshot.Registrations), len(ledger.Registrations), len(driver.Registrations()))
 	}
 	mu.Lock()
 	taken := slices.Clone(requests)
 	mu.Unlock()
-	if len(taken) != 5 {
-		t.Fatalf("the listener took %d requests, want 5", len(taken))
+	if len(taken) != 6 {
+		t.Fatalf("the listener took %d requests, want 6", len(taken))
 	}
-	for i, specIndex := range []int{0, 1, 2, 0, 1} {
+	for i, specIndex := range []int{0, 1, 2, 0, 1, 2} {
 		spec, rec, got := specs[specIndex], ledger.Registrations[i], taken[i]
 		if got.request.Plugin != spec.Plugin || got.request.PluginVersion != spec.PluginVersion ||
 			rec.Plugin != spec.Plugin || rec.PluginVersion != spec.PluginVersion || !rec.RequestRecorded ||

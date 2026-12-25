@@ -599,7 +599,7 @@ func replyInbox(reply string) string {
 	return reply[:i]
 }
 
-// RegisterListener makes a new process generation available for session moves.
+// RegisterListener makes a new process generation, at its host and port, available for session moves.
 // It inherits the previous generation's HTTP client and authorization.
 func (s *ListenerSessions) RegisterListener(instanceID, address, previousInstanceID string) error {
 	s.mu.Lock()
@@ -611,7 +611,7 @@ func (s *ListenerSessions) RegisterListener(instanceID, address, previousInstanc
 	if previous == nil {
 		return fmt.Errorf("sessions: no listener configuration for %q", previousInstanceID)
 	}
-	s.cfg.Listeners[instanceID] = &listenerclient.Client{URL: address, Token: previous.Token, HTTP: previous.HTTP}
+	s.cfg.Listeners[instanceID] = &listenerclient.Client{URL: "http://" + address, Token: previous.Token, HTTP: previous.HTTP}
 	return nil
 }
 
