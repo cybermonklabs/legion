@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,7 +54,7 @@ func buildPushOf(n int, group, start string, run buildRun) map[string]any {
 	jobs := []any{}
 	if run.jobs {
 		jobs = []any{
-			map[string]any{"name": run.stem + "-plan", "role": "plan", "part": float64(0), "end": "complete"},
+			map[string]any{"name": run.stem + "-plan", "manager_uid": "uid-" + run.stem, "role": "plan", "part": float64(0), "end": "complete"},
 			map[string]any{"name": run.stem + "-p1", "role": "part", "part": float64(1), "end": "complete"},
 		}
 	}
@@ -75,11 +75,14 @@ func buildPushOf(n int, group, start string, run buildRun) map[string]any {
 func withBuildStaging(id, start string, ended any, verdict string, runs ...buildRun) func(map[string]any) {
 	return func(m map[string]any) {
 		group := "c3" + id[2:]
+		commit := strings.Repeat("c", 40)
 		pushes := []any{}
 		for i, run := range runs {
-			pushes = append(pushes, buildPushOf(i+1, group, start, run))
+			push := buildPushOf(i+1, group, start, run)
+			pushes = append(pushes, push)
+			withBuildPushEvidence(m, commit, push)
 		}
-		m["stagings"] = append(buildStagings(m), map[string]any{"id": id, "tester": "build", "sha": strings.Repeat("c", 40), "started_at": buildMinutes(start, -0.5),
+		m["stagings"] = append(buildStagings(m), map[string]any{"id": id, "tester": "build", "sha": commit, "started_at": buildMinutes(start, -0.5),
 			"ended_at": ended, "verdict": verdict, "pushes": pushes})
 	}
 }
@@ -106,6 +109,7 @@ func withEarlierPush(prefix string, before float64, run buildRun) func(map[strin
 				a["ref"] = renumbered[a["ref"].(string)]
 			}
 		}
+		withBuildPushEvidence(m, s["sha"].(string), earlier)
 	}
 }
 
@@ -134,10 +138,28 @@ func withBuildActivity(ref, at string) func(map[string]any) {
 	}
 }
 
+func withBuildPushEvidence(m map[string]any, commit string, launch any) {
+	push := launch.(map[string]any)
+	sent, ok := push["sent_at"].(string)
+	if !ok {
+		return
+	}
+	activity := m["activity"].([]any)
+	m["activity"] = append(activity, map[string]any{"id": float64(2000 + len(activity)), "before": strings.Repeat("0", 40), "after": commit,
+		"ref": "refs/heads/" + push["ref"].(string), "timestamp": sent, "activity_type": "branch_creation"})
+	for _, item := range buildLaunchOf(launch)["jobs"].([]any) {
+		job := item.(map[string]any)
+		if job["role"] == "plan" {
+			withPlanJob(job["name"].(string), ownJobsDispatch, sent)(m)
+		}
+	}
+}
+
 func withPlanJob(job, principal, at string) func(map[string]any) {
 	return func(m map[string]any) {
-		m["plan_jobs"] = append(m["plan_jobs"].([]any), map[string]any{"timestamp": at, "method": "io.k8s.batch.v1.jobs.create",
-			"resource": buildJobsPath + job, "principal": principal, "status_code": float64(0)})
+		row := recordedAuditRow(at, "create", job, principal, 0)
+		row["uid"] = "uid-" + strings.TrimSuffix(job, "-plan")
+		m["plan_jobs"] = append(m["plan_jobs"].([]any), row)
 	}
 }
 
@@ -208,6 +230,12 @@ func TestBuildTimeFromFile(t *testing.T) {
 		weekly      = "a1000003"
 		weeklyRef   = "automation/merge-bot-build/b2000003-0000-4000-8000-000000000003/1"
 		weeklyPush  = "not as launch 1 of staging a1000003-0000-4000-8000-000000000003 pushed it: commit 00000000000000000000000000000000000003ec, between 2026-12-10T05:59:55Z and 2026-12-10T06:00:00Z"
+		weeklyPlan  = "mbb-a1000003-1-q00031-plan"
+	)
+	earlyGitHubPush := editedActivity(1007, setField("timestamp", "2026-12-11T05:59:59Z"))
+	twoSlowRuns := allEdits(
+		withResultAt("a1000005", 0, "2026-12-11T06:12:00Z"),
+		func(m map[string]any) { buildStagingOf(m, "a1000005")["ended_at"] = "2026-12-11T06:12:30Z" },
 	)
 	for _, tc := range []struct {
 		name  string
@@ -216,6 +244,18 @@ func TestBuildTimeFromFile(t *testing.T) {
 		fault string
 	}{
 		{"pass", nil, 0, "launch 1 of staging a100000b-0000-4000-8000-00000000000b never pushed"},
+		{"legacy-recording-without-manager-uids", func(m map[string]any) {
+			for _, s := range buildStagings(m) {
+				if s.(map[string]any)["tester"] != "build" {
+					continue
+				}
+				for _, p := range s.(map[string]any)["pushes"].([]any) {
+					for _, j := range buildLaunchOf(p)["jobs"].([]any) {
+						delete(j.(map[string]any), "manager_uid")
+					}
+				}
+			}
+		}, 0, "the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
 		{"eleven-minutes", eachResultAfter(11), 1, "the 90th percentile of the week's 10 group runs is 11m0s, over 10 minutes"},
 		{"journal-push-time-late", allEdits(eachResultAfter(11), withJournalLate(2)), 1, "the 90th percentile of the week's 10 group runs is 11m0s, over 10 minutes"},
 		{"pushed-launch-without-job-left-out", withEarlierPush("a1000001", 5, buildRun{outcome: "none", resultAt: 1}), 1,
@@ -238,6 +278,18 @@ func TestBuildTimeFromFile(t *testing.T) {
 			"GitHub's activity shows " + weeklyRef + " pushed with commit " + strings.Repeat("9", 40) + " at 2026-12-10T06:00:00Z (activity 1004), " + weeklyPush},
 		{"push-at-a-launchs-ref-at-another-time", editedActivity(1004, func(a map[string]any) { a["timestamp"] = "2026-12-10T06:05:00Z" }), 1,
 			"GitHub's activity shows " + weeklyRef + " pushed with commit 00000000000000000000000000000000000003ec at 2026-12-10T06:05:00Z (activity 1004), " + weeklyPush},
+		{"github-push-makes-the-week-too-slow", earlyGitHubPush, 1, "the 90th percentile of the week's 10 group runs is 10m1s, over 10 minutes"},
+		{"missing-github-push-hides-a-slow-run", allEdits(earlyGitHubPush, func(m map[string]any) {
+			m["activity"] = slices.DeleteFunc(m["activity"].([]any), func(a any) bool { return a.(map[string]any)["id"] == float64(1007) })
+		}), 3, "automation/merge-bot-build/b2000005-0000-4000-8000-000000000005/1"},
+		{"two-github-creations-match-one-launch", func(m map[string]any) {
+			editedActivity(1004, func(a map[string]any) {
+				m["activity"] = append(m["activity"].([]any), map[string]any{
+					"id": float64(9999), "ref": a["ref"], "before": a["before"], "after": a["after"],
+					"timestamp": "2026-12-10T05:59:59Z", "activity_type": "branch_creation",
+				})
+			})(m)
+		}, 1, weeklyRef},
 		{"staging-without-commit", func(m map[string]any) { delete(buildStagingOf(m, weekly), "sha") }, 3,
 			"build-service staging a1000003-0000-4000-8000-000000000003 names no commit"},
 		{"plan-job-without-launch", withPlanJob("mbb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"), 1,
@@ -249,9 +301,6 @@ func TestBuildTimeFromFile(t *testing.T) {
 		{"truncated-plan-create-with-job-labels", truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", true), 0,
 			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
 		{"truncated-plan-create-without-launch", allEdits(withPlanJob("mbb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"),
-			func(m map[string]any) {
-				m["plan_jobs"].([]any)[len(m["plan_jobs"].([]any))-1].(map[string]any)["uid"] = "uid-mbb-a1000099"
-			},
 			truncatedCreate("plan_jobs", "mbb-a1000099-1-q99999-plan", true)), 1,
 			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job mbb-a1000099-1-q99999-plan at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
 		{"truncated-create-without-job-labels", truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", false), 3,
@@ -262,10 +311,35 @@ func TestBuildTimeFromFile(t *testing.T) {
 			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "mbb-a1000003-1-q00031-part1", which is not named as the build service names its Jobs`},
 		{"audit-log-empty-while-the-journal-records-plan-jobs", func(m map[string]any) { m["plan_jobs"] = []any{} }, 3,
 			"the audit log shows no plan Job created in the week, and the journal records 11 plan Jobs of launches pushed in it"},
+		{"audit-log-missing-one-of-the-journals-plan-jobs", func(m map[string]any) {
+			m["plan_jobs"] = slices.DeleteFunc(m["plan_jobs"].([]any), func(a any) bool {
+				return a.(map[string]any)["resource"] == buildJobsPath+weeklyPlan
+			})
+		}, 3, weeklyPlan},
+		{"audited-plan-job-has-a-different-uid-from-the-journal", func(m map[string]any) {
+			push := buildStagingOf(m, weekly)["pushes"].([]any)[0]
+			jobs := buildLaunchOf(push)["jobs"].([]any)
+			for _, j := range jobs {
+				if job := j.(map[string]any); job["name"] == weeklyPlan {
+					job["manager_uid"] = "uid-different-manager-job"
+				}
+			}
+		}, 1, "uid-mbb-a1000003-1-q00031"},
+		{"two-slow-runs", twoSlowRuns, 1, "the 90th percentile of the week's 10 group runs is 12m0s, over 10 minutes"},
+		{"duplicate-fast-staging-hides-slow-runs", allEdits(twoSlowRuns, func(m map[string]any) {
+			fast := buildStagingOf(m, "a1000001")
+			for range 10 {
+				m["stagings"] = append(buildStagings(m), fast)
+			}
+		}), 3, "a1000001-0000-4000-8000-000000000001"},
 		{"result-before-its-retry", withResultAt("a1000004", 1, "2026-12-10T12:02:30Z"), 3,
 			"push 2 of staging a1000004-0000-4000-8000-000000000004 has a passed result recorded at 2026-12-10T12:02:30Z, before its push at 2026-12-10T12:03:00Z"},
 		{"earlier-result-before-its-push", withResultAt("a1000004", 0, "2026-12-10T11:59:30Z"), 3,
 			"push 1 of staging a1000004-0000-4000-8000-000000000004 has a none result recorded at 2026-12-10T11:59:30Z, before its push at 2026-12-10T12:00:00Z"},
+		{"earlier-result-without-time", func(m map[string]any) {
+			push := buildStagingOf(m, "a1000004")["pushes"].([]any)[0]
+			delete(buildLaunchOf(push)["result"].(map[string]any), "recorded_at")
+		}, 3, "push 1 of staging a1000004-0000-4000-8000-000000000004 has a none result with no time"},
 		{"no-full-run", func(m map[string]any) {
 			m["stagings"] = slices.DeleteFunc(buildStagings(m), func(s any) bool {
 				id := s.(map[string]any)["id"].(string)
@@ -313,6 +387,69 @@ func TestBuildTimeFromFile(t *testing.T) {
 			checkFindings(t, fixtureCase{tc.name, tc.code, tc.fault}, nil, code, text)
 		})
 	}
+	t.Run("github-push-600ms-after-journal", func(t *testing.T) {
+		t.Parallel()
+		code, text := runEditedFixture(t, "build-time", "week", func(m map[string]any) {
+			buildStagingOf(m, weekly)["pushes"].([]any)[0].(map[string]any)["sent_at"] = "2026-12-10T05:59:59.4Z"
+		})
+		switch code {
+		case 0:
+			checkResult(t, fixtureCase{code: 0, fault: "the 90th percentile of the week's 10 group runs is 10m0s"}, code, text)
+		case 3:
+			if !strings.Contains(text, "UNKNOWN: ") || !strings.Contains(text, weeklyRef) || strings.Contains(text, "FAIL: ") {
+				t.Fatalf("exit = %d, want UNKNOWN about the launch's push time: %s", code, text)
+			}
+		default:
+			t.Fatalf("exit = %d, want PASS or UNKNOWN for 600ms clock skew: %s", code, text)
+		}
+	})
+}
+
+func serveBuildTimeStagings(w http.ResponseWriter, fixture map[string]any, day string) {
+	stagings := []any{}
+	for _, item := range buildStagings(fixture) {
+		s := item.(map[string]any)
+		if !strings.HasPrefix(s["started_at"].(string), day) {
+			continue
+		}
+		row := map[string]any{
+			"id": s["id"], "tester": s["tester"], "sha": s["sha"], "started_at": s["started_at"],
+			"ended_at": s["ended_at"], "verdict": s["verdict"], "group_id": s["id"], "half_of": nil,
+			"base_sha": strings.Repeat("a", 40), "tree": strings.Repeat("b", 40),
+			"members": []any{}, "cancels": []any{}, "retried": []any{}, "left": []any{},
+		}
+		if row["sha"] == nil {
+			row["sha"] = strings.Repeat("c", 40)
+		}
+		pushes := []any{}
+		for _, item := range s["pushes"].([]any) {
+			p := item.(map[string]any)
+			push := map[string]any{
+				"n": p["n"], "ref": p["ref"], "reason": p["reason"], "intended_at": p["intended_at"], "sent_at": p["sent_at"],
+				"run": 0, "run_url": "", "retry": []any{}, "base_runs": []any{},
+			}
+			if launch, ok := p["build"].(map[string]any); ok {
+				jobs := []any{}
+				for _, item := range launch["jobs"].([]any) {
+					j := item.(map[string]any)
+					uid := j["manager_uid"]
+					if uid == nil {
+						uid = "uid-" + j["name"].(string)
+					}
+					jobs = append(jobs, map[string]any{
+						"name": j["name"], "role": j["role"], "part": j["part"], "end": j["end"], "run": j["name"],
+						"manager_uid": uid, "arch": "", "token": "run-token", "worker": "", "worker_uid": "", "lost_reason": "",
+						"pods": []any{}, "manifest_digest": "", "group_exit": "", "objects": []any{},
+					})
+				}
+				push["build"] = map[string]any{"jobs": jobs, "result": launch["result"]}
+			}
+			pushes = append(pushes, push)
+		}
+		row["pushes"] = pushes
+		stagings = append(stagings, row)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -334,13 +471,7 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 			}
 			day := r.URL.Query().Get("day")
 			days = append(days, day)
-			stagings := []any{}
-			for _, s := range buildStagings(fixture) {
-				if strings.HasPrefix(s.(map[string]any)["started_at"].(string), day) {
-					stagings = append(stagings, s)
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
+			serveBuildTimeStagings(w, fixture, day)
 		case "/repos/cybermonklabs/legion/activity":
 			activity := append([]any{
 				map[string]any{"id": 1, "ref": "refs/heads/automation/merge-bot/c3000001/1", "timestamp": "2026-12-15T12:00:00Z", "activity_type": "branch_creation"},
@@ -356,7 +487,8 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("DISPATCH_TOKEN", "")
-	args := fakeGcloud(t, gcloudLog(t, fixture["plan_jobs"].([]any)))
+	truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", true)(fixture)
+	args := fakeGcloudWithUnlabeledCreate(t, fixture["plan_jobs"].([]any), ownJobsPerson, "2026-12-10T06:01:00Z")
 	record := filepath.Join(t.TempDir(), "build-time.json")
 	var stdout, stderr bytes.Buffer
 	setBuildManager(t, "")
@@ -371,7 +503,7 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	for _, want := range []string{
 		"logging\nread\n", "--project=build-project", "--format=json", `resource.labels.cluster_name="build-cluster"`,
 		`protoPayload.methodName="io.k8s.batch.v1.jobs.create"`,
-		`(protoPayload.resourceName=~"^batch/v1/namespaces/builds-ns/jobs/[^/]+-plan(-[a-z0-9]{5})?$" OR (protoPayload.resourceName="batch/v1/namespaces/builds-ns/jobs" AND labels."audit.k8s.io/truncated"="true"))`,
+		`protoPayload.resourceName=~"^batch/v1/namespaces/builds-ns/jobs/[^/]+-plan(-[a-z0-9]{5})?$"`,
 		`timestamp>="2026-12-09T05:00:00Z"`, `timestamp<"2026-12-16T05:00:00Z"`,
 	} {
 		if !strings.Contains(call, want) {
@@ -407,48 +539,90 @@ func TestBuildTimeActivityPagesStayOnTheGitHubOrigin(t *testing.T) {
 	if err := json.Unmarshal(b, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
-	var elsewhere []string
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		elsewhere = append(elsewhere, r.URL.Path+" Authorization="+r.Header.Get("Authorization"))
-		mu.Unlock()
-		_ = json.NewEncoder(w).Encode([]any{map[string]any{"id": 1, "ref": "refs/heads/main", "timestamp": "2026-12-01T00:00:00Z", "activity_type": "push"}})
-	}))
-	defer other.Close()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v2/merge-bot/staging":
-			stagings := []any{}
-			for _, s := range buildStagings(fixture) {
-				if strings.HasPrefix(s.(map[string]any)["started_at"].(string), r.URL.Query().Get("day")) {
-					stagings = append(stagings, s)
+	const (
+		token   = "dummy-github-token"
+		nextURL = "/repositories/1/activity?after=two&per_page=100"
+	)
+	oldActivity := []any{map[string]any{"id": 1, "ref": "refs/heads/main", "timestamp": "2026-12-01T00:00:00Z", "activity_type": "push"}}
+	for _, tc := range []struct {
+		name      string
+		localPage bool
+		code      int
+	}{
+		{"same-origin-link", true, 0},
+		{"off-origin-link", false, 3},
+		{"off-origin-redirect", true, 3},
+		{"cyclic-link", true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var elsewhere, pageReads atomic.Int32
+			var forwardedToken atomic.Bool
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				elsewhere.Add(1)
+				if r.Header.Get("Authorization") == "Bearer "+token {
+					forwardedToken.Store(true)
 				}
+				_ = json.NewEncoder(w).Encode(oldActivity)
+			}))
+			defer other.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/merge-bot/staging":
+					serveBuildTimeStagings(w, fixture, r.URL.Query().Get("day"))
+				case "/repos/cybermonklabs/legion/activity":
+					if r.Header.Get("Authorization") != "Bearer "+token {
+						t.Error("the GitHub origin did not receive the placeholder credential")
+					}
+					target := other.URL + nextURL
+					if tc.localPage {
+						target = "http://" + r.Host + nextURL
+					}
+					w.Header().Set("Link", "<"+target+`>; rel="next"`)
+					_ = json.NewEncoder(w).Encode(fixture["activity"])
+				case "/repositories/1/activity":
+					reads := pageReads.Add(1)
+					if tc.name == "off-origin-redirect" {
+						http.Redirect(w, r, other.URL+nextURL, http.StatusFound)
+						return
+					}
+					if tc.name == "cyclic-link" && reads == 1 {
+						w.Header().Set("Link", "<http://"+r.Host+nextURL+`>; rel="next"`)
+						_ = json.NewEncoder(w).Encode([]any{map[string]any{"id": 2, "ref": "refs/heads/main", "timestamp": "2026-12-09T06:00:00Z", "activity_type": "push"}})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(oldActivity)
+				default:
+					t.Errorf("unexpected read %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			t.Setenv("DISPATCH_TOKEN", "")
+			t.Setenv("GH_TOKEN", token)
+			fakeGcloud(t, gcloudLog(t, fixture["plan_jobs"].([]any)))
+			setBuildManager(t, "")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"build-time", "--from", "2026-12-09T05:00:00Z", "--github-api", server.URL}, &stdout, &stderr)
+			if hits := elsewhere.Load(); hits != 0 {
+				t.Errorf("the second origin %s received %d requests, placeholder credential received = %t", other.URL, hits, forwardedToken.Load())
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
-		case "/repos/cybermonklabs/legion/activity":
-			w.Header().Set("Link", "<"+other.URL+`/repositories/1/activity?after=two&per_page=100>; rel="next"`)
-			_ = json.NewEncoder(w).Encode(fixture["activity"])
-		default:
-			t.Errorf("unexpected read %s", r.URL)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	t.Setenv("DISPATCH_URL", server.URL)
-	t.Setenv("DISPATCH_TOKEN", "")
-	t.Setenv("GH_TOKEN", "dummy-github-token")
-	fakeGcloud(t, gcloudLog(t, fixture["plan_jobs"].([]any)))
-	var stdout, stderr bytes.Buffer
-	setBuildManager(t, "")
-	code := run(t.Context(), []string{"build-time", "--from", "2026-12-09T05:00:00Z", "--github-api", server.URL}, &stdout, &stderr)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(elsewhere) != 0 {
-		t.Errorf("the second origin %s was read: %q", other.URL, elsewhere)
-	}
-	if want := "leaves " + server.URL; code != 3 || !strings.Contains(stderr.String(), want) || strings.Contains(stdout.String(), "PASS") {
-		t.Fatalf("exit %d, want 3 naming %q: %s%s", code, want, &stdout, &stderr)
+			reads := int32(0)
+			if tc.localPage {
+				reads = 1
+			}
+			if got := pageReads.Load(); got != reads {
+				t.Errorf("read the GitHub origin's second page %d times, want %d", got, reads)
+			}
+			fault := "UNKNOWN: "
+			switch tc.name {
+			case "same-origin-link":
+				fault = "the 90th percentile of the week's 10 group runs is 10m0s"
+			case "off-origin-link":
+				fault = "leaves " + server.URL
+			}
+			checkResult(t, fixtureCase{tc.name, tc.code, fault}, code, stdout.String()+stderr.String())
+		})
 	}
 }
 

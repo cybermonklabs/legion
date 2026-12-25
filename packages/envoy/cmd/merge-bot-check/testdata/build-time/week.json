@@ -24,6 +24,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000000-1-q00001-plan",
+                "manager_uid": "uid-mbb-a1000000-1-q00001",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -62,6 +63,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000001-1-q00011-plan",
+                "manager_uid": "uid-mbb-a1000001-1-q00011",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -100,6 +102,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000002-1-q00021-plan",
+                "manager_uid": "uid-mbb-a1000002-1-q00021",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -138,6 +141,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000003-1-q00031-plan",
+                "manager_uid": "uid-mbb-a1000003-1-q00031",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -176,6 +180,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000004-1-q00041-plan",
+                "manager_uid": "uid-mbb-a1000004-1-q00041",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -204,6 +209,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000004-2-q00042-plan",
+                "manager_uid": "uid-mbb-a1000004-2-q00042",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -242,6 +248,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000005-1-q00051-plan",
+                "manager_uid": "uid-mbb-a1000005-1-q00051",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -280,6 +287,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000006-1-q00061-plan",
+                "manager_uid": "uid-mbb-a1000006-1-q00061",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -318,6 +326,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000007-1-q00071-plan",
+                "manager_uid": "uid-mbb-a1000007-1-q00071",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -356,6 +365,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000008-1-q00081-plan",
+                "manager_uid": "uid-mbb-a1000008-1-q00081",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -394,6 +404,7 @@
             "jobs": [
               {
                 "name": "mbb-a1000009-1-q00091-plan",
+                "manager_uid": "uid-mbb-a1000009-1-q00091",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
@@ -447,6 +458,7 @@
             "jobs": [
               {
                 "name": "mbb-a100000a-2-q00102-plan",
+                "manager_uid": "uid-mbb-a100000a-2-q00102",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"

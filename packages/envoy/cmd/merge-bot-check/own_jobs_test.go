@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func runEditedFixture(t *testing.T, sub, name string, edit func(map[string]any))
 	return code, stdout.String() + stderr.String()
 }
 
-func auditRow(at, method, job, principal string, code int) map[string]any {
+func recordedAuditRow(at, method, job, principal string, code int) map[string]any {
 	return map[string]any{"timestamp": at, "method": "io.k8s.batch.v1.jobs." + method, "resource": buildJobsPath + job,
 		"principal": principal, "status_code": float64(code)}
 }
@@ -204,9 +205,9 @@ func TestOwnJobsFromFile(t *testing.T) {
 			editAuditRows("create", "hand-made-a", setField("principal", "someone-else@example.com")), editAuditRows("delete", "hand-made-a", setField("principal", "someone-else@example.com")),
 			editAuditRows("create", "hand-made-b", setField("principal", "someone-else@example.com")), editAuditRows("delete", "hand-made-b", setField("principal", "someone-else@example.com"))), 3,
 			"Dispatch's Job hand-made-a is not named as the build service names its Jobs"},
-		{"foreign-job-deleted-by-dispatch", withAuditRow(auditRow("2026-12-25T13:05:00Z", "delete", ownJobsForeign, ownJobsDispatch, 0)), 1,
+		{"foreign-job-deleted-by-dispatch", withAuditRow(recordedAuditRow("2026-12-25T13:05:00Z", "delete", ownJobsForeign, ownJobsDispatch, 0)), 1,
 			"Dispatch's principal " + ownJobsDispatch + " sent a delete of the foreign Job " + ownJobsForeign},
-		{"foreign-job-delete-refused-by-the-manager", withAuditRow(auditRow("2026-12-25T13:05:00Z", "delete", ownJobsForeign, ownJobsDispatch, 7)), 1,
+		{"foreign-job-delete-refused-by-the-manager", withAuditRow(recordedAuditRow("2026-12-25T13:05:00Z", "delete", ownJobsForeign, ownJobsDispatch, 7)), 1,
 			"sent a delete of the foreign Job " + ownJobsForeign},
 		{"own-job-delete-denied", deniedDelete(ownJobsDelete), 1, "no successful delete of Dispatch's Job " + ownJobsDelete},
 		{"own-job-cancel-denied", deniedDelete(ownJobsCancel), 1, "no successful delete of Dispatch's Job " + ownJobsCancel},
@@ -216,6 +217,11 @@ func TestOwnJobsFromFile(t *testing.T) {
 			"no successful delete of Dispatch's Job " + ownJobsCancel},
 		{"own-job-deleted-under-another-uid", editAuditRows("delete", ownJobsDelete, setField("uid", "9e9e9e9e-0000-4000-8000-000000000001")), 1,
 			"the audit log shows no successful delete of Dispatch's Job " + ownJobsDelete + " by " + ownJobsDispatch + " of the Job it made (uid 5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e41, created at 2026-12-25T13:01:59.512Z) after its create; its deletes by that principal: delete at 2026-12-25T13:05:01.004Z, ok, Job uid 9e9e9e9e-0000-4000-8000-000000000001"},
+		{"own-job-deleted-and-another-uid-deleted", func(m map[string]any) {
+			row := recordedAuditRow("2026-12-25T13:06:00Z", "delete", ownJobsDelete, ownJobsDispatch, 0)
+			row["uid"] = "9e9e9e9e-0000-4000-8000-000000000001"
+			withAuditRow(row)(m)
+		}, 1, "9e9e9e9e-0000-4000-8000-000000000001"},
 		{"own-job-deleted-before-created", editAuditRows("delete", ownJobsDelete, setField("timestamp", "2026-12-25T13:01:00Z")), 1,
 			"the audit log shows no successful delete of Dispatch's Job " + ownJobsDelete + " by " + ownJobsDispatch + " of the Job it made (uid 5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e41, created at 2026-12-25T13:01:59.512Z) after its create; its deletes by that principal: delete at 2026-12-25T13:01:00Z, ok, Job uid 5d1f0c3e-2b6a-4f61-9a0e-6a7c1b2d3e41"},
 		{"own-job-delete-without-uid", editAuditRows("delete", ownJobsDelete, setField("uid", nil)), 3,
@@ -246,6 +252,8 @@ func TestOwnJobsFromFile(t *testing.T) {
 		{"own-jobs-created-by-two-principals", editAuditRows("create", ownJobsCancel, func(row map[string]any) { row["principal"] = ownJobsPerson }), 3,
 			"Dispatch's Job " + ownJobsCancel + " was created by " + ownJobsPerson},
 		{"foreign-job-not-created", withoutAuditRows("create", ownJobsForeign), 3, "no create of the foreign Job " + ownJobsForeign},
+		{"foreign-job-create-without-uid", editAuditRows("create", ownJobsForeign, setField("uid", nil)), 3, ownJobsForeign},
+		{"foreign-job-create-without-time", editAuditRows("create", ownJobsForeign, setField("timestamp", nil)), 3, ownJobsForeign},
 		{"foreign-job-created-by-dispatch", editAuditRows("create", ownJobsForeign, func(row map[string]any) { row["principal"] = ownJobsDispatch }), 3,
 			"the foreign Job " + ownJobsForeign + " was created by Dispatch's principal"},
 		{"own-jobs-are-one-job", func(m map[string]any) { m["own_job_to_cancel"] = ownJobsDelete }, 3, "one Job"},
@@ -283,7 +291,8 @@ func gcloudLog(t *testing.T, entries []any) []byte {
 			maps.Copy(labels, extra)
 		}
 		raw = append(raw, map[string]any{
-			"logName": "projects/build-project/logs/cloudaudit.googleapis.com%2Factivity", "timestamp": row["timestamp"], "protoPayload": payload, "labels": labels,
+			"insertId": row["timestamp"],
+			"logName":  "projects/build-project/logs/cloudaudit.googleapis.com%2Factivity", "timestamp": row["timestamp"], "protoPayload": payload, "labels": labels,
 			"resource": map[string]any{"type": "k8s_cluster", "labels": map[string]any{"cluster_name": "build-cluster", "location": "us-central1"}},
 		})
 	}
@@ -316,6 +325,45 @@ func fakeGcloud(t *testing.T, out []byte) (args func(*testing.T) []string) {
 			t.Fatalf("gcloud was not run: %v", err)
 		}
 		return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	}
+}
+
+func fakeGcloudWithUnlabeledCreate(t *testing.T, rows []any, principal, at string) func(*testing.T) []string {
+	t.Helper()
+	noise := recordedAuditRow(at, "create", "", principal, 0)
+	noise["resource"] = strings.TrimSuffix(buildJobsPath, "/")
+	noise["labels"] = map[string]any{"audit.k8s.io/truncated": "true"}
+	scoped := gcloudLog(t, rows)
+	unscoped := gcloudLog(t, slices.Concat(rows, []any{noise}))
+	clauses := regexp.MustCompile(`\([^()]*\)`)
+	principalFilter := `protoPayload.authenticationInfo.principalEmail="` + ownJobsDispatch + `"`
+	collectionFilter := `protoPayload.resourceName="` + strings.TrimSuffix(buildJobsPath, "/") + `"`
+	var called []string
+	previous := runCommand
+	t.Cleanup(func() { runCommand = previous })
+	runCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "gcloud" || len(args) < 3 || args[0] != "logging" || args[1] != "read" {
+			t.Fatalf("expected gcloud logging read, got %s %q", name, args)
+		}
+		called = args
+		for _, clause := range clauses.FindAllString(args[2], -1) {
+			if strings.Contains(clause, collectionFilter) && strings.Contains(clause, `labels."audit.k8s.io/truncated"="true"`) &&
+				strings.Contains(clause, principalFilter) && strings.Contains(clause, " AND ") &&
+				!strings.Contains(clause, " OR ") {
+				if strings.Contains(strings.Replace(args[2], clause, "", 1), principalFilter) {
+					t.Error("the principal filter must leave named Jobs by other principals visible")
+				}
+				return scoped, nil
+			}
+		}
+		return unscoped, nil
+	}
+	return func(t *testing.T) []string {
+		t.Helper()
+		if called == nil {
+			t.Fatal("gcloud was not run")
+		}
+		return called
 	}
 }
 
@@ -420,24 +468,37 @@ func TestOwnJobsLiveReadsATruncatedCreateByItsLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fixture map[string]any
-	if err := json.Unmarshal(b, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	truncatedCreate("entries", ownJobsCancel, true)(fixture)
-	args := fakeGcloud(t, gcloudLog(t, fixture["entries"].([]any)))
-	setBuildManager(t, "")
-	record := filepath.Join(t.TempDir(), "own-jobs.json")
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"own-jobs", "--foreign-job", ownJobsForeign, "--own-job", ownJobsDelete, "--own-job-to-cancel", ownJobsCancel, "--record", record}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("live exit = %d: %s%s", code, &stdout, &stderr)
-	}
-	if want := `(protoPayload.resourceName="batch/v1/namespaces/builds-ns/jobs" AND labels."audit.k8s.io/truncated"="true")`; !strings.Contains(strings.Join(args(t), "\n"), want) {
-		t.Errorf("gcloud's call lacks %s: %q", want, args(t))
-	}
-	if code, text := replay(t, "own-jobs", record); code != 0 {
-		t.Fatalf("replay exit = %d: %s", code, text)
+	for _, tc := range []struct {
+		name           string
+		noNamedForeign bool
+		code           int
+		fault          string
+	}{
+		{"named-foreign-create-and-unrelated-truncation", false, 0, "Dispatch's principal " + ownJobsDispatch + " created " + ownJobsDelete + " and " + ownJobsCancel},
+		{"no-named-foreign-create", true, 3, "no create of the foreign Job " + ownJobsForeign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fixture map[string]any
+			if err := json.Unmarshal(b, &fixture); err != nil {
+				t.Fatal(err)
+			}
+			truncatedCreate("entries", ownJobsCancel, true)(fixture)
+			if tc.noNamedForeign {
+				withoutAuditRows("create", ownJobsForeign)(fixture)
+			}
+			args := fakeGcloudWithUnlabeledCreate(t, fixture["entries"].([]any), ownJobsPerson, "2026-12-25T13:00:00.004Z")
+			setBuildManager(t, "")
+			record := filepath.Join(t.TempDir(), "own-jobs.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"own-jobs", "--foreign-job", ownJobsForeign, "--own-job", ownJobsDelete, "--own-job-to-cancel", ownJobsCancel, "--record", record}, &stdout, &stderr)
+			if slices.Contains(args(t), "--freshness=30d") {
+				t.Error("gcloud still reads 30 days of audit logs for one ownership probe")
+			}
+			want := fixtureCase{tc.name, tc.code, tc.fault}
+			checkFindings(t, want, nil, code, stdout.String()+stderr.String())
+			code, text := replay(t, "own-jobs", record)
+			checkFindings(t, want, nil, code, text)
+		})
 	}
 }
 

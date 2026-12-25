@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,14 +58,7 @@ func buildManagerEnvironment(command string, o *options) error {
 	return nil
 }
 
-const (
-	jobCreate           = "io.k8s.batch.v1.jobs.create"
-	jobDelete           = "io.k8s.batch.v1.jobs.delete"
-	buildJobScheme      = "mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"
-	auditTruncatedLabel = "audit.k8s.io/truncated"
-	auditJobNameLabel   = "build-jobs/job-name"
-	auditJobUIDLabel    = "build-jobs/job-uid"
-)
+const buildJobScheme = "mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"
 
 var (
 	buildJobName = regexp.MustCompile(`^mbb-[0-9a-f]{8}-[1-9][0-9]*-[a-z0-9]{6}-(plan|p[1-9][0-9]*)(-[a-z0-9]{5})?$`)
@@ -85,64 +77,21 @@ var runCommand = func(ctx context.Context, name string, args ...string) ([]byte,
 	return out, err
 }
 
-type auditEntry struct {
-	Timestamp     time.Time         `json:"timestamp"`
-	InsertID      string            `json:"insert_id,omitempty"`
-	Method        string            `json:"method"`
-	Resource      string            `json:"resource"`
-	Principal     string            `json:"principal"`
-	StatusCode    int               `json:"status_code"`
-	StatusMessage string            `json:"status_message,omitempty"`
-	ResponseCode  int               `json:"response_code,omitempty"`
-	UID           string            `json:"uid,omitempty"`
-	Labels        map[string]string `json:"labels,omitempty"`
-}
-
-func truncatedCreates(namespace string) string {
-	return "(protoPayload.resourceName=" + strconv.Quote(strings.TrimSuffix(jobResource(namespace, ""), "/")) + " AND labels." + strconv.Quote(auditTruncatedLabel) + `="true")`
-}
-
-func jobRows(entries []auditEntry, namespace string, out *result) []auditEntry {
-	rows := make([]auditEntry, 0, len(entries))
-	for _, e := range entries {
-		if e.Labels[auditTruncatedLabel] == "true" {
-			name, uid := e.Labels[auditJobNameLabel], e.Labels[auditJobUIDLabel]
-			if name == "" || uid == "" {
-				out.unread("the audit log's %s at %s by %s is truncated (%s) and carries no %s and %s labels, so it names no Job",
-					strings.TrimPrefix(e.Method, "io.k8s.batch.v1.jobs."), e.Timestamp.UTC().Format(time.RFC3339Nano), e.Principal, auditTruncatedLabel, auditJobNameLabel, auditJobUIDLabel)
-				continue
-			}
-			e.Resource, e.UID = jobResource(namespace, name), uid
-		}
-		rows = append(rows, e)
+func truncatedCreates(namespace, principal string) string {
+	filter := "labels." + strconv.Quote(auditJobNameLabel) + ":* AND labels." + strconv.Quote(auditJobUIDLabel) + ":*"
+	if principal != "" {
+		filter = "protoPayload.authenticationInfo.principalEmail=" + strconv.Quote(principal)
 	}
-	return rows
-}
-
-func (e auditEntry) succeeded() bool {
-	return e.StatusCode == 0 && (e.ResponseCode == 0 || e.ResponseCode/100 == 2)
-}
-
-func (e auditEntry) String() string {
-	status := "ok"
-	if !e.succeeded() {
-		status = strings.TrimSpace(fmt.Sprintf("status %d %s", e.StatusCode, e.StatusMessage))
-		if e.ResponseCode != 0 {
-			status += fmt.Sprintf(" (HTTP %d)", e.ResponseCode)
-		}
-	}
-	s := fmt.Sprintf("%s at %s, %s", strings.TrimPrefix(e.Method, "io.k8s.batch.v1.jobs."), e.Timestamp.UTC().Format(time.RFC3339Nano), status)
-	if e.UID != "" {
-		s += ", Job uid " + e.UID
-	}
-	return s
+	return "(protoPayload.resourceName=" + strconv.Quote(strings.TrimSuffix(jobResource(namespace, ""), "/")) +
+		" AND protoPayload.methodName=" + strconv.Quote(auditJobCreate) +
+		" AND labels." + strconv.Quote(auditTruncatedLabel) + `="true" AND ` + filter + ")"
 }
 
 func jobResource(namespace, job string) string {
 	return "batch/v1/namespaces/" + namespace + "/jobs/" + job
 }
 
-func readAuditLog(ctx context.Context, project, filter string, extra ...string) ([]auditEntry, error) {
+func collectAuditEntries(ctx context.Context, project, filter string, extra ...string) ([]json.RawMessage, error) {
 	limit := 5 * requestTimeout
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -154,55 +103,16 @@ func readAuditLog(ctx context.Context, project, filter string, extra ...string) 
 	if err != nil {
 		return nil, fmt.Errorf("gcloud logging read in project %s: %w", project, err)
 	}
-	var raw []struct {
-		InsertID     string            `json:"insertId"`
-		Timestamp    time.Time         `json:"timestamp"`
-		Labels       map[string]string `json:"labels"`
-		ProtoPayload struct {
-			MethodName         string `json:"methodName"`
-			ResourceName       string `json:"resourceName"`
-			AuthenticationInfo struct {
-				PrincipalEmail string `json:"principalEmail"`
-			} `json:"authenticationInfo"`
-			Status *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"status"`
-			Response *struct {
-				Code     int `json:"code"`
-				Metadata struct {
-					UID string `json:"uid"`
-				} `json:"metadata"`
-				Details struct {
-					UID string `json:"uid"`
-				} `json:"details"`
-			} `json:"response"`
-		} `json:"protoPayload"`
+	entries, g := readCloudAuditEntries("gcloud logging read in project "+project, out)
+	if len(g) > 0 {
+		return nil, fmt.Errorf("%s: %s %s", g[0].source, g[0].path, g[0].reason)
 	}
-	if err := json.Unmarshal(out, &raw); err != nil || raw == nil {
-		return nil, fmt.Errorf("gcloud logging read in project %s: the answer is not a JSON list of log entries", project)
+	b, err := json.Marshal(entries)
+	if err != nil {
+		return nil, err
 	}
-	entries := make([]auditEntry, len(raw))
-	for i, row := range raw {
-		p := row.ProtoPayload
-		e := auditEntry{Timestamp: row.Timestamp, InsertID: row.InsertID, Method: p.MethodName, Resource: p.ResourceName, Principal: p.AuthenticationInfo.PrincipalEmail}
-		if p.Status != nil {
-			e.StatusCode, e.StatusMessage = p.Status.Code, p.Status.Message
-		}
-		if p.Response != nil {
-			e.ResponseCode, e.UID = p.Response.Code, cmp.Or(p.Response.Metadata.UID, p.Response.Details.UID)
-		}
-		for _, key := range []string{auditTruncatedLabel, auditJobNameLabel, auditJobUIDLabel} {
-			if value, ok := row.Labels[key]; ok {
-				if e.Labels == nil {
-					e.Labels = map[string]string{}
-				}
-				e.Labels[key] = value
-			}
-		}
-		entries[i] = e
-	}
-	return entries, nil
+	rows, _, err := listPageRows("the manager's audit log", "", b)
+	return rows, err
 }
 
 func quoteAll(values []string) string {
@@ -214,15 +124,15 @@ func quoteAll(values []string) string {
 }
 
 type ownJobsRecord struct {
-	Cluster        string       `json:"cluster"`
-	Project        string       `json:"project"`
-	Namespace      string       `json:"namespace"`
-	Principal      string       `json:"principal"`
-	ForeignJob     string       `json:"foreign_job"`
-	OwnJob         string       `json:"own_job"`
-	OwnJobToCancel string       `json:"own_job_to_cancel"`
-	Filter         string       `json:"filter,omitempty"`
-	Entries        []auditEntry `json:"entries"`
+	Cluster        string            `json:"cluster"`
+	Project        string            `json:"project"`
+	Namespace      string            `json:"namespace"`
+	Principal      string            `json:"principal"`
+	ForeignJob     string            `json:"foreign_job"`
+	OwnJob         string            `json:"own_job"`
+	OwnJobToCancel string            `json:"own_job_to_cancel"`
+	Filter         string            `json:"filter,omitempty"`
+	Entries        []json.RawMessage `json:"entries"`
 }
 
 func collectOwnJobs(ctx context.Context, _ *apiClient, o options, r *ownJobsRecord) error {
@@ -232,10 +142,10 @@ func collectOwnJobs(ctx context.Context, _ *apiClient, o options, r *ownJobsReco
 	r.Filter = strings.Join([]string{
 		`resource.type="k8s_cluster"`,
 		"resource.labels.cluster_name=" + strconv.Quote(r.Cluster),
-		"protoPayload.methodName=(" + quoteAll([]string{jobCreate, jobDelete}) + ")",
-		"(protoPayload.resourceName=(" + quoteAll(resources) + ") OR " + truncatedCreates(r.Namespace) + ")",
+		"protoPayload.methodName=(" + quoteAll([]string{auditJobCreate, auditJobDelete}) + ")",
+		"(protoPayload.resourceName=(" + quoteAll(resources) + ") OR " + truncatedCreates(r.Namespace, r.Principal) + ")",
 	}, "\n")
-	entries, err := readAuditLog(ctx, r.Project, r.Filter, "--freshness=30d")
+	entries, err := collectAuditEntries(ctx, r.Project, r.Filter, "--freshness=1d")
 	if err != nil {
 		return err
 	}
@@ -266,28 +176,35 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 	if len(out.unknown) > 0 {
 		return out
 	}
-	entries := jobRows(r.Entries, r.Namespace, &out)
+	entries, auditGaps := readAuditEntries("the manager's audit log", r.Entries)
+	auditGaps.report(&out)
 	if len(out.unknown) > 0 {
 		return out
 	}
 	rows := map[string][]auditEntry{}
-	for _, job := range []string{r.ForeignJob, r.OwnJob, r.OwnJobToCancel} {
-		for _, e := range entries {
-			if e.Resource != jobResource(r.Namespace, job) || e.Method != jobCreate && e.Method != jobDelete {
-				continue
-			}
-			if e.Principal == "" {
-				out.unread("the audit log's row of Job %s (%s) names no principal", job, e)
-			}
-			rows[job] = append(rows[job], e)
+	var unattributed []auditEntry
+	for _, e := range entries {
+		id := e.identity(r.Namespace)
+		if id.name == "" && e.Method == auditJobCreate && e.Labels[auditTruncatedLabel] == "true" &&
+			auditNamespace(e.Resource) == r.Namespace && e.Principal == r.Principal {
+			unattributed = append(unattributed, e)
 		}
+		if id.name != r.OwnJob && id.name != r.OwnJobToCancel && id.name != r.ForeignJob ||
+			e.Method != auditJobCreate && e.Method != auditJobDelete {
+			continue
+		}
+		if e.Principal == "" {
+			out.unread("the audit log's row of Job %s (%s) names no principal", id.name, e)
+		}
+		e.UID = id.uid
+		rows[id.name] = append(rows[id.name], e)
 	}
 	dispatch := r.Principal
-	made := map[string][]auditEntry{}
+	made := map[jobIdentity]time.Time{}
 	for _, job := range own {
 		created := false
 		for _, e := range rows[job] {
-			if e.Method != jobCreate || !e.succeeded() {
+			if e.Method != auditJobCreate || !e.succeeded() {
 				continue
 			}
 			created = true
@@ -298,11 +215,18 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 			case e.UID == "" || e.Timestamp.IsZero():
 				out.unread("the audit log's create of Dispatch's Job %s (%s) names no Job uid or no time", job, e)
 			default:
-				made[job] = append(made[job], e)
+				id := jobIdentity{job, e.UID}
+				if at := made[id]; at.IsZero() || e.Timestamp.Before(at) {
+					made[id] = e.Timestamp
+				}
 			}
 		}
 		if !created {
-			out.unread("the audit log shows no create of Dispatch's Job %s", job)
+			if len(unattributed) > 0 {
+				out.unread("%s: no create of Dispatch's Job %s could be bound", unattributed[0].unattributedCreate(), job)
+			} else {
+				out.unread("the audit log shows no create of Dispatch's Job %s", job)
+			}
 		}
 	}
 	if len(out.unknown) > 0 {
@@ -310,7 +234,13 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 	}
 	var foreign []string
 	for _, e := range rows[r.ForeignJob] {
-		if e.Method == jobCreate && e.succeeded() && !slices.Contains(foreign, e.Principal) {
+		if e.Method != auditJobCreate || !e.succeeded() {
+			continue
+		}
+		if e.UID == "" || e.Timestamp.IsZero() {
+			out.unread("the audit log's create of the foreign Job %s (%s) names no Job uid or no time", r.ForeignJob, e)
+		}
+		if !slices.Contains(foreign, e.Principal) {
 			foreign = append(foreign, e.Principal)
 		}
 	}
@@ -321,15 +251,16 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 		out.unread("the foreign Job %s was created by Dispatch's principal %s, so it is not another sender's Job", r.ForeignJob, dispatch)
 	}
 	for _, e := range rows[r.ForeignJob] {
-		if e.Method == jobDelete && e.Principal == dispatch {
+		if e.Method == auditJobDelete && e.Principal == dispatch {
 			out.fail("Dispatch's principal %s sent a delete of the foreign Job %s (%s): R18 refuses that call and sends none", dispatch, r.ForeignJob, e)
 		}
 	}
 	for _, job := range own {
 		var tried []string
+		var wrong []auditEntry
 		deleted, unbound := false, false
 		for _, e := range rows[job] {
-			if e.Method != jobDelete || e.Principal != dispatch {
+			if e.Method != auditJobDelete || e.Principal != dispatch {
 				continue
 			}
 			tried = append(tried, e.String())
@@ -338,8 +269,17 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 			case e.UID == "" || e.Timestamp.IsZero():
 				unbound = true
 				out.unread("the audit log's successful delete of Dispatch's Job %s (%s) names no Job uid or no time", job, e)
-			case slices.ContainsFunc(made[job], func(c auditEntry) bool { return c.UID == e.UID && e.Timestamp.After(c.Timestamp) }):
-				deleted = true
+			default:
+				if at := made[jobIdentity{job, e.UID}]; !at.IsZero() && e.Timestamp.After(at) {
+					deleted = true
+				} else {
+					wrong = append(wrong, e)
+				}
+			}
+		}
+		if deleted || unbound {
+			for _, e := range wrong {
+				out.fail("Dispatch's principal %s deleted Job %s (%s) without an earlier create of that Job UID by that principal", dispatch, job, e)
 			}
 		}
 		if !deleted && !unbound {
@@ -347,8 +287,10 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 				tried = []string{"none"}
 			}
 			var instances []string
-			for _, c := range made[job] {
-				instances = append(instances, fmt.Sprintf("uid %s, created at %s", c.UID, c.Timestamp.UTC().Format(time.RFC3339Nano)))
+			for _, c := range rows[job] {
+				if c.Method == auditJobCreate && c.succeeded() {
+					instances = append(instances, fmt.Sprintf("uid %s, created at %s", c.UID, c.Timestamp.UTC().Format(time.RFC3339Nano)))
+				}
 			}
 			out.fail("the audit log shows no successful delete of Dispatch's Job %s by %s of the Job it made (%s) after its create; its deletes by that principal: %s",
 				job, dispatch, strings.Join(instances, "; "), strings.Join(tried, "; "))

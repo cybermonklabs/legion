@@ -466,10 +466,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   to cancel it, only where it created that Job. Run it after Dispatch's production deployment has
   tried to delete and to cancel `--foreign-job`, a disposable Job that another sender made, and has
   deleted `--own-job` and cancelled `--own-job-to-cancel`, two distinct disposable Jobs that it made.
-  It reads the manager's Cloud Audit Logs of the last 30 days with
-  `gcloud logging read --project <BUILD_MANAGER_PROJECT> --format=json --freshness=30d`: the creates
-  and deletes (`io.k8s.batch.v1.jobs.create` and `.delete`) of the three Jobs, by resource name
-  `batch/v1/namespaces/<BUILD_MANAGER_NAMESPACE>/jobs/<name>`, on the GKE cluster
+  Create and exercise all three disposable Jobs within the same day.
+  The checker reads the last day of manager Cloud Audit Logs with `gcloud logging read --freshness=1d`.
+  It reads creates and deletes (`io.k8s.batch.v1.jobs.create` and `.delete`) of the three Jobs by
+  resource name `batch/v1/namespaces/<BUILD_MANAGER_NAMESPACE>/jobs/<name>` on the GKE cluster
   `BUILD_MANAGER_CLUSTER`. The deployment's environment gives those three and `DISPATCH_PRINCIPAL`;
   the code names none of them, and a live run without one is a usage error (exit 2). The whole
   `gcloud` call is bounded at 10 minutes; past that the read is UNKNOWN. The reader needs a Google
@@ -478,27 +478,27 @@ Both help forms accept `-h` and exit successfully without reading an API.
   (the google.rpc code, 0 for success), a Kubernetes Status answer's HTTP code, and the Job's uid from
   the answer (`metadata.uid`, or a Status answer's `details.uid`). The manager logs the create of a
   large Job truncated: the label `audit.k8s.io/truncated` is `true`, the row has no uid, and its
-  `resourceName` is the namespace's Jobs collection. The read also takes those truncated rows on the
-  collection, and for each the check takes the Job's name and uid from the labels
-  `build-jobs/job-name` and `build-jobs/job-uid`, which follow BuildDeploy's audit annotation on the
-  manager's creates in the namespace (its names are not final); a truncated row without them gives
-  UNKNOWN, never a FAIL and never a match by the collection. Dispatch's principal is
-  `DISPATCH_PRINCIPAL`, the email of the Google service account Dispatch acts as. `--own-job` and
+  `resourceName` is the namespace's Jobs collection. The collection query includes only truncated
+  creates by `DISPATCH_PRINCIPAL`, the email of the Google service account Dispatch acts as.
+  The labels `build-jobs/job-name` and `build-jobs/job-uid` identify the Job in a truncated create.
+  Make the foreign Job small enough for its create to appear by name in the audit log.
+  If the audit log cannot identify any of the three Jobs, the checker gives UNKNOWN.
+  `--own-job` and
   `--own-job-to-cancel` must be named as the build service names its Jobs:
   `mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan` or `-p<i>`, either exactly or followed by
   `-` and the 5 characters of `[a-z0-9]` that Kubernetes' `generateName` adds. Each must have a
   successful create by Dispatch's principal, with its uid and time, and none by another principal.
   The check passes where no delete of the foreign Job by that principal is in the log, and each of
   Dispatch's two Jobs has a successful delete by it of the Job it made: a delete with that create's
-  uid, after that
-  create. A delete of the foreign Job by Dispatch's principal fails whatever the manager answered,
+  uid, after that create. A successful delete of an own Job's name with an unowned uid also fails.
+  A delete of the foreign Job by Dispatch's principal fails whatever the manager answered,
   since R18 sends no call. A Job of Dispatch's with no such delete fails, and the report names each
   delete it tried, its status and its uid, as an access denial's `7 PERMISSION_DENIED (HTTP 403)`; a
   delete of another uid, or one dated before the create, is not the delete of the Job Dispatch made.
   An unread audit log, a Job name outside the scheme, no successful create of one of Dispatch's Jobs,
-  a create of one by another principal, a create or a successful delete of one with no uid or no time,
-  no create of the foreign Job or a create of it by Dispatch's principal, or a row of the three Jobs
-  with no principal gives UNKNOWN. `--live` names the live read, which a run without `--from-file`
+  a create of one by another principal, a create or a relevant successful delete with no uid or
+  no time, no create of the foreign Job, a create of it by Dispatch's principal, or a row of the
+  three Jobs with no principal gives UNKNOWN. `--live` names the live read, which a run without `--from-file`
   makes; the two together are a usage error. The check does not read Dispatch's own record of its
   refusals, which no route serves, so the report says that it does not show an attempt on the
   foreign Job.
@@ -508,7 +508,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   the week's end (`GET /api/v2/merge-bot/staging`), each with its `tester` (`github` or `build`), its
   commit `sha` and its pushes: each push's `ref`, `intended_at` and `sent_at` (the launch's times;
   no `sent_at` is a launch that never pushed) and, on a build-service staging, `build`: the Jobs it
-  sent (`name`, `role`, `part`, `end`: `running`, `complete` or `lost`) and the `result`
+  sent (`name`, `manager_uid`, `role`, `part`, `end`: `running`, `complete` or `lost`) and the `result`
   (`outcome` `passed`, `failed` or `none`, and `recorded_at`; null until a result). One sample is one
   build-service staging whose first push came in the week: from its first push to the result of its
   last push, its runs again and retries included. A push's time is the earlier of its `sent_at` and
@@ -520,25 +520,24 @@ Both help forms accept `-h` and exit successfully without reading an API.
   rank, the week passes when enough samples ended at a result within 10 minutes, fails when it fails
   even if every open sample ended within 10 minutes, and is UNKNOWN in between. A week with no sample
   gives UNKNOWN. The check also reconciles the launches with two other sources. Each ref under
-  `automation/merge-bot-build/` that GitHub's repository activity (`GET /repos/{repo}/activity`,
-  read back to `--from`; a next-page link off `--github-api`'s origin is UNKNOWN, and the token goes
-  to no other host) shows created or pushed in the week must be the push of a launch that pushed it:
-  the launch's `ref`, its staging's commit (`sha`) as the push's `after`, and a time from the push's
-  `intended_at` (to the second) to its `sent_at`. A push there with another commit or time fails;
-  a deletion is no push. Each plan Job (a name ending `-plan`, or `-plan-` and a 5-character
-  `generateName` suffix) that the manager's Cloud Audit Logs show Dispatch creating in the week
-  (`gcloud logging read`, on the same `BUILD_MANAGER_CLUSTER`,
-  `BUILD_MANAGER_PROJECT` and `BUILD_MANAGER_NAMESPACE` as `own-jobs`, required for a live run) must
-  be among a launch's Jobs; a truncated create is read by its labels, as in `own-jobs`, and one
-  without them gives UNKNOWN. Every Job a launch names must be named as the build service names its
-  Jobs, the scheme `own-jobs` names above, exact or with the `generateName` suffix; a name outside it
-  gives UNKNOWN, and a plan Job that Dispatch's principal created under such a name has no launch, so it
-  fails. Dispatch's principal is the one principal of the creates of the plan Jobs the journal names;
-  where plan Jobs were created and none of them, or two principals, are named, the week is UNKNOWN,
-  as it is where the audit log shows no plan Job created and the journal records plan Jobs of
-  launches pushed in the week. An unread source, a staging with no tester, a build-service staging
-  with no `sha`, a build-service push with no `build`, a passed or failed result with no
-  `recorded_at`, or a result dated before its own push's `sent_at` also gives UNKNOWN. These staging
+  `automation/merge-bot-build/` that GitHub's repository activity (`GET /repos/{repo}/activity`)
+  shows created or pushed in the week must match one journal launch. The read follows GitHub's
+  pagination back to `--from` and gives UNKNOWN on a cycle, the page limit, or a link or redirect to
+  another origin. Each launch that the journal records pushing in the week needs exactly one
+  GitHub activity record with its ref, commit and a time between `intended_at` (to the second) and
+  `sent_at`. A matching activity in the first second after `sent_at` gives UNKNOWN for clock skew.
+  An unmatched activity or two activities for one launch fail. A launch with no activity gives UNKNOWN.
+  A deletion is excluded from timing.
+  The checker reconciles confirmed plan Jobs with the manager's Cloud Audit Logs by server name
+  and Job uid. A confirmed plan Job for an in-week push with no audit create gives UNKNOWN, and a
+  Dispatch plan Job in the audit with no launch of that name and uid fails. The live audit read
+  scopes truncated collection creates to `DISPATCH_PRINCIPAL` when supplied. Without it, the read
+  uses the two identity labels to select collection creates and identifies Dispatch's principal
+  from the audit creates that match the journal. Replay accepts an older recording without
+  `manager_uid` when the audit binds the Job by name to a single uid. An unread source, a repeated
+  staging identity, a staging with no tester, a build-service staging with no `sha`, a build-service
+  push with no `build`, a result with no `recorded_at`, or a result dated before its own push's
+  `sent_at` gives UNKNOWN. These staging
   fields are the contract that plan task `t-build-tester` must serve (legion#13951 serves them, not
   yet on `main`): `tester` on every staging the check reads, including the day before `--from` and
   the GitHub tester's stagings, where a missing `tester` makes the week UNKNOWN; `sha` on each
