@@ -183,7 +183,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 			reader := agentPodTestReader(t, fixture.bindings, nil)
 			f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL, podView: reader}), func(f *sightFixture) {
 				seedExec(t, f.rig.database, "place the visible session in SEEN",
-					`insert into session_projects (session_id, project_key) values ($1, $2)`, visible, sightSeen)
+					`insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, visible, sightSeen)
 			})
 			for _, prefix := range []string{"/api/v1", "/api/v2"} {
 				response := dispatchRequest(t, f.rig.handler, http.MethodGet, prefix+"/agents/pods?id="+visible, nil, sightOutsider)
@@ -206,7 +206,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 	}
 }
 
-func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
+func TestAgentReadsKeepUnplacedIdentityIndependentOfPodLabels(t *testing.T) {
 	t.Parallel()
 	const (
 		byOwnerLabel  = "fresh-pod-session"
@@ -223,8 +223,8 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 	}, nil)
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL, podView: reader}), func(f *sightFixture) {
 		seedMember(t, f.rig.database, f.rig.deps, foreignOwner, "full", "")
-		seedExec(t, f.rig.database, "record the second session's owner",
-			`insert into session_owners (session_id, login) values ($1, $2)`, byStoredOwner, sightControl)
+		seedExec(t, f.rig.database, "record unplaced canonical identities",
+			`insert into agent_sessions (id, person) values ($1, $3), ($2, $3)`, byOwnerLabel, byStoredOwner, sightControl)
 	})
 	check := func(t *testing.T) {
 		t.Helper()
@@ -237,7 +237,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 				for _, viewer := range []struct {
 					login string
 					want  []string
-				}{{sightControl, []string{byOwnerLabel, byStoredOwner}}, {sightOutsider, nil}, {foreignOwner, nil}} {
+				}{{sightControl, []string{byOwnerLabel, byStoredOwner}}, {sightOutsider, []string{byOwnerLabel, byStoredOwner}}, {foreignOwner, []string{byOwnerLabel, byStoredOwner}}} {
 					response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, viewer.login)
 					if response.Code != http.StatusOK {
 						t.Fatalf("GET %s as %s: %d %s", target, viewer.login, response.Code, response.Body.String())
@@ -266,9 +266,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 			}
 		}
 	}
-	t.Run("backfill complete", check)
-	seedExec(t, f.rig.database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	t.Run("backfill unfinished", check)
+	check(t)
 }
 
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
@@ -405,7 +403,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL, podView: reader}), func(f *sightFixture) {
 		for _, session := range []string{seenSession, impostorSession} {
 			seedExec(t, f.rig.database, "place "+session+" in SEEN",
-				`insert into session_projects (session_id, project_key) values ($1, $2)`, session, sightSeen)
+				`insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, session, sightSeen)
 		}
 	})
 	query := "?id=" + sightHiddenSession + "&id=" + seenSession + "&id=" + impostorSession
@@ -448,17 +446,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			want := slices.Sorted(slices.Values(row.want))
 			if !slices.Equal(got, want) {
 				t.Errorf("GET %s as %s answered sessions %v, want %v", row.path, row.login, got, want)
-			}
-		}
-	}
-	seedExec(t, f.rig.database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
-			for _, login := range []string{sightOutsider, sightControl} {
-				if got := answered(t, prefix+route, login); len(got) != 0 {
-					t.Errorf("GET %s%s as %s without the backfill marker: sessions %v, want none",
-						prefix, route, login, got)
-				}
 			}
 		}
 	}

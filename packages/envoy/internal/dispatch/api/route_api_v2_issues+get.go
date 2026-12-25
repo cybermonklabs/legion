@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
+		Method:     http.MethodGet, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/issues"),
 		Description: "List the issues, filtered. project=<key>, repeatable, keeps those projects' " +

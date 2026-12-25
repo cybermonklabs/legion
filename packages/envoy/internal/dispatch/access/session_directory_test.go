@@ -1,0 +1,51 @@
+package access
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+		('public', 'PUB', true, $1, array['PUB','PRIV']),
+		('private', 'PRIV', true, $2, array['PRIV','PUB']),
+		('unplaced', null, null, $2, array['PRIV'])`, alice, bob); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"public", "private", "unplaced", "missing", "public"}
+	for _, row := range []struct {
+		name string
+		viewer model.Viewer
+		want []string
+	}{
+		{"full outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, []string{"public", "public", "unplaced", "missing"}},
+		{"limited private person", model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, []string{"private", "unplaced"}},
+		{"limited unrelated person", model.Viewer{Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, []string{"private"}},
+		{"server", *model.ServerViewer, []string{"public", "private", "unplaced", "missing", "public"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			want := slices.Clone(row.want)
+			slices.Sort(want)
+			for _, sql := range []string{RosterSessionsSQL, `select listed.id from unnest($1::text[]) listed(id) where ` + SessionClause("listed.id", "$2")} {
+				rows, err := database.Pool.Query(ctx, sql, ids, VisibilityArgument(row.viewer))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("sessions=%v; want %v", got, want)
+				}
+			}
+		})
+	}
+}

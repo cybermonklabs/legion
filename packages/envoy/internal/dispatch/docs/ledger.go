@@ -41,33 +41,35 @@ type Ledger struct {
 	flushes         []*RoomFlush
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
-	stepRebuilt  []RebuiltDocument
-	queue        []WriteStep
-	sealed       bool
-	batch        *store.WriteBatch
-	afterWrites  []WriteStep
-	artifacts    map[string]refs.DocumentAddress
-	issues       map[string]struct{}
-	rooms        map[string]*pendingRoom
-	lockedRooms  map[string]*appendGateRead
-	numbers      map[string]int
-	latest       map[string]latestVersionRow
-	now          *time.Time
-	anchors      map[string][]*PendingAnchor
-	approvals    map[string]*model.Ask
-	reviews      map[string]model.ArtifactReview
-	referenced   map[refs.Target][]refs.Target
-	blockIndexes map[string]refs.BlockIndex
-	askParts     map[string]refs.ItemIndex
-	askBlocks    map[string]map[string]model.Ask
-	owedAuthors  map[string]map[string]model.Actor
-	askAuthors   map[string]map[string]model.Actor
-	restored     []string
-	settledAsks  map[string]asks.Settled
-	settleReads  map[string]*asks.HeldAnswerRead
-	partReads    map[string]*refs.ItemIndexRead
-	owners       map[string]artifactOwner
-	lockedOwners map[string]lockedOwner
+	stepRebuilt    []RebuiltDocument
+	queue          []WriteStep
+	sealed         bool
+	batch          *store.WriteBatch
+	afterWrites    []WriteStep
+	ownerRule      store.OwnerRule
+	ownerDocuments map[string]store.OwnerRule
+	artifacts      map[string]refs.DocumentAddress
+	issues         map[string]struct{}
+	rooms          map[string]*pendingRoom
+	lockedRooms    map[string]*appendGateRead
+	numbers        map[string]int
+	latest         map[string]latestVersionRow
+	now            *time.Time
+	anchors        map[string][]*PendingAnchor
+	approvals      map[string]*model.Ask
+	reviews        map[string]model.ArtifactReview
+	referenced     map[refs.Target][]refs.Target
+	blockIndexes   map[string]refs.BlockIndex
+	askParts       map[string]refs.ItemIndex
+	askBlocks      map[string]map[string]model.Ask
+	owedAuthors    map[string]map[string]model.Actor
+	askAuthors     map[string]map[string]model.Actor
+	restored       []string
+	settledAsks    map[string]asks.Settled
+	settleReads    map[string]*asks.HeldAnswerRead
+	partReads      map[string]*refs.ItemIndexRead
+	owners         map[string]artifactOwner
+	lockedOwners   map[string]lockedOwner
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
@@ -92,7 +94,7 @@ func (l *Ledger) Queue(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.queue = append(l.queue, step)
+	l.queue = append(l.queue, l.ownerStep(step))
 	return nil
 }
 
@@ -103,8 +105,51 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	l.afterWrites = append(l.afterWrites, step)
+	l.afterWrites = append(l.afterWrites, l.ownerStep(step))
 	return nil
+}
+
+// AsOwner keeps deferred writes under the rule of a repair. Its caller runs immediate
+// statements through store.AsOwner and must not return hidden repair data.
+func (l *Ledger) AsOwner(rule store.OwnerRule, repair func() error) error {
+	if l.tx == nil {
+		return errUnjoined
+	}
+	if l.sealed {
+		return ErrQueueSealed
+	}
+	before := l.ownerRule
+	l.ownerRule = rule
+	defer func() { l.ownerRule = before }()
+	return repair()
+}
+
+func (l *Ledger) ownerStep(step WriteStep) WriteStep {
+	rule := l.ownerRule
+	if rule == "" {
+		return step
+	}
+	return func(b *store.WriteBatch) (err error) {
+		store.QueueAsOwner(b, rule, func(b *store.WriteBatch) { err = step(b) })
+		return err
+	}
+}
+
+func (l *Ledger) ownerDocument(artifactID string) {
+	if l.ownerRule == "" {
+		return
+	}
+	if l.ownerDocuments == nil {
+		l.ownerDocuments = make(map[string]store.OwnerRule)
+	}
+	l.ownerDocuments[artifactID] = l.ownerRule
+}
+
+func (l *Ledger) withDocumentOwner(artifactID string, write func() error) error {
+	before := l.ownerRule
+	l.ownerRule = l.ownerDocuments[artifactID]
+	defer func() { l.ownerRule = before }()
+	return write()
 }
 
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
@@ -125,11 +170,11 @@ func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
 
 func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queue = append(ledger.queue, step)
+		ledger.queue = append(ledger.queue, ledger.ownerStep(step))
 		return nil
 	}
 	if batch := batchFor(ctx, tx); batch != nil {
-		return step(batch)
+		return ledgerFrom(ctx).ownerStep(step)(batch)
 	}
 	return store.RunWrite(ctx, tx, step)
 }
@@ -178,8 +223,9 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
+	hidden := ledger != nil && ledger.ownerRule != ""
 	return func(event model.Event) {
-		if ledger != nil {
+		if ledger != nil && !hidden {
 			ledger.events = append(ledger.events, event)
 		}
 	}
@@ -641,6 +687,7 @@ type ledgerAnnouncement struct {
 }
 
 func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Version) {
+	l.ownerDocument(artifactID)
 	for index := range l.announced {
 		if l.announced[index].artifactID == artifactID {
 			l.announced[index].head = version
@@ -954,6 +1001,7 @@ func (l *Ledger) endRebuilds() {
 }
 
 func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {
+	l.ownerDocument(artifactID)
 	l.versions = append(l.versions, ledgerVersion{artifactID: artifactID, version: version, capture: capture})
 	if write := l.liveWriteFor(artifactID); write != nil {
 		for _, author := range version.Authors {
@@ -975,6 +1023,7 @@ func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {
 	if l == nil {
 		return nil
 	}
+	l.ownerDocument(artifactID)
 	return l.live[artifactID]
 }
 
@@ -987,6 +1036,7 @@ func (l *Ledger) LostOps(artifactID string) ([]int, bool) {
 }
 
 func (l *Ledger) addLiveWrite(write *liveWrite) {
+	l.ownerDocument(write.artifactID)
 	if l.live == nil {
 		l.live = make(map[string]*liveWrite)
 	}
@@ -1004,22 +1054,26 @@ func (l *Ledger) commitWrites(ctx context.Context) error {
 
 func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	for _, written := range l.versions {
-		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {
+		if err := l.withDocumentOwner(written.artifactID, func() error {
+			return deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture)
+		}); err != nil {
 			return err
 		}
 	}
 	released := l.releasedAuthors()
 	for artifactID, seed := range l.seeds {
-		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
-			return err
-		}
-		if seed.owesNothing {
-			continue
-		}
-		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
-			continue
-		}
-		if err := recordLatestEditSource(ctx, l.tx, artifactID, &seed.actor); err != nil {
+		if err := l.withDocumentOwner(artifactID, func() error {
+			if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
+				return err
+			}
+			if seed.owesNothing {
+				return nil
+			}
+			if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
+				return nil
+			}
+			return recordLatestEditSource(ctx, l.tx, artifactID, &seed.actor)
+		}); err != nil {
 			return err
 		}
 	}
@@ -1028,14 +1082,16 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if write.actor == nil {
 			continue
 		}
-		pending := pendingAuthorsOf(write.credits, func(key string) persistence.Version { return write.creditedBy[key] })
-		if err := upsertPendingAuthors(ctx, l.tx, artifactID, pending); err != nil {
-			return err
-		}
-		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
-			return err
-		}
-		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
+		if err := l.withDocumentOwner(artifactID, func() error {
+			pending := pendingAuthorsOf(write.credits, func(key string) persistence.Version { return write.creditedBy[key] })
+			if err := upsertPendingAuthors(ctx, l.tx, artifactID, pending); err != nil {
+				return err
+			}
+			if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
+				return err
+			}
+			return recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write))
+		}); err != nil {
 			return err
 		}
 	}
@@ -1105,6 +1161,7 @@ func (l *Ledger) creditRooms() {
 }
 
 func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+	l.ownerDocument(artifactID)
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}

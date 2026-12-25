@@ -548,7 +548,7 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
 // began before the expiry and answered after it is refused too.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
-	if s.deps.Store == nil {
+	if s.deps.System == nil {
 		return model.Actor{}, nil
 	}
 	hash := sha256.Sum256([]byte(plaintext))
@@ -600,7 +600,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	var token identity.KeptToken
 	var left time.Duration
 	var useDue bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
 		       last_used_at is null or last_used_at < now() - interval '1 minute', false
 		from agent_tokens
@@ -631,7 +631,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 			if token.ReadOnly {
 				recordUse = `update agent_read_tokens ` + agentTokenUse
 			}
-			if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+			if _, err := s.deps.System.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
 				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
 			}
 		}

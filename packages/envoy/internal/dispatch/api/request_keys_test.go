@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -77,7 +78,7 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
+	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.keyedWrites(
 		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
 	)))
@@ -1158,4 +1159,320 @@ func TestAKeyedCloseReplaysAConflict(t *testing.T) {
 		closeCheckRefusal(t, close(key+"-new"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
 		closeCheckStatus(t, database, issue, "triage", false)
 	})
+}
+
+func TestACommittedKeyedContentWriteWithholdsItsAnswerAfterAccessIsRevoked(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			issue := rig.issue(t, privateTestProject, "A keyed private conversation", nil)
+			for _, resource := range []string{"comments", "messages", "asks"} {
+				t.Run(resource, func(t *testing.T) {
+					seedMember(t, rig.database, rig.deps, "alice", "full", "")
+					path := "/api/" + version + "/issues/" + issue + "/" + resource
+					body := map[string]any{"body": "A private keyed answer."}
+					if resource == "asks" {
+						body = map[string]any{"question": "A private keyed question?"}
+					}
+					key := "revoked-" + version + "-" + resource
+					send := func(key string, body any) *httptest.ResponseRecorder {
+						request := withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), "alice")
+						request.Header.Set(contracts.IdempotencyKeyHeader, key)
+						return rig.serve(request)
+					}
+					first := send(key, body)
+					requireTaken(t, "commit the keyed "+resource, first, http.StatusCreated)
+					if !committedAt(t, rig.database, key) {
+						t.Fatal("the content write has no committed key")
+					}
+					before := rig.written(t, issue)
+					seedMember(t, rig.database, rig.deps, "alice", "restricted", brokerTestProject)
+					hidden := send(key, body)
+					requireTaken(t, "retry after access was revoked", hidden, http.StatusNotFound)
+					for _, private := range []string{"A private keyed", decodeBody[struct{ ID string }](t, first).ID} {
+						if private != "" && (strings.Contains(hidden.Body.String(), private) || strings.Contains(fmt.Sprint(hidden.Header()), private)) {
+							t.Errorf("the refused replay discloses %q: headers=%v body=%s", private, hidden.Header(), hidden.Body)
+						}
+					}
+					wrong := send(key+"-hidden", body)
+					requireTaken(t, "refuse a hidden path before claiming another key", wrong, http.StatusNotFound)
+					var claimed int
+					if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, key+"-hidden").Scan(&claimed); err != nil {
+						t.Fatal(err)
+					}
+					if claimed != 0 {
+						t.Fatalf("the hidden path claimed %d keys", claimed)
+					}
+					if after := rig.written(t, issue); after != before {
+						t.Fatalf("the refused retries changed rows from %s to %s", before, after)
+					}
+					seedMember(t, rig.database, rig.deps, "alice", "full", "")
+					again := send(key, body)
+					requireTaken(t, "replay with access restored", again, http.StatusCreated)
+					firstValue, _ := json.Marshal(decodeBody[any](t, first))
+					againValue, _ := json.Marshal(decodeBody[any](t, again))
+					if !replayed(again) || !bytes.Equal(firstValue, againValue) {
+						t.Fatalf("the authorized replay changed: first=%s replay=%s headers=%v", first.Body, again.Body, again.Header())
+					}
+					if after := rig.written(t, issue); after != before {
+						t.Fatalf("the authorized replay changed rows from %s to %s", before, after)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAKeyedUploadDoesNotReplayAFileNowOwnedByAnotherWriter(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	path := "/api/v1/agents/" + agentSession + "/artifacts"
+	const key = "private-upload-replay"
+	send := func() *httptest.ResponseRecorder {
+		return sendNamedUpload(t, rig.handler, path, key, "notes.txt", "text/plain", []byte("Alice's cached private upload.")).ResponseRecorder
+	}
+	first := send()
+	requireTaken(t, "commit Alice's keyed upload", first, http.StatusCreated)
+	upload := decodeBody[artifactUploadResponse](t, first)
+	uploadConversationFile(t, rig, "bob", "notes.txt", "Bob's current private upload.")
+	seedMember(t, rig.database, rig.deps, "alice", "restricted", "")
+	for _, lost := range []bool{false, true} {
+		if lost {
+			loseAnswer(t, rig.database, key)
+		}
+		hidden := send()
+		requireTaken(t, "retry the upload without current-file access", hidden, http.StatusNotFound)
+		for _, private := range []string{upload.Artifact.ID, "notes.txt", "Alice's cached private upload."} {
+			if strings.Contains(hidden.Body.String(), private) || strings.Contains(fmt.Sprint(hidden.Header()), private) {
+				t.Errorf("the refused upload replay discloses %q: headers=%v body=%s", private, hidden.Header(), hidden.Body)
+			}
+		}
+		var files, versions int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select (select count(*) from artifacts where session_id = $1), (select count(*) from artifact_versions where artifact_id = $2)`,
+			agentSession, upload.Artifact.ID).Scan(&files, &versions); err != nil {
+			t.Fatal(err)
+		}
+		if files != 1 || versions != 2 {
+			t.Fatalf("the retry created another write: files=%d versions=%d, want 1 and 2", files, versions)
+		}
+	}
+	seedMember(t, rig.database, rig.deps, "alice", "full", "")
+	again := send()
+	requireTaken(t, "recover the upload after access is restored", again, http.StatusCreated)
+	recovered := decodeBody[artifactUploadResponse](t, again)
+	if !replayed(again) || recovered.Artifact.ID != upload.Artifact.ID || recovered.Version.Number != upload.Version.Number {
+		t.Fatalf("the authorized recovery changed identity: %s", again.Body)
+	}
+}
+
+func TestAKeyedAnswerProjectsAdviceAfterItsReferencedProjectBecomesPrivate(t *testing.T) {
+	t.Parallel()
+	embedder := newCrossProjectEmbedder()
+	for _, text := range crossProjectQueryTexts() {
+		embedder.vectors[text] = queryVector()
+	}
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder})
+	visible := rig.issue(t, brokerTestProject, "A visible keyed advice host", nil)
+	hidden := rig.issue(t, privateTestProject, "Private cached suggestion title", nil)
+	offered := seedAnsweredQuestion(t, rig.handler, rig.database, embedder, hidden,
+		"When the backlog grows, which store do we empty first?",
+		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
+	refreshTermStats(t, rig.database, brokerTestProject)
+	processAllPending(t, rig.database, embedder)
+	const key = "project-kept-advice"
+	path := "/api/v1/issues/" + visible + "/asks"
+	body := map[string]any{"question": crossProjectQuestion}
+	first := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+	requireTaken(t, "commit the keyed question", first, http.StatusCreated)
+	suggestions := crossAdvice(t, "the keyed question's related suggestions", first)
+	if !slices.Equal(crossProjectItemIDs(suggestions.OtherProjects), []string{offered}) {
+		t.Fatalf("the original keyed answer did not contain the visible answered question: %+v", suggestions)
+	}
+	before := rig.written(t, visible, hidden)
+	rig.makePrivate(t)
+	send := func(token string) *httptest.ResponseRecorder {
+		request := rig.caller.presenting(t, http.MethodPost, path, token, body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.serve(request)
+	}
+	allowed := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+	requireTaken(t, "replay the visible suggestion as its authorized caller", allowed, http.StatusCreated)
+	if !bytes.Equal(allowed.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("the authorized cached answer changed: %s", allowed.Body)
+	}
+	refused := send(scopedToken)
+	requireTaken(t, "replay the visible question without suggestion access", refused, http.StatusCreated)
+	if !replayed(refused) {
+		t.Fatal("the limited retry did not replay")
+	}
+	for _, private := range []string{hidden, offered, "Private cached suggestion"} {
+		if strings.Contains(refused.Body.String(), private) || strings.Contains(fmt.Sprint(refused.Header()), private) {
+			t.Errorf("the replay discloses %q: headers=%v body=%s", private, refused.Header(), refused.Body)
+		}
+	}
+	if !strings.Contains(refused.Body.String(), crossProjectQuestion) {
+		t.Fatalf("the replay lost its visible source: %s", refused.Body)
+	}
+	if after := rig.written(t, visible, hidden); after != before {
+		t.Fatalf("the replay changed rows from %s to %s", before, after)
+	}
+}
+
+func TestAKeyedOpenedHitWithholdsItsAnswerAfterSearchAccessIsRevoked(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			issue := rig.issue(t, privateTestProject, "A keyed search result", nil)
+			search := seedSearchRecords(t, rig.database, seededSearchRecord{
+				callerKind: "user", callerID: "alice",
+				filters: `{"projects":["PRIV"],"project_count":1}`,
+				kinds: []string{"issue"}, ids: []string{issue},
+			})[0]
+			body := map[string]any{"kind": "issue", "id": issue, "rank": 1}
+			const key = "revoked-opened-hit"
+			first := openHit(t, rig.handler, version, search, "alice", key, body)
+			requireTaken(t, "commit a keyed opened hit", first, http.StatusCreated)
+			seedMember(t, rig.database, rig.deps, "alice", "restricted", brokerTestProject)
+			retry := openHit(t, rig.handler, version, search, "alice", key, body)
+			requireTaken(t, "retry after search access was revoked", retry, http.StatusNotFound)
+			if strings.Contains(retry.Body.String(), issue) || strings.Contains(fmt.Sprint(retry.Header()), issue) {
+				t.Fatalf("the retry disclosed its stored hit: headers=%v body=%s", retry.Header(), retry.Body)
+			}
+			var hits int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from search_opened_hits where search_id = $1`, search).Scan(&hits); err != nil {
+				t.Fatal(err)
+			}
+			if hits != 1 {
+				t.Fatalf("retry stored %d hits, want one", hits)
+			}
+			seedMember(t, rig.database, rig.deps, "alice", "full", "")
+			again := openHit(t, rig.handler, version, search, "alice", key, body)
+			requireTaken(t, "replay the opened hit with access restored", again, http.StatusCreated)
+			if !replayed(again) || !bytes.Equal(first.Body.Bytes(), again.Body.Bytes()) {
+				t.Fatalf("the authorized opened-hit replay changed: first=%s again=%s", first.Body, again.Body)
+			}
+		})
+	}
+}
+
+func TestAKeyedGoingRequestWithholdsItsAnswerAfterProjectAccessIsRevoked(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/going/requests", "/api/v2/going-requests"} {
+		t.Run(path, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			body := map[string]any{"words": "A private keyed command-bar question.", "project": privateTestProject}
+			const key = "revoked-going-request"
+			first := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+			requireTaken(t, "commit a keyed command-bar request", first, http.StatusCreated)
+			id := decodeBody[struct{ ID string }](t, first).ID
+			rig.served.detached.Wait()
+			seedMember(t, rig.database, rig.deps, "alice", "restricted", brokerTestProject)
+			retry := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+			requireTaken(t, "retry after command-bar project access was revoked", retry, http.StatusNotFound)
+			for _, private := range []string{id, "A private keyed command-bar question."} {
+				if strings.Contains(retry.Body.String(), private) || strings.Contains(fmt.Sprint(retry.Header()), private) {
+					t.Fatalf("the retry discloses %q: headers=%v body=%s", private, retry.Header(), retry.Body)
+				}
+			}
+			var requests int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from going_requests where id = $1`, id).Scan(&requests); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 1 {
+				t.Fatalf("the keyed retry left %d requests, want one", requests)
+			}
+			seedMember(t, rig.database, rig.deps, "alice", "full", "")
+			again := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+			requireTaken(t, "replay the command-bar request with access restored", again, http.StatusCreated)
+			if !replayed(again) || !bytes.Equal(first.Body.Bytes(), again.Body.Bytes()) {
+				t.Fatalf("the authorized command-bar replay changed: first=%s again=%s", first.Body, again.Body)
+			}
+		})
+	}
+}
+
+func TestAFinishedKeyedStatusChangeProjectsHiddenChildrenWithoutWritingAgain(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Visible status replay parent", nil)
+	child := rig.issue(t, privateTestProject, "Private status replay child", map[string]any{"parent": parent})
+	path := "/api/v1/issues/" + parent + "/status-change"
+	body := map[string]any{"status": "in_progress"}
+	const key = "finished-status-private-child"
+	first := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+	requireTaken(t, "commit the keyed status change", first, http.StatusOK)
+	var point []byte
+	if err := rig.database.Pool.QueryRow(t.Context(), `select recovery from request_keys where idempotency_key = $1`, key).Scan(&point); err != nil {
+		t.Fatal(err)
+	}
+	var recovered statusChangeRecovery
+	if err := json.Unmarshal(point, &recovered); err != nil {
+		t.Fatal(err)
+	}
+	if !recovered.Finished || recovered.Issue == nil {
+		t.Fatalf("the status change did not finish: %s", point)
+	}
+	childRead := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil))
+	entry, err := json.Marshal(answeredStatusChangeEntry(childRead, childRead.LastSeq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, rig.database, "retain the status change's committed child step",
+		`insert into request_key_steps (login, idempotency_key, entry) values ('alice', $1, $2)`, key, entry)
+	rig.makePrivate(t)
+	before := rig.written(t, parent, child)
+	request := rig.caller.presenting(t, http.MethodPost, path, scopedToken, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	retry := rig.serve(request)
+	requireTaken(t, "replay the visible parent with a hidden child step", retry, http.StatusOK)
+	if !replayed(retry) || strings.Contains(retry.Body.String(), child) || strings.Contains(retry.Body.String(), "Private status replay child") {
+		t.Fatalf("the finished replay exposed its private step: %s", retry.Body)
+	}
+	if got := decodeBody[statusChangeAnswer](t, retry); got.Issue.Key != parent {
+		t.Fatalf("the replay lost the primary issue: %s", retry.Body)
+	}
+	seedMember(t, rig.database, rig.deps, "alice", "restricted", "")
+	hidden := keyedRequest(t, rig.handler, http.MethodPost, path, body, "alice", key)
+	requireTaken(t, "refuse the same committed replay after primary access is revoked", hidden, http.StatusNotFound)
+	if after := rig.written(t, parent, child); after != before {
+		t.Fatalf("the finished retries changed rows from %s to %s", before, after)
+	}
+}
+
+func TestAReusedKeyDoesNotDiscloseAHiddenRequestsPath(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	hidden := rig.issue(t, privateTestProject, "Private keyed refusal target", nil)
+	visible := rig.issue(t, brokerTestProject, "Public keyed refusal target", nil)
+	const key = "hidden-key-reused"
+	body := map[string]any{"body": "Private keyed refusal words."}
+	first := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+hidden+"/comments", body, "alice", key)
+	requireTaken(t, "commit the private request under its key", first, http.StatusCreated)
+	rig.makePrivate(t)
+	before := rig.written(t, hidden, visible)
+	request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+visible+"/comments", scopedToken, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	reused := rig.serve(request)
+	code, _ := refusalOf(t, reused)
+	if reused.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+		t.Fatalf("the changed request under a committed key: %d %s", reused.Code, reused.Body)
+	}
+	for _, private := range []string{hidden, "Private keyed", "/api/v1/issues/" + hidden} {
+		if strings.Contains(reused.Body.String(), private) || strings.Contains(fmt.Sprint(reused.Header()), private) {
+			t.Fatalf("KEY_REUSED disclosed %q: headers=%v body=%s", private, reused.Header(), reused.Body)
+		}
+	}
+	authorized := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+hidden+"/comments", body, "alice", key)
+	requireTaken(t, "replay the original request as its authorized caller", authorized, http.StatusCreated)
+	firstValue, _ := json.Marshal(decodeBody[any](t, first))
+	againValue, _ := json.Marshal(decodeBody[any](t, authorized))
+	if !replayed(authorized) || !bytes.Equal(firstValue, againValue) {
+		t.Fatalf("the authorized replay changed: first=%s replay=%s", first.Body, authorized.Body)
+	}
+	if after := rig.written(t, hidden, visible); after != before {
+		t.Fatalf("the refused reused key or authorized replay changed rows from %s to %s", before, after)
+	}
 }

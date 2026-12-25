@@ -30,7 +30,12 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		key         string
 		replacement []byte
 	}
+	type arrayEntry struct {
+		start, end int
+		key        string
+	}
 	var edits []edit
+	var arrays [][]arrayEntry
 	var keys []string
 	member := func(object []byte, offset int, field string) {
 		start, end, found := topLevelMember(object, field)
@@ -43,33 +48,87 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			keys = append(keys, key)
 		}
 	}
-	issue := func(object []byte, offset int) {
-		member(object, offset, "parent")
-		member(object, offset, "priority_from")
-	}
-	issueMember := func(object []byte, offset int) {
-		if start, end, found := topLevelMember(object, "issue"); found {
-			issue(object[start:end], offset+start)
+	array := func(object []byte, offset int, field, keyField string, visit func([]byte, int) error) error {
+		start, end, found := topLevelMember(object, field)
+		if !found || object[start] != '[' {
+			return nil
 		}
-	}
-	if root {
-		issue(body, 0)
-	}
-	if statusChange {
-		issueMember(body, 0)
-		if start, end, found := topLevelMember(body, "changed"); found {
-			decoder := json.NewDecoder(bytes.NewReader(body[start:end]))
-			if open, err := decoder.Token(); err == nil && open == json.Delim('[') {
-				for decoder.More() {
-					var entry json.RawMessage
-					if err := decoder.Decode(&entry); err != nil {
-						return nil, false, err
-					}
-					offset := start + int(decoder.InputOffset()) - len(entry)
-					member(entry, offset, "parent")
-					issueMember(entry, offset)
+		decoder := json.NewDecoder(bytes.NewReader(object[start:end]))
+		if _, err := decoder.Token(); err != nil {
+			return err
+		}
+		var entries []arrayEntry
+		var record json.RawMessage
+		for decoder.More() {
+			if err := decoder.Decode(&record); err != nil {
+				return err
+			}
+			last := start + int(decoder.InputOffset())
+			first := last - len(record)
+			value := object[first:last]
+			keyText := value
+			if keyField != "" {
+				keyStart, keyEnd, found := topLevelMember(value, keyField)
+				if !found {
+					return fmt.Errorf("read %s in a kept issue reply: entry has no %s", field, keyField)
+				}
+				keyText = value[keyStart:keyEnd]
+			}
+			var key string
+			if err := json.Unmarshal(keyText, &key); err != nil {
+				return err
+			}
+			entries = append(entries, arrayEntry{start: offset + first, end: offset + last, key: key})
+			keys = append(keys, key)
+			if visit != nil {
+				if err := visit(value, offset+first); err != nil {
+					return err
 				}
 			}
+		}
+		arrays = append(arrays, entries)
+		return nil
+	}
+	issue := func(object []byte, offset int) error {
+		member(object, offset, "parent")
+		member(object, offset, "priority_from")
+		if start, end, found := topLevelMember(object, "components"); found {
+			member(object[start:end], offset+start, "inherited_from")
+		}
+		for _, field := range []string{"blocked_by", "needs"} {
+			if err := array(object, offset, field, "", nil); err != nil {
+				return err
+			}
+		}
+		if start, end, found := topLevelMember(object, "needs_change"); found {
+			for _, field := range []string{"added", "removed"} {
+				if err := array(object[start:end], offset+start, field, "", nil); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	issueMember := func(object []byte, offset int) error {
+		if start, end, found := topLevelMember(object, "issue"); found {
+			return issue(object[start:end], offset+start)
+		}
+		return nil
+	}
+	if root {
+		if err := issue(body, 0); err != nil {
+			return nil, false, err
+		}
+	}
+	if statusChange {
+		if err := issueMember(body, 0); err != nil {
+			return nil, false, err
+		}
+		if err := array(body, 0, "changed", "key", func(entry []byte, offset int) error {
+			member(entry, offset, "parent")
+			return issueMember(entry, offset)
+		}); err != nil {
+			return nil, false, err
 		}
 	}
 	var details keptConflictDetails
@@ -94,6 +153,25 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		return body, false, nil
 	}
 	hides := func(key string) bool { return err != nil || hidden[key] }
+	for _, entries := range arrays {
+		for i := 0; i < len(entries); {
+			if !hides(entries[i].key) {
+				i++
+				continue
+			}
+			first := i
+			for i < len(entries) && hides(entries[i].key) {
+				i++
+			}
+			start, end := entries[first].start, entries[i-1].end
+			if i < len(entries) {
+				end = entries[i].start
+			} else if first > 0 {
+				start = entries[first-1].end
+			}
+			edits = append(edits, edit{start: start, end: end, replacement: []byte{}})
+		}
+	}
 	if details.hidesIssue(hides) || slices.ContainsFunc(details.reasonKeys, hides) {
 		issueText, reason, err := details.project(hides)
 		if err != nil {
@@ -108,11 +186,16 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			edits = append(edits, edit{start: start, end: end, replacement: reason})
 		}
 	}
-	slices.SortFunc(edits, func(a, b edit) int { return cmp.Compare(a.start, b.start) })
+	slices.SortFunc(edits, func(a, b edit) int {
+		if order := cmp.Compare(a.start, b.start); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.end, a.end)
+	})
 	projected := make([]byte, 0, len(body))
 	offset := 0
 	for _, edit := range edits {
-		if edit.replacement == nil && !hides(edit.key) {
+		if edit.start < offset || edit.replacement == nil && !hides(edit.key) {
 			continue
 		}
 		projected = append(projected, body[offset:edit.start]...)
