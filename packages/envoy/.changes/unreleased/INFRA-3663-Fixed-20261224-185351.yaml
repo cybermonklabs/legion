@@ -9,9 +9,11 @@ body: |-
   settler and the merge gate match a result's commit repository, a `ci_repo` and a branch rule
   qualified with the head's repository against either repository of the pull request, and a check
   with no `ci_repo` reads the parent's CI record where Dispatch holds any fact of the head there,
-  else the fork's, never both. Where one commit heads several pull requests, each check takes one
-  CI answer there, from the head it applies to: current before former, proven first, then the
-  lowest number. The attribution rule is 22, so each open or merged row is read once more and
+  else the fork's, never both; in the older CI mode a parent the App is not installed on, or whose
+  installation is suspended, holds no fact. Where one commit heads several pull requests, there is
+  one CI answer for each check per head repository and commit, from the head it applies to: current
+  before former, proven first, then the lowest number. The attribution rule is 22, so each open or
+  merged row is read once more and
   stores its head repository and id. Check states of a parent row read through a fork are
   published under the parent and owed once after the fleet serves one build. The listener's
   `pull_request` envelope carries `head_repo_id`; Dispatch works before the listener ships it.

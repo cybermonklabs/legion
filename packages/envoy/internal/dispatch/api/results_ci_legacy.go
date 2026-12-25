@@ -84,38 +84,52 @@ func (s *server) readLegacyCIRecord(ctx context.Context, head delivery.NewestHea
 	}
 	listed := head
 	listed.Repo = repo
-	record.legacyRuns, record.legacyErr = s.readLegacyCIRuns(ctx, listed, names)
-	record.legacyListingsRuns = len(record.legacyRuns) > 0
+	record.legacyRuns, record.legacyListingsRuns, record.legacyErr = s.readLegacyCIRuns(ctx, listed, names)
 	return record
 }
 
-func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, error) {
+// legacyHoldsFact answers CIRecordRepo's question of a listing record: whether the repository's
+// listing held any check run at the head, of any name (legacyListingsRuns), with a repository the
+// App is not installed on, or whose installation is suspended, holding none; any other failed
+// read answers its error, so the check reads unread.
+func legacyHoldsFact(record *ciRecord) (bool, error) {
+	if errors.Is(record.legacyErr, githubapp.ErrNoInstallation) || errors.Is(record.legacyErr, githubapp.ErrInstallationSuspended) {
+		return false, nil
+	}
+	return record.legacyListingsRuns, record.legacyErr
+}
+
+// readLegacyCIRuns lists head's check runs at its commit in head.Repo: the newest run of each name
+// in names, and whether the listing held any run at all, of any name.
+func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
-		return nil, fmt.Errorf("the pull request row's %w", err)
+		return nil, false, fmt.Errorf("the pull request row's %w", err)
 	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	call, done := delivery.GitHubCall(ctx)
-	runs, err := s.scanLegacyCIRuns(call, owner, repo, head.HeadSHA, names)
+	runs, held, err := s.scanLegacyCIRuns(call, owner, repo, head.HeadSHA, names)
 	if err = done(err); err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
+		return nil, false, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
 	}
-	return runs, err
+	return runs, held, err
 }
 
-func (s *server) scanLegacyCIRuns(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*legacyCIRun, error) {
+func (s *server) scanLegacyCIRuns(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*legacyCIRun, bool, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return nil, fmt.Errorf("mint an installation token: %w", err)
+		return nil, false, fmt.Errorf("mint an installation token: %w", err)
 	}
 	release, err := s.resultsCalls().take(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer release()
 	newest := make(map[string]*legacyCIRun)
+	held := false
 	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
+		held = held || len(runs) > 0
 		for i := range runs {
 			r := &runs[i]
 			name := r.GetName()
@@ -135,12 +149,12 @@ func (s *server) scanLegacyCIRuns(ctx context.Context, owner, repo, sha string, 
 		}
 	})
 	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
-		return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
+		return nil, false, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return newest, nil
+	return newest, held, nil
 }
 
 func legacyCIRunReplaces(held *legacyCIRun, id int64, started time.Time) bool {

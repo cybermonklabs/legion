@@ -305,14 +305,17 @@ func ciHeadsChosen(heads []delivery.NewestHead, scope string) []delivery.NewestH
 // ciRecord is one CI record read at one commit of one repository, read once whatever the number of
 // checks that take it: the event record's answers and runs, or the older mode's listing.
 type ciRecord struct {
-	head               delivery.NewestHead
-	known, whole       bool
-	answers            map[string]cichecks.Answer
-	runs               map[int64]*ciRun
-	recordErr, mapErr  error
-	legacyRuns         map[string]*legacyCIRun
-	legacyErr          error
-	unread             map[string]string
+	head              delivery.NewestHead
+	known, whole      bool
+	answers           map[string]cichecks.Answer
+	runs              map[int64]*ciRun
+	recordErr, mapErr error
+	legacyRuns        map[string]*legacyCIRun
+	legacyErr         error
+	unread            map[string]string
+	// legacyListingsRuns is whether the older mode's listing held any check run at the head, of any
+	// name, before the asked names are kept (the fact CIRecordRepo asks of the pull request's
+	// repository, as the settler asks whether the listener holds any state of the head).
 	legacyListingsRuns bool
 }
 
@@ -429,7 +432,7 @@ func (r *ciRecords) forCheck(head delivery.NewestHead, scope string) (*ciRecord,
 			if r.event {
 				return record.known, cmp.Or(record.recordErr, record.mapErr)
 			}
-			return record.legacyListingsRuns, record.legacyErr
+			return legacyHoldsFact(record)
 		})
 	}
 	return r.record(head, repo), repo
