@@ -97,7 +97,7 @@ function expectClaimed(container: HTMLElement, page: Page) {
         expect(text).toContain(claim.detail ?? expect.unreachable());
         const rest = text.replace(claim.detail ?? "", "");
         expect([figure, rest, /\d/.test(rest)]).toEqual([figure, rest, false]);
-        expect(text).not.toContain("Read through");
+        expect([figure, node.querySelector("time")]).toEqual([figure, null]);
         expect(node.querySelector("[data-empty]")).toBeNull();
       } else {
         expect([figure, text.includes("Unknown")]).toEqual([figure, false]);

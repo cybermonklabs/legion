@@ -4,29 +4,14 @@ import { type Checkin, checkinSchema } from "./checkin/contract";
 import { type ClaimContext, claimsFor, type OverviewSources, type SourceState } from "./claims";
 import { fixtureCut, fixtureSince, overviewFixture } from "./claims-fixture";
 import { type Overview, overviewSchema } from "./contract";
+import { claimsSchema } from "./figures";
 
 const minute = 60_000;
 const hour = 60 * minute;
 const iso = (at: number) => new Date(at).toISOString();
 const { from, to, observedAt } = fixtureCut;
 
-const figures = [
-  "issues",
-  "sessions",
-  "hosts",
-  "merged",
-  "finished",
-  "doneThrough",
-  "openPulls",
-  "notMergedThrough",
-  "records",
-  "recordsThrough",
-  "checkpoint",
-  "counts",
-  "series",
-  "forecast",
-  "workThrough",
-] as const;
+const figures = claimsSchema.keyof().options;
 type Figure = (typeof figures)[number];
 type States = Record<Figure, Coverage["state"]>;
 
@@ -76,7 +61,7 @@ const baseline: Values = {
     ["beta", iso(to)],
   ],
   work: { total: 5, open: 3, done: 1, closedOther: 0, unknown: 1, blocked: 1, unresolved: 0 },
-  workRows: ["DEMO-1", "DEMO-2", "DEMO-4", "DEMO-6"],
+  workRows: ["DEMO-1", "DEMO-2", "DEMO-6"],
   chain: ["DEMO-2", "DEMO-6"],
   series: { total: 5, done: 1, unknown: 1 },
   forecast: "unavailable",
@@ -183,7 +168,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       ...baseline,
       issues: 6,
       work: { total: 6, open: 3, done: 1, closedOther: 0, unknown: 2, blocked: 1, unresolved: 0 },
-      workRows: ["DEMO-1", "DEMO-2", "DEMO-4", "DEMO-5", "DEMO-6"],
+      workRows: ["DEMO-1", "DEMO-2", "DEMO-6"],
       series: { total: 6, done: 1, unknown: 2 },
       merged: [[11, null]],
       open: [[12, null]],
@@ -557,7 +542,6 @@ test("claim properties: all sources current gives every figure complete, with it
     refresh: "good",
     checkpoint: "inside",
   });
-  expect(Object.keys(claims).toSorted()).toEqual([...figures].toSorted());
   for (const figure of figures)
     expect([figure, claims[figure]]).toEqual([
       figure,

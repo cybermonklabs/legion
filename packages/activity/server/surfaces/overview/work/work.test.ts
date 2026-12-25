@@ -748,7 +748,7 @@ test("a later page keeps the first page's status when the test passed but no ope
   expect(page.issues.rows.every(({ range }) => range === null)).toBe(true);
 });
 
-test("the header, the open-work total and each series point count one set: an issue with no snapshot is in it as unknown, and one created after the cut is in none of them", async () => {
+test("the header, the open-work total and each series point count one set: an issue with no snapshot is in it as unknown but not listed, and one created after the cut is in none of them", async () => {
   using model = await modelWith(
     [
       issue("TEST-1", 1, at("12:00:00"), "todo", { created: true }),
@@ -784,14 +784,14 @@ test("the header, the open-work total and each series point count one set: an is
   expect(await read(generationObservedAt)).toEqual({
     header: 3,
     counts: { ...counts, total: 3 },
-    rows: ["TEST-1", "TEST-3"],
+    rows: ["TEST-1"],
     first: { total: 3, done: 0 },
     last: { total: 3, done: 1, unknown: 1 },
   });
   expect(await read(to + 700)).toEqual({
     header: 4,
     counts: { ...counts, total: 4, unknown: 2 },
-    rows: ["TEST-1", "TEST-3", "TEST-4"],
+    rows: ["TEST-1"],
     first: { total: 4, done: 0 },
     last: { total: 4, done: 1, unknown: 2 },
   });

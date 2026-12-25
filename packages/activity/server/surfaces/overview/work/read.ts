@@ -200,7 +200,8 @@ function readIssuePage(
   const page = db
     .query<OpenRow & { state: string }, [Bindings]>(`${scope}
     SELECT issue_key AS key, title, status, owner, state FROM work
-    WHERE state IN ('open', 'unknown') AND ($after IS NULL OR issue_key > $after)
+    WHERE (state = 'open' OR (state = 'unknown' AND at IS NOT NULL))
+      AND ($after IS NULL OR issue_key > $after)
     ORDER BY issue_key LIMIT $limit`)
     .all({ ...bindings, after, limit: pageSize + 1 });
   const last = page.length > pageSize ? (page[pageSize - 1]?.key ?? null) : null;
