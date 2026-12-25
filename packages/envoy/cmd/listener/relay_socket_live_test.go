@@ -603,7 +603,7 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
 	answers := clocktest.New(time.Now())
-	rig := newRelayLiveRig(t, relayLiveOptions{accessClock: answers.Now, tokenLife: relayLiveCloseBound + 2*time.Second})
+	rig := newRelayLiveRig(t, relayLiveOptions{accessClock: answers.Now, tokenLife: relayLiveCloseBound + 4*time.Second})
 	removed := rig.login(t, "ses_live_removed", relayLivePerson)
 	kept := rig.login(t, "ses_live_kept", relayLiveOtherPerson)
 	removedToken, keptToken := rig.mustTrade(t, removed), rig.mustTrade(t, kept)
