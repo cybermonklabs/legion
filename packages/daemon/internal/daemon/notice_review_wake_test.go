@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -23,21 +23,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A closed design gate holds the wake of a released role, and so every publish that could wake it:
-// the ask's row publishes nothing, the role stays released, and the row stays owed. Once the gate
-// opens, the row wakes the role and still publishes nothing until the woken launch registers. That
-// launch is told the original ask once, under the row's key, and its take credits it.
-func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *testing.T) {
+func TestAReleasedConflictNoticeCannotWakeThroughTheClosedDesignGate(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	publisher := &holderPublisher{}
-	asked := implementersAsk()
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, &asked)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	runner.gatedSteps = config.DesignGateRootIssues.Steps()
 	outputs := captureNoticeOutputs(t, runner)
-	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+	machine := recordedReleasedClaim(t, runner, claim.RoleTester)
 	token := machine.Claim().Token
 	topic := notify.RoleTopicPrefix + string(token)
 	publisher.setAbsent(topic)
@@ -45,8 +40,16 @@ func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *test
 	gate := record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 		LatestVersion: 4, ApprovedVersion: &approved}
 	putOutboxGate(t, pool, runner.records, gate)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, owedAsk, time.Now()))
-	id := noticeRowID(t, pool)
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	rows := roleMessageRows(t, pool, issue)
+	if len(rows) != 1 {
+		t.Fatalf("the confirmed conflict queued %+v, want one notice", rows)
+	}
+	id := rows[0].ID
 	wantKey := rowKey(t, pool, id)
 	drainAt(t, runner, 0, "the ask while its tree's gate is closed")
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
@@ -61,17 +64,17 @@ func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *test
 	approved = 4
 	putOutboxGate(t, pool, runner.records, gate)
 	drainAt(t, runner, 2*time.Minute, "the ask after the gate opens")
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", machine.Wait)
 	if woken := machine.Claim(); woken.Released() || woken.Generation < 2 || !supervise.Unregistered(woken.State) {
-		t.Fatalf("once the gate opened the implementer is %s at launch %d, want a new launch waiting to register", woken.State, woken.Generation)
+		t.Fatalf("once the gate opened the tester is %s at launch %d, want a new launch waiting to register", woken.State, woken.Generation)
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
 		t.Fatalf("once the gate opened: %d publish attempts before the woken launch registered, want none", attempts)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	comesUp(t, machine, true)
-	if mergeForwardRowID(t, pool) != id {
-		t.Fatalf("the woken launch's ready replaced row %d, want it left to the row", id)
+	if rows := roleMessageRows(t, pool, issue); len(rows) != 1 || rows[0].ID != id {
+		t.Fatalf("the woken launch's ready left %+v, want the original row %d", rows, id)
 	}
 	publisher.setAbsent()
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
@@ -87,9 +90,7 @@ func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *test
 	if _, found := outboxRowOf(t, pool, id); found {
 		t.Fatalf("row %d still stands after launch %d's take", id, live.Generation)
 	}
-	if credited := recordedSentLaunch(t, pool); credited != live.Generation {
-		t.Fatalf("the take credited launch %d, want launch %d", credited, live.Generation)
-	}
+	requireConflictLaunchCredit(t, runner, live.Generation)
 	outputs.requireCount(t, issue, 0)
 }
 
@@ -121,26 +122,24 @@ func TestTheNoticeRoleWakeWaitsForTheIntakeFactLock(t *testing.T) {
 	}
 }
 
-// A direct 200 names a session, not its generation. Lose neither identity when the process in
-// that same session restarts after Envoy accepted a frame but before the HTTP answer arrives.
 func TestTheDirectPublishCreditsItsEarlierLaunchAcrossASameSessionRelaunch(t *testing.T) {
 	t.Parallel()
-	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)
-	if err := relaunched(t, machine); err != nil {
-		t.Fatal(err)
+	publisher := &holderPublisher{}
+	runner, sup, pool, id := queueConflictForRelaunch(t, publisher)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	machine, found := sup.Machine(token)
+	if !found {
+		t.Fatal("the tester has no claim machine")
 	}
+	publisher.holdBy(func() string { return machine.Claim().Session })
 	first := machine.Claim()
-	firstKey := rowKey(t, pool, mergeForwardRowID(t, pool))
+	firstKey := rowKey(t, pool, id)
 	var taken time.Time
-	var ended error
 	runner.notices = &afterKeptStore{holderPublisher: publisher, then: func() {
 		taken = time.Now().UTC()
-		ended = endedAndRetried(t, machine, true)
+		relaunchConflictRecipient(t, machine)
 	}}
-	drainAt(t, runner, 0, "store the ask and relaunch before returning its 200")
-	if ended != nil {
-		t.Fatal(ended)
-	}
+	drainAt(t, runner, 0, "store the conflict notice and relaunch before returning its 200")
 	second := machine.Claim()
 	if taken.IsZero() || second.Generation <= first.Generation || second.Session != first.Session {
 		t.Fatalf("fixture: took=%s, first launch=%d/%s and second=%d/%s; want a take followed by a newer launch of the same session",
@@ -155,16 +154,42 @@ func TestTheDirectPublishCreditsItsEarlierLaunchAcrossASameSessionRelaunch(t *te
 		t.Fatal(err)
 	}
 	drainAt(t, runner, time.Minute, "the earlier launch's take")
+	requireConflictLaunchCredit(t, runner, first.Generation)
 	drainAt(t, runner, 2*time.Minute, "publish any ask still owed to the newer launch")
 	_, sent = publisher.snapshot()
 	if len(sent) != 2 || sent[0].key == sent[1].key {
 		t.Fatalf("publications %+v; want one distinct ask for each launch, not credit for the wrong generation", sent)
 	}
-	if secondKey := rowKey(t, pool, mergeForwardRowID(t, pool)); sent[1].key != secondKey {
-		t.Fatalf("newer launch's publish key = %q, want %q for the queued row", sent[1].key, secondKey)
+	rows := roleMessageRows(t, pool, "LEGION-208")
+	if len(rows) != 1 || sent[1].key != rowKey(t, pool, rows[0].ID) {
+		t.Fatalf("newer launch's publish key = %q, queued rows = %+v", sent[1].key, rows)
 	}
 	sessionsTakeDelivered(t, runner, sent[1:], runner.now())
-	toldAtTwoLaunches(t, pool, publisher, first.Generation, second.Generation)
+	requireConflictLaunchCredit(t, runner, second.Generation)
+}
+
+func requireConflictLaunchCredit(t *testing.T, runner *outbox, launch uint64) {
+	t.Helper()
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := runner.records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 86)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.ConflictNotice == nil || !pr.ConflictNotice.Delivered || pr.ConflictNotice.SentLaunch != launch {
+			t.Fatalf("recorded conflict = %+v, want delivery credited to launch %d", pr, launch)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func queueConflictForRelaunch(t *testing.T, publisher *holderPublisher) (*outbox, *supervisor, *store.Pool, int64) {
+	t.Helper()
+	runner, sup, pool, id, _ := queueConflictNoticeOn(t, publisher)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	return runner, sup, pool, id
 }
 
 type afterKeptStore struct {

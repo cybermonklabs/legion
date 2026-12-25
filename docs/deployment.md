@@ -7,6 +7,9 @@ daemon and its panes, unless `runtime.tmux.pane_user` names a user of the panes'
 ([Running panes as their own user](#running-panes-as-their-own-user)).
 Kubernetes deployments (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`) get a pod boundary instead.
 
+Install `legion` and `legiond` from the same release beside each other.
+The launcher `legion start` replaces itself with `legiond`; a supervisor tracks that same process.
+
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
 This runbook's daemon holds no App private key.
@@ -24,12 +27,12 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
-Dispatch issues are the controller's durable work list.
+The project's Dispatch issue board is the controller's durable work list.
 The controller keeps each person's request on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
-It closes a request by closing an issue filed for it, or by taking the label off an existing issue.
-After each compaction and each restart, a read-only projection restores context from existing issues with the label `person-request`, their asks, and the records closed since its last read with their outcomes: the labelled issues closed, the issues whose label came off, and the asks answered or resolved.
-That labelled subset is not the complete work list: the controller reads the project's issue board and relevant plans directly.
-The projection writes nothing to Dispatch and keeps no list of its own.
+It closes a request by closing an issue filed for it, or by taking the label off an existing issue once no request there remains open.
+The controller reads the board, open requests, asks and plan tasks directly from Dispatch. The label finds requests, not all of the project's work.
+The plugin does not add request records to model requests, including after compaction, restart or recovery from a stuck tool.
+To recover a controller's stuck call, it cancels the call without exiting the process.
 
 Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
@@ -41,7 +44,7 @@ Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daem
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
 The file's front matter selects the mode. With `mode: overlay` or no `mode`, the file follows the whole role text.
 With `mode: replace`, issue roles keep `roles/pod.md` and `roles/common.md`. Architects also keep the operations part, which includes the root goal-check instructions. Task and wake messages supply the instructions for each step.
-The controller keeps only its headless or terminal launch part. The repository file follows the parts Legion keeps.
+The controller keeps `roles/common.md` and its headless or terminal launch part. The repository file follows the parts Legion keeps.
 Legion's text for a role is its files joined whole, in a fixed order, with one blank line between two of them: the daemon reads no heading in them.
 The daemon ignores `role_prompt_files` in `legion.yaml` and warns; use the repository's built-in role file instead.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
@@ -166,11 +169,10 @@ The command's environment is the daemon's, less the NATS seeds and every variabl
 `LEGION_GITHUB_OWNER`, the account whose installation token the daemon wants (empty for every
 installation the command may release, which the boot's read of the App's login asks for);
 `LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise;
-`LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a role of Legion's by its name
-(`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner`
-or `acceptance`), and a role of an issue's plan by its type, including a role the plan read from a
-repository file: `implementer` for `implementation`, and `architect` for `design`, `planning`,
-`testing` and `review`.
+`LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a running Legion role by name
+(`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer` or `controller`), or a role
+of an issue's plan by type, including a role the plan read from a repository file:
+`implementer` for `implementation`, and `architect` for `design`, `planning`, `testing` and `review`.
 It is empty for a call that is no role's: a read-only token, the read of every installation and of
 the App's login, and a token the daemon asks for its own reads and writes.
 A role of the plan with any other type (or no type) gets no token from a `token_command`: its gh
@@ -489,8 +491,9 @@ A keyed dispatch also asks GitHub for the run it starts.
 In API version 2022-11-28, the version gh sends and the one GitHub takes for a request that names none, a dispatch answers with its run only where its body sets `return_run_details` to `true`, and with 204 where it does not, so the relay sets it.
 Version 2026-03-10 removed the parameter and answers every dispatch with its run, so a request in that version goes without it.
 gh gets GitHub's answer, the run's `workflow_run_id`, `run_url` and `html_url`, as GitHub wrote it, and the relay reads no list of runs for a dispatch GitHub answered.
-`ci.yaml`'s own `run-name` titles a keyed dispatch `CI · <request_id>`, and a dispatch without one keeps GitHub's own title, `CI`. The merge bot dispatches nothing: its staging's CI is `ci.yaml`'s run on the bot's push of its own `automation/merge-bot/` branch, which keeps GitHub's title of a push run and which the bot binds by its commit, its branch and its App as the run's actor.
-A reader of a run that names the workflow reads the workflow file's path (`workflow_run.path`) and not the run's name, which is its run-name where it has one: `.github/workflows/image-candidate.yaml` does.
+Legion's GitHub `ci` job runs only on pull requests.
+The deployment runs `bazel test //...` separately and posts `legion/full-suite` on the exact commit it tested.
+For a GitHub Actions run, use `workflow_run.path` for the workflow file and the run's name for its title.
 A dispatch whose earlier attempt, made within 15 minutes, has no answer and is held by no call keeps that attempt's id and looks for the run that attempt made, and does not dispatch it again, since that attempt's send may have started the run: it waits until the latest send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the attempt's first send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until the latest send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
 It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch that asked for its run (the run's `workflow_run_id`, `run_url` and `html_url`).
 Where no run holds the id by then, or the list cannot be read by then or GitHub refuses its read, gh gets a 502 whose message says that the outcome is unknown and a run may have started, names the attempt's key, and says to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) for a run whose title holds the key before dispatching again.
@@ -504,9 +507,8 @@ A dispatch after an answered one gets an id of its own, and so does one that run
 A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
-The workflows of this repository that agents dispatch declare `request_id` and carry it in their `run-name`: `ci.yaml`, `e2e.yaml`, `worker-image.yaml`, `ci-caches.yaml`, `ci-proof-reader.yaml`, `docs-pages.yaml`, `dispatch-browser-nightly.yaml`, `dispatch-grant-backfill.yaml`, `dispatch-unit-repeat.yaml`, `release.yaml` for production on main, and `release-envoy-listener.yaml` for branch candidates.
-`ci-image-build.yaml` does not: the file is part of the recipe two pinned CI images are built from (`.github/ci-images.yaml`), and a second run of a dispatch of it builds the same recipe into the same image, so a key would save nothing and would move both images.
-A merge group's replacement run of `ci.yaml` carries no `request_id`, so GitHub titles it as it does today; nothing in this repository gives a run the "CI replacement" title that `.github/scripts/merge-group-cancels.sh` matches, and whatever adds that title later adds its own term to this expression.
+The `worker-image.yaml`, `docs-pages.yaml`, `release.yaml` and `release-envoy-listener.yaml` dispatches declare `request_id` and carry it in their run names.
+Dispatch `release.yaml` for production on `main` and `release-envoy-listener.yaml` for branch candidates.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
@@ -646,9 +648,8 @@ With the global and system files out, a clone of a Git LFS repository through `l
 `filter.lfs` (git-lfs registers it there) and leaves pointer files; no Legion caller clones one.
 The saved help its tests read is the image's gh's,
 with that gh's whole command reference, every argument and every repository-naming option of
-which the wrapper's tables know (`packages/daemon/cmd/legion/testdata`, with the script that
-regenerates it when that pin moves; `.github/scripts/check-gh-version.sh` fails the build until
-the saved help is the pin's).
+which the wrapper's tables know.
+Use the regeneration script in `packages/daemon/cmd/legion/testdata` when the GitHub CLI pin changes.
 The shared clone's `credential.helper` is `!legion git-credential` with `credential.useHttpPath`
 on, so a pane's `git` and `jj git push` read the hosts.yml of the owner of the repository in the
 path git asks about — of the owner a configured rename moved that repository to where a pair
@@ -1221,8 +1222,8 @@ of the repository listed for the issue in Dispatch, Legion's issue tracker.
 For `planner`, `implementer` or `tester`, use that role's name instead of `reviewer`.
 By default, the file adds to Legion's instructions when a new agent starts.
 The default keeps all of Legion's text for the role.
-`mode: replace` replaces the built-in role's own prompt files in full; the daemon does not select sections by heading.
-Legion keeps the shared `pod.md` and `common.md` parts for issue roles, or `common.md` and the launch-mode part for the controller.
+`mode: replace` replaces the built-in role's own prompt files in full. The daemon does not select sections by heading.
+The [retained prompt parts](#rebuilt-role-resources) depend on the role.
 To use `mode: replace`, put these lines at the top of the file:
 
 ```yaml
@@ -1251,7 +1252,8 @@ See the [issue plan guide](site/src/content/docs/legion/concepts.md#the-plan-of-
 
 A role beyond Legion's own comes from an issue's plan: a `plan_role` block names the role, its type and, where it names one, its model, and the block's text is the role's prompt ([Concepts](site/src/content/docs/legion/concepts.md), "The plan of an issue").
 It also comes from a role file of the issue's repository (below).
-A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, and a plan gives a role of its own none of the names Legion holds already (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance` among them).
+A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters.
+A plan cannot reuse a Legion role name or a reserved name such as `sub-owner` or `acceptance`.
 A repository's role file, `.legion/roles/<role>.md`, adds to or replaces the text of one of Legion's roles in that repository's work ("Rebuilt role resources", above).
 
 A role file for a name none of Legion's defines a role of its own, which a step of the plan of an issue in that repository may name.
@@ -1950,8 +1952,8 @@ The switch is one sudo rule, which the operator writes and the daemon never inst
 legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
 ```
 
-`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path is the very
-`legion` binary the daemon runs (`readlink /proc/<the daemon's pid>/exe` prints it).
+`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path names the
+`legion` binary installed beside `legiond`.
 Write it in a file of its own under `/etc/sudoers.d`, mode 0440, and check it with `visudo -c`.
 Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plugin applying to it: the end of a helper that does not stop needs sudo to run the helper in sudo's own session, as the paragraphs on each act's bound below say.
 `NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the
@@ -2474,7 +2476,7 @@ A role of type `review` that the issue's plan defines starts, and receives tasks
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
-Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
+Before the daemon sends a review task or a conflict notice to the reviewer, it compares the recorded head with the head the review process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
 The daemon also compares the head when a review role's own turn ends.
 A replacement process uses the daemon's recorded head, which can lag GitHub after a push.

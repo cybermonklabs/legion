@@ -46,7 +46,7 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The root's instruction to answer another member's news and its format argument. |
 | | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
-| | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
+| | `forward-accept-tool-move.txt` | The backward-move tool's instructions for the architect to return an accepting task, including when it requires `task`. |
 
 ### Dropped controls
 

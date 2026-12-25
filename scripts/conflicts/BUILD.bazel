@@ -46,7 +46,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/conflicts",

@@ -63,6 +63,7 @@ type Options struct {
 	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills        func() []RepositorySkillFile
 	ControllerLaunched      bool
+	ControllerRegistered    func(ctx context.Context, c supervise.Claim)
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c supervise.Claim) bool
 	Backend                 func(role claim.Role) runtime.Backend
@@ -162,6 +163,7 @@ type server struct {
 	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills          func() []RepositorySkillFile
 	controllerLaunched        bool
+	controllerRegistered      func(ctx context.Context, c supervise.Claim)
 	pluginRelaunchable        bool
 	noPluginInstall           func(c supervise.Claim) bool
 	backend                   func(role claim.Role) runtime.Backend
@@ -257,6 +259,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
+		controllerRegistered:     opts.ControllerRegistered,
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
@@ -408,7 +411,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
-		{"POST /legion/v1/phase/retry", s.phaseRetry},
+		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
 		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},

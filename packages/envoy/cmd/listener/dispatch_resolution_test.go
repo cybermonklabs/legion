@@ -14,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -157,6 +157,122 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	}
 }
 
+func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	database := migratedDispatchDatabase(t)
+	dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
+	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(encoded))
+		request.Header.Set(rigUserHeader, rigHuman)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		dispatch.ServeHTTP(response, request)
+		requireStatus(t, response, http.StatusCreated, path)
+		return response
+	}
+	for _, project := range []string{"ALPHA", "PRIV"} {
+		post("/api/v1/projects", map[string]any{"key": project, "name": project})
+	}
+	create := func(project, title string, fields map[string]any) string {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "force": true}
+		for name, value := range fields {
+			body[name] = value
+		}
+		response := post("/api/v1/issues", body)
+		var issue struct{ Key string }
+		if err := json.NewDecoder(response.Body).Decode(&issue); err != nil || issue.Key == "" {
+			t.Fatalf("read key of %q: %q, %v", title, issue.Key, err)
+		}
+		return issue.Key
+	}
+	parent := create("PRIV", "Private parent", nil)
+	blocker := create("PRIV", "Private dependency", nil)
+	cited := create("PRIV", "Private citation", nil)
+	public := create("ALPHA", "Public dependency and citation", nil)
+	if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("make the referenced project private in Dispatch: %v (%v)", result, err)
+	}
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	markerSubject := contracts.DispatchIssueSubject("ALPHA", public, "issue.marker")
+	topics := []string{contracts.DispatchIssueSubject("ALPHA", "*", "issue.created"), markerSubject}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+	issue := create("ALPHA", "Visible issue with relationships", map[string]any{
+		"parent": parent, "blocked_by": []string{blocker, public},
+		"spec": fmt.Sprintf("See %s and %s.\n", cited, public),
+	})
+	check := func(raw string, authorized bool) (int64, bool) {
+		t.Helper()
+		var event struct {
+			ID      int64                   `json:"id"`
+			Type    string                  `json:"type"`
+			Payload model.IssueEventPayload `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatalf("decode issue event: %v", err)
+		}
+		data := event.Payload
+		if event.Type != "issue.created" || data.Key != issue {
+			return 0, false
+		}
+		hasReference := func(key string) bool {
+			return slices.ContainsFunc(data.ReferencesChanged, func(r model.ChangedReference) bool {
+				return r.Kind == "issue" && r.ID == key
+			})
+		}
+		for _, row := range []struct {
+			field string
+			found bool
+		}{
+			{"parent", data.Parent != nil && *data.Parent == parent},
+			{"ancestors", slices.Contains(data.Ancestors, parent)},
+			{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
+			{"needs", slices.Contains(data.Needs, blocker)},
+			{"references_changed", hasReference(cited)},
+		} {
+			if row.found != authorized {
+				t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
+			}
+		}
+		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !hasReference(public) {
+			t.Errorf("public relationships missing: %s", raw)
+		}
+		return event.ID, true
+	}
+	var published int64
+	for published == 0 {
+		frame := testwait.Receive(t, "issue.created delivered to the authorized subscriber", allowed.frames)
+		published, _ = check(frame.item.Payload, true)
+	}
+	testwait.Until(t, "outbox publication of the visible issue on all subjects", func() (bool, bool) {
+		done := publishedEventAt(t, database, published) != nil
+		return done, done
+	})
+	marker, _ := rig.storeEvent(t, markerSubject)
+	seen := false
+	for {
+		frame := testwait.Receive(t, "one-project frames through the marker", limited.frames)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
+		_, found := check(frame.item.Payload, false)
+		seen = seen || found
+	}
+	if !seen {
+		t.Fatal("the one-project subscriber did not receive the visible issue's event")
+	}
+}
+
 const (
 	rigMachineID         = "test-machine"
 	rigHuman             = "alice"
@@ -286,7 +402,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.clock = d.clock
 	config.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, config)
+	relays, err := startSessionRelays(delivery, config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -297,7 +413,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config), nil)
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}
@@ -1004,4 +1120,42 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("the session %s that came back was handed %q, want the queued copy %s", tc.session, frame, queued.EventID)
 		}
 	}
+}
+
+func TestSharedListenerProjectsAnUnprovenLegacyReply(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, subject), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, subject), http.StatusOK, "subscription with both projects")
+	const commentBody = "This reply stays visible."
+	const oldQuote = "triage"
+	event := issueEvent("ALPHA", "comment.created", model.CommentEventPayload{Comment: model.Comment{
+		ID: commentID, Author: payloadPerson, Body: commentBody,
+		ReplyBlock: &model.ReplyBlock{
+			Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2",
+			Text: "- PRIV-2 moved from `triage` to `done` (`include_children`)", Quote: new(oldQuote),
+		},
+	}})
+	if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, "")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(frame relayedFrame, authorized bool) {
+		t.Helper()
+		var read struct{ Payload model.CommentEventPayload }
+		if err := json.Unmarshal([]byte(frame.item.Payload), &read); err != nil {
+			t.Fatal(err)
+		}
+		got := read.Payload
+		if got.Body != commentBody || got.ReplyBlock == nil ||
+			strings.Contains(got.ReplyBlock.Text, "PRIV-2") != authorized ||
+			(got.ReplyBlock.Quote != nil && *got.ReplyBlock.Quote == oldQuote) != authorized {
+			t.Errorf("both-projects reader %t: %s", authorized, frame.item.Payload)
+		}
+	}
+	check(testwait.Receive(t, "legacy quote for the authorized session", allowed.frames), true)
+	check(testwait.Receive(t, "legacy frame for the one-project session", limited.frames), false)
 }

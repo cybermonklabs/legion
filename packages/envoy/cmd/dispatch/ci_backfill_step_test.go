@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,7 +274,7 @@ func TestTheBackfillStep(t *testing.T) {
 	}
 	backfill := func(name string, args ...string) stepRun {
 		t.Helper()
-		recorder := &callerTransport{base: http.DefaultTransport.(*http.Transport).Clone(), callers: map[string][]string{}}
+		recorder := newBackfillCallerTransport(t, rig.github.url)
 		rig.network = recorder
 		seen, held, started := len(rig.github.seen()), rig.deliveries(), rig.clock.Now().UTC()
 		code, out := rig.run(append(args, "--steady-hour", "acme=5400")...)

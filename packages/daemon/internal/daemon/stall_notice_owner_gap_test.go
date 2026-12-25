@@ -26,21 +26,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const ownerGapHead = "1111111111111111111111111111111111111111"
-const ownerGapReplacement = "2222222222222222222222222222222222222222"
 const ownerGapPR = 86
 
 func (r *ownerGapRig) putPR(change func(*record.PullRequest)) {
@@ -78,7 +74,7 @@ func (r *ownerGapRig) apply(f intake.Fact) {
 	r.applyFact("stall-owner-gap", fmt.Sprintf("fact-%d", r.fact), f)
 }
 
-func (r *ownerGapRig) read(answer record.Mergeability, checks record.HeadChecks, required bool) intake.PullRequestMergeability {
+func (r *ownerGapRig) read(answer record.Mergeability, checks record.HeadChecks) intake.PullRequestMergeability {
 	r.t.Helper()
 	r.readAt = r.readAt.Add(time.Minute)
 	if recorded := r.pr().StateReadAt; !r.readAt.After(recorded) {
@@ -88,21 +84,17 @@ func (r *ownerGapRig) read(answer record.Mergeability, checks record.HeadChecks,
 	if answer == record.MergeabilityConflicting {
 		state = record.MergeStateDirty
 	}
-	rules := &record.BaseRules{}
-	if required {
-		rules.Required = []string{"ci"}
-	}
 	return intake.PullRequestMergeability{Repo: liveRepo, Number: ownerGapPR, Base: "main", HeadSHA: ownerGapHead,
-		ReadAt: r.readAt, Mergeable: answer, MergeState: state, HeadChecks: checks, Rules: rules}
+		ReadAt: r.readAt, Mergeable: answer, MergeState: state, HeadChecks: checks}
 }
 
-func (r *ownerGapRig) confirm(required bool, checks record.HeadChecks) {
+func (r *ownerGapRig) confirm(checks record.HeadChecks) {
 	r.t.Helper()
-	r.apply(r.read(record.MergeabilityConflicting, checks, required))
+	r.apply(r.read(record.MergeabilityConflicting, checks))
 	if pr := r.pr(); pr.ConflictRead == nil || pr.ConflictingHead != "" {
 		r.t.Fatalf("first conflict read = %+v; want a first read at A but not a confirmation", pr)
 	}
-	r.apply(r.read(record.MergeabilityConflicting, checks, required))
+	r.apply(r.read(record.MergeabilityConflicting, checks))
 	if got := r.pr().ConflictingHead; got != ownerGapHead {
 		r.t.Fatalf("confirmed head = %q, want %s", got, ownerGapHead)
 	}
@@ -431,15 +423,15 @@ func TestStallOwnerGapHeldTester(t *testing.T) {
 	r.bootAt(issue, claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
 	sub := r.subscribe(claim.RoleTester, c.Session)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	r.requireRows(1)
 	row := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	r.release(row)
-	r.take(sub, row, claim.RoleTester, c.Session, "conflicts with main", "No merge forward request")
+	r.take(sub, row, claim.RoleTester, c.Session, "conflicts with main", "The merger handles the conflict during merging")
 	r.credit(claim.RoleTester, phase.Testing, c.Generation)
 	got := r.standing(phase.Held)
-	if got.Hold == nil || got.Hold.From != phase.Testing || got.Hold.Reason != record.HoldEscalated || r.pr().MergeForward != nil {
-		t.Fatalf("hold/merge ask after the tester took the notice = %+v/%+v", got.Hold, r.pr().MergeForward)
+	if got.Hold == nil || got.Hold.From != phase.Testing || got.Hold.Reason != record.HoldEscalated {
+		t.Fatalf("hold after the tester took the notice = %+v, want the escalation hold", got.Hold)
 	}
 	r.requireRows(0)
 }
@@ -450,10 +442,10 @@ func TestStallOwnerGapRestartCredit(t *testing.T) {
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
 	sub := r.subscribe(claim.RoleTester, c.Session)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	row := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	r.release(row)
-	r.take(sub, row, claim.RoleTester, c.Session, "No merge forward request")
+	r.take(sub, row, claim.RoleTester, c.Session, "The merger handles the conflict during merging")
 	want := r.credit(claim.RoleTester, phase.Testing, c.Generation)
 	r.github.mu.Lock()
 	r.github.conflicting, r.github.mergeState = true, "dirty"
@@ -479,13 +471,13 @@ func TestStallOwnerGapCapturedReads(t *testing.T) {
 	r.live(claim.RoleReviewer)
 	c := r.claim(r.token(r.key, claim.RoleTester))
 	sub := r.subscribe(claim.RoleTester, c.Session)
-	r.apply(r.read(record.MergeabilityConflicting, record.HeadChecksUnread, true))
-	mature := r.read(record.MergeabilityConflicting, record.HeadChecksUnread, true)
-	later := r.read(record.MergeabilityConflicting, record.HeadChecksUnread, true)
+	r.apply(r.read(record.MergeabilityConflicting, record.HeadChecksUnread))
+	mature := r.read(record.MergeabilityConflicting, record.HeadChecksUnread)
+	later := r.read(record.MergeabilityConflicting, record.HeadChecksUnread)
 	r.apply(mature)
 	row := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	r.release(row)
-	r.take(sub, row, claim.RoleTester, c.Session, "No merge forward request")
+	r.take(sub, row, claim.RoleTester, c.Session, "The merger handles the conflict during merging")
 	want := r.credit(claim.RoleTester, phase.Testing, c.Generation)
 	r.apply(later)
 	if got := r.credit(claim.RoleTester, phase.Testing, c.Generation); got != want || !r.pr().StateReadAt.Equal(later.ReadAt.Truncate(time.Microsecond)) || r.sends(row) != 1 {
@@ -494,7 +486,7 @@ func TestStallOwnerGapCapturedReads(t *testing.T) {
 	r.requireRows(0)
 	r.complete(claim.RoleTester, "pass")
 	r.standing(phase.Reviewing)
-	r.apply(r.read(record.MergeabilityConflicting, record.HeadChecksUnread, true))
+	r.apply(r.read(record.MergeabilityConflicting, record.HeadChecksUnread))
 	r.requireRows(0)
 	if got := r.credit(claim.RoleTester, phase.Testing, c.Generation); got != want {
 		t.Fatalf("the reviewing phase changed the original tester's take credit: %+v; want %+v", got, want)
@@ -507,9 +499,9 @@ func TestStallOwnerGapCleanRestart(t *testing.T) {
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
 	sub := r.subscribe(claim.RoleTester, c.Session)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	old := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
-	r.apply(r.read(record.MergeabilityMergeable, record.HeadChecksConcluded, true))
+	r.apply(r.read(record.MergeabilityMergeable, record.HeadChecksConcluded))
 	cleanAt := r.pr().StateReadAt
 	r.setGitHubAnswer("")
 	r.restart()
@@ -527,13 +519,13 @@ func TestStallOwnerGapCleanRestart(t *testing.T) {
 	if sends := r.sends(old); sends != 0 {
 		t.Fatalf("stale row %d published %d times", old.id, sends)
 	}
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	newRow := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	if newRow.id == old.id {
 		t.Fatalf("a fresh confirmation reused stale row %d", old.id)
 	}
 	r.release(newRow)
-	r.take(sub, newRow, claim.RoleTester, c.Session, "No merge forward request")
+	r.take(sub, newRow, claim.RoleTester, c.Session, "The merger handles the conflict during merging")
 	r.requireRows(0)
 }
 
@@ -544,7 +536,7 @@ func TestStallOwnerGapTransientAttempt(t *testing.T) {
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
 	c := r.claim(r.token(r.key, claim.RoleTester))
 	sub := r.subscribe(claim.RoleTester, c.Session)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	row := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	r.refuseOnce(row, "504-delivery-failed")
 	r.release(row)
@@ -553,7 +545,7 @@ func TestStallOwnerGapTransientAttempt(t *testing.T) {
 	})
 	r.credit(claim.RoleTester, phase.Testing, 0)
 	r.release(row)
-	r.take(sub, row, claim.RoleTester, c.Session, "No merge forward request")
+	r.take(sub, row, claim.RoleTester, c.Session, "The merger handles the conflict during merging")
 	r.credit(claim.RoleTester, phase.Testing, c.Generation)
 	if sends := r.sends(row); sends != 2 {
 		t.Fatalf("original row %d made %d attempts, want one failure and one take", row.id, sends)
@@ -592,22 +584,6 @@ func (r *ownerGapRig) complete(role claim.Role, verdict string) {
 	r.apply(fact)
 }
 
-func (r *ownerGapRig) review() record.PhaseRow {
-	r.t.Helper()
-	pr := r.pr()
-	row, err := store.ReadOnly(r.ctx, r.pool, "read the technical review", func(ctx context.Context, tx pgx.Tx) (record.PhaseRow, error) {
-		row, found, err := workflow.ConflictReviewer(ctx, r.records, tx, pr)
-		if err == nil && !found {
-			err = fmt.Errorf("no review round for %s", r.key)
-		}
-		return row, err
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return row
-}
-
 func (r *ownerGapRig) live(role claim.Role) (supervise.Claim, *nats.Subscription) {
 	r.t.Helper()
 	c := r.claim(r.token(r.key, role))
@@ -625,15 +601,15 @@ func TestStallOwnerGapAwaitingChildren(t *testing.T) {
 		Since: r.clock.Now(), Children: []string{child}})
 	r.bootAt(issue, claim.RoleArchitect)
 	c, sub := r.live(claim.RoleArchitect)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	r.requireRows(1)
 	row := r.row("conflict", claim.RoleArchitect, phase.AwaitingChildren, ownerGapHead)
 	r.release(row)
-	r.take(sub, row, claim.RoleArchitect, c.Session, "No merge forward request")
+	r.take(sub, row, claim.RoleArchitect, c.Session, "The merger handles the conflict during merging")
 	r.credit(claim.RoleArchitect, phase.AwaitingChildren, c.Generation)
 	wait := r.standing(phase.AwaitingChildren).ChildrenWait
-	if wait == nil || wait.Owner.String() != "a" || wait.Start != phase.Reviewing || !slices.Equal(wait.Children, []string{child}) || r.pr().MergeForward != nil {
-		t.Fatalf("children wait or merge ask changed: %+v/%+v", wait, r.pr().MergeForward)
+	if wait == nil || wait.Owner.String() != "a" || wait.Start != phase.Reviewing || !slices.Equal(wait.Children, []string{child}) {
+		t.Fatalf("the conflict notice changed the children wait: %+v", wait)
 	}
 	r.requireRows(0)
 }
@@ -644,245 +620,16 @@ func TestStallOwnerGapPlannerBeforeImplementer(t *testing.T) {
 	r.plan("planner", "implementer", "reviewer")
 	r.bootAt(r.root(r.key, phase.Planning), claim.RolePlanner, claim.RoleImplementer)
 	c, sub := r.live(claim.RolePlanner)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	r.requireRows(1)
 	row := r.row("conflict", claim.RolePlanner, phase.Planning, ownerGapHead)
 	r.release(row)
-	r.take(sub, row, claim.RolePlanner, c.Session, "No merge forward request")
+	r.take(sub, row, claim.RolePlanner, c.Session, "The merger handles the conflict during merging")
 	r.credit(claim.RolePlanner, phase.Planning, c.Generation)
-	if r.pr().MergeForward != nil || r.standing(phase.Planning).Hold != nil {
-		t.Fatal("a missing check during pre-implementation planning asked for a merge or held the planner")
+	if r.standing(phase.Planning).Hold != nil {
+		t.Fatal("the conflict notice held the planner")
 	}
 	r.requireRows(0)
-}
-
-func (r *ownerGapRig) acceptingConflict() ownerGapRow {
-	r.t.Helper()
-	r.plan("implementer", "tester", "reviewer", "acceptance:owner", "planner")
-	r.bootAt(r.root(r.key, phase.Accepting), claim.RoleArchitect, claim.RoleImplementer)
-	r.confirm(true, record.HeadChecksConcluded)
-	r.requireRows(2)
-	r.row("ask", claim.RoleImplementer, phase.Accepting, ownerGapHead)
-	return r.row("checks-red", claim.RoleArchitect, phase.Accepting, ownerGapHead)
-}
-
-func TestStallOwnerGapNonfinalAcceptance(t *testing.T) {
-	t.Parallel()
-	r := newOwnerGapRig(t)
-	row := r.acceptingConflict()
-	c, sub := r.live(claim.RoleArchitect)
-	r.release(row)
-	r.take(sub, row, claim.RoleArchitect, c.Session, "checks-red", "stays in accepting")
-	r.requireRows(1)
-	r.row("ask", claim.RoleImplementer, phase.Accepting, ownerGapHead)
-	if got := r.standing(phase.Accepting); got.Hold != nil || r.pr().ConflictNotice != nil {
-		t.Fatalf("nonfinal acceptance has a hold or ordinary conflict notice: %+v / %+v", got.Hold, r.pr().ConflictNotice)
-	}
-}
-
-func (r *ownerGapRig) readyAt(role claim.Role, c supervise.Claim) {
-	r.t.Helper()
-	r.apply(intake.ClaimReady{Issue: r.key, Role: role, Claim: c.Token, Launch: c.Generation})
-}
-
-func (r *ownerGapRig) relaunch(role claim.Role, original supervise.Claim) (supervise.Claim, *nats.Subscription) {
-	r.t.Helper()
-	m := r.machine(original.Token)
-	r.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
-	if err := m.Handle(r.ctx, supervise.RequestStop{Claim: original.Token, By: supervise.SuspendedByOperator}); err != nil {
-		r.t.Fatalf("stop the %s: %v", role, err)
-	}
-	if err := decisionsEnded(r.t, m); err != nil {
-		r.t.Fatal(err)
-	}
-	m, release, found, err := r.supervisor().MachineOf(r.ctx, original.Token)
-	if err != nil || !found {
-		r.t.Fatalf("reacquire the stopped %s: found=%t, %v", role, found, err)
-	}
-	defer release()
-	if err := m.Handle(r.ctx, supervise.RequestAskedRetry{Claim: original.Token, By: supervise.SuspendedByOperator}); err != nil {
-		r.t.Fatalf("retry the %s: %v", role, err)
-	}
-	if err := decisionsEnded(r.t, m); err != nil {
-		r.t.Fatal(err)
-	}
-	c := m.Claim()
-	if c.Generation != original.Generation+1 || c.State != supervise.StateLaunching || c.Session != "" {
-		r.t.Fatalf("%s's new launch = %d/%s/%q, want %d launching a fresh session", role, c.Generation, c.State, c.Session, original.Generation+1)
-	}
-	session := fmt.Sprintf("ses_stall_%s_%d", role, c.Generation)
-	r.handle(c.Token, supervise.StreamHello{Claim: c.Token, Generation: c.Generation})
-	r.handle(c.Token, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
-		SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
-	return r.claim(c.Token), r.subscribe(role, session)
-}
-
-func (r *ownerGapRig) askCredit(role claim.Role, from phase.Phase, launch uint64) {
-	r.t.Helper()
-	ask := r.pr().MergeForward
-	if ask == nil || ask.Head != ownerGapHead || ask.Asked() != role || ask.Phase != from ||
-		ask.SentLaunch != launch || ask.Withdrawn || ask.Landed != "" {
-		r.t.Fatalf("ask = %+v, want open ask for %s from %s at head %s credited to launch %d", ask, role, from, ownerGapHead, launch)
-	}
-}
-
-func TestStallOwnerGapMergerReadiness(t *testing.T) {
-	t.Parallel()
-	r := newOwnerGapRig(t)
-	r.bootAt(r.root(r.key, phase.Merging), claim.RoleMerger, claim.RoleImplementer)
-	one, sub := r.live(claim.RoleMerger)
-	r.confirm(true, record.HeadChecksConcluded)
-	r.requireRows(1, true)
-	first := r.row("ask", claim.RoleMerger, phase.Merging, ownerGapHead)
-	r.release(first)
-	r.take(sub, first, claim.RoleMerger, one.Session, "Merge main forward", "stays in merging")
-	r.askCredit(claim.RoleMerger, phase.Merging, one.Generation)
-	r.readyAt(claim.RoleMerger, one)
-	r.requireRows(0, true)
-	two, sub := r.relaunch(claim.RoleMerger, one)
-	r.readyAt(claim.RoleMerger, two)
-	r.readyAt(claim.RoleMerger, two)
-	r.requireRows(1, true)
-	second := r.row("ask", claim.RoleMerger, phase.Merging, ownerGapHead)
-	if first.id == second.id || one.Session == two.Session {
-		t.Fatalf("new launch reused the ended row or old session: %+v / %+v", one, two)
-	}
-	r.release(second)
-	r.take(sub, second, claim.RoleMerger, two.Session, "Merge main forward", "stays in merging")
-	r.askCredit(claim.RoleMerger, phase.Merging, two.Generation)
-	r.readyAt(claim.RoleMerger, two)
-	r.requireRows(0, true)
-	if r.sends(first) != 1 || r.sends(second) != 1 {
-		t.Fatalf("ask sends for launches 1/2: %d/%d, want 1/1", r.sends(first), r.sends(second))
-	}
-}
-
-func TestStallOwnerGapUnknownChecks(t *testing.T) {
-	t.Parallel()
-	r := newOwnerGapRig(t)
-	seed := r.claimSeed(claim.RoleReviewer)
-	seed.ReviewLaunchHead, seed.ReviewLaunchGeneration = ownerGapHead, seed.Generation
-	r.bootWithClaims(r.root(r.key, phase.Reviewing), seed, r.claimSeed(claim.RoleImplementer), r.claimSeed(claim.RoleArchitect))
-	c, sub := r.live(claim.RoleReviewer)
-	r.complete(claim.RoleReviewer, "")
-	r.requireRows(1)
-	stuck := r.row("review-stuck", claim.RoleArchitect, phase.Reviewing, ownerGapHead)
-	architect, architectSub := r.live(claim.RoleArchitect)
-	r.release(stuck)
-	r.take(architectSub, stuck, claim.RoleArchitect, architect.Session, "review-stuck", "with no review that decides it")
-	r.confirm(true, record.HeadChecksUnread)
-	review := r.review()
-	if review.HandoffRecord != "owner-gap-reviewer" || review.HandoffVersion != 1 || r.pr().HeadChecks != record.HeadChecksUnread {
-		t.Fatalf("confirmation lost the technical review or no longer has unread checks: %+v", review)
-	}
-	r.requireRows(1)
-	row := r.row("conflict", claim.RoleReviewer, phase.Reviewing, ownerGapHead)
-	r.release(row)
-	r.take(sub, row, claim.RoleReviewer, c.Session, "No merge forward request")
-	r.credit(claim.RoleReviewer, phase.Reviewing, c.Generation)
-	if r.pr().MergeForward != nil || r.review().HandoffRecord != review.HandoffRecord {
-		t.Fatal("unread checks after the reviewer's receipt asked for a merge or lost the handoff")
-	}
-	r.requireRows(0)
-}
-
-func TestStallOwnerGapDeferredReviewRestart(t *testing.T) {
-	t.Parallel()
-	r := newOwnerGapRig(t)
-	r.bootAt(r.root(r.key, phase.Reviewing), claim.RoleReviewer, claim.RoleArchitect)
-	c, sub := r.live(claim.RoleArchitect)
-	r.confirm(false, record.HeadChecksUnread)
-	r.complete(claim.RoleReviewer, "")
-	before := r.review()
-	if before.Decision == nil || before.Decision.DeferredStuck == nil || before.Decision.DeferredStuck.Head != ownerGapHead {
-		t.Fatalf("the technical handoff did not record a deferred wait for this head: %+v", before)
-	}
-	bound := before.CompletedAt.Add(classify.NullMergeableTellAfter)
-	r.setGitHubAnswer("unknown")
-	r.clock.advance(time.Second)
-	readAt := r.pr().StateReadAt
-	r.restart()
-	r.eventually("the daemon's boot read to receive an unknown answer for the continuing wait", func() bool {
-		pr := r.pr()
-		return pr.StateReadAt.After(readAt) && pr.Mergeability == record.MergeabilityUnknown
-	})
-	if got := r.review(); got.Decision == nil || got.Decision.DeferredStuck == nil ||
-		*got.Decision.DeferredStuck != *before.Decision.DeferredStuck || got.HandoffRecord != before.HandoffRecord {
-		t.Fatalf("the restart or unknown answer replaced the deferred wait: %+v", got)
-	}
-	r.clock.advanceTo(bound.Add(-time.Microsecond))
-	r.apply(intake.EntrySweep{})
-	if got := r.review(); got.Decision == nil || got.Decision.DeferredStuck == nil {
-		t.Fatalf("sweep before the original deadline consumed the wait: %+v", got)
-	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, r.key); n != 0 {
-		t.Fatalf("pre-deadline review-stuck rows = %d, want none", n)
-	}
-	r.clock.advanceTo(bound)
-	r.apply(intake.EntrySweep{})
-	row := r.row("review-stuck", claim.RoleArchitect, phase.Reviewing, "")
-	r.release(row)
-	r.take(sub, row, claim.RoleArchitect, c.Session, "review-stuck", "the wait for a merge-state answer expired")
-	r.clock.advance(time.Minute)
-	r.apply(intake.EntrySweep{})
-	if got := r.review(); got.Decision != nil && got.Decision.DeferredStuck != nil || r.pr().MergeForward != nil || r.sends(row) != 1 {
-		t.Fatalf("expiry retained a wait, made a merge ask or repeated original row %d: %+v", row.id, got)
-	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, r.key); n != 0 {
-		t.Fatalf("post-deadline review-stuck rows = %d, want none after one take", n)
-	}
-}
-
-func TestStallOwnerGapReviewHold(t *testing.T) {
-	t.Parallel()
-	r := newOwnerGapRig(t)
-	seed := r.claimSeed(claim.RoleReviewer)
-	seed.ReviewLaunchHead, seed.ReviewLaunchGeneration = ownerGapHead, seed.Generation
-	r.bootWithClaims(r.root(r.key, phase.Reviewing), seed, r.claimSeed(claim.RoleImplementer), r.claimSeed(claim.RoleArchitect))
-	reviewer, reviewSub := r.live(claim.RoleReviewer)
-	implementer, implSub := r.live(claim.RoleImplementer)
-	r.confirm(true, record.HeadChecksUnread)
-	r.complete(claim.RoleReviewer, "")
-	r.apply(r.read(record.MergeabilityConflicting, record.HeadChecksConcluded, true))
-	ask := r.row("ask", claim.RoleImplementer, phase.Reviewing, ownerGapHead)
-	hold := r.row("hold", claim.RoleReviewer, phase.Reviewing, ownerGapHead)
-	r.release(ask)
-	r.take(implSub, ask, claim.RoleImplementer, implementer.Session, "Merge main forward", "stays in reviewing")
-	r.askCredit(claim.RoleImplementer, phase.Reviewing, implementer.Generation)
-	if got := r.sends(hold); got != 0 {
-		t.Fatalf("reviewer hold published %d times during the implementer's own take", got)
-	}
-	r.release(hold)
-	r.take(reviewSub, hold, claim.RoleReviewer, reviewer.Session, "Do not complete your phase", "stays in reviewing")
-	if r.sends(ask) != 1 || r.sends(hold) != 1 {
-		t.Fatalf("ask/hold sends = %d/%d, want separable single sends (one true receipt each)", r.sends(ask), r.sends(hold))
-	}
-}
-
-func TestStallOwnerGapAskOrigin(t *testing.T) {
-	t.Parallel()
-	r := newOwnerGapRig(t)
-	r.plan("implementer", "planner")
-	r.bootAt(r.root(r.key, phase.Planning), claim.RolePlanner, claim.RoleImplementer)
-	one, sub := r.live(claim.RoleImplementer)
-	r.confirm(true, record.HeadChecksConcluded)
-	first := r.row("ask", claim.RoleImplementer, phase.Planning, ownerGapHead)
-	r.release(first)
-	r.take(sub, first, claim.RoleImplementer, one.Session, "stays in planning")
-	r.askCredit(claim.RoleImplementer, phase.Planning, one.Generation)
-	issue := r.standing(phase.Planning)
-	issue.Phase, issue.Status = phase.Retro, "retro"
-	putOutboxIssue(t, r.pool, r.records, *issue)
-	r.standing(phase.Retro)
-	two, sub := r.relaunch(claim.RoleImplementer, one)
-	r.readyAt(claim.RoleImplementer, two)
-	second := r.row("ask", claim.RoleImplementer, phase.Retro, ownerGapHead)
-	r.release(second)
-	r.take(sub, second, claim.RoleImplementer, two.Session, "stays in retro")
-	r.askCredit(claim.RoleImplementer, phase.Planning, two.Generation)
-	if r.pr().ConflictNotice != nil || r.sends(first) != 1 || r.sends(second) != 1 {
-		t.Fatal("the planning-origin ask was repeated or replaced with an ordinary notice")
-	}
 }
 
 func (r *ownerGapRig) setGitHubAnswer(answer string) {
@@ -965,7 +712,7 @@ func TestStallOwnerGapPauseRestart(t *testing.T) {
 	seed.LaunchProfile = "rebuilt"
 	r.bootWithClaims(r.root(r.key, phase.Testing), seed)
 	c, sub := r.live(claim.RoleTester)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	row := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	pause := r.pauseProject()
 	r.holdDuringPause(row)
@@ -982,7 +729,7 @@ func TestStallOwnerGapPauseRestart(t *testing.T) {
 	starts := len(r.rt.launches())
 	r.resumeProject()
 	c = r.resumeNoticeHolder(c, starts)
-	r.take(sub, row, claim.RoleTester, c.Session, "No merge forward request")
+	r.take(sub, row, claim.RoleTester, c.Session, "The merger handles the conflict during merging")
 	r.credit(claim.RoleTester, phase.Testing, c.Generation)
 	r.requireRows(0)
 }
@@ -993,7 +740,7 @@ func TestStallOwnerGapPauseOwnerChange(t *testing.T) {
 	r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester, claim.RoleReviewer)
 	r.live(claim.RoleTester)
 	reviewer, sub := r.live(claim.RoleReviewer)
-	r.confirm(true, record.HeadChecksConcluded)
+	r.confirm(record.HeadChecksConcluded)
 	old := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 	r.pauseProject()
 	r.holdDuringPause(old)
@@ -1019,7 +766,7 @@ func TestStallOwnerGapPauseOwnerChange(t *testing.T) {
 	starts := len(r.rt.launches())
 	r.release(next)
 	reviewer = r.resumeNoticeHolder(reviewer, starts)
-	r.take(sub, next, claim.RoleReviewer, reviewer.Session, "No merge forward request")
+	r.take(sub, next, claim.RoleReviewer, reviewer.Session, "The merger handles the conflict during merging")
 	r.credit(claim.RoleReviewer, phase.Reviewing, reviewer.Generation)
 	r.requireRows(0)
 }
@@ -1068,12 +815,12 @@ func TestStallOwnerGapMergingUnknown(t *testing.T) {
 	testwait.WithinPolling(t, 90*time.Second, 25*time.Millisecond, "the durable confirmation read to confirm the current head", func() bool {
 		return r.pr().ConflictingHead == ownerGapHead
 	})
-	r.requireRows(1, true)
-	ask := r.row("ask", claim.RoleMerger, phase.Merging, ownerGapHead)
-	r.release(ask)
-	r.take(sub, ask, claim.RoleMerger, merger.Session, ownerGapHead, "Merge main forward")
-	r.askCredit(claim.RoleMerger, phase.Merging, merger.Generation)
-	r.requireRows(0, true)
+	r.requireRows(1)
+	row := r.row("conflict", claim.RoleMerger, phase.Merging, ownerGapHead)
+	r.release(row)
+	r.take(sub, row, claim.RoleMerger, merger.Session, "The merger handles the conflict during merging")
+	r.credit(claim.RoleMerger, phase.Merging, merger.Generation)
+	r.requireRows(0)
 }
 
 func (r *ownerGapRig) issueFallback() (*pubsubStandin, func() []string) {
@@ -1094,7 +841,8 @@ func (r *ownerGapRig) issueFallback() (*pubsubStandin, func() []string) {
 	}
 	forward := httputil.NewSingleHostReverseProxy(board)
 	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues/"+r.key+"/messages" {
+		if (req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues/"+r.key+"/comments") ||
+			(req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/issues/"+r.key+"/comments/")) {
 			messagePost.ServeHTTP(w, req)
 			return
 		}
@@ -1123,19 +871,14 @@ func (r *ownerGapRig) issueFallback() (*pubsubStandin, func() []string) {
 	r.t.Cleanup(proxy.Close)
 	r.cfg.DispatchURL = proxy.URL
 	return topic, func() []string {
-		var threads []struct {
-			Message struct {
-				ID   string `json:"id"`
-				Body string `json:"body"`
-			} `json:"message"`
+		client := dispatch.New(scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(scratch.token, nil))
+		comments, err := client.NoticeBodiesSince(r.t.Context(), r.key, time.Time{})
+		if err != nil {
+			r.t.Fatal(err)
 		}
-		dispatchCall(r.t, scratch.base, http.MethodGet, "/api/v1/issues/"+r.key+"/messages", nil, &threads)
-		bodies := make([]string, len(threads))
-		for i, thread := range threads {
-			if thread.Message.ID == "" {
-				r.t.Fatalf("Dispatch returned a message with no persisted ID: %+v", thread)
-			}
-			bodies[i] = thread.Message.Body
+		bodies := make([]string, len(comments))
+		for i, comment := range comments {
+			bodies[i] = comment.Body
 		}
 		return bodies
 	}
@@ -1170,83 +913,35 @@ func TestStallOwnerGapPermanentRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOwnerGapRig(t)
 			alerts, posts := r.issueFallback()
-			row := r.acceptingConflict()
-			r.live(claim.RoleArchitect)
-			implementer, sub := r.live(claim.RoleImplementer)
-			ask := r.row("ask", claim.RoleImplementer, phase.Accepting, ownerGapHead)
-			r.release(ask)
-			r.take(sub, ask, claim.RoleImplementer, implementer.Session, ownerGapHead, "stays in accepting")
-			r.askCredit(claim.RoleImplementer, phase.Accepting, implementer.Generation)
+			r.bootAt(r.root(r.key, phase.Testing), claim.RoleTester)
+			r.live(claim.RoleTester)
+			r.confirm(record.HeadChecksConcluded)
+			row := r.row("conflict", claim.RoleTester, phase.Testing, ownerGapHead)
 			r.refuseOnce(row, tc.fixture)
 			r.release(row)
 			r.awaitEnd(row)
 			decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKind(row.kind), Issue: r.key, Payload: row.payload})
-			stored, ok := decoded.(record.Notice)
-			if err != nil || !ok || stored.Kind != "checks-red" || !strings.Contains(stored.Reason, ownerGapHead) {
-				t.Fatalf("original row %d holds %#v (%v), want the checks-red notice for A", row.id, decoded, err)
+			stored, ok := decoded.(record.RoleMessage)
+			if err != nil || !ok || stored.Conflict == nil || !strings.Contains(stored.Body, ownerGapHead) {
+				t.Fatalf("original row %d holds %#v (%v), want the conflict notice for A", row.id, decoded, err)
 			}
-			if got := posts(); len(got) != 1 || !strings.Contains(got[0], string(stored.Kind)+": "+stored.Reason) ||
-				!strings.HasSuffix(got[0], record.MessageMarker(row.id)) {
-				t.Fatalf("architect notice on issue %s = %q; want one post carrying row %d's stored checks-red notice for A, closed by its marker", r.key, got, row.id)
+			if got := posts(); len(got) != 1 || !strings.Contains(got[0], stored.Body) ||
+				!strings.HasSuffix(got[0], fmt.Sprintf("<!-- legion-outbox:%d -->", row.id)) {
+				t.Fatalf("issue %s has %q, want one comment carrying row %d's conflict notice and marker", r.key, got, row.id)
 			}
 			requireNoFallbackAlerts(t, alerts)
 			r.mu.Lock()
 			for _, sent := range r.publishes {
-				if sent.Key == row.key() && !strings.HasSuffix(sent.Topic, string(r.token(r.key, claim.RoleArchitect))) {
+				if sent.Key == row.key() && !strings.HasSuffix(sent.Topic, string(r.token(r.key, claim.RoleTester))) {
 					t.Errorf("another role carried refused notice row %d: %+v", row.id, sent)
 				}
 			}
 			r.mu.Unlock()
-			if r.sends(row) != 1 || r.pr().ConflictNotice != nil {
-				t.Fatal("a permanent refusal retried or falsely wrote ordinary role receipt credit")
+			if r.sends(row) != 1 {
+				t.Fatal("a permanent refusal retried")
 			}
-			r.askCredit(claim.RoleImplementer, phase.Accepting, implementer.Generation)
+			r.credit(claim.RoleTester, phase.Testing, 0)
 			r.requireRows(0)
-		})
-	}
-}
-
-func TestStallOwnerGapKeptArchitectHead(t *testing.T) {
-	t.Parallel()
-	for _, replace := range []bool{false, true} {
-		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
-			r := newOwnerGapRig(t)
-			r.servePublishOutageWrites()
-			row := r.acceptingConflict()
-			c, sub := r.live(claim.RoleArchitect)
-			r.refuseOnce(row, "504-delivery-failed")
-			r.release(row)
-			r.eventually("the failed attempt to retain the original architect row", func() bool {
-				return r.sends(row) == 1 && r.count(`select count(*) from outbox where id = $1 and attempts = 1 and lease_token = ''`, row.id) == 1
-			})
-			if !replace {
-				r.release(row)
-				r.take(sub, row, claim.RoleArchitect, c.Session, ownerGapHead, "checks-red", "stays in accepting")
-				if r.sends(row) != 2 {
-					t.Fatal("still-current A did not retry and reach its architect once")
-				}
-				return
-			}
-			r.github.mu.Lock()
-			r.github.sha, r.github.conflicting, r.github.mergeState = ownerGapReplacement, false, "clean"
-			r.github.mu.Unlock()
-			r.setGitHubAnswer("")
-			r.apply(intake.PullRequestSynchronized{Repo: liveRepo, Number: ownerGapPR, Base: "main",
-				Branch: "legion/" + r.key, HeadSHA: ownerGapReplacement, Before: ownerGapHead})
-			r.eventually("replacement B to be recorded clean", func() bool {
-				pr := r.pr()
-				return pr.HeadSHA == ownerGapReplacement && pr.Mergeability == record.MergeabilityMergeable
-			})
-			r.release(row)
-			r.eventually("the stale original to end without a second send", func() bool {
-				if sends := r.sends(row); sends > 1 {
-					t.Fatalf("stale row %d published again after B replaced A (%d total attempts)", row.id, sends)
-				}
-				return r.count(`select count(*) from outbox where id = $1`, row.id) == 0
-			})
-			if sends := r.sends(row); sends != 1 || r.pr().ConflictNotice != nil {
-				t.Fatalf("after A lost its debt, its original row published again or set credit: %d total attempts (want 1)", sends)
-			}
 		})
 	}
 }

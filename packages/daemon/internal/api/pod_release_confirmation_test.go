@@ -258,21 +258,6 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	}
 }
 
-// The architect that owns an issue records a person's confirmation for that issue's pod with its
-// own grant, and the record names the architect and its session as the caller. The owner is the
-// end of the owner walk from the issue, as the daemon's pod notices walk it, so the child's own
-// architect owns the child while it holds its role. The root architect above it, an architect of
-// another tree and a phase worker of the child are refused, each recording nothing: the two
-// architects 403 ISSUE_NOT_OWNED, naming the owner, and the worker 403
-// CONTROLLER_OR_ARCHITECT_REQUIRED. The architect's request with no person or no reference is
-// refused MISSING_FIELD, as the controller's is.
-//
-// The architect can record consent inside its own turn, but not while a worker is also in a turn.
-// Neither the store nor the idle view may use that consent until the architect's turn ends. A new
-// turn then invalidates it even after the new turn ends.
-//
-// The negative control is the route taking any architect's grant with no owner check: the root
-// architect's confirmation is then recorded, where this test wants it refused.
 func TestPodReleaseConfirmationTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
 	h := newPodReleaseHarness(t)
 	ctx := context.Background()
@@ -407,8 +392,6 @@ type podReleaseIssuePodFunc func(issue string) (string, bool)
 
 func (f podReleaseIssuePodFunc) IssuePod(issue string) (string, bool) { return f(issue) }
 
-// A stop that would warn cannot make the former owner's request succeed. The new owner can
-// record the confirmation and receives the warning for the same pod.
 func TestPodReleaseConfirmationRejectsAnArchitectWhoLostOwnershipAfterPrecheck(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -737,14 +720,6 @@ func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	golden(t, "pod-release-confirmation.json", view)
 }
 
-// An observation's record carries the controller's notice only where the observation names a
-// controller row, which an earlier release queued: an observation this release writes names
-// none, and its record carries no controllerNotice, so no reader is served the outbox id 0. The
-// state's issue, its record and the confirmation's answer each carry this view
-// (PodReleaseRecordsViewOf).
-//
-// The negative control is the controller's notice written for every observation: the new one then
-// carries controllerNotice with outboxId 0.
 func TestAnObservationWithNoControllerRowCarriesNoControllerNotice(t *testing.T) {
 	at := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
 	view := PodReleaseRecordsViewOf(store.WorkspaceReleaseRecords{Observations: []store.NoReaderObservation{

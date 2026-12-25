@@ -8,16 +8,38 @@ gcloud_transfer_timeout=1200
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
 refuse() { echo "daemon-go-job: $*" >&2; exit 2; }
+# shellcheck disable=SC2329 # run by retry
 daemon_go_gcloud() {
   local limit=$1
   shift
   timeout -k 10 --verbose "$limit" gcloud "$@" || return
 }
+# shellcheck disable=SC2329 # run by retry
 daemon_go_io() {
   local limit=$1
   shift
   [ -z "$io_account" ] || set -- "$@" "--impersonate-service-account=$io_account" --verbosity=error
   daemon_go_gcloud "$limit" "$@" || return
+}
+retry() {
+  local mode=any try result call
+  case "$1" in --snap | --once) mode=${1#--}; shift ;; esac
+  call=$*
+  case "$1" in daemon_go_gcloud | daemon_go_io) call="gcloud ${*:3}" ;; esac
+  for ((try = 1; ; try++)); do
+    if result=$({ "$@" 2>&1 1>&3 3>&- | tee "$work/retry.err" >&2; } 3>&1); then
+      printf '%s' "$result"
+      return 0
+    fi
+    if [ "$mode" = once ]; then return 1; fi
+    if [ "$mode" = snap ] && ! grep -q 'transient scope' "$work/retry.err"; then return 1; fi
+    if [ "$try" -ge 5 ]; then
+      echo "daemon-go-job: giving up after $try tries: $call" >&2
+      return 1
+    fi
+    echo "daemon-go-job: try $try of 5 failed: $call" >&2
+    sleep 15
+  done
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -58,57 +80,9 @@ done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
-    -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    .github/scripts/ci-targets/targets.py \
+    -C "$root" bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
-}
-daemon_go_database_metadata() {
-  python3 -c 'import ast, json, re, sys
-
-def uses_bun_service(tree):
-    for kw in ast.walk(tree):
-        if not (isinstance(kw, ast.keyword) and kw.arg == "services" and isinstance(kw.value, ast.List)):
-            continue
-        items = kw.value.elts
-        if all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
-            if any(item.value == "postgres_bun" for item in items):
-                return True
-    return False
-
-tree = ast.parse(sys.stdin.read())
-markers = {"DISPATCH_PG_STAT_DATABASE_URL", "postgres_pg_stat"}
-unread = {id(node) for node in ast.walk(tree)
-          if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in markers}
-pg_stat = []
-for part in tree.body:
-    call = part.value if isinstance(part, ast.Expr) else None
-    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "go_test_part"):
-        continue
-    found = unread.intersection(id(node) for node in ast.walk(call))
-    if not found:
-        continue
-    unread.difference_update(found)
-    kwargs = {kw.arg: kw.value for kw in call.keywords}
-    args = kwargs.get("args")
-    items = args.elts if isinstance(args, ast.List) else []
-    tests = []
-    for flag, value in zip(items, items[1:]):
-        if not (isinstance(flag, ast.Constant) and flag.value == "-test.run"):
-            continue
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "anchored" and len(value.args) == 1:
-            try:
-                tests = ast.literal_eval(value.args[0])
-            except (SyntaxError, ValueError):
-                pass
-        break
-    if not isinstance(tests, list) or not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
-        name = kwargs.get("name")
-        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.value if isinstance(name, ast.Constant) else "a go_test_part"))
-    pg_stat.extend(tests)
-if unread:
-    sys.exit("pg_stat routing outside a supported go_test_part")
-print(json.dumps({"pg_stat": pg_stat, "postgres_bun": uses_bun_service(tree)}))'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 mkdir -p "${TMPDIR:-$HOME/.cache}"
@@ -147,41 +121,12 @@ for step in "${steps[@]}"; do
     for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
   fi
   for name in "${package_list[@]}"; do
-    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern; name the packages"
   done
-  databases=$(for name in "${package_list[@]}"; do
-    build=$dir/${name#./}
-    build=${build%/}
-    [ "$name" != . ] || build=$dir
-    {
-      if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
-        GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
-      fi
-    } | daemon_go_database_metadata | jq -c --arg package "$name" '. + {package:$package}' || exit 1
-  done | jq -cs '.') || refuse "cannot tell which server CI runs $step on"
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson databases "$databases" --slurpfile list <(printf '%s' "$step_json") '
-    {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
-    def requested($stat; $on_stat): $tests | map(select((. as $t | $stat | index($t) != null) == $on_stat));
-    $databases[0] as $first |
-    $first.pg_stat as $pg_stat |
-    ($step + (if $first.postgres_bun then {database:"postgres_bun"} else {} end)) as $primary |
-    $list[0] + (if $tests == ["*"] then
-      [$primary + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
-    elif ($databases | map(del(.package)) | unique | length) == 1 then
-      (requested($pg_stat; false)) as $service |
-      (requested($pg_stat; true)) as $stat |
-      [if ($service | length) > 0 then $primary + {tests:$service} else empty end,
-        if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
-    else
-      [$step + {tests:$tests, runs:[
-        (false, true) as $on_stat | $databases[] |
-        {packages:[.package], tests:requested(.pg_stat; $on_stat),
-         database:(if $on_stat then "pg_stat" elif .postgres_bun then "postgres_bun" else "postgres" end)}
-        | select(.tests | length > 0)
-      ]}]
-    end)')
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '
+    {dir:$dir, packages:($pkgs|split(","))} as $step |
+    $list[0] + [if . == "*" then $step + {whole_package:true, tests:[]} else $step + {tests:split(",")} end]')
 done
-job_steps=$(jq length <<<"$step_json")
 settings_file=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings_file" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
 settings=$(jq -cse 'select(length == 1) | .[0] | objects' "$settings_file") ||
@@ -208,28 +153,86 @@ if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy
 fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
+exec 4>&2
 mkdir -p "$out"
-job='' finished=false create_started=false
+job='' finished=false create_started=false ended=false
+run_jobs() {
+  local found
+  found=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get jobs -l "$label_domain/run=$run" -o json) || return 1
+  jq -r --arg key "$label_domain/run" --arg run "$run" '.items[] | select(.metadata.labels[$key] == $run) | .metadata.name' <<<"$found"
+}
+adopt_job() {
+  local jobs
+  if ! jobs=$(run_jobs); then
+    echo "daemon-go-job: the create failed, and the Jobs of run $run cannot be listed" >&2
+    return 1
+  fi
+  case "$jobs" in
+    '')
+      echo "daemon-go-job: the create failed, and no Job of run $run was found; $out/job.yaml stays, so a new run needs a new --out" >&2
+      return 1 ;;
+    *$'\n'*)
+      echo "daemon-go-job: the create failed, and run $run has more than one Job: ${jobs//$'\n'/ }" >&2
+      return 1 ;;
+  esac
+  echo "daemon-go-job: the answer of the create was lost; the create made Job $jobs, which this run uses" >&2
+  job=$jobs
+}
+# shellcheck disable=SC2329 # invoked by cleanup
+cancel_job() {
+  local try current last=false why='no read of it succeeded'
+  for ((try = 1; try <= 3; try++)); do
+    if ! current=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get job "$job" --ignore-not-found -o json); then
+      current=${state:-} last=true
+    elif [ -z "$current" ]; then
+      return 0
+    fi
+    if jq -e '[.status.conditions[]? | select((.type == "Complete" or .type == "Failed" or .type == "SuccessCriteriaMet" or .type == "FailureTarget") and .status == "True")] | length > 0' <<<"$current" >/dev/null 2>&1; then
+      echo "daemon-go-job: kept finished Job $job" >&2
+      return 0
+    fi
+    jq -e 'select((.metadata.uid | type) == "string" and (.metadata.resourceVersion | type) == "string") | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' <<<"$current" > "$work/delete.json" 2>/dev/null || break
+    if retry --snap kubectl --kubeconfig "$kube" --request-timeout=30s delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
+      echo "daemon-go-job: deleted unfinished Job $job" >&2
+      return 0
+    fi
+    why='each delete of it, while a read showed it unfinished, was refused or failed'
+    [ "$last" = false ] || break
+  done
+  echo "daemon-go-job: Job $job stays: $why; if it still runs, delete it: kubectl --kubeconfig $kube -n $namespace delete job $job" >&2
+}
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$?
-  trap - EXIT
+  local status=$? jobs by_label
   trap '' INT TERM HUP
+  trap - EXIT
+  exec 2>&4
   if [ "$create_started" = true ] && [ -z "$job" ]; then
     wait 2>/dev/null || true
     if [ -s "$work/job-name" ]; then
       job=$(cat "$work/job-name")
     else
-      candidates=$(kubectl --kubeconfig "$kube" -n "$namespace" get jobs -l "$label_domain/run=$run" -o json 2>/dev/null |
-        jq -r --arg run "$run" --arg domain "$label_domain" '[.items[] | select(.metadata.labels[$domain + "/run"] == $run) | .metadata.name] | if length == 1 then .[0] else empty end') || true
-      job=${candidates:-}
+      by_label="kubectl --kubeconfig $kube -n $namespace delete job -l $label_domain/run=$run"
+      if ! jobs=$(run_jobs); then
+        echo "daemon-go-job: cannot list the Jobs of run $run; if one runs, delete it: $by_label" >&2
+      elif [ -z "$jobs" ]; then
+        echo "daemon-go-job: no Job of run $run was found; if a lost create makes one later, delete it: $by_label" >&2
+      elif [ "$jobs" != "${jobs%%$'\n'*}" ]; then
+        echo "daemon-go-job: run $run has more than one Job (${jobs//$'\n'/ }), so cleanup touched none; delete each that still runs: kubectl --kubeconfig $kube -n $namespace delete job <name>" >&2
+      else
+        job=$jobs
+      fi
     fi
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
     for ((n=1; n<=job_steps; n++)); do
-      daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
+      retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
-    kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
+    if [ "$ended" = true ]; then
+      echo "daemon-go-job: kept finished Job $job" >&2
+    else
+      cancel_job
+    fi
   fi
   chmod -R u+w "$work" 2>/dev/null || true
   rm -rf "$work"
@@ -239,6 +242,42 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+query_root=$root
+if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
+   [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
+  query_root=$work/query
+  mkdir "$query_root"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
+fi
+pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
+bazel=bazel
+if ! command -v "$bazel" >/dev/null; then
+  bazel=bazelisk
+  command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
+fi
+query_flags=()
+if [ "$query_root" != "$root" ]; then
+  query_flags=(--batch "--output_base=$work/bazel")
+fi
+printf '%s\n' "$step_json" > "$work/requested.json"
+python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
+  "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
+  refuse 'cannot resolve the requested Go packages'
+(
+  cd "$query_root"
+  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
+    --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
+    --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
+) || {
+  jq -r '.[] | .packages | to_entries[] | "Go package \(.value.spec): //\(.key):*"' "$work/resolved.json" >&2
+  refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
+}
+route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$query_root" "$work/resolved.json" "$work/rules.jsonl" "$pg_command" "$race") ||
+  refuse 'cannot route the requested tests to their PostgreSQL servers'
+step_json=$(jq -c .steps <<<"$route")
+job_steps=$(jq length <<<"$step_json")
+pg_settings=$(jq -c .postgres_settings <<<"$route")
+pg_stat_settings=$(jq -c .postgres_pg_stat_settings <<<"$route")
 bucket=$(jq -r .bucket <<<"$settings")
 project=$(jq -r .project <<<"$settings")
 label_domain=$(jq -r .labelDomain <<<"$settings")
@@ -266,17 +305,17 @@ daemon_go_shared() {
       custom_time=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
       time_flags=("--custom-time=$custom_time")
     fi
-    if ! info=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$info" ]; then
+    if ! info=$(retry --snap daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$info" ]; then
       [ -f "$file" ] || "$@" "$file" >&2 || return 1
       sha=$(sha256sum "$file") || return 1
       sha=${sha%% *}
       [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
-      daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
-      info=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || continue
+      retry --snap daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
+      info=$(retry daemon_go_gcloud "$gcloud_timeout" storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || continue
     fi
     [[ $info =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $info" >&2; return 1; }
     gen=${info%%[[:space:]]*}
-    if [ "$policy" != refresh ] || daemon_go_gcloud "$gcloud_timeout" storage objects update "$object" "${time_flags[@]}" --if-generation-match="$gen" >&2; then
+    if [ "$policy" != refresh ] || retry --snap daemon_go_gcloud "$gcloud_timeout" storage objects update "$object" "${time_flags[@]}" --if-generation-match="$gen" >&2; then
       printf '%s\n' "$info"
       return 0
     fi
@@ -290,7 +329,7 @@ daemon_go_shared() {
 
 daemon_go_recent_generation() {
   local fields generation stamp stamp_seconds requested_seconds
-  fields=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$1" --format='value(generation,custom_time)') || return 1
+  fields=$(retry daemon_go_gcloud "$gcloud_timeout" storage objects describe "$1" --format='value(generation,custom_time)') || return 1
   read -r generation stamp <<<"$fields"
   [ "$generation" = "$2" ] && [ -n "$stamp" ] || return 1
   stamp_seconds=$(date -u -d "$stamp" +%s) || return 1
@@ -401,25 +440,25 @@ if [ "$dry" = false ]; then
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
   python3 -c 'import yaml' 2>/dev/null ||
     refuse 'reading the jj row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
-    refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
-  strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- bazel/tools/prepush-strace ||
+    refuse "the tree the Job tests (--ref with --patch) holds another bazel/tools/prepush-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
+  strace_identity=$(bash "$root/bazel/tools/prepush-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
   [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
   strace_store="gs://$bucket/out/builds/prepush-strace/$strace_inputs"
-  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
   strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: $strace_upload"
-  strace_listing=$(daemon_go_gcloud "$gcloud_timeout" storage objects list "$strace_store/install-identity.json" --format=json) ||
+  strace_listing=$(retry daemon_go_gcloud "$gcloud_timeout" storage objects list "$strace_store/install-identity.json" --format=json) ||
     refuse "could not list $strace_store/install-identity.json (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs $strace_inputs is unknown"
   jq -e 'any(.[]; .noncurrent_time == null)' <<<"$strace_listing" >/dev/null || case $? in
     1) refuse "the bucket holds no prepush strace recorder of install-strace inputs $strace_inputs. $strace_rebuild" ;;
     *) refuse "the listing of $strace_store/install-identity.json is no JSON list of objects: $strace_listing" ;;
   esac
-  daemon_go_gcloud "$gcloud_timeout" storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
+  retry daemon_go_gcloud "$gcloud_timeout" storage cp "$strace_store/install-identity.json" "$work/prepush-strace.json" ||
     refuse "could not read $strace_store/install-identity.json, which the bucket lists (gcloud's error is above)"
   strace_sha=$(jq -er --arg inputs "$strace_inputs" 'select(.inputs_sha256 == $inputs) | .binary_sha256 | select(test("^[0-9a-f]{64}$"))' "$work/prepush-strace.json") ||
     refuse "$strace_store/install-identity.json does not record a build of install-strace inputs $strace_inputs. The objects there must be removed before a build of these inputs can be uploaded, from a machine with make and a glibc no newer than the worker image's: $strace_upload"
-  strace_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$strace_store/strace" --format='value(generation)') && [[ $strace_gen =~ ^[0-9]+$ ]] ||
+  strace_gen=$(retry daemon_go_gcloud "$gcloud_timeout" storage objects describe "$strace_store/strace" --format='value(generation)') && [[ $strace_gen =~ ^[0-9]+$ ]] ||
     refuse "could not read the generation of $strace_store/strace, beside an identity of install-strace inputs $strace_inputs (gcloud's error is above)"
   prepush_strace=$(jq -cn --arg object "$strace_store/strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
@@ -460,19 +499,6 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
-pg_settings=$(jq -Rce 'split(" ") as $w
-  | if ($w[0] == "postgres") and (($w | length) % 2 == 1) and ([range(1; $w | length; 2) | $w[.]] | all(. == "-c"))
-    then [range(2; $w | length; 2) | $w[.]] else error("not postgres -c <setting>...") end' <<<"$pg_command") ||
-  refuse "postgres-service-settings.sh --command printed $pg_command, not postgres -c <setting>..."
-pg_stat_settings=$(python3 -c 'import json, re, sys
-target = re.search(r"postgres_server\(\s*name\s*=\s*\"server_pg_stat\",\s*args\s*=\s*\[(.*?)\]", open(sys.argv[1]).read(), re.S)
-words = re.findall(r"\"([^\"]*)\"", target.group(1)) if target else []
-if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
-    sys.exit("server_pg_stat in %s names no -c <setting> arguments" % sys.argv[1])
-settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
-print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
-  refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
 jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
@@ -507,23 +533,23 @@ if [ "$dry" = false ]; then
     git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
     git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
   source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
-  daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
-  source_gen=$(daemon_go_io "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
+  retry --snap daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/legion.pack" "$input/legion.pack"
+  source_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
   mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
   modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
   daemon_go_pin_modules || exit 2
   if [ -n "$patch" ]; then
-    daemon_go_io "$gcloud_timeout" storage cp --if-generation-match=0 "$patch" "$input/change.patch"
-    patch_gen=$(daemon_go_io "$gcloud_timeout" storage objects describe "$input/change.patch" --format='value(generation)')
+    retry --snap daemon_go_io "$gcloud_timeout" storage cp --if-generation-match=0 "$patch" "$input/change.patch"
+    patch_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/change.patch" --format='value(generation)')
   fi
   daemon_go_tools_tar "$work/tools.tar"
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
-  daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
-  tools_gen=$(daemon_go_io "$gcloud_timeout" storage objects describe "$input/tools.tar" --format='value(generation)')
-  daemon_go_io "$gcloud_timeout" storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
-  config_gen=$(daemon_go_io "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
+  retry --snap daemon_go_io "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
+  tools_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/tools.tar" --format='value(generation)')
+  retry --snap daemon_go_io "$gcloud_timeout" storage cp --if-generation-match=0 "$work/config.json" "$input/config.json"
+  config_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
 fi
 CALLER_ENV_JSON="$env_json"
 PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
@@ -549,7 +575,7 @@ entries = "\n".join("            - name: " + json.dumps(k) + "\n              va
 print(s.replace("            # Caller-provided environment\n", entries + "\n", 1), end="")
 ' "$work/daemon-go-job.yaml" > "$work/job.yaml" || exit 3
   cp "$work/job.yaml" "$out/job.yaml" || exit 3
-  managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
+  managed=$(retry kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
   [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
   [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
   : > "$work/job-name" || exit 3
@@ -558,9 +584,12 @@ print(s.replace("            # Caller-provided environment\n", entries + "\n", 1
     exit 3
   fi
   create_started=true
-  (trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
-  wait "$!" || exit 3
-  job=$(cat "$work/job-name") || exit 3
+  (trap '' INT TERM HUP; retry --once kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
+  if wait "$!"; then
+    job=$(cat "$work/job-name") || exit 3
+  else
+    adopt_job || exit 3
+  fi
   [ -n "$job" ] || exit 3
   echo "Job $job: $output"
 }
@@ -578,32 +607,28 @@ daemon_go_cache_miss_pod() {
 replayed=false
 daemon_go_submit
 complete=false
-read_failures=0
 wait_end=$((SECONDS + deadline + wait_slack))
-admission=''
-while [ "$SECONDS" -lt "$wait_end" ]; do
-  if ! state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json); then
-    read_failures=$((read_failures + 1))
-    if [ "$read_failures" -ge 3 ]; then echo 'cannot read Job state' >&2; exit 3; fi
-    sleep 15
-    continue
-  fi
-  read_failures=0
+admission='' past_cutoff=false
+while :; do
+  [ "$SECONDS" -lt "$wait_end" ] || past_cutoff=true
+  latest=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || { echo 'cannot read Job state' >&2; exit 3; }
+  state=$latest
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
     echo "Job admission: $current_admission"
     admission=$current_admission
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
+    ended=true
     jq -r '.status.conditions[]? | select(.type == "Failed" and .status == "True") | "Job failed: \(.reason // "unknown"): \(.message // "")"' <<<"$state" >&2
-    if daemon_go_io "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     if [ "$replayed" = false ] &&
       failed_pod=$(daemon_go_cache_miss_pod) &&
-      daemon_go_io "$gcloud_timeout" storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" 2>/dev/null &&
+      retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" &&
       printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
       echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
-      kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
-      job='' create_started=false
+      retry --snap kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
+      job='' create_started=false ended=false state=''
       daemon_go_pin_snapshot || exit 3
       daemon_go_pin_modules || exit 3
       [ "$SECONDS" -lt "$wait_end" ] || { echo 'wait limit reached while resolving the shared cache' >&2; exit 3; }
@@ -614,15 +639,17 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     exit 3
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
-    if daemon_go_io "$gcloud_timeout" storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then complete=true; break; fi
-    if daemon_go_io "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
-    echo 'Job ended before verdict' >&2
+    ended=true
+    if retry daemon_go_io "$gcloud_timeout" storage cp "$output/verdict.tsv" "$work/verdict.tsv"; then complete=true; break; fi
+    if retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    echo 'cannot read verdict.tsv of the completed Job' >&2
     exit 3
   fi
+  [ "$past_cutoff" = false ] || break
   sleep 15
 done
 [[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
-daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
+retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
 if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
   step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
     .steps as $steps |
@@ -639,23 +666,23 @@ awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdic
 cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 for ((n=1; n<=job_steps; n++)); do
-  daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
-  daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
+  retry daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
+  retry daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
 done
-remote_archive_size=$(daemon_go_io "$gcloud_timeout" storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
+remote_archive_size=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
 [[ $remote_archive_size =~ ^[0-9]+$ ]] && [ "$remote_archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB or has invalid size' >&2; exit 3; }
-daemon_go_io "$gcloud_transfer_timeout" storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
+retry daemon_go_io "$gcloud_transfer_timeout" storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
 archive_size=$(stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
 mkdir -p "$out/artifacts"
 tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
-state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
+state=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
 failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
 echo "Job failed pods: $failed_pods"
 jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
-daemon_go_io "$gcloud_timeout" storage cp "$out/run.json" "$output/run.json" || exit 3
+retry daemon_go_io "$gcloud_timeout" storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0 skipped=()
 declare -A subtest_skips=()
 while IFS=$'\t' read -r number name count; do

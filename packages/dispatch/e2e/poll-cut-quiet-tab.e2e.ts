@@ -133,16 +133,12 @@ test("a quiet issue page receives no body: every agents, credential and count re
     await reads.settle(RECORDED);
     const loaded = reads.mark();
 
-    // Polls on the page's clock until three answers of each are in, or 60 s. Before each, one
-    // session the page does not draw joins and another leaves, and the drawn ones' heartbeats move
-    // on every read of the listener.
     const from = await pageNow(page);
     for (
       let round = 1;
       agentsAnswers(reads, loaded).length < 3 || reads.answers(CREDENTIALS, loaded).length < 3;
       round += 1
     ) {
-      // The page's clock is the deadline's own measure and no drawn state, so one reading is right.
       if ((await pageNow(page)) - from >= WAIT_MS) break;
       await setLiveSessions([builder, reviewer, round % 2 === 1 ? joining : leaving, ...roster]);
       await page.clock.fastForward(POLL_MS);

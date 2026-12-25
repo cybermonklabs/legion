@@ -20,7 +20,8 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
 
 1. **Read the diff.** Use the supplied range, or the current branch against its base. Read each changed file around its hunks.
    Flag problems the PR causes. Include existing code it makes harder to follow by adding lines, branches or parameters.
-   A range limits what you must read, not what you report. Include problems you see in code the PR changed before the range starts.
+   On a repeat, check the open findings and only what the diff since your last review can affect.
+   Report a blocking defect that you notice elsewhere, but do not search for one.
 
 2. **Look for code judo first.** Look for fixes that use the existing architecture to remove whole branches, helpers, modes, conditionals or layers.
 

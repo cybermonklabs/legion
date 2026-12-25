@@ -79,10 +79,10 @@ type noticeOutageIssueBoard struct {
 	attempts []struct{ issue, body, key string }
 }
 
-func (d *noticeOutageIssueBoard) PostMessage(ctx context.Context, issue, body, key string) error {
+func (d *noticeOutageIssueBoard) PostComment(ctx context.Context, issue, body, key string) error {
 	d.attempts = append(d.attempts, struct{ issue, body, key string }{issue, body, key})
 	if d.postErr != nil {
 		return d.postErr
 	}
-	return d.refusingNoticeBoard.PostMessage(ctx, issue, body, key)
+	return d.refusingNoticeBoard.PostComment(ctx, issue, body, key)
 }

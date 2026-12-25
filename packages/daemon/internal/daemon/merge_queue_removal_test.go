@@ -539,7 +539,7 @@ func dequeueDispatch(t *testing.T, project string, approvals *shownApprovals, bo
 			var events []map[string]any
 			if onIssue && route == "events" && r.URL.Query().Get("order") == "desc" {
 				for i, body := range board.postsOn(key) {
-					events = append(events, map[string]any{"seq": i + 1, "type": "message.created",
+					events = append(events, map[string]any{"seq": i + 1, "type": "comment.created",
 						"created_at": time.Now().UTC(), "payload": map[string]string{"body": body}})
 				}
 				slices.Reverse(events)
@@ -555,7 +555,7 @@ func dequeueDispatch(t *testing.T, project string, approvals *shownApprovals, bo
 			}
 			return
 		}
-		if r.Method == http.MethodPost && onIssue && route == "messages" {
+		if r.Method == http.MethodPost && onIssue && route == "comments" {
 			var message struct{ Body string }
 			if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
 				http.Error(w, "invalid message", http.StatusBadRequest)
@@ -569,7 +569,7 @@ func dequeueDispatch(t *testing.T, project string, approvals *shownApprovals, bo
 				http.Error(w, "not an original outbox message", http.StatusBadRequest)
 				return
 			}
-			if err := board.PostMessage(r.Context(), key, message.Body, idempotencyKey); err != nil {
+			if err := board.PostComment(r.Context(), key, message.Body, idempotencyKey); err != nil {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}

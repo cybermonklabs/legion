@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "held": {
+      "enum": [
+        "held",
+        "none"
+      ],
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "store": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "project",
+    "store",
+    "revision",
+    "held"
+  ],
+  "type": "object"
+}

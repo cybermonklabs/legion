@@ -31,7 +31,7 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	natsURL := testnats.URL(t)
 	listener := startIdleRigListener(t, natsURL, "held-notice-compatibility")
 	publisher := notify.New(listener.url, "")
-	runner, id := queueConflictNoticeOn(t, publisher)
+	runner, _, _, id, _ := queueConflictNoticeOn(t, publisher)
 	leased := claimedRow(t, runner, id)
 	if leased.LeaseUntil == nil {
 		t.Fatal("the prior daemon's send must leave a leased row to retry")
@@ -61,7 +61,7 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	const body = "Pull request https://github.com/acme/widgets/pull/86 at sha-1 conflicts with main. No merge forward request is open."
+	const body = "Pull request https://github.com/acme/widgets/pull/86 at sha-1 conflicts with main. The merger handles the conflict during merging."
 	latest := func() (uint64, listenerwire.Envelope) {
 		t.Helper()
 		stored, err := stream.GetLastMsgForSubject(ctx, idleRigAgentSubjectPrefix+session)
@@ -152,8 +152,16 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	outputs := captureNoticeOutputs(t, runner)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: mustClaimToken(t, key, claim.RoleTester)})
+	}); err != nil {
+		t.Fatalf("record the tester's phase: %v", err)
+	}
+	seedEntryRun(t, pool, key, claim.RoleTester, record.RunEntry{Entry: 1}, time.Time{})
+	openTree(t, pool, "legion", key)
+	runner.coreNow = runner.now
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	token := mustClaimToken(t, key, claim.RoleTester)
@@ -161,7 +169,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	publisher.setAbsent(topic)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -229,9 +237,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 		t.Fatalf("after the first take and a repeat read: %d attempts, stored %+v; want only the original copy and no notice row", attempts, stored)
 	}
 
-	if err := endedAndRetried(t, machine, true); err != nil {
-		t.Fatal(err)
-	}
+	relaunchConflictRecipient(t, machine)
 	second := conflictRow()
 	secondKey := rowKey(t, pool, second.ID)
 	live = machine.Claim()
@@ -255,9 +261,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 		t.Fatalf("after launch 2's take: %d attempts or a row still owed, want one notice per launch and no row", attempts)
 	}
 
-	if err := endedAndRetried(t, machine, true); err != nil {
-		t.Fatal(err)
-	}
+	relaunchConflictRecipient(t, machine)
 	stale := conflictRow()
 	applyFact(t, pool, "github", "head-replaced", intake.PullRequestSynchronized{
 		Repo: read.Repo, Number: read.Number, Branch: "legion/" + key, Base: read.Base, HeadSHA: "sha-2", Before: read.HeadSHA,
@@ -269,11 +273,39 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	outputs.requireCount(t, key, 0)
 }
 
+func relaunchConflictRecipient(t *testing.T, machine *supervise.Machine) {
+	t.Helper()
+	ctx := t.Context()
+	previous := machine.Claim()
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: previous.Token, By: supervise.SuspendedByOperator}); err != nil {
+		t.Fatalf("stop the previous launch: %v", err)
+	}
+	testwait.Returns(t, "the previous launch to stop", machine.Wait)
+	if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: previous.Token, By: supervise.SuspendedByOperator}); err != nil {
+		t.Fatalf("retry the conflict notice recipient: %v", err)
+	}
+	testwait.Returns(t, "the recipient to begin its new launch", machine.Wait)
+	launch := machine.Claim()
+	if launch.State != supervise.StateLaunching || launch.Generation <= previous.Generation {
+		t.Fatalf("after the retry the recipient is %s at launch %d, want it launching past %d", launch.State, launch.Generation, previous.Generation)
+	}
+	for _, event := range []supervise.Event{
+		supervise.StreamHello{Claim: launch.Token, Generation: launch.Generation},
+		supervise.RequestRegister{Claim: launch.Token, Generation: launch.Generation, Session: launch.Session, SessionFile: launch.SessionFile},
+		supervise.RequestReady{Claim: launch.Token, Generation: launch.Generation, Session: launch.Session},
+	} {
+		if err := machine.Handle(ctx, event); err != nil {
+			t.Fatalf("bring up launch %d: handle %T: %v", launch.Generation, event, err)
+		}
+	}
+	testwait.Returns(t, "the new launch to be ready", machine.Wait)
+}
+
 func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -285,7 +317,7 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester)))
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -324,7 +356,7 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	token := launchedClaim(t, sup, key, key, claim.RoleTester)
 	machine, ok := sup.Machine(token)
@@ -341,7 +373,7 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	})
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -384,7 +416,7 @@ func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
-	runner, _, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, _, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	first := time.Now().Add(-5 * time.Minute)
 	for i, step := range []struct {
@@ -400,7 +432,7 @@ func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
 	} {
 		applyFact(t, pool, "github", step.id, intake.PullRequestMergeability{
 			Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1", ReadAt: first.Add(time.Duration(i) * time.Minute),
-			Mergeable: step.mergeable, MergeState: step.state, Rules: &record.BaseRules{},
+			Mergeable: step.mergeable, MergeState: step.state,
 		}, engine)
 		if step.id == "cleared" {
 			drainAt(t, runner, 4*time.Minute, "the head no longer conflicts")

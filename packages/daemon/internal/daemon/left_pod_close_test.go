@@ -422,8 +422,8 @@ type leftPodDispatch struct {
 	posts noticeDispatch
 }
 
-func (d *leftPodDispatch) PostMessage(ctx context.Context, issue, body, marker string) error {
-	return d.posts.PostMessage(ctx, issue, body, marker)
+func (d *leftPodDispatch) PostComment(ctx context.Context, issue, body, marker string) error {
+	return d.posts.PostComment(ctx, issue, body, marker)
 }
 
 func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testing.T) {

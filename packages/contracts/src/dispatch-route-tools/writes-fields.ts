@@ -10,6 +10,13 @@ import type { DispatchToolSpec } from "../dispatch-tools";
 import { ISSUE_STATUSES } from "../dispatch-tools-constants";
 import type { SchemaApi, SchemaNode } from "../tool-schema";
 
+const CREATE_INHERITED_P0_RULE =
+  "Without its own priority, the new issue inherits from the nearest ancestor with a priority. " +
+  "Inheriting P0 from a parent requires the p0 scope unless the controller of the new issue's project or the parent's managing architect files it. " +
+  "The controller must use a broker credential that proves its registered session. " +
+  "The new issue's project daemon must use dispatch_token_broker with controller_p0 on. " +
+  "The architect must prove its session if the parent's project requires proven sessions.";
+
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -58,9 +65,7 @@ export const issueFieldWrites = ({
           ),
         parent: z
           .string()
-          .describe(
-            "Parent issue key, in any project. See priority for inheritance and permission to inherit P0."
-          )
+          .describe(`Parent issue key, in any project. ${CREATE_INHERITED_P0_RULE}`)
           .optional(),
         blocked_by: z
           .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
@@ -108,11 +113,9 @@ export const issueFieldWrites = ({
           .describe(
             "Set priority from 0 (P0, highest) to 3 (P3, lowest). " +
               PRIORITY_SCHEDULING +
-              "Setting P0 requires the p0 scope or a broker credential that proves the project's registered controller session. " +
-              "The daemon must use dispatch_token_broker with controller_p0 on for the controller to qualify. " +
-              "P1 through P3 need no p0 scope. If omitted, the issue inherits from the nearest ancestor that has a priority. " +
-              "To inherit P0, use the p0 scope, that controller credential, or the parent's managing architect. " +
-              "The architect must prove its session if the parent's project requires proven sessions."
+              "Setting P0 requires the p0 scope or the new issue's registered project controller. " +
+              "P1 through P3 need no p0 scope. " +
+              CREATE_INHERITED_P0_RULE
           )
           .optional(),
         assignee: z

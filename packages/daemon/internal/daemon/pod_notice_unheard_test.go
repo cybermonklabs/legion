@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A suspension that holds a pod's update rounds is itself what the notice reports. The notice
-// goes only to its issue, with the command that resumes its own architect. A child's pod is not
-// held by the parent architect's suspension: its notice gets the ordinary issue fallback while
-// the parent cannot take it, and a later notice can reach the parent after it resumes.
 func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-1", "LEGION-2"
@@ -119,9 +115,6 @@ func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *
 	}
 }
 
-// A definitive refusal or Envoy's dead letter sends a workspace-no-reader notice only to its
-// issue. A stored message is not a delivery: the record remains open until the report, and a
-// take instead records delivery without an issue post.
 func TestAPodNoticeTheListenerWillNeverForwardIsWrittenOnTheIssue(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"

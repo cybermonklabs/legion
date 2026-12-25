@@ -1,1 +1,1 @@
- Send a shortfall back to the work.
+Send work that falls short of the approved spec back for correction.

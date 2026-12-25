@@ -15,13 +15,14 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -647,17 +648,19 @@ func (s *publishSeam) assertTakenOver(t *testing.T, what string, held laneCopy, 
 	return calls
 }
 
-func (r *hourRig) watchExpiryController() func() {
+func (r *hourRig) watchExpiryController(expiredRole string) func() {
 	r.t.Helper()
-	const (
-		role       = "legion-tt-controller"
-		controller = "ses_hour_expiry_controller"
-	)
+	project, _, _, ok := legionclaim.CutClaimToken(expiredRole)
+	if !ok {
+		r.t.Fatalf("expiry fixture requires a project role, got %q", expiredRole)
+	}
+	role := "legion-" + project + "-controller"
+	const controller = "ses_hour_expiry_controller"
 	frames := startStandIn(r.t, r.uri, controller)
 	r.claim(r.listeners[0], controller, role, liveRoleActEntry)
 	return func() {
 		r.t.Helper()
-		for _, subject := range []string{bus.KeptRoleSubject(role), contracts.RoleTopicPrefix + role, "notifications.legion.tt.controller"} {
+		for _, subject := range []string{bus.KeptRoleSubject(role), contracts.RoleTopicPrefix + role, "notifications.legion." + project + ".controller"} {
 			if copies := r.envelopesOn(subject); len(copies) != 0 {
 				r.t.Fatalf("controller subject %s holds expired-role copies %+v, want none", subject, copies)
 			}
@@ -726,10 +729,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
-			role   = "hour-dropped"
+			role   = "legion-tt-tt-1-implementer"
 			sender = "ses_hour_dropped_sender"
 		)
-		noControllerCopy := rig.watchExpiryController()
+		noControllerCopy := rig.watchExpiryController(role)
 		receiver := rig.senderReceives(sender)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "this waits for a holder that never comes"))
 		held := rig.copyOf(role, answer.EventID)
@@ -1255,7 +1258,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			}
 		}
 		if delivered := rig.count(deliveredSeries("delivered")); delivered != copies {
-			t.Fatalf("envoy_messages_delivered_total counts %d delivered, want %d", delivered, copies)
+			t.Fatalf("envoy_listener_durable_outcomes_total counts %d delivered, want %d", delivered, copies)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != copies {
 			t.Fatalf("the holder's agent subject holds %d copies, want %d", len(stored), copies)

@@ -611,7 +611,7 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 		t.Run(c.row, func(t *testing.T) {
 			t.Parallel()
 			listener := &coreListener{}
-			runner, sup, pool, _ := mergeForwardRunner(t, listener, nil)
+			runner, sup, pool, _ := conflictNoticeRunner(t, listener)
 			outputs := captureNoticeOutputs(t, runner)
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", coreController)
 			listener.holds(string(claim.ControllerToken("legion")), coreController)
@@ -620,7 +620,7 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 			listener.unhold(notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester)))
 			read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-				Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+				ReadAt: time.Now().Add(-2 * time.Minute)}
 			applyFact(t, pool, "github", "conflict-first", read, engine)
 			read.ReadAt = read.ReadAt.Add(time.Minute)
 			applyFact(t, pool, "github", "conflict-second", read, engine)

@@ -336,7 +336,7 @@ func runOutDispatch(t *testing.T, project string, board *runOutNoticeBoard) stri
 		case r.Method == http.MethodGet && (r.URL.Path == firstIssue+"/events" || r.URL.Path == secondIssue+"/events"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte("[]"))
-		case r.Method == http.MethodPost && (r.URL.Path == firstIssue+"/messages" || r.URL.Path == secondIssue+"/messages"):
+		case r.Method == http.MethodPost && (r.URL.Path == firstIssue+"/comments" || r.URL.Path == secondIssue+"/comments"):
 			var body struct {
 				Body string `json:"body"`
 			}
@@ -347,7 +347,7 @@ func runOutDispatch(t *testing.T, project string, board *runOutNoticeBoard) stri
 				return
 			}
 			board.mu.Lock()
-			issue := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/messages")
+			issue := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/comments")
 			board.posts = append(board.posts, runOutNoticePost{issue, body.Body, key})
 			board.mu.Unlock()
 			w.Header().Set(dispatch.IdempotencyKeyHeader, key)

@@ -725,18 +725,18 @@ func (r *personHandoverRig) asks(key string) []scratchAsk {
 	return asks
 }
 
-func (r *personHandoverRig) messages(key string) []string {
+func (r *personHandoverRig) daemonPosts(key string) []string {
 	r.t.Helper()
 	var bodies []string
 	for _, event := range r.issueEvents(key) {
-		if event.Type != "message.created" {
+		if event.Type != "comment.created" || !strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix) {
 			continue
 		}
 		var payload struct {
 			Body string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			r.t.Fatalf("decode the message event %+v of %s: %v", event, key, err)
+			r.t.Fatalf("decode the comment event %+v of %s: %v", event, key, err)
 		}
 		bodies = append(bodies, payload.Body)
 	}

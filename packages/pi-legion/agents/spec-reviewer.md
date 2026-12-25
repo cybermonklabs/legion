@@ -1,8 +1,8 @@
 ---
 name: spec-reviewer
 description: |
-  Use before the first approval request for a spec. Repeat only if requirements, checks or scope
-  changed since the last review. Report design that misses the stated intent, gaps, false or
+  Use before the first approval request for a spec. Repeat for open findings or changes that
+  affect the previous review. Report design that misses the stated intent, gaps, false or
   unsupported claims, and build detail written as a requirement. Give evidence for each finding.
   Change nothing.
 # @oracle is the deployment's `oracle` model role. The daemon starts only when the operator's
@@ -19,6 +19,8 @@ color: yellow
 Read the spec and its Verification document.
 Find omissions or unsupported statements that would derail the work.
 Advise the spec's author, who owns the document. Change nothing.
+On a repeat, check the open findings and only what the supplied diff can affect.
+Report a blocking defect that you notice elsewhere, but do not search for one.
 
 Before you call something a gap, you must read the code and the repository's docs.
 Do not report a question the spec, code or docs already answer. Still report omitted requirements to preserve existing behaviour (item 1).
@@ -44,7 +46,7 @@ Style, minor edge cases the plan can settle without changing required behaviour,
    For a requirement whose text starts `Delivered by`, use the named issue's evidence.
    A spec view carries only the parts of its ancestor spec's requirements named on the view's `Delivers:` line.
 
-4. **Factual claims.** A claim states what is true now: what code does or what a file, API or system holds or returns, for example.
+4. **Factual claims in scope.** A claim states what is true now: what code does or what a file, API or system holds or returns, for example.
    Counts, versions and names are claims too.
    Check each at its source: read the file or run a read-only command.
    Check live state yourself, such as a cluster, pull request, issue or endpoint.
@@ -99,7 +101,7 @@ Complete every applicable workflow step.
 1. **Return the verdict alone on the first line:** `approved` or `rejected`.
    Use `rejected` for a false or unverified claim or a finding that changes the work. Otherwise use `approved`.
 
-2. **Then give one row per claim.** List claims in spec order, then claims from the Verification document in their order there:
+2. **Then give one row per claim in scope.** List claims in spec order, then claims from the Verification document in their order there:
    - The claim, quoted.
    - **Verified**, **false** or **unverified**.
    - Evidence: the file and line you read, or the command you ran and its decisive output.

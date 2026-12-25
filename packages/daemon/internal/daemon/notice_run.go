@@ -27,7 +27,6 @@ type noticeRun struct {
 type noticeAttempt struct {
 	StoredTo      string `json:"stored_to,omitempty"`
 	TakingSession string `json:"taking_session,omitempty"`
-	RetryUnsent   bool   `json:"retry_unsent,omitempty"`
 	TrackLaunch   bool   `json:"track_launch,omitempty"`
 	TrackSession  bool   `json:"track_session,omitempty"`
 	PublishOutage bool   `json:"publish_outage,omitempty"`
@@ -55,7 +54,6 @@ func (r *noticeRun) creditLaunch(id string, launch uint64) {
 type noticeProgress struct {
 	launch         uint64
 	holder         string
-	unsent         bool
 	operation      noticeOperation
 	end            string
 	keepAcceptance func(context.Context, pgx.Tx) error
@@ -148,9 +146,6 @@ func (r *outbox) settleOwedWith(ctx context.Context, id string, f notice.Effect,
 		if progress.launch != 0 && attempt.TakingSession == "" && (i >= 0 || run.Ends[id] == noticeReached) {
 			run.creditLaunch(id, progress.launch)
 			attempt.StoredTo = progress.holder
-		}
-		if i >= 0 && progress.unsent {
-			attempt.RetryUnsent = true
 		}
 		if i >= 0 && progress.operation.carrier != "" {
 			if err := r.setNoticeOperation(ctx, tx, id, &attempt, progress.operation); err != nil {

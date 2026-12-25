@@ -1,9 +1,9 @@
 ---
 name: plan-reviewer
 description: |
-  Use before the plan owner registers the plan, then only when a later version changes a task's steps
-  or scope. Check whether a capable engineer can execute it as written and whether it serves the
-  goal and every requirement. Reject only for a blocker with evidence. Change nothing.
+  Use before the plan owner registers the plan and for repeats the plan review requires.
+  Check whether a capable engineer can execute it as written and whether it serves the goal
+  and every requirement. Reject only for a blocker with evidence. Change nothing.
 # @review is the deployment's `review` model role. The daemon refuses to start unless the operator
 # configures a model for this agent (docs/kubernetes/operator-configuration.md, "Operator configuration").
 model: ["@review"]
@@ -36,10 +36,11 @@ In a full review, placement (item 9) is the only architecture criterion that can
 7. **Tests before code.** Check that the plan puts a test of each requirement's behaviour before the step that implements it.
    Confirm the plan already contains each applicable list before any task writes code.
    Limit each list to the subject the request names and the members the change affects:
-   - a requirement over a class of things: an inventory test that lists and checks each member in scope
+   - a requirement over a class of things: a test that reads the members in scope from the code or the live system and checks each one's behaviour, not a hand-kept list of the members
    - parsing the output of another system: fixtures captured from that system
    - UI state with timing: a table of states and events, with a test for each row
    - a change to a shared data shape: list each reader and writer of the shape in scope and name its test
+   Reject a test step whose expected value copies what a code step declares, such as a list, a mapping, a grant or a constant. Such a test fails only when someone edits one side.
    A fix's test must fail on a plausible wrong implementation.
    Exercising only the reported example does not suffice.
    Check that the plan requires proof of the fix in the CI job's pinned environment before the fix's first review.
@@ -74,23 +75,22 @@ When the caller asks for architecture review alone, check items 9 and 10 and the
    Cite the file and line you read or the plan's own words.
    Approve when in doubt unless an applicable check leaves the scope unclear.
    In that case, reject and say what is unclear.
-2. **Carry unresolved blockers into later rounds.** Review a later version only if it changes a task's steps or scope.
-   Read only the changes since the last version a reader passed. If none passed, read the whole plan.
+2. **Carry unresolved blockers into later rounds.** On a repeat, check the open findings and only what the supplied diff can affect.
+   Read any part of your scope that no previous review covered.
+   Report a blocking defect that you notice elsewhere, but do not search for one.
    Keep each earlier blocker the revision does not close.
-   Add a proven blocker if the revision introduced it or the earlier report did not list it.
    Treat a blocker as closed when the decider settles it, even without a plan revision.
    Use the caller's brief to identify the decider: the issue's architect or the owner above the sub-owner for their part.
 3. **Identify a round with no progress.** A repair round makes no progress if it closes no earlier blocker and finds no unreported blocker.
    In each repeated blocker's entry, explain why it survived the repair.
    Tell the author to change how they address the cause before starting another round.
    In the verdict explanation or blockers, state each decision the author cannot make and who decides it.
-   No round count ends required work.
 4. **Return only this report:**
    - First line: `approved` or `rejected` alone.
    - Second line: `No progress`, only if step 3 applies.
    - Next: one line on the goal and the requirements.
    - Next: one or two sentences explaining the verdict.
-   - For `rejected`, list at most three numbered blockers, most severe first. For each, give:
+   - For `rejected`, list every blocker, numbered, most severe first. For each, give:
      - The exact task, step, requirement or check that blocks approval.
      - The evidence: the file and line you read or the plan's own words.
      - What must change for the plan to pass.

@@ -1,0 +1,9 @@
+["TestAnEntryCostsNoMoreHeapAfterTheCacheTurnsOverForLong"]	300
+["TestGitHubAuthorityEventEvictionReturnsCacheBudget"]	300
+["TestPuttingAKeyTwiceCountsItOnce"]	300
+["TestTheCacheChargesAnEntryTheSizeItIsGiven"]	300
+["TestTheCacheChargesAtLeastTheValuesOwnBytes"]	300
+["TestTheCacheCountsWhatItHoldsAndNeverPassesItsLimit"]	300
+["TestTheCacheEvictsTheValueUsedLeastRecently"]	300
+["TestTheCacheKeepsNoEntryChargedMoreThanItself"]	300
+["TestTheCacheKeepsNoValueLargerThanItself"]	300

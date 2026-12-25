@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -41,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -232,12 +234,16 @@ func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, statu
 	return d.statusErr
 }
 func (d *outboxDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
+func (d *outboxDispatch) PostComment(_ context.Context, _ string, body, _ string) error {
 	d.messages = append(d.messages, body)
 	return d.postErr
 }
-func (d *outboxDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return d.bodies, d.messageReadErr
+func (d *outboxDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+	posts := make([]dispatch.NoticeBody, 0, len(d.bodies))
+	for _, body := range d.bodies {
+		posts = append(posts, dispatch.NoticeBody{Event: "comment.created", Body: body})
+	}
+	return posts, d.messageReadErr
 }
 func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
 	d.afters = append(d.afters, after)
@@ -335,7 +341,7 @@ func (noArtifacts) ArtifactToken(_ context.Context, _, slug string) (dispatch.Do
 	return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
 		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: "document " + slug + " not found by slug"})
 }
-func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _, _ string) (string, error) {
+func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _ string, _ dispatch.DocumentToken) (string, error) {
 	if name == record.CloseWaitDocumentName {
 		return record.CloseWaitDocumentSlug, nil
 	}
@@ -969,7 +975,7 @@ func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
 
 func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	t.Parallel()
-	const line = "outbox Dispatch message's document refused by Dispatch; the message is posted and says so"
+	const line = "outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so"
 	row, _ := rescueListRow(t)
 	for _, tc := range []struct {
 		name     string
@@ -988,7 +994,7 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 				t.Fatalf("execute: %v, want the message posted", err)
 			}
 			want := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n" +
-				"Dispatch refused the full list that this message links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
+				"Dispatch refused the full list that this comment links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
 			if !slices.Equal(tc.client.messages, []string{want}) || len(tc.client.uploads) != tc.uploaded {
 				t.Fatalf("posts %q after %d uploads, want one post that says Dispatch refused the list, after %d", tc.client.messages, len(tc.client.uploads), tc.uploaded)
 			}
@@ -1037,11 +1043,11 @@ func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) 
 	row := mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"}, time.Now())
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "CAP_EXCEEDED",
 		Message: "body block 2 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)"}
-	if !permanentRefusal(row, fmt.Errorf("post Dispatch message for LEGION-208: %w", refusal)) {
+	if !permanentRefusal(row, fmt.Errorf("post Dispatch comment for LEGION-208: %w", refusal)) {
 		t.Fatal("a CAP_EXCEEDED post is retried, want it finished refused")
 	}
 	outage := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	if permanentRefusal(row, fmt.Errorf("post Dispatch message for LEGION-208: %w", outage)) {
+	if permanentRefusal(row, fmt.Errorf("post Dispatch comment for LEGION-208: %w", outage)) {
 		t.Fatal("a 503 post is finished refused, want it retried")
 	}
 	notice := messagePostRefused("LEGION-208", record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"}, refusal)
@@ -1417,6 +1423,191 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	}
 }
 
+func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rows := []struct {
+		name      string
+		kind      record.OutboxKind
+		queue     func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
+		recipient store.NoReaderRecipient
+	}{
+		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, ""},
+		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, ""},
+		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt, ""},
+		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
+		}, ""},
+		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
+		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
+		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
+		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
+		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
+		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
+		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
+	}
+	answers := []struct {
+		name          string
+		status        int
+		body          string
+		refusal       string
+		refusesRecord bool
+	}{
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, false},
+		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, listenerFieldRequiredError, false},
+		{"the listener's 413, the store refusing the record of the read", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, true},
+		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "", false},
+	}
+	for _, kind := range rows {
+		for _, answer := range answers {
+			if answer.refusesRecord && kind.recipient == "" {
+				continue
+			}
+			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
+				listener := newListenerStandIn(t, answer.status, answer.body)
+				runner, id, topic := kind.queue(t, listener)
+				logs := &syncBuffer{}
+				runner.log = jsonLogger(logs)
+				queued, ok := outboxRowOf(t, runner.pool, id)
+				if !ok || queued.Kind != kind.kind {
+					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
+				}
+				var origin int64
+				if err := runner.pool.QueryRow(ctx, `select coalesce((payload->>'resend_of')::bigint, id) from outbox where id = $1`, id).Scan(&origin); err != nil {
+					t.Fatalf("read the original outbox row for %d: %v", id, err)
+				}
+				before, keyOf := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
+				var read store.NoReaderObservation
+				if kind.recipient != "" {
+					read = noReaderObservation(t, runner.pool)
+				}
+				recordIs := func(want string) {
+					t.Helper()
+					if kind.recipient == "" {
+						return
+					}
+					mine, other := noReaderEnds(noReaderObservation(t, runner.pool), kind.recipient)
+					_, otherBefore := noReaderEnds(read, kind.recipient)
+					if mine.Outcome != want || !mine.DeliveredAt.IsZero() || other != otherBefore {
+						t.Fatalf("no-reader settlement = %+v (other recipient %+v), want %q without a delivery and the other recipient unchanged from %+v",
+							mine, other, want, otherBefore)
+					}
+				}
+				outputs := captureNoticeOutputs(t, runner)
+				var lift func()
+				if answer.refusesRecord {
+					lift = refuseWrites(t, runner.pool, "workspace_no_reader_observations", "true")
+				}
+
+				if err := runner.runRow(ctx, queued); err != nil {
+					t.Fatalf("run row %d: %v", id, err)
+				}
+
+				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != keyOf(published[0].Message) {
+					t.Fatalf("publishes = %+v, want the row's one publish to %s under its key for its text", published, topic)
+				}
+				if answer.refusal == "" {
+					retried, kept := outboxRowOf(t, runner.pool, id)
+					if !kept || retried.Attempts != queued.Attempts+1 {
+						t.Fatalf("after HTTP 503 the row is kept: %t with %d attempts, want it retried once", kept, retried.Attempts)
+					}
+					outputs.requireCount(t, queued.Issue, 0)
+					recordIs("")
+					return
+				}
+				if answer.refusesRecord {
+					if _, kept := outboxRowOf(t, runner.pool, id); !kept {
+						t.Fatal("the outbox finished even though the observation refused its settlement")
+					}
+					recordIs("")
+					lift()
+					expired := runner.now().Add(outboxLease + time.Minute)
+					runner.now = func() time.Time { return expired }
+					if err := runner.runRow(ctx, queued); err != nil {
+						t.Fatalf("retry the observation of row %d: %v", id, err)
+					}
+					if published := listener.publishes(); len(published) != 1 {
+						t.Fatalf("observation retry published to Envoy again: %+v", published)
+					}
+				}
+				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
+				if left := queuedRows(t, runner.pool); !slices.Equal(left, want) {
+					t.Fatalf("the outbox holds %v after the refusal, want %v:\n%s", left, want, logs.String())
+				}
+				posts := outputs.requireCount(t, queued.Issue, 1)
+				if !strings.HasSuffix(posts[0], fmt.Sprintf("<!-- legion-outbox:%d -->", origin)) {
+					t.Fatalf("the issue comment %q does not carry the marker of original row %d", posts[0], origin)
+				}
+				recordIs("not delivered: written on its issue")
+			})
+		}
+	}
+}
+
+const (
+	listenerTooLargeError      = "too large to publish whole: an envelope of 1573391 bytes against the server's max payload of 1048576 bytes"
+	listenerFieldRequiredError = "message is required"
+	listenerTooLarge           = `{"error":"` + listenerTooLargeError + `"}`
+	listenerFieldRequired      = `{"error":"` + listenerFieldRequiredError + `","expected":["message"]}`
+	listenerNoHolder           = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
+	listenerReceiptTimeout     = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
+	listenerBusDown            = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
+)
+
+type listenerStandIn struct {
+	publisher *notify.HTTPPublisher
+	mu        sync.Mutex
+	status    int
+	body      string
+	holders   map[string]string
+	published []listenerwire.PublishRequest
+}
+
+func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
+	t.Helper()
+	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	listener.publisher = notify.New(server.URL, "")
+	return listener
+}
+
+func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		if holder, held := l.holders[role]; held {
+			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprintf(w, `{"error":"role %s is unclaimed","reason":"unclaimed"}`, role)
+		return
+	}
+	var request listenerwire.PublishRequest
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&request) != nil {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"not found"}`)
+		return
+	}
+	l.published = append(l.published, request)
+	w.WriteHeader(l.status)
+	_, _ = io.WriteString(w, l.body)
+}
+
+func (l *listenerStandIn) holds(role, session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.holders[role] = session
+}
+
+func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.published)
+}
+
 func roleMessageRunner(t *testing.T, publisher outboxNotices) (*outbox, record.OutboxRow) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, publisher)
@@ -1456,14 +1647,141 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 	return row, true
 }
 
-func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64) {
+func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	var keyed int64
+	var kind record.OutboxKind
+	var payload []byte
+	var createdAt time.Time
+	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id), created_at
+		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
+		t.Fatalf("read the key of outbox row %d: %v", id, err)
+	}
+	key := record.OutboxPublishKey(keyed, createdAt)
+	switch kind {
+	case record.OutboxKindNotice:
+		if keyed != id {
+			return func(string) string { return record.OutboxKey(keyed) }
+		}
+	case record.OutboxKindUpdateAsk:
+		var ask record.UpdateAsk
+		if err := json.Unmarshal(payload, &ask); err != nil {
+			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
+		}
+		if ask.Claim == "" {
+			t.Fatalf("the update ask of outbox row %d names no claim", id)
+		}
+		key := record.UpdateAskKey(ask.Claim, id, createdAt)
+		return func(string) string { return key }
+	case record.OutboxKindMergeQueueRemoval:
+		return func(message string) string { return heldKey(key, message) }
+	}
+	return func(string) string { return key }
+}
+
+func queuedRows(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), "select id, kind, issue, next_at from outbox where "+notStateRows+" order by id")
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id int64
+		var kind, issue string
+		var due time.Time
+		err := row.Scan(&id, &kind, &issue, &due)
+		return fmt.Sprintf("%d %s on %s due %s", id, kind, issue, due.UTC().Format(time.RFC3339)), err
+	})
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	return queued
+}
+
+func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
+}
+
+func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := hookRunner(t, listener.publisher)
 	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
+}
+
+func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := runnerIn(t, phase.Reviewing, "needs_review", listener.publisher, quietLogger())
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
+	holdSlot(t, pool, "LEGION-208")
+	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleReviewer, Claim: reviewer,
+		Body: "The review round cap is reached. Agree one list of every finding still open with the task's other agents, and write one final patch that closes it."},
+		time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(reviewer)
+}
+
+func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", state, session)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
+}
+
+func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	listener.holds(legionController, "ses_controller")
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	return runner, noticeRowID(t, pool), controllerRoleTopic
+}
+
+func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
+	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
+}
+
+func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	startedClaim(t, sup, claim.RoleImplementer)
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(token)
+}
+
+func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, _, _, id, topic := queueConflictNoticeOn(t, listener.publisher)
+	return runner, id, topic
+}
+
+func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
@@ -1475,7 +1793,45 @@ func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int6
 	if message, ok := payload.(record.RoleMessage); err != nil || !ok || message.Conflict == nil {
 		t.Fatalf("UNKNOWN: the role message the confirmed conflict queued is %#v (%v), want a merge-conflict notice", payload, err)
 	}
-	return runner, messages[0].ID
+	return runner, sup, pool, messages[0].ID, notify.RoleTopicPrefix + string(tester)
+}
+
+func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool := hookRunner(t, listener.publisher)
+	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
+		t.Fatalf("create the tester's claim: %v", err)
+	}
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Claim: tester, Round: askedRound, Pod: askedPod, Text: askedText},
+		time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
+}
+
+func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	rig := newNoReaderRig(t, false, listener.publisher)
+	return rig.runner, rig.row, architectTopic(t, "LEGION-1")
+}
+
+func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	rig := newNoReaderRig(t, false, listener.publisher)
+	if _, err := rig.pool.Exec(t.Context(), `delete from outbox where id = $1`, rig.row); err != nil {
+		t.Fatalf("finish the architect's row %d: %v", rig.row, err)
+	}
+	copy := rig.notice
+	copy.ResendOf, copy.Resends = rig.row, 1
+	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, "LEGION-1", copy, rig.clock))
+	return rig.runner, noticeRowID(t, rig.pool), architectTopic(t, "LEGION-1")
+}
+
+func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReaderRecipient) (mine, other store.NoReaderDelivery) {
+	if recipient == store.NoReaderController {
+		return observation.Controller, observation.Architect
+	}
+	return observation.Architect, observation.Controller
 }
 
 func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
@@ -2538,12 +2894,18 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress"}
+	issue := runningRoot("LEGION-208", phase.Implementing)
+	const entry, head = 1, "952c3514"
 	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, issue.Project, issue.Tree)
+	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen})
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 114, Branch: "legion/LEGION-208", HeadSHA: head, Failing: []string{}, State: record.PullRequestOpen})
 	}); err != nil {
-		t.Fatalf("put the pull request: %v", err)
+		t.Fatalf("seed the implementing entry and its pull request: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -2553,12 +2915,14 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
+		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Implement the change.", QueuedAt: time.Now(),
+			Generation: issue.Generation, Phase: issue.Phase, Role: claim.RoleImplementer, Entry: entry, PlanTask: "default"},
 	}, "")
 	if err != nil {
-		t.Fatalf("create the held implementer: %v", err)
+		t.Fatalf("create the failed implementer: %v", err)
 	}
 	conn := fake.NewConn()
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
@@ -2573,12 +2937,19 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208", intake.RetryOrEscalate{Issue: issue.Key, Decision: intake.RetryDecision}, engine); err != nil {
-		t.Fatalf("apply the retry: %v", err)
+	result, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208",
+		intake.RestartPhase{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	holdSlot(t, pool, issue.Key)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the retry's start: %v", err)
+	starts := entryStartRows(t, pool, issue.Key)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending entry %d", starts, entry)
+	}
+	retry := claimedRow(t, runner, starts[0].row.ID)
+	if err := runner.execute(ctx, retry); err != nil {
+		t.Fatalf("execute the retry's start: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateLaunching {
 		t.Fatalf("the retried implementer is %s, want launching", got)
@@ -2596,15 +2967,22 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	testwait.Eventually(t, "the relaunched implementer's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
+		return p != nil && p.ID == "outbox:60" && p.Entry == entry && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: "outbox:60"}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
-	result, err := complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: "952c3514", HandoffRecord: "implement-1", HandoffVersion: 1},
+	result, err = complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: issue.Generation, Entry: entry, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1},
 		engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("complete implementing = %+v, %v", result.Refusal, err)
+	}
+	var current phase.Phase
+	if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, issue.Key).Scan(&current); err != nil || current != phase.Testing {
+		t.Fatalf("the issue after implementing = %s, %v; want testing", current, err)
+	}
+	if _, kept := outboxRowOf(t, pool, retry.ID); !kept {
+		t.Fatalf("the unacknowledged retry row %d disappeared before its replay", retry.ID)
 	}
 	endTurn(ctx, t, machine, token)
 	implementerLaunches := func() int {
@@ -2982,7 +3360,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1)}
+	logged := &testlog.Buffer{}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state
@@ -2994,10 +3373,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	if got := handler.facts(); len(got) != 0 {
 		t.Fatalf("workflow facts = %#v, want none for the controller", got)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("the workflow failed on the controller's terminal state: %v", err)
-	default:
+	if unapplied := jsonLines(t, logged, terminalUnappliedLine); len(unapplied) != 0 {
+		t.Fatalf("the controller's terminal states were left unapplied as workflow facts: %+v", unapplied)
 	}
 }
 
@@ -3597,7 +3974,6 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.refused = err
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *outboxClaimStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
 }
@@ -3771,8 +4147,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -3818,10 +4193,8 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 		t.Fatalf("apply the todo: %v", err)
 	}
 	drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
-	for range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the re-admission effects: %v", err)
-		}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the re-admission effects: %v", err)
 	}
 	restarted, held := sup.Machine(token)
 	if !held || restarted == machine {
@@ -4201,7 +4574,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		name, text string
 		row        int64
 	}{
-		{"the refused message", "outbox Dispatch message refused and dropped; its architect is told", messageRow},
+		{"the refused message", "outbox Dispatch comment refused and dropped; its architect is told", messageRow},
 		{"the refused status write", "outbox status write refused by Dispatch; its architect is told what the issue holds now", statusRow},
 	} {
 		lines := loggedLines(t, logs.String(), tc.text)
@@ -4276,9 +4649,9 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 		{name: "a status write", kind: record.OutboxKindDispatchStatus, payload: record.OrdinaryStatusWrite("done", "in_progress", ""),
 			route: "PATCH /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
 			logged: "outbox status write refused by Dispatch; its architect is told what the issue holds now", told: "The status done is not set"},
-		{name: "a message post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
-			route: "POST /api/v1/issues/LEGION-2/messages", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
-			logged: "outbox Dispatch message refused and dropped; its architect is told", told: "READY #42 at head"},
+		{name: "a notice post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
+			route: "POST /api/v1/issues/LEGION-2/comments", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
+			logged: "outbox Dispatch comment refused and dropped; its architect is told", told: "READY #42 at head"},
 		{name: "a claim release", kind: record.OutboxKindClaimRelease, payload: record.ClaimRelease{},
 			route: "GET /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.getErr = noRoute },
 			logged: claimRefusedLine},

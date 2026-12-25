@@ -7,12 +7,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func architectClaimOn(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, session string) {
@@ -41,6 +43,36 @@ func noticeRowID(t *testing.T, pool *store.Pool) int64 {
 		t.Fatalf("read the notice row: %v", err)
 	}
 	return id
+}
+
+func reportNoticeTakenBy(t *testing.T, runner *outbox, published outboxPublish, held supervise.Claim, at time.Time) {
+	t.Helper()
+	if held.Session == "" || published.topic != notify.RoleTopicPrefix+string(held.Token) ||
+		(published.holder != "" && published.holder != held.Session) {
+		t.Fatalf("launch %d of %s (%q) cannot take %+v", held.Generation, held.Token, held.Session, published)
+	}
+	fact := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(held.Token), Session: held.Session, Key: published.key, At: at}
+	if _, err := intake.ApplyFact(t.Context(), runner.pool, "envoy", "take/"+published.key, fact, noticeReports{r: runner}); err != nil {
+		t.Fatalf("apply launch %d's take of %s: %v", held.Generation, published.key, err)
+	}
+}
+
+func comesUp(t *testing.T, machine *supervise.Machine, ready bool) {
+	t.Helper()
+	c := machine.Claim()
+	events := []supervise.Event{
+		supervise.StreamHello{Claim: c.Token, Generation: c.Generation},
+		supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
+	}
+	if ready {
+		events = append(events, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
+	}
+	for _, event := range events {
+		if err := machine.Handle(t.Context(), event); err != nil {
+			t.Fatalf("bring up the %s's launch %d: handle %T: %v", c.Role, c.Generation, event, err)
+		}
+	}
+	testwait.Returns(t, "the claim to complete registration", machine.Wait)
 }
 
 type noReaderRig struct {

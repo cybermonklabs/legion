@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func noAppOwners(appauth.AppRole, claim.Role) []string { return nil }
+func noAppOwners(appauth.AppRole) []string { return nil }
 
 func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 	defined.Issue = issue
@@ -374,7 +374,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
 		},
-		appOwners: func(appauth.AppRole, claim.Role) []string { return owners },
+		appOwners: func(appauth.AppRole) []string { return owners },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -398,7 +398,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		{"no installation", nil, "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s.appOwners = func(appauth.AppRole, claim.Role) []string { return tc.owners }
+			s.appOwners = func(appauth.AppRole) []string { return tc.owners }
 			got := launch()
 			for _, value := range []string{"acme/widgets", "release/v7.1", tc.want} {
 				if !strings.Contains(got, value) {
@@ -408,14 +408,14 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		})
 	}
 
-	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
+	s.appOwners = func(app appauth.AppRole) []string {
 		return []string{string(app) + "-owner"}
 	}
 	if got := launch(); !strings.Contains(got, RepositoriesClause([]string{"implement-owner"})) || strings.Contains(got, "review-owner") {
 		t.Fatalf("the implementer's addressing = %q, want the reach of the implement App's owner alone", got)
 	}
 
-	s.appOwners = func(appauth.AppRole, claim.Role) []string { return owners }
+	s.appOwners = func(appauth.AppRole) []string { return owners }
 	s.repository = nil
 	if got := launch(); strings.Contains(got, "acme/widgets") || strings.Contains(got, RepositoriesClause(owners)) {
 		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository and no reach", got)
@@ -433,7 +433,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer,
 		repository: func(context.Context, string) (launchRepository, error) { return worked, nil },
-		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme", "zeta"} },
 	}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
 	if err != nil {
@@ -581,15 +581,11 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			type asked struct {
-				app  appauth.AppRole
-				role claim.Role
-			}
-			var asks []asked
+			var asks []appauth.AppRole
 			s := specs{
 				stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-				appOwners: func(app appauth.AppRole, role claim.Role) []string {
-					asks = append(asks, asked{app, role})
+				appOwners: func(app appauth.AppRole) []string {
+					asks = append(asks, app)
 					return tc.owners
 				},
 			}
@@ -600,7 +596,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
-			if want := []asked{{appauth.Review, claim.RoleController}}; !slices.Equal(asks, want) {
+			if want := []appauth.AppRole{appauth.Review}; !slices.Equal(asks, want) {
 				t.Errorf("the launch asked for the owners of %+v, want the controller's own role as the review App", asks)
 			}
 		})
@@ -836,16 +832,16 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			})
 		}
 	})
-	t.Run("a replaced controller keeps only its headless part", func(t *testing.T) {
+	t.Run("a replaced controller keeps only its common and headless parts", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
 		defer func() { controllerFile.Mode = prompts.Overlay }()
 		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want := []string{composer.Part("composed/controller-headless.md")}
+		want := []string{composer.Part("composed/common+controller-headless.md")}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
-			t.Fatalf("role text %q and repository role %q; want only the headless part %q and the controller's file",
+			t.Fatalf("role text %q and repository role %q; want only the common and headless parts %q and the controller's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
 		}
 		composed(t, spec, "the controller's file")

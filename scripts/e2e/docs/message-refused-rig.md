@@ -7,9 +7,9 @@
   one row of each kind, each larger than the max payload of the rig's NATS and each set up to reach its publish, goes on the outbox;
   the listener answers each row's publish 413 with NATS's refusal, once;
   each row leaves the outbox;
-  the issue holds one Dispatch message per refused row, and no operator alert or controller fallback copy was sent;
+  the issue holds one Dispatch comment per refused row, and no operator alert or controller fallback copy was sent;
   and a small role message put on the outbox after them reaches the merger's session.
-  Run this live rig remotely, on hosted CI or in a `builds` Job, never in an issue pod.
+  Run this live rig in a build Job, never in an issue pod.
   All issue roles share the pod's CPU and memory, and building the daemon and listener is heavy.
   Each pane runs on the driver's stand-in.
 
@@ -21,18 +21,14 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/message-refused-rig.sh     # → "message refused rig e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-The daemon treats Envoy's own 400 or 413 as a refusal of that message. It leaves one post on the Dispatch issue for the current architect. It does not queue the same live launch another copy while it finishes the row.
+The daemon treats Envoy's own 400 or 413 as a refusal of that message.
+It leaves one comment on the Dispatch issue for the current architect.
+It finishes the row without queuing another copy for the same launch.
 The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root).
 It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
 The rig itself needs no Docker, kube context or tmux.
 
-Every pane's turns go to the driver's own scripted stand-in (`rigModelStandin`), which needs no key and no base URL, so the hosted runner, which takes no secret, runs it, and this starts one run of its row at a branch's head:
-
-```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=message-refused-rig
-```
-
-The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
+Every pane uses the driver's scripted stand-in (`rigModelStandin`), which needs no key or base URL.
 
 Its inputs:
 
@@ -69,7 +65,7 @@ It seeds one root in `merging`, its merger's claim mid-launch with the task `Rep
 It sets `controller: daemon`, so the daemon launches the project's controller through the rig's runtime itself.
 Every row addressed to a worker goes to the merger, the notice to the architect and the controller notice to the controller.
 
-Each large row carries one field padded past the max payload the rig's `nats-server` answers its clients: a notice's and a controller notice's reason, a hook prompt's words, a phase-ended message's reason, a cap prompt's body and an update ask's text, and, for the three rows whose executor publishes a message it builds from the pull request's record, that pull request's head.
+Each large row carries one field padded past the max payload the rig's `nats-server` answers its clients: a notice's and a controller notice's reason, a hook prompt's words, a phase-ended message's reason, a cap prompt's body, an update ask's text, or the head of the pull request named by a merge-queue removal or conflict notice.
 The listener's forward of such a message to its holder is refused whole, and the listener answers the publish 413 with NATS's refusal (`too large to publish whole: an envelope of <n> bytes against the server's max payload of <m> bytes`).
 Every request stays under the listener's own bound on a request's body, 4 MiB, past which it would answer 413 with a text of its own, and the third step holds each answer to NATS's text.
 The front every pane and the daemon reach the listener through records every publish and the real listener's answer to it, and the steps count those, so a run whose publishes never reach the listener cannot pass.
@@ -77,13 +73,13 @@ The front every pane and the daemon reach the listener through records every pub
 | step | read back as |
 | :--- | :--- |
 | `the-merger-the-architect-and-the-controller-hold-their-roles` | within 3 minutes each of the three claims' sessions has a row of the listener's own session list, `live` and seen since the daemon's boot, and `GET /v1/roles/<token>` names it the role's live holder; the merger and the architect are `ready` or `idle` |
-| `each-kind-is-set-up-to-reach-its-publish-past-the-max-payload` | the max payload the rig's `nats-server` answers (`Conn.MaxPayload`); each padded field that plus 64 KiB, and its request under 4 MiB; the merger's claim records an update round, posted to its machine as the daemon's sweep posts a round it opens; pull request 86 recorded open on the issue's own branch, conflicting at a padded head, with a merge forward asked of the merger in `merging` there, and pull request 87 open at another padded head that conflicts, with no merge forward and its conflict notice assigned to the merger; then one row of each of `notice`, `controller_notice`, `merge_queue_removal`, `merge_forward`, `hook_prompt`, `phase_ended`, `cap_prompt`, `role_message` (the conflict notice) and `update_ask`, due at once; the notes name each row, its kind, the topic it publishes to and the size of its padded field |
-| `the-listener-answers-each-large-publish-413-once` | within 5 minutes each original row publishes under its own key to its intended role and the listener answers 413 with NATS's refusal, not the listener's 4 MiB limit; the proof records each answer in `refused-publishes.json`; 70 s after the last first answer it finds only the nine marked publishes across all keys |
-| `each-large-row-leaves-the-outbox` | none of the nine rows is on the outbox, each read by its id |
-| `each-refused-notice-goes-on-its-issue-once` | one message on the issue for each original row, carrying its marker and naming the issue architect, and no additional issue post carrying the refusal marker |
-| `a-small-role-message-reaches-the-mergers-session` | a role message to the merger put on the outbox after the nine: within 3 minutes exactly one Envoy card of the merger's session's transcript holds its marker, and the claim still names that session |
+| `each-kind-is-set-up-to-reach-its-publish-past-the-max-payload` | each payload is over the rig's NATS limit but under 4 MiB; pull request 86 supplies the merge-queue removal and pull request 87 supplies the conflict notice; the outbox holds one due row for each of the eight kinds |
+| `the-listener-answers-each-large-publish-413-once` | within 5 minutes each original row publishes to its intended role and the listener answers 413 with NATS's refusal; `refused-publishes.json` keeps each answer; 70 s after the last first answer the rig finds exactly eight marked publishes across all keys |
+| `each-large-row-leaves-the-outbox` | none of the eight rows is on the outbox, each read by its id |
+| `each-refused-notice-goes-on-its-issue-once` | one comment on the issue for each original row, carrying its marker and naming the issue architect, and no additional comment carrying the refusal marker |
+| `a-small-role-message-reaches-the-mergers-session` | after the refusals, exactly one card in the merger's session transcript holds the marker of an ordinary role message, and the claim still names that session |
 | `no-operator-alerts` | no requests reached the operator alert endpoint |
-| `the-controller-got-only-its-explicit-request` | the controller received no publish for any other row and holds no fallback copy |
+| `the-controller-got-only-its-explicit-request` | the controller received no publish for any other row and holds no copy of a fallback |
 
 What the proof stands in for lies outside the rig:
 GitHub is the REST stand-in the whole-daemon drivers share, so the two pull requests are records the driver writes rather than GitHub's; the alert topic is a Pub/Sub stand-in the driver serves (`pubsubStandin`); the update round is one the driver posts, since the rig's runtime reads no drift of any pod; and each pane's model is the stand-in.

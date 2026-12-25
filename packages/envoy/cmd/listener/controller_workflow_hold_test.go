@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// A default-branch run topic is one whose every subject is a workflow run's default-branch copy:
-// one such subject, and a wildcard over them alone. A workflow's own subject, a wildcard over
-// those, a topic that also matches other events, a whole repository's or one with a wildcard where
-// the family is named, and every other GitHub family, are not.
 func TestADefaultBranchRunTopicNamesThatFamilyAlone(t *testing.T) {
 	t.Parallel()
 	for topic, want := range map[string]bool{
@@ -42,8 +38,6 @@ func TestADefaultBranchRunTopicNamesThatFamilyAlone(t *testing.T) {
 	}
 }
 
-// A Legion controller role is read from a role claim key in either form; an issue role, a lead
-// role and a role that only ends like a controller's are none.
 func TestAHeldControllerRoleIsReadInEitherForm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -73,12 +67,6 @@ func (r *rolesAnswer) RolesHeldBy(string) ([]string, error) {
 	return r.roles, r.err
 }
 
-// A registration that names no role topics (nil): a plan with no default-branch run topic reads no
-// role and is left as it is, a workflow's own subject among its topics. One with such a topic
-// whose roles cannot be read is left whole too, and what the hold decided names the read's error
-// and the topic it kept; one of a session that holds no controller role is left as it is; and a
-// controller's plan loses each default-branch run topic, which the plan's Withheld names beside
-// what an earlier hold withheld.
 func TestWithholdingControllerRunsReadsRolesOnlyForADefaultBranchRun(t *testing.T) {
 	t.Parallel()
 	plain := store.InterestPlan{Topics: []string{controllerCIRun, controllerLockPush}}
@@ -109,9 +97,6 @@ func TestWithholdingControllerRunsReadsRolesOnlyForADefaultBranchRun(t *testing.
 	}
 }
 
-// A registration that names its role topics: a default-branch run topic goes only where they name
-// it, so a controller's own default-branch subject stays, and a plan whose role topics name none of
-// its default-branch run topics, an empty list among them, reads no role and is left as it is.
 func TestWithholdingControllerRunsTakesOnlyTheRunsItsClientNamesAsTheRoles(t *testing.T) {
 	t.Parallel()
 	plan := store.InterestPlan{Topics: []string{controllerWatchedRun, controllerOwnRun, controllerLockPush}}
@@ -170,11 +155,6 @@ func markedRegistration(sessionID, epoch string, roleTopics []string, topics ...
 	return string(body)
 }
 
-// A controller whose plugin names the topics it follows only for its role (role_topics) keeps
-// every default-branch run subject it subscribed to itself, and loses each one its plugin names
-// as the role's: the role's leaves the consumer filter and the stored row and the answer names
-// it, while a run on the session's own subject reaches it. A registration whose list is empty
-// keeps every default-branch subject it names.
 func TestAControllerWhosePluginNamesItsRoleTopicsKeepsItsOwnDefaultBranchRuns(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -302,13 +282,6 @@ func TestARegistrationWhoseRoleClaimViewCannotAnswerIsRegisteredWhole(t *testing
 	requireFollowed(t, rig.subscribe(t, consumerRegistration(sessionID, "e", controllerWatchedRun, controllerLockPush)), false)
 }
 
-// A heartbeat takes the unchanged path only while the hold of a controller's default-branch run
-// topics decides as the full registration it repeats decided. A controller whose last full
-// registration kept such a topic, because its role claim view could not answer, loses it at the
-// first heartbeat after the view answers again, which takes the full path. A heartbeat whose
-// role_topics alone changed, to name such a topic as the role's, takes the full path and loses it
-// too. Each heartbeat after that takes the unchanged path, still withholds the topic and names it
-// in its answer, as the full registration did.
 func TestAnUnchangedHeartbeatWithholdsAControllersRunTopicAsTheFullPathDoes(t *testing.T) {
 	t.Parallel()
 	requireWithheld := func(t *testing.T, c *causeCase, s *causeSession, answer subscribeAnswer, withheld bool) {
@@ -396,10 +369,6 @@ func sessionWarnsNaming(t *testing.T, logged, sessionID, topic string) int {
 	return count
 }
 
-// A controller's stored row that already holds a default-branch run topic, which a registration
-// made before the session held the role stored, loses it at the session's first registration once
-// it holds the role, a heartbeat whose body names the topic no more among them: a resumed
-// controller's row is cleaned as its own body is.
 func TestAControllersStoredDefaultBranchRunTopicIsDroppedAtItsNextRegistration(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -428,8 +397,6 @@ func TestAControllersStoredDefaultBranchRunTopicIsDroppedAtItsNextRegistration(t
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// Control: a session that holds a role that is no controller's, an issue architect's, follows
-// every workflow run topic it registers, and its answer names none of them.
 func TestASessionHoldingNoControllerRoleFollowsTheWorkflowRunsItRegisters(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -115,17 +116,6 @@ func firstTaskPrompt(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Toke
 	return sent, sh.prompt()
 }
 
-// An idle implementer registered below the task floor at the boot, which owes its phase, is level
-// with its run's entry and holds no task, gets its phase's resume task with a restart onto the
-// current contract: the boot queues that task with the floor (raisePluginFloors,
-// workflow's olderPluginTask), the stale-plugin lane relaunches the session once, the task is held
-// for the relaunch and put to no process before it, and the replacement, registered at
-// api.DaemonAPIVersion, is sent the task at its ready.
-//
-// Its control (red-run.sh, prs2-plant-no-boot-step.patch): the boot's call of raisePluginFloors
-// taken out. The stale-plugin lane still relaunches the session, but no start of the task is
-// queued and the claim holds none, and the replacement's ready gives it nothing, since that
-// session completed the entry's work (seedOwedPhase), so the test fails right after the relaunch.
 func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *testing.T) {
 	t.Parallel()
 	floor := api.TaskPluginFloor()
@@ -173,9 +163,6 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	}
 }
 
-// An idle implementer registered at or above the task floor at the boot, owing its phase as the
-// older plugin's worker above does, is neither restarted nor queued anything: its plugin asks the
-// daemon for a task its agent missed.
 func TestTheBootLeavesAnIdleWorkerAtTheTaskFloorAlone(t *testing.T) {
 	t.Parallel()
 	r := floorRig(t)
@@ -199,11 +186,6 @@ func TestTheBootLeavesAnIdleWorkerAtTheTaskFloorAlone(t *testing.T) {
 	}
 }
 
-// An idle implementer registered below the task floor at the boot, holding a task no turn has
-// confirmed and that carries no floor, has that delivery given the floor before any relaunch
-// (supervise's RaisePluginFloor): the store holds the floor once the daemon serves, the boot
-// queues it no second task, and the relaunch's replacement, registered at api.DaemonAPIVersion, is
-// sent that delivery as its first prompt.
 func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t *testing.T) {
 	t.Parallel()
 	floor := api.TaskPluginFloor()
@@ -274,26 +256,6 @@ func ownerStepReceipts(t *testing.T, r *pauseDaemonRig, issue string) map[int64]
 	return receipts
 }
 
-// An idle architect registered below the task floor at the boot, the issue's own owner at an open
-// acceptance and holding no task, is told that acceptance exactly once across the boot and the
-// relaunch, and only what reaches the replacement counts: the task put to it, or an owner-step
-// notice the listener took for it. The boot queues the owner step as a floored start naming run 1
-// (workflow's olderPluginOwnerStep), which sets off no catch-up of the running architect and queues
-// no notice, and the stale-plugin lane relaunches the session; the task is held for the relaunch,
-// bound to run 1 (supervise.Delivery.OwnerStep). Two ways on from there:
-//
-//   - run 1 began under a launch of the rebuilt role catalog and records that launch (its start
-//     totals), as a run a current daemon started does, and the relaunch runs the same catalog, so
-//     run 1 stays open: the held task is the replacement's first prompt, the ready's catch-up passes
-//     over an owner holding that task of the open run (workflow's ownerHoldsAcceptanceTask), so the
-//     listener takes no owner-step notice, and the turn that takes the task records that the step
-//     reached the session (ownerToldStore). Its control: prs2-plant-owner-holds-task.patch;
-//   - run 1 records no launch and launch 1 no catalog, as an older daemon left them, so the relaunch
-//     onto the rebuilt catalog ends run 1 and opens run 2 of the same step before its ready
-//     (workflow's splitAtProfile): the held task of run 1 is dropped at the send and never put to
-//     the replacement, and the ready's catch-up tells run 2 by the one owner-step notice the
-//     listener takes. Its control: prs2-plant-split-notice-stale.patch, under which run 2's notice
-//     is finished untaken.
 func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	t.Parallel()
 	floor := api.TaskPluginFloor()
@@ -418,9 +380,22 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			return p != nil && p.ID == held.ID && p.Prompted
 		}
 		session := r.claim(old.Token).Session
-		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
-			return noticesTaken(r, issue, old.Token) >= 1 || heldPut()
+		var notice pauseEnvoyPublish
+		r.eventually("the listener to store run 2's owner-step notice for the replacement", func() bool {
+			for _, sent := range r.envoy.publishedTo(old.Token) {
+				if sent.message == "owner-step on "+issue {
+					notice = sent
+					return true
+				}
+			}
+			return heldPut()
 		})
+		if notice.key == "" || session == "" {
+			t.Fatalf("run 2's owner-step notice has key %q for session %q", notice.key, session)
+		}
+		receipt := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(old.Token), Key: notice.key,
+			Session: session, At: r.clock.Now().UTC(), Report: "floor-owner-taken-" + notice.key}
+		r.applyFact("envoy-report", receipt.Report, receipt)
 		r.eventually("the telling of run 2's owner step to record whom it reached", func() bool {
 			return heldPut() || ownerStepReceipts(t, r, issue)[2] != ""
 		})

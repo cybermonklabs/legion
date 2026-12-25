@@ -58,7 +58,7 @@ type childArchitectDispatch struct {
 	posts []childArchitectPost
 }
 
-func (d *childArchitectDispatch) PostMessage(_ context.Context, issue, body, key string) error {
+func (d *childArchitectDispatch) PostComment(_ context.Context, issue, body, key string) error {
 	d.posts = append(d.posts, childArchitectPost{issue: issue, body: body, key: key})
 	return nil
 }

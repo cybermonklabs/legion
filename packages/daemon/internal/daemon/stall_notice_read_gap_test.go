@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -256,7 +255,7 @@ func TestStallNoticeReturnToTestingFencesTheOldTesterRow(t *testing.T) {
 	}
 }
 
-func TestStallNoticeRetroEntryDeliversOnlyTheMergersAsk(t *testing.T) {
+func TestStallNoticeRetroEntryDeliversOnlyTheMergersConflictNotice(t *testing.T) {
 	t.Parallel()
 	f := newStallReadFixture(t, phase.Retro, true)
 	f.boot()
@@ -275,28 +274,9 @@ func TestStallNoticeRetroEntryDeliversOnlyTheMergersAsk(t *testing.T) {
 	if id := f.onlyConflictRow(claim.RoleImplementer, phase.Retro, stallReadHeadA); id != retroRow {
 		t.Fatalf("the retro's pending row changed on entry to merging: old %d, now %d", retroRow, id)
 	}
-	var id int64
-	var raw []byte
-	var asks int
-	if err := f.pool.QueryRow(t.Context(), `select id, payload, count(*) over () from outbox where issue = $1 and kind = $2`,
-		f.key, record.OutboxKindMergeForward).Scan(&id, &raw, &asks); err != nil {
-		t.Fatal(err)
-	}
-	if asks != 1 {
-		t.Fatalf("entering merging queued %d merge-forward rows, want one", asks)
-	}
-	var ask record.MergeForwardMessage
-	if err := json.Unmarshal(raw, &ask); err != nil || ask.Step != record.MergeForwardAsk ||
-		ask.Role != claim.RoleMerger || ask.Phase != phase.Merging || ask.Head != stallReadHeadA ||
-		ask.PullRequest != stallReadNumber || ask.Base != "main" {
-		t.Fatalf("entry merge-forward row = %+v (%v), want merger ask at the same head", ask, err)
-	}
 	merger := f.live(claim.RoleMerger)
-	f.allowMergeRow.Store(id)
-	f.take(merger, id, "acme/widgets#86")
-	if got := f.pull().MergeForward; got == nil || got.Head != stallReadHeadA || got.Phase != phase.Merging || got.SentLaunch != 1 {
-		t.Fatalf("merge-forward credit = %+v, want launch 1 of merging's ask at %s", got, stallReadHeadA)
-	}
+	f.deliverConflict(merger, phase.Merging, stallReadHeadA)
+	f.requireCredit(merger.role, phase.Merging, stallReadHeadA, 1)
 	f.allowRoleRow.Store(retroRow)
 	f.rowEnded(retroRow)
 	f.requireNoConflictRows()

@@ -188,6 +188,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
@@ -337,7 +338,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
 }
 
-func TestHeldLandedMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
+func TestHeldRoleMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
@@ -386,7 +387,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 	t.Run("the plan's testing role", func(t *testing.T) {
 		t.Parallel()
-		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeTesting))
+		h := newHeldReviewMessage(t, "critic", planCriticCommits(stepplan.TypeTesting))
 		if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
 		}
@@ -402,7 +403,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 
 const heldLaunchedHead, heldLandedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 
-type heldLanding struct {
+type heldReviewMessage struct {
 	sup       *supervisor
 	rt        *fake.Runtime
 	publisher *holderPublisher
@@ -426,7 +427,7 @@ func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role cla
 	}
 }
 
-func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldLanding {
+func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldReviewMessage {
 	t.Helper()
 	at := phase.Reviewing
 	if role != claim.RoleReviewer {
@@ -469,14 +470,13 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: heldLaunchedHead, Landed: heldLandedHead,
-		Base: "main", Phase: at, PullRequest: 86}
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
+	payload := record.RoleMessage{Role: string(token), Body: "Review the current head " + heldLandedHead + "."}
+	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
-	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
-		message: "read what changed since " + heldLaunchedHead + " and go on at " + heldLandedHead, attributes: []any{"row", row.ID},
+	held := heldMessage{issue: issue, token: token, role: role, what: "the review message of LEGION-208",
+		message: payload.Body, attributes: []any{"row", row.ID},
 		delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
-	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
+	return heldReviewMessage{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
 		attempt: func() error {
 			t.Helper()
 			err := runner.deliverHeld(ctx, row, held)
@@ -488,7 +488,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 
 func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
 	t.Helper()
-	h := newHeldLanding(t, role, commits)
+	h := newHeldReviewMessage(t, role, commits)
 	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the first attempt = %v, want a wait for the reviewer at %s", err, heldLandedHead)
 	}
@@ -561,11 +561,10 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			}
 			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208",
-				record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: launched,
-					Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}, time.Now()))
+			payload := record.RoleMessage{Role: string(token), Body: "Read the pull request at " + launched + "."}
+			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 			held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
-				token: token, role: tc.named, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
+				token: token, role: tc.named, what: "the role message of LEGION-208", message: payload.Body,
 				attributes: []any{"row", row.ID}, delivered: "delivered"}
 			if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the attempt = %v, want the message published and waiting for its receipt", err)
@@ -616,11 +615,10 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: launched,
-		Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
+	payload := record.RoleMessage{Role: string(token), Body: "Read the pull request."}
 	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
-		token: token, role: claim.RoleReviewer, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
+		token: token, role: claim.RoleReviewer, what: "the review message of LEGION-208", message: payload.Body,
 		attributes: []any{"row", row.ID}, delivered: "delivered", reviews: true}
 	replace := func(what string) {
 		t.Helper()
@@ -746,7 +744,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		t.Fatalf("worker lane must keep the old acceptance and the new one exactly once: %+v", notices)
 	}
 	row = legacyRow(atMovedHead.message)
-	held.message = "hold the workspace until the merge forward lands"
+	held.message = "Read the pull request again before reviewing."
 	replace("the attempt whose text changed")
 	changed := publish("the attempt whose text changed", held.message+approveAtMoved)
 	if changed.message == atMovedHead.message || changed.key == atMovedHead.key {

@@ -1,14 +1,4 @@
-"""dispatch_build_pins: the values of packages/envoy/scripts/dispatch-build-pins.txt, for BUILD files.
-
-The pins file is the one place each earlier Dispatch build's commit is written, one NAME=value a
-line. Its shell reader (packages/envoy/scripts/dispatch-build-prepare.sh) reads the file itself;
-this rule reads it for the BUILD files that fetch those commits (dispatch_release_source in
-packages/envoy/scripts/defs.bzl), and writes pins.bzl, whose PINS maps each NAME to its value. A
-build takes its own commit as a string, so its action's key holds that commit alone: a change to
-another line of the file changes no other build's key. Bazel reads the file again whenever it
-changes, and the lock file records nothing of it, so a change to a pin is a change to that file
-alone.
-"""
+"""Read Dispatch release pins for the build graph and source repositories."""
 
 def parse_pins(text, path):
     """PINS of the pins file's text: each line NAME=value, but blank lines and `#` comments.
@@ -27,14 +17,19 @@ def parse_pins(text, path):
         pins[name] = value
     return pins
 
-def _dispatch_build_pins_impl(rctx):
-    path = str(rctx.attr.pins)
-    pins = parse_pins(rctx.read(rctx.attr.pins), path)
-    previous = rctx.getenv("TWO_BUILDS_PREVIOUS", "")
+def read_dispatch_pins(ctx, path):
+    """Read the checked-in pins, overriding only the previous release when requested."""
+    pins = parse_pins(ctx.read(path), str(path))
+    previous = ctx.getenv("TWO_BUILDS_PREVIOUS", "")
     if previous:
         if len(previous) != 40 or any([char not in "0123456789abcdef" for char in previous.elems()]):
             fail("TWO_BUILDS_PREVIOUS must be a full commit (40 lower-case hex characters)")
         pins["PREVIOUS_RELEASE_COMMIT"] = previous
+    return pins
+
+def _dispatch_build_pins_impl(rctx):
+    path = rctx.attr.pins
+    pins = read_dispatch_pins(rctx, path)
     rctx.file("BUILD.bazel", "")
     rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
 

@@ -61,7 +61,7 @@ Part | Content
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
   After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
-  Open a new issue only for work a person must see or decide separately.
+  A new issue is only for work a person must see or decide separately.
   Resolve circular release conditions with a recorded decision.
   If a release condition follows from a person's decision, get that person's decision before changing it.
 
@@ -93,8 +93,10 @@ Part | Content
 1. **Rewrite what a person's answer, comment or edit touches.** Reread the problem, replace the affected text and delete what the answer contradicts.
    Address each comment in its own thread. In the reply, do not describe the edit.
 
-2. **Have a fresh reader review each version before you send it to the person.** First, give a fresh subagent the spec, verification and stated intent.
+2. **Review the spec before you send it to the person.** Follow your role's review procedure.
+   If the role has none, give a fresh subagent the whole first draft, its Verification document and the person's stated intent.
    Ask whether the design matches that intent, where it has gaps and whether its facts hold.
+   On repeats, give the reader the diff since its last review and the open findings.
    Read its answer with `wait`.
 
 3. **Name the version.** Use `dispatch doc-edit --summary`.

@@ -35,7 +35,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	}
 	attempt := row.Attempts + 1
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
-	github, pull, failed := r.readPullRequest(bounded, *pr)
+	_, pull, failed := r.readPullRequest(bounded, *pr)
 	cancel()
 	readAt := r.now().UTC()
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "attempt", attempt}
@@ -49,7 +49,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case failed == nil:
-		applied, err := r.applyMergeability(ctx, github, *pr, pull, readAt, fmt.Sprintf("merge-queue-mergeability:%s:%d:%d", row.Issue, row.ID, attempt))
+		applied, err := r.applyMergeability(ctx, *pr, pull, readAt, fmt.Sprintf("merge-queue-mergeability:%s:%d:%d", row.Issue, row.ID, attempt))
 		if err != nil {
 			return fmt.Errorf("apply the mergeability of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
@@ -107,19 +107,17 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 }
 
 type heldMessage struct {
-	issue               record.Issue
-	token               claim.Token
-	role                claim.Role
-	what                string
-	message             string
-	attributes          []any
-	delivered           string
-	end                 func(context.Context, heldMessageResult) error
-	creditUnnamedHolder bool
-	sentLaunch          uint64
-	mergeRules          bool
-	reviews             bool
-	stale               string
+	issue      record.Issue
+	token      claim.Token
+	role       claim.Role
+	what       string
+	message    string
+	attributes []any
+	delivered  string
+	end        func(context.Context, heldMessageResult) error
+	mergeRules bool
+	reviews    bool
+	stale      string
 }
 
 type heldMessageResult struct {
@@ -184,9 +182,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		startHold: startHold,
 		acceptedLaunch: func(delivery notify.Delivery) (uint64, string) {
 			holder := delivery.Holder
-			if holder == "" && m.creditUnnamedHolder {
-				holder = publishLaunch.Session
-			}
 			if holder != "" && publishLaunch.HoldsSession(holder) {
 				return publishLaunch.Generation, holder
 			}
@@ -202,7 +197,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 						afterLaunch = prepared.Generation
 					}
 				}
-				return r.endUndelivered(ctx, row, m.end, afterLaunch)
+				return r.endUndelivered(ctx, m.end, afterLaunch)
 			}
 			r.log.Info(m.delivered, m.attributes...)
 			if m.end == nil {
@@ -245,10 +240,6 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 	if supervise.Unregistered(held.State) {
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, held.Generation, held.State)
-	}
-	if held.Generation < m.sentLaunch {
-		return wait.Errorf("%s was sent at launch %d of its %s, and launch %d holds the role: it is not published to an earlier launch, and is written on its issue at the core's bound",
-			m.what, m.sentLaunch, m.role, held.Generation)
 	}
 	if held.Generation > 1 && held.Session != "" {
 		holder, _, err := r.notices.RoleHolder(ctx, string(m.token))
@@ -350,10 +341,7 @@ func heldKey(key, message string) string {
 	return key + ":" + hex.EncodeToString(sum[:6])
 }
 
-func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, heldMessageResult) error, afterLaunch uint64) error {
-	if r.beforeUndeliveredEnd != nil {
-		r.beforeUndeliveredEnd(row)
-	}
+func (r *outbox) endUndelivered(ctx context.Context, end func(context.Context, heldMessageResult) error, afterLaunch uint64) error {
 	if end == nil {
 		return nil
 	}

@@ -30,11 +30,11 @@ type refusingNoticeBoard struct {
 	ends     []int64
 }
 
-func (d *refusingNoticeBoard) PostMessage(ctx context.Context, issue, body, key string) error {
+func (d *refusingNoticeBoard) PostComment(ctx context.Context, issue, body, key string) error {
 	if d.refusing {
 		return errors.New("Dispatch is unavailable")
 	}
-	return d.postingDispatch.PostMessage(ctx, issue, body, key)
+	return d.postingDispatch.PostComment(ctx, issue, body, key)
 }
 
 func (d *refusingNoticeBoard) OutageJoin(_ context.Context, write dispatch.OutageJoin) (string, error) {
@@ -52,20 +52,20 @@ type issueOnlyNoticeBoard struct {
 	projectCalls int
 }
 
-func (d *issueOnlyNoticeBoard) MessageBodiesSince(ctx context.Context, issue string, since time.Time) ([]string, error) {
+func (d *issueOnlyNoticeBoard) NoticeBodiesSince(ctx context.Context, issue string, since time.Time) ([]dispatch.NoticeBody, error) {
 	if !claim.IsIssueKey(issue) {
 		d.projectCalls++
 		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}
 	}
-	return d.postingDispatch.MessageBodiesSince(ctx, issue, since)
+	return d.postingDispatch.NoticeBodiesSince(ctx, issue, since)
 }
 
-func (d *issueOnlyNoticeBoard) PostMessage(ctx context.Context, issue, body, key string) error {
+func (d *issueOnlyNoticeBoard) PostComment(ctx context.Context, issue, body, key string) error {
 	if !claim.IsIssueKey(issue) {
 		d.projectCalls++
 		return &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}
 	}
-	return d.postingDispatch.PostMessage(ctx, issue, body, key)
+	return d.postingDispatch.PostComment(ctx, issue, body, key)
 }
 
 func TestControllerNoticeFallbackIsDistinctFromAnExplicitAlert(t *testing.T) {

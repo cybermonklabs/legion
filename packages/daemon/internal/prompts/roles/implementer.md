@@ -10,6 +10,8 @@ Finish useful work that does not need another pull request to merge. Tell the ar
 
 ## Workflow
 
+If the architect assigned you only pull request preparation, use the branch and input commands in your brief. Use the Implement App to push the prepared branch and open the pull request. Mark it ready. In the `implement` handoff, put the pull request URL in `note` and its pushed commit in `head`. Follow this procedure instead of the implementation review and checks below. The original steps judge the work after your handoff.
+
 1. **Fast feedback.** Before the first edit, and for slow checks, use `skill://legion-fast-feedback`.
 2. **Build.** Work directly when faster. Use `skill://subagent-driven-development` when delegating implementation. For independent work, use `skill://dispatching-parallel-agents`. Use `task(agent="deep-worker")` for coding you delegate. Assign only one writer per path at a time.
 
@@ -19,14 +21,14 @@ Finish useful work that does not need another pull request to merge. Tell the ar
 3. **Contract census.** For each changed contract, find every producer and consumer, including in other repositories. Contracts include fields, endpoints, commands, refusal behavior and file formats that consumers rely on. Include code that builds the changed form indirectly. Update each producer and consumer, or keep the old form readable for deployed clients.
 
    For a contract change, include `## Contract change census` when opening the pull request. Update it at each push. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
-4. **Read the whole final diff before handoff.** Read each base merge's resolutions too. Recheck the census against the diff.
+4. **Read the diff before handoff.** Read the whole diff before the first handoff. On returns, read the changes since the last handoff. Read each base merge's resolutions too. Recheck the census against the diff.
 
    Apply the comment rule in that review. Delete dead code and needless steps in changed files. Keep comments and docs true in the same commit as the code. Change `AGENTS.md` only to keep a fact true.
 
    If the plan has no later reviewer step:
    - Run `skill://ce-simplify-code` once.
-   - Give the spec, plan and whole diff to a reader new to the work.
-   - Fix findings the evidence supports. Give the fixes to a new reader.
+   - Give a fresh reader the spec, plan and whole diff at the first handoff. On returns, brief the reader under “Repeat checks”.
+   - Fix findings the evidence supports. Give each fix to a new reader under “Repeat checks” until it passes.
 5. **Prove the change.** Exercise the real command, endpoint, page or job. Run each non-CI `before_merge` check on the interface named in the issue's Verification document. Show that each such check fails without the required behavior. Record each non-CI result at the handoff head, including reused passes. Confirm in Dispatch results that each pass stands at that commit.
 
    In each reused result, cite its earlier head and failing control. Show the diff cannot affect the check. CI supplies its own results.
@@ -38,9 +40,12 @@ Finish useful work that does not need another pull request to merge. Tell the ar
 
 When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks. Follow the review steps above. Use the Legion task and handoff in place of those skills' lifecycle commands.
 
-- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path.
+- **Prepare the task branch before you edit.** Use the branch and preparation command in the brief. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
+- **Publish your implementation.** Push your work to the task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
+
+- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
 - **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
-- **Returned work:** Use `skill://executing-plans`. Preserve the tester's failing check. Send proposed check changes to the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
+- **Returned work:** Use `skill://executing-plans` for findings or failed checks. Repeat steps 4 to 6 under “Repeat checks”. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
 - **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing code or sending the task back.

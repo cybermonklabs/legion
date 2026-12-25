@@ -169,7 +169,7 @@ A release moves no issue and ends no phase.
 A wake brings the pod back and resumes, in its own session, each role the wake is for.
 The wakes are these:
 
-- a phase start, task, backward move, notice, merge-forward message, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
+- a phase start, task, backward move, notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
@@ -197,7 +197,7 @@ The wakes are these:
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
-- a notice the daemon has for one role, including a hook prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-forward message or a merge-queue removal message.
+- a notice the daemon has for one role, including a hook prompt, a phase-ended message, a kept prompt to an agent of a task, or a merge-queue removal message.
   The daemon uses `POST /v1/messages/publish` on `notifications.role.<claim>` with `keep: true`, its own `source_session` and the remaining `keep_for`.
   Use an Envoy listener that supports that keep and sends the daemon take receipts and expiry reports.
 
@@ -221,7 +221,7 @@ The wakes are these:
   - The daemon allows one hour from the first publish for the keep, then up to one more hour for Envoy's expiry report.
     A retry uses the time left, not a new hour.
     If Envoy reports expiry, the recipient becomes ineligible, or the listener refuses the notice for good, the daemon need not wait for that deadline.
-    If the role cannot take the notice, or the deadline passes without a receipt, Legion leaves one message on the issue for its current architect.
+    If the role cannot take the notice, or the deadline passes without a receipt, Legion leaves one comment on the issue for its current architect.
     It sends no operator alert or copy to the controller.
 
   - A phase-ended message tells the parent's worker that the admission pass ended its phase.
@@ -248,13 +248,13 @@ The wakes are these:
   It stands in for a wait that raises no event of its own, such as polling a deploy run or a Kubernetes Job whose status is not published to Envoy.
   An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`, with one exception: the issue's own architect, while the issue stands in `accepting` and the release left its claim released (`armOwnerBackstop`, `internal/daemon/wake.go`), since no plugin runs in a released pod to ask the daemon for the step it owes.
   Its fire tells it the acceptance and wakes it only where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the acceptance's run and the end of the run's last `owner-step`, and otherwise arms the backstop again for the end of that bound (`ownerBackstopFired`, `internal/workflow/owner_acceptance.go`).
-  Nor does a phase worker that owes its phase nothing: its completion of the phase's entry is recorded while the issue stays in the phase, a merge forward holds it, its merged pull request finished merging, it is behind that entry or still serves an earlier run, by the rule of the daemon's answer of what a claim owes (`record.PhaseOwed`, read by `armBackstops`, `internal/daemon/wake.go`).
+  Nor does a worker that owes its phase nothing: its completion is recorded, its pull request has merged in `merging`, or it serves an earlier entry or run (`record.PhaseOwed`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
   Any work such a worker gets later comes as a task or a message of the daemon's, which wakes the pod once it is sent: admission's owed-entry repair sends the entry's task to a worker behind its entry that holds no task of the issue's run and phase that no turn has confirmed.
   The exception is a task of news alone (`NewsOnly`), the second kind below.
   Two kinds of worker that owe their phase nothing still get the backstop (`getsBackstop`):
 
-  - The first is one that holds a task of the issue's run and phase that no turn has confirmed, of that entry, of an earlier one or of no entry, while it is behind its entry or still serves an earlier run of the issue, unless its completion is recorded, a merge forward holds its role or its merged pull request is finishing its merge (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
+  - The first holds an unconfirmed task for the current run and phase while it serves an earlier entry or run, unless its completion is recorded or its pull request has merged in `merging` (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
     A send can fail before any turn and then waits for the claim to come back.
     A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
     An untaken delivery of another plan task of the run gives way to a higher entry's start.
@@ -317,7 +317,7 @@ The release's teardown runs to its end, and the wake's start waits for it, becau
 The role then starts once, in the new pod.
 Its task says that its pod was released and that this wake brought it back, and the wake's resume is recorded against that release, or against no release where the teardown gave up on the release's record (above).
 A wake that a project's pause holds is recorded against no release, as every held wake is: the teardown's record moves only the release that wake saw and its times ([Pausing a project](pausing-a-project.md#pausing-a-project)).
-A notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message or merge-forward message for a `released` role of the issue takes no wake while the release runs, whether or not the release stopped that role.
+A notice, hook prompt, phase-ended message, kept prompt to an agent of a task or merge-queue removal message for a `released` role of the issue takes no wake while the release runs, whether or not the release stopped that role.
 It waits in its outbox row, reads the role again every 30 seconds, and wakes the role in the new pod once the teardown has finished.
 Such a message resumes the role inside the daemon, not through a start row, so nothing else keeps that resume out of the pod the teardown deletes.
 A wake of a role that the release did not stop still cancels the release, for example a role message to an architect that an earlier release left `released`.
@@ -378,7 +378,7 @@ While a committed release has not finished, the whole workflow of its issue wait
 
 - every start of a role of the issue waits behind the `issue_release` row: a phase start, an entry start, a wake's start and a cancel's resume;
 
-- every notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message and merge-forward message to a `released` role of the issue waits in its outbox row, and reads the role again every 30 seconds, at debug level;
+- every notice, hook prompt, phase-ended message, kept prompt to an agent of a task and merge-queue removal message to a `released` role of the issue waits in its outbox row and reads the role again every 30 seconds, at debug level;
 
 - the teardown row logs its error at each attempt, in its `outbox row failed` line.
 
@@ -422,7 +422,7 @@ Its pod comes back at the next start of a claim of that issue, and that start bu
 There are four such starts.
 An operator's `legion claims retry` of a failed claim resumes the role's recorded session from the session database, or starts a new one once supervise's `forgetSession` has dropped it.
 The same retry with `--fresh-session` forgets that session first and starts a new one.
-A start the daemon queues for a phase worker itself does as the first does: a phase start, a backward move, a retry after the architect's `retry_or_escalate`, and that same retry made by a `todo` written on a held root, which releases the hold and starts the held phase's worker.
+A start the daemon queues for a phase worker also keeps the session: a phase start, a backward move, or a restart of the current entry after a worker fails.
 The claim records which agent its session is (`supervise.Claim.SessionAgent`), so where a start names another agent than the one the claim records, such as a new agent a later version of the plan gave a stopped task's name, the machine leaves that session behind and starts the new agent in a session of its own.
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.

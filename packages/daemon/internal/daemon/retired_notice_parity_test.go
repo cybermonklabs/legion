@@ -116,48 +116,11 @@ func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	t.Run("evicted", func(t *testing.T) { retiredUpdateAskOutcome(t, false) })
 }
 
-func retiredMergeForwardOutcome(t *testing.T, keep bool) {
-	t.Helper()
-	clock := time.Now().UTC()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: clock}
-	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, asked)
-	runner.now = func() time.Time { return clock }
-	runner.coreNow = runner.now
-	outputs := captureNoticeOutputs(t, runner)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	putRetiredNoticeClaim(t, sup, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Session: "ses_fixed", Generation: 2}, keep)
-	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
-		Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, clock))
-	id := mergeForwardRowID(t, pool)
-	runOnce(t, runner)
-	runOnce(t, runner)
-	attempts, _ := publisher.snapshot()
-	remaining := rowsOf(t, pool, record.OutboxKindMergeForward)
-	var sent uint64
-	if err := pool.QueryRow(t.Context(), `select coalesce((merge_forward->>'sentLaunch')::bigint, 0)
-		from pull_requests where issue = 'LEGION-208' and merge_forward is not null`).Scan(&sent); err != nil {
-		t.Fatalf("keep=%t: read the merge-forward record after fallback: %v", keep, err)
-	}
-	if attempts != 0 || remaining != 0 || sent != 0 {
-		t.Fatalf("keep=%t: retired merge-forward ask made %d publishes, left %d rows and credited launch %d; want none", keep, attempts, remaining, sent)
-	}
-	checkRetiredNoticeFallback(t, outputs, "LEGION-208", record.RoleMessageUndeliveredNotice, ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), id)
-}
-
-func TestEvictedMergeForwardMatchesRetained(t *testing.T) {
-	t.Parallel()
-	t.Run("held", func(t *testing.T) { retiredMergeForwardOutcome(t, true) })
-	t.Run("evicted", func(t *testing.T) { retiredMergeForwardOutcome(t, false) })
-}
-
 func retiredConflictOutcome(t *testing.T, keep bool) {
 	t.Helper()
 	ctx := t.Context()
 	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	clock := time.Now().UTC()
 	runner.now = func() time.Time { return clock }
 	runner.coreNow = runner.now
@@ -168,7 +131,7 @@ func retiredConflictOutcome(t *testing.T, keep bool) {
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories, Clock: runner.now}, quietLogger(), workflowtest.Core)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: clock.Add(-2 * time.Minute)}
+		ReadAt: clock.Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)

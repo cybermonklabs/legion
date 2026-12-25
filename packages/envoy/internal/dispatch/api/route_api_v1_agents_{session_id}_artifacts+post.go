@@ -38,6 +38,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeSession,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
-		Request: jsonArtifactUpload{}, Multipart: true,
+		Request: jsonAgentArtifactUpload{}, Multipart: true,
 	},
 })

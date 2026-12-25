@@ -33,20 +33,11 @@ func TestRaisedMergeNoticesKeepTheirWordsWhenThePullRequestGoesAway(t *testing.T
 	}{
 		{name: "queue removal", at: phase.Merging, role: claim.RoleMerger,
 			payload: record.MergeQueueRemoval{Repo: "acme/widgets", Number: 86, Head: "sha-1"}, words: "left the merge queue at head sha-1"},
-		{name: "merge-forward ask", at: phase.Merging, role: claim.RoleMerger,
-			payload: record.MergeForwardMessage{Repo: "acme/widgets", Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-				Head: "sha-1", Base: "main", Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext},
-			words: "at head sha-1 conflicts with its base branch main"},
 		{name: "conflict notice", at: phase.Testing, role: claim.RoleTester, words: "sha-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher := &holderPublisher{}
-			var asked *record.MergeForward
-			if tc.payload != nil && tc.payload.OutboxKind() == record.OutboxKindMergeForward {
-				asked = &record.MergeForward{Head: "sha-1", Base: "main", Role: tc.role, Phase: tc.at,
-					Why: record.ConflictMergeNext, AskedAt: time.Now()}
-			}
-			runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, tc.at, workflow.PhaseStatus(tc.at), record.PullRequestOpen, asked)
+			runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, publisher, tc.at, workflow.PhaseStatus(tc.at))
 			outputs := captureNoticeOutputs(t, runner)
 			token := launchedClaim(t, sup, issue, issue, tc.role)
 			if tc.payload != nil {
@@ -55,7 +46,7 @@ func TestRaisedMergeNoticesKeepTheirWordsWhenThePullRequestGoesAway(t *testing.T
 				engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 				read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 					Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-					Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+					ReadAt: time.Now().Add(-2 * time.Minute)}
 				applyFact(t, pool, "github", "conflict-first", read, engine)
 				read.ReadAt = read.ReadAt.Add(time.Minute)
 				applyFact(t, pool, "github", "conflict-second", read, engine)

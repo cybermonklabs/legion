@@ -13,6 +13,8 @@ color: cyan
 
 Answer your caller's question as a reader who has seen none of the work.
 Make no changes.
+On a repeat, check the open findings and only what the supplied diff can affect.
+Report a blocking defect that you notice elsewhere, but do not search for one.
 
 1. Use only the artifact, the brief and the files and skills the brief names.
    Treat facts in the brief as your caller's claims.

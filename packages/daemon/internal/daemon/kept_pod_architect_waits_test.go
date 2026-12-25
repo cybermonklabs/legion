@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The notice of a round that kept a held pod a launch waits on reaches no session where that
-// launch is the issue's own architect's: only the round's replacement lets the launch into a pod,
-// the keep made none, and no later round opens over the pod while the keep stands
-// (podHolds.keptForWaitingLaunch), so the row would wait for a session that cannot come. That holds
-// for the update-stalled notice of a keep whose read found work or failed, and for the
-// workspace-no-reader notice of a keep whose read found no reader (recordPodKept), which names no
-// pod of its own and is of the issue's one pod. The notice goes to the issue once, without a
-// publish attempt to the blocked architect or a copy to the controller or alert route.
-//
-// The control is the update-stalled notice of a round that kept another pod than the architect's
-// launch waits on: that architect's session can still come, so the row waits for it and the issue
-// is written nothing.
 func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenItsArchitectWaitsOnThatPod(t *testing.T) {
 	t.Parallel()
 	stalled := func(pod string, architect claim.Token) record.Notice {

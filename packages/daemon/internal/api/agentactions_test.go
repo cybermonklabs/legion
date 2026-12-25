@@ -479,18 +479,6 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoorButTheResume(t *testing.T) {
 
 const resumeRoute = "/legion/v1/agents/resume"
 
-// The architect that owns an issue resumes a suspended agent of that issue with its own grant, so
-// no step sends it to the controller for that resume. The owner is the one the pod routes judge
-// (podOwner): here LEGION-208's root architect, since LEGION-209 has no architect of its own. The
-// resume lifts a suspension the daemon placed, here an idle pod's release, and starts the agent
-// again in the session its claim records, answered 202 once that start is under way. An architect
-// of another tree is refused 403 ISSUE_NOT_OWNED, naming the owner, and an issue the daemon records
-// nothing of 404 ISSUE_NOT_FOUND, each before the claim is looked up, so nothing of the claim
-// changes and nothing reaches the runtime.
-//
-// The negative control is agentDoor refusing every architect's grant, as it did before: the
-// owner's resume is then refused 403 CONTROLLER_REQUIRED. An agent door that takes any architect's
-// grant with no owner check starts the agent at the foreign architect's resume.
 func TestTheArchitectThatOwnsAnIssueResumesItsAgent(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	root := treeArchitect(t, h)
@@ -520,13 +508,6 @@ func TestTheArchitectThatOwnsAnIssueResumesItsAgent(t *testing.T) {
 	}
 }
 
-// The architect's resume lifts only a suspension the daemon placed on its issue's agents. A
-// suspension the project's controller placed stands against it: the resume is refused 409
-// SUSPENDED_BY_CONTROLLER, in a sentence that names the controller as the placer and as who
-// resumes the agent, nothing of the claim changes, and nothing reaches the runtime. The control in
-// the same test: an agent the daemon's idle release suspended is resumed by the same architect,
-// 202 launching.
-//
 // Dropping the architect's authority from the event would let it lift the controller's hold.
 func TestTheArchitectsResumeLiftsOnlyASuspensionTheDaemonPlaced(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -656,9 +637,6 @@ func TestTheArchitectsResumeRefusesAnOwnerThatChangedAfterPrecheck(t *testing.T)
 	}
 }
 
-// The operator's own suspension refuses the architect's resume as it refuses the controller's,
-// 409 SUSPENDED_BY_OPERATOR, in a sentence that names the architect that asked and the operator's
-// resume as what lifts it, and nothing of the claim changes.
 func TestTheArchitectsResumeCannotGetPastTheOperatorsSuspension(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	root := treeArchitect(t, h)
@@ -675,18 +653,6 @@ func TestTheArchitectsResumeCannotGetPastTheOperatorsSuspension(t *testing.T) {
 	}
 }
 
-// Who owns a child's agents follows the owner walk the pod routes take (podOwner): while the
-// child's own architect holds its role it owns the child, and the root's architect is refused its
-// resume of the child's architect 403 ISSUE_NOT_OWNED, naming the child's architect. Once the
-// child's architect is suspended it holds its role no longer, and the walk goes up to the root's
-// architect. Where the controller placed that suspension, it stands against the root architect's
-// resume: 409 SUSPENDED_BY_CONTROLLER, naming the controller, and the session is not resumed. Where
-// the daemon placed it, the root's resume is served, and the resumed architect holds its role
-// again, so the root's next resume of it is refused ISSUE_NOT_OWNED once more.
-//
-// The negative controls: an owner check that reads the issue's own architect alone refuses the
-// root's resume of the suspended child's architect ISSUE_NOT_OWNED in both parts, and a resume
-// with no placer check lifts the controller's suspension.
 func TestTheArchitectAboveResumesAChildsArchitectThatDoesNotHoldItsRole(t *testing.T) {
 	tree := func(t *testing.T) (*harness, liveClaim, liveClaim) {
 		t.Helper()

@@ -20,29 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// policyHeadCommand is the subcommand that prints the committed policy head's identity instead
-// of serving: `broker policy-head [--against <identity file>]`.
 const policyHeadCommand = "policy-head"
 
-// policyHeadAgainstFlag names the identity file policy-head compares the head with.
 const policyHeadAgainstFlag = "against"
 
-// policyHeadForm is the subcommand as a person writes it, which its usage line and the unknown
-// subcommand's line name.
 const policyHeadForm = policyHeadCommand + " [--" + policyHeadAgainstFlag + " <identity file>]"
 
-// policyHeadUsage is the one line every usage error of the subcommand prints.
 const policyHeadUsage = "broker: usage: broker " + policyHeadForm + ", the identity file holding the identity " +
 	policyHeadCommand + " printed, and nothing else"
 
-// headContentMembers are the members of the identity --against compares: what the head's policy
-// is. revision and the validation pair are local to a database and to time, and are printed beside
-// the result in the receipt, never compared.
 var headContentMembers = []string{"snapshot_digest", "profile_generation", "profile_file_digest", "configuration_digest", "descriptor_version"}
 
-// policyHeadReceipt is the line --against prints for exit 0 and exit 1, serialized RFC 8785
-// (policy.CanonicalJSON), so its members are written in key order whatever their order here.
-// Reference is the --against file's text, every byte of it; Head is the database's identity.
 type policyHeadReceipt struct {
 	Comparison string              `json:"comparison"`
 	Result     string              `json:"result"`
@@ -51,24 +39,6 @@ type policyHeadReceipt struct {
 	Head       policy.HeadIdentity `json:"head"`
 }
 
-// runPolicyHead runs `policy-head`: it reads the committed policy head and its revision in one
-// read-only transaction and prints the head's identity (policy.HeadIdentity) on one RFC 8785
-// line. It signs in as the broker signs in to its database, through config.LoadDatabase and
-// BROKER_DATABASE_URL, the one setting it reads, and openStore, as revoke-dispatch-signins does;
-// it binds no listener and migrates nothing.
-//
-// With --against it first reads the identity file, before any database read, and holds it to
-// the object it prints (policy.ParseHeadIdentity). It compares the content members
-// (headContentMembers), each as its RFC 8785 value, and prints one receipt line
-// (policyHeadReceipt): comparison full, result equal or differs, differs the sorted names of the
-// content members that differ, reference the file's text, and head the database's identity. It
-// exits 0 when they are equal and 1 naming each one that differs; exit 1 means only that.
-//
-// A usage error, a BROKER_DATABASE_URL that config.LoadDatabase refuses, in its words, which quote
-// no URL, and an identity file that is not the identity exit 2 before any connection. A database
-// error, or a database with no head, exits 3 (exitUnknown), saying which and naming the database
-// as BROKER_DATABASE_URL and the URL as redact.URL prints it. Neither exit prints an identity or a
-// receipt.
 func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("broker "+policyHeadCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -159,9 +129,6 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return 1
 }
 
-// readCommittedHead opens the database cfg names as the broker does (openStore) and reads the
-// head's identity and its revision in one read-only transaction (store.ReadPolicyIdentity), which
-// can neither write nor refresh the validation pair: a head with no revision answers Revision zero.
 func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, error) {
 	st, err := openStore(ctx, cfg)
 	if err != nil {

@@ -14,10 +14,12 @@ color: red
 You did not write the change.
 Read the code at the assigned revision.
 A note that defers required work does not show delivery.
+On a repeat, check the open findings and only what the supplied diff can affect.
+Report a blocking defect that you notice elsewhere, but do not search for one.
 
 Start with each item unmet. Mark an item met only when the assigned revision shows every part.
 
-One line per item: the goal first, then each requirement in the spec's order.
+One line per item in scope: the goal first, then requirements in spec order.
 
 - **met** — Give the file and symbol that show each part. If there is no symbol, give the location in the file.
   Report flaws in a met item as findings beside its status.

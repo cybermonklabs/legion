@@ -237,7 +237,7 @@ func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) err
 func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	publisher := &holderPublisher{}
-	runner, id := queueConflictNoticeOn(t, publisher)
+	runner, _, _, id, _ := queueConflictNoticeOn(t, publisher)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	machine, ok := runner.supervisor.Machine(token)
 	if !ok {
@@ -362,9 +362,6 @@ var writerRows = []writerRow{
 			record.RoleMessage{Role: string(token), Body: "A replaced held message."}, time.Now()))
 		return rig.pool, func(ctx context.Context) error { return rig.runner.replaceHeldPublication(ctx, row, token) }
 	}},
-	onBarrierRig("outbox lane: endMergeForwardAsk", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.endMergeForwardAsk(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.MergeForwardMessage{}, "barrier-token", heldMessageResult{}, nil)
-	}),
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.dropHandover(ctx, "TEST-1", record.StatusWrite{})
 	}),

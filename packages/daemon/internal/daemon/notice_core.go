@@ -68,7 +68,6 @@ type noticeJob struct {
 	supersededCatchUp bool
 	liveOnly          bool
 	deadline          time.Time
-	checksRed         *record.ChecksRedBasis
 	wakeMark          int64
 	startHold         func(ctx context.Context) error
 	wakeKind          string
@@ -96,7 +95,6 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 	}
 	id := record.NoticeID(row.ID)
 	unpublishedController := job.target.Controller() && job.escalation.Kind == record.ArchitectEscalationNotice && row.FirstPublish == nil
-	var obsoleteChecks, retired bool
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		paused, err := r.projectPaused(ctx, tx)
 		if err != nil {
@@ -121,19 +119,6 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			if !queued {
 				return nil, errNoticeRowGone
-			}
-		}
-		if job.checksRed != nil && (raise || coreHolds(run.State, id)) {
-			var err error
-			obsoleteChecks, retired, err = r.checksRedFence(ctx, tx, run, row, id, *job.checksRed, raise)
-			if err != nil {
-				return nil, err
-			}
-			if retired {
-				if !raise {
-					return []notice.Event{notice.WithdrawUnsentEvent(id, at)}, nil
-				}
-				return nil, nil
 			}
 		}
 		target := job.target
@@ -174,8 +159,8 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 		if raise {
 			run.Raised = append(run.Raised, id)
-			if job.checksRed != nil || job.acceptedLaunch != nil || job.received != nil {
-				run.keepAttempt(id, noticeAttempt{RetryUnsent: job.checksRed != nil, TrackLaunch: job.acceptedLaunch != nil, TrackSession: job.received != nil})
+			if job.acceptedLaunch != nil || job.received != nil {
+				run.keepAttempt(id, noticeAttempt{TrackLaunch: job.acceptedLaunch != nil, TrackSession: job.received != nil})
 			}
 			key := job.key
 			if row.FirstPublish != nil {
@@ -207,20 +192,11 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 	if job.key == "" {
 		job.key = record.OutboxKey(row.ID)
 	}
-	if retired {
-		r.log.Info("outbox checks-red notice finished without publishing: its head no longer owes the merge",
-			"row", row.ID, "issue", row.Issue, "head", job.checksRed.Head)
-		return nil
-	}
-	if job.supersededCatchUp || obsoleteChecks {
+	if job.supersededCatchUp {
 		if x, held := heldNotice(run.State, id); held {
 			end := r.noticeDeadline(x)
 			if r.now().Before(end) {
-				reason := "a newer catch-up supersedes this notice"
-				if obsoleteChecks {
-					reason = "this head no longer owes the merge"
-				}
-				return wait.Routine(wait.Until(end, reason+"; wait for the original bound or Envoy's report"))
+				return wait.Routine(wait.Until(end, "a newer catch-up supersedes this notice; wait for the original bound or Envoy's report"))
 			}
 		}
 	}
@@ -243,7 +219,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		var progress noticeProgress
 		switch f.Kind {
 		case notice.Deliver:
-			if job.supersededCatchUp || obsoleteChecks {
+			if job.supersededCatchUp {
 				outcome = &notice.Outcome{Kind: notice.Failed}
 				break
 			}
@@ -260,22 +236,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				err = r.bootStartHold(ctx, f.Role, job.what)
 			}
 			if ok && err == nil {
-				var knownUnsent bool
-				if job.checksRed != nil && run.Attempts[id].RetryUnsent {
-					var current bool
-					knownUnsent, current, err = r.beginChecksRedPublish(ctx, row, f)
-					if err != nil {
-						return err
-					}
-					if !current {
-						return wait.Routine(wait.Until(r.now(), "the checks-red publish moved while it was being prepared"))
-					}
-				}
 				answer, err = job.deliver(ctx, f.Role, job.key, keep)
-				if knownUnsent {
-					var notDelivered notify.ErrNotDelivered
-					progress.unsent = err != nil || errors.As(answer.published, &notDelivered) && notDelivered.Reason == notify.ReasonDeliveryFailed
-				}
 			} else if !ok {
 				err = noticeKeepUnder(job, f)
 			}
@@ -320,7 +281,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			progress.operation = noticePublishResult(row.Issue, o, cause)
 			outcome = &o
 		case notice.Start:
-			if job.supersededCatchUp || job.liveOnly || obsoleteChecks {
+			if job.supersededCatchUp || job.liveOnly {
 				break
 			}
 			if job.startHold != nil {

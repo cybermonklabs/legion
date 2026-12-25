@@ -51,6 +51,10 @@
       ],
       "type": "object"
     },
+    "pin": {
+      "$ref": "#/components/schemas/ReferenceTargetPin",
+      "description": "the historical text of a document block at the requested version; text_tree still describes its current text"
+    },
     "ref": {
       "type": "string"
     },

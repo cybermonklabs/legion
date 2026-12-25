@@ -38,6 +38,8 @@ type keyData struct {
 
 const NamespaceLeader int32 = 1208002
 
+const engineNamespace = "1208006"
+
 var keyTable = []Key{
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
 	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
@@ -50,6 +52,7 @@ var keyTable = []Key{
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
 	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
 	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
+	{&keyData{id: 15, name: "engine", label: "engine", form: twoKey, namespace: engineNamespace, scope: transaction, mode: exclusive, sql: takeEngine}},
 	{&keyData{id: 14, name: "session_evidence_table", label: "session_evidence_table", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeEvidenceTable}},
 }
 
@@ -65,7 +68,8 @@ var (
 	KeyClaimIndexBuild    = keyTable[8]
 	KeyTree               = keyTable[9]
 	KeyBarrier            = keyTable[10]
-	KeyEvidenceTable      = keyTable[11]
+	KeyEngine             = keyTable[11]
+	KeyEvidenceTable      = keyTable[12]
 )
 
 func Keys() []Key { return slices.Clone(keyTable) }

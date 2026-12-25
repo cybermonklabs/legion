@@ -16,7 +16,7 @@ description: "Use when searching Dispatch for existing work, recording accepted 
    Continue without a result. Do not retry or reword the failed search before continuing.
 
 2. **Reuse the issue that covers the work.**
-   Create an issue only when none covers the deliverable.
+   A new issue is only for a deliverable that no issue covers.
 
 3. **Fold duplicates into the issue with the spec.**
    Copy what only the duplicate holds, then close it with a link to the kept issue.
@@ -50,6 +50,10 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
    To edit the plan, run `dispatch doc-edit` with `--artifact plan-md`.
    For architectural work, use `--components-json` on `dispatch issue` or `dispatch issue-update` to attach the affected components.
    Attach the root issue to its components before splitting the work.
+   Write `depends_on` on one line, each edge with its kind, as in `{api: build, bus: runtime}` or `{}`.
+   An edge is `build` where the note's code imports or may import the target's code.
+   An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
+   An edge of both kinds is `build`.
 
 2. **Record changes to the work.**
    Handle a person's later request that changes the deliverable as a spec change (`skill://dispatch-writing-specs`).

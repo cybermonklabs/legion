@@ -73,7 +73,6 @@ type stallReadFixture struct {
 	answers                                func(int32) stallReadAnswer
 	reads, batchReads                      atomic.Int32
 	allowRoleRow                           atomic.Int64
-	allowMergeRow                          atomic.Int64
 	releasedRows                           sync.Map
 	holdConfirm                            atomic.Bool
 }
@@ -246,11 +245,8 @@ func (f *stallReadFixture) boot() *daemon {
 		switch row.Kind {
 		case record.OutboxKindConflictConfirm:
 			return f.holdConfirm.Load()
-		case record.OutboxKindRoleMessage, record.OutboxKindMergeForward:
+		case record.OutboxKindRoleMessage:
 			allowed := f.allowRoleRow.Load()
-			if row.Kind == record.OutboxKindMergeForward {
-				allowed = f.allowMergeRow.Load()
-			}
 			if row.ID != allowed {
 				return true
 			}
@@ -513,9 +509,8 @@ func (f *stallReadFixture) take(s stallReadSession, id int64, wantText string) s
 		f.t.Fatalf("before done, the listener holds %d reports for %d earlier takes", stored, f.takes)
 	}
 	pr := f.pull()
-	if pr.ConflictNotice != nil && pr.ConflictNotice.Owner == s.role && pr.ConflictNotice.Delivered ||
-		pr.MergeForward != nil && pr.MergeForward.Phase == phase.Merging && s.kind == claim.RoleMerger && pr.MergeForward.SentLaunch != 0 {
-		f.t.Fatalf("outbox row %d earned launch credit from storage alone: notice %+v, ask %+v", id, pr.ConflictNotice, pr.MergeForward)
+	if pr.ConflictNotice != nil && pr.ConflictNotice.Owner == s.role && pr.ConflictNotice.Delivered {
+		f.t.Fatalf("outbox row %d earned launch credit from storage alone: notice %+v", id, pr.ConflictNotice)
 	}
 	stamp, found := f.releasedRows.Load(id)
 	if !found {
@@ -622,12 +617,12 @@ func (f *stallReadFixture) requireNoConflictRows() {
 func (f *stallReadFixture) requireNoMergeForward() {
 	f.t.Helper()
 	var n int
-	if err := f.pool.QueryRow(f.t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`,
-		f.key, record.OutboxKindMergeForward).Scan(&n); err != nil {
+	if err := f.pool.QueryRow(f.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'merge_forward'`,
+		f.key).Scan(&n); err != nil {
 		f.t.Fatal(err)
 	}
-	if pr := f.pull(); n != 0 || pr.MergeForward != nil {
-		f.t.Fatalf("unexpected merge-forward action: %d rows, record %+v", n, pr.MergeForward)
+	if n != 0 {
+		f.t.Fatalf("unexpected merge-forward action: %d rows", n)
 	}
 }
 
