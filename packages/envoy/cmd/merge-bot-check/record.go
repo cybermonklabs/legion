@@ -176,7 +176,6 @@ type stagingRead struct {
 	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
 	Pushes    []stagingPushRead `json:"pushes"`
-	Tester    string            `json:"tester,omitempty"`
 	MainRuns  []goalMainRun     `json:"main_runs,omitempty"`
 }
 
@@ -188,7 +187,7 @@ type stagingPushRead struct {
 	SentAt     *time.Time         `json:"sent_at,omitempty"`
 	Run        int64              `json:"run"`
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
-	Build      *goalBuildRun      `json:"build,omitempty"`
+	Build      *json.RawMessage   `json:"build,omitempty"`
 }
 
 type goalJournalRow struct {

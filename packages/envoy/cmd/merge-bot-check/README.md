@@ -376,37 +376,27 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Unreadable evidence leaves the week's failed-test rule UNKNOWN. The checker still reports
   the waits, the floor, the backlog and the cancellation rule.
 
-  A staging whose `tester` is `build` is judged on the build service's full run, by the accepted
-  result on its last push's `build` field of `GET /api/v2/merge-bot/staging`, in the shape
-  BuildTester (legion#13951) serves. The last push is the one with the highest push number `n`; a
-  push with no `n`, or two pushes with the same `n`, gives UNKNOWN. The run's `result` holds its
-  `outcome` and `reason`. Each Job has `name`, the name the server gave it, and `run`, its run key
-  (the name Dispatch asked for, without the server's suffix), under which its objects sit. Its
-  accepted Jobs are its part Jobs (`role` `part`) whose `end` is `complete`: each holds its Bazel
-  exit (`group_exit`, the text of the part's `group.exit` object, whose first field is the exit)
-  and its `objects`, each with name, generation, size and SHA-256. The plan Job's empty
-  `group_exit` is not read. A part Job with no `run`, an empty or non-numeric exit, or a run with
-  no accepted part Job, is UNKNOWN, also when the outcome is `passed`. Where `main`'s tree
-  after the group's merges is the staging's tree, that result is judged. Where it differs, as after
-  a merge that came between the bot's read and its merge, or after a partial landing, the accepted
-  result of the full run of `main` at the landed commit is judged instead. The staging's
-  `main_runs` field lists each launch of that run, oldest first, as `commit`, `intended_at` (the
-  launch's time, as a push's) and `build`, the same object as a push's `build`; Dispatch serves no
-  such field yet. An entry without one of the three, or an `intended_at` before the one listed
-  before it, is UNKNOWN. Of the launches at the landed commit, the one whose outcome is `passed` or
-  `failed` is the accepted run; none, or more than one, is UNKNOWN. A staging's own result whose
-  outcome is neither `passed` nor `failed` is UNKNOWN. For each part that failed a build or a test
-  (exit 1 or 3), goal reads that Job's `failed-targets.json` at the generation its `objects` name,
-  with `gcloud storage cat <prefix><run>/failed-targets.json#<generation>`, and records the bytes.
-  The prefix, `gs://<bucket>/<prefix>`, under which each Job's objects sit in a directory named for
-  its run key, comes from `--build-objects`, else from the environment variable `BUILD_OBJECTS`;
-  the run needs one of them, else a failed part is UNKNOWN. The Job's run key and a positive
-  generation identify the file: a file with no generation is UNKNOWN. The bytes must have the
-  SHA-256 that the Job's `objects` name. A re-run of a part under another run key, or a
-  later generation, never stands in for the accepted one: when that file is gone, was not read,
-  has other bytes, or the failed part stored none, the failed-test rule is UNKNOWN. Each failed
-  target of the file must then be on the complete main record selected at the last merge's time at
-  the same input key, as for a run with `ci-ok`.
+  For a staging whose `tester` is `build`, the checker reads the `build` field of the last push
+  from `GET /api/v2/merge-bot/staging`. The last push has the highest push number `n`. Missing or
+  repeated push numbers give UNKNOWN. When `main`'s tree after the group's merges differs from the
+  staging's tested tree, including after a partial landing, the checker uses the accepted full run
+  at the landed commit. The staging's `main_runs` field lists these launches oldest first as
+  `commit`, `intended_at` and `build`. Dispatch does not serve this field yet. Each launch at the
+  landed commit needs a readable outcome. Exactly one must have outcome `passed` or `failed`.
+  An explicit `none` lets the checker consider later launches.
+
+  The checker reads `plan.json` from the complete plan Job and checks that it names the tested
+  commit. Each part listed in the plan needs exactly one complete part Job with a readable
+  `group_exit`. Its first field is the Bazel exit code. The checker reads `failed-targets.json`
+  for each exit of 1 or 3, then compares each failed target and input key with the complete main
+  record selected at the last merge's time.
+
+  Both object reads use `gcloud storage cat <prefix><run>/<file>#<generation>`. The prefix comes
+  from `--build-objects` or `BUILD_OBJECTS`. The Job's `run` gives the object directory, and the
+  Job's `objects` list gives its generation and SHA-256. The recording keeps the bytes for
+  replay. A missing planned part, repeated Job run key, repeated object name in a Job,
+  unreadable generation, or digest mismatch gives UNKNOWN. A later Job or generation cannot
+  substitute for the accepted evidence.
 
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or

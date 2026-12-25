@@ -25,6 +25,10 @@ const (
 	goalMainRunJob        = "mbb-019b0234-main-r7m2te-p1"
 	goalMainRunLaterJob   = "mbb-019b0234-main-q2v5hn-p1"
 	goalMainRunLaterAt    = "2026-12-09T07:40:00Z"
+	goalStagingPlan       = "mbb-019b0234-1-k3x9qa-plan"
+	goalStagingPlanGen    = 1765263540000001
+	goalMainPlan          = "mbb-019b0234-main-r7m2te-plan"
+	goalMainPlanGen       = 1765267140000001
 	goalAcceptedFileGen   = 1765263600000101
 	goalSecondPartFileGen = 1765263600000201
 	goalRestartedFileGen  = 1765264500000101
@@ -122,6 +126,52 @@ func goalBuildRead(m map[string]any, run string, generation int64, data []byte) 
 	land["build_objects"] = append(reads, map[string]any{"run": run, "name": mergebot.FailedTargetsName, "generation": generation, "data": data})
 }
 
+func goalPlanBytes(commit string, count int) []byte {
+	parts := make([]map[string]int, count)
+	for i := range parts {
+		parts[i] = map[string]int{"part": i + 1}
+	}
+	b, err := json.Marshal(map[string]any{"commit": commit, "parts": parts})
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func goalBuildObjectRef(name string, generation int64, data []byte) map[string]any {
+	sum := sha256.Sum256(data)
+	return map[string]any{"name": name, "generation": generation, "size": len(data), "sha256": hex.EncodeToString(sum[:])}
+}
+
+func goalPinPlan(m, run map[string]any, key string, generation int64, commit string, count int) {
+	data := goalPlanBytes(commit, count)
+	job := goalBuildJobOfRun(run, key)
+	objects, _ := job["objects"].([]any)
+	objects = slices.DeleteFunc(objects, func(row any) bool { return row.(map[string]any)["name"] == "plan.json" })
+	job["objects"] = append(objects, goalBuildObjectRef("plan.json", generation, data))
+	land := goalJSONRow(m, "landed", 0)
+	reads := goalBuildObjectReads(m)
+	reads = slices.DeleteFunc(reads, func(row any) bool {
+		read := row.(map[string]any)
+		return read["run"] == key && read["name"] == "plan.json"
+	})
+	land["build_objects"] = append(reads, map[string]any{"run": key, "name": "plan.json", "generation": generation, "data": data})
+}
+
+func goalBuildObjectReads(m map[string]any) []any {
+	reads, _ := goalJSONRow(m, "landed", 0)["build_objects"].([]any)
+	return reads
+}
+
+func goalBuildObjectReadOf(m map[string]any, run, name string) map[string]any {
+	for _, row := range goalBuildObjectReads(m) {
+		if read := row.(map[string]any); read["run"] == run && read["name"] == name {
+			return read
+		}
+	}
+	panic("no object read for " + run + "/" + name)
+}
+
 func goalBuildJobOfRun(run map[string]any, key string) map[string]any {
 	for _, j := range run["jobs"].([]any) {
 		if job := j.(map[string]any); job["run"] == key {
@@ -133,11 +183,11 @@ func goalBuildJobOfRun(run map[string]any, key string) map[string]any {
 
 func goalBuildFailedPart(m, run map[string]any, job string, generation int64, file *mergebot.FailedTargetsFile) {
 	data := goalBuildFileBytes(file)
-	sum := sha256.Sum256(data)
+	object := goalBuildObjectRef(mergebot.FailedTargetsName, generation, data)
 	run["result"].(map[string]any)["outcome"] = "failed"
 	part := goalBuildJobOfRun(run, job)
 	objects, _ := part["objects"].([]any)
-	part["group_exit"], part["objects"] = "3", append(objects, map[string]any{"name": mergebot.FailedTargetsName, "generation": generation, "sha256": hex.EncodeToString(sum[:])})
+	part["group_exit"], part["objects"] = "3", append(objects, object)
 	goalBuildRead(m, job, generation, data)
 }
 
@@ -187,10 +237,14 @@ func goalBuildMainRunAt(m map[string]any, i int) map[string]any {
 
 func goalBuildMainRunRelaunch(m map[string]any) {
 	goalBuildMainRun(m)["result"] = map[string]any{"outcome": "none", "reason": "lost: evicted"}
-	later := map[string]any{"jobs": []any{map[string]any{"name": goalMainRunLaterJob + "-b6t2w", "run": goalMainRunLaterJob, "role": "part", "part": 1, "end": "complete", "group_exit": "0", "objects": []any{}}},
-		"result": map[string]any{"outcome": "passed", "reason": ""}}
+	const plan = "mbb-019b0234-main-q2v5hn-plan"
+	later := map[string]any{"jobs": []any{
+		map[string]any{"name": plan + "-f9g7b", "run": plan, "role": "plan", "part": 0, "end": "complete", "group_exit": "", "objects": []any{}},
+		map[string]any{"name": goalMainRunLaterJob + "-b6t2w", "run": goalMainRunLaterJob, "role": "part", "part": 1, "end": "complete", "group_exit": "0", "objects": []any{}},
+	}, "result": map[string]any{"outcome": "passed", "reason": ""}}
 	staging := goalJSONRow(m, "stagings", 0)
 	staging["main_runs"] = append(staging["main_runs"].([]any), map[string]any{"commit": goalBuildMainRunEntry(m)["commit"], "intended_at": goalMainRunLaterAt, "build": later})
+	goalPinPlan(m, later, plan, goalMainPlanGen+1000, goalBuildMainRunEntry(m)["commit"].(string), 1)
 }
 
 func goalBuildMainRunRelaunched(key string) func(map[string]any) {
@@ -201,9 +255,10 @@ func goalBuildMainRunRelaunched(key string) func(map[string]any) {
 }
 
 func goalBuildSecondAcceptedMainRun(m map[string]any) {
-	staging := goalJSONRow(m, "stagings", 0)
-	second := map[string]any{"jobs": []any{}, "result": map[string]any{"outcome": "passed", "reason": ""}}
-	staging["main_runs"] = append(staging["main_runs"].([]any), map[string]any{"commit": goalBuildMainRunEntry(m)["commit"], "intended_at": goalMainRunLaterAt, "build": second})
+	first := goalBuildMainRun(m)
+	result := first["result"]
+	goalBuildMainRunRelaunch(m)
+	first["result"] = result
 }
 
 func goalBuildFailedPushTwo(edit func(push map[string]any)) func(map[string]any) {
@@ -217,6 +272,7 @@ func goalBuildFailedPushTwo(edit func(push map[string]any)) func(map[string]any)
 		}}
 		staging := goalJSONRow(m, "stagings", 0)
 		staging["pushes"] = append(staging["pushes"].([]any), two)
+		goalPinPlan(m, two["build"].(map[string]any), "mbb-019b0234-2-h5t8wc-plan", goalStagingPlanGen+1000, staging["sha"].(string), 1)
 		goalBuildFailedPart(m, two["build"].(map[string]any), goalPushTwoJob, goalPushTwoFileGen, goalFailedTargets(goalNewTestKey))
 		if edit != nil {
 			edit(two)
@@ -246,6 +302,7 @@ func goalBuild13951Push(m map[string]any) {
 		panic(err)
 	}
 	goalJSONRow(m, "stagings", 0)["pushes"] = []any{push}
+	goalPinPlan(m, push["build"].(map[string]any), goalStagingPlan, goalStagingPlanGen, "staged-c", 2)
 	goalBuildRead(m, goalSecondPartJob, goalSecondPartFileGen, goalBuildFileBytes(goalFailedTargets(goalNewTestKey)))
 }
 
@@ -264,6 +321,7 @@ func goalBuildPartial(m map[string]any) {
 	land := goalJSONRow(m, "landed", 0)
 	land["commit"], land["tree"] = "landed-2", "tree-landed-2"
 	goalBuildMainRunEntry(m)["commit"] = "landed-2"
+	goalPinPlan(m, goalBuildMainRun(m), goalMainPlan, goalMainPlanGen, "landed-2", 2)
 }
 
 func goalBuildEdits(edits ...func(map[string]any)) func(map[string]any) {
@@ -327,10 +385,14 @@ func TestGoalFromFileUnderTheBuildService(t *testing.T) {
 			0, staging + " is judged on the accepted result of its full run, push 1"},
 		{"build-accepted-file-gone", goalBuildEdits(goalBuildFails(goalNewTestKey), goalBuildOnMainRecord(goalOtherTestKey), goalBuildRestarted(goalFailedTargets(goalOtherTestKey)), goalBuildAcceptedFileGone),
 			3, "the failed-target file of accepted job " + goalAcceptedJob + " at generation 1765263600000101 cannot be read"},
-		{"build-accepted-file-not-read", goalBuildEdits(goalBuildFails(goalNewTestKey), func(m map[string]any) { delete(goalJSONRow(m, "landed", 0), "build_objects") }),
+		{"build-accepted-file-not-read", goalBuildEdits(goalBuildFails(goalNewTestKey), func(m map[string]any) {
+			goalJSONRow(m, "landed", 0)["build_objects"] = slices.DeleteFunc(goalBuildObjectReads(m), func(row any) bool {
+				return row.(map[string]any)["run"] == goalAcceptedJob
+			})
+		}),
 			3, "the failed-target file of accepted job " + goalAcceptedJob + " at generation 1765263600000101 was not read"},
 		{"build-accepted-file-bytes-differ", goalBuildEdits(goalBuildFails(goalNewTestKey), func(m map[string]any) {
-			goalJSONRow(goalJSONRow(m, "landed", 0), "build_objects", 0)["data"] = goalBuildFileBytes(goalFailedTargets(goalOtherTestKey))
+			goalBuildObjectReadOf(m, goalAcceptedJob, mergebot.FailedTargetsName)["data"] = goalBuildFileBytes(goalFailedTargets(goalOtherTestKey))
 		}), 3, "is not the accepted SHA-256"},
 		{"build-failed-part-stored-no-file", func(m map[string]any) {
 			run := goalBuildPushRun(m)
@@ -347,21 +409,21 @@ func TestGoalFromFileUnderTheBuildService(t *testing.T) {
 		{"build-known-and-new-failure", goalBuildKnownAndNewFailure, 1, partTwoRun + "added failed target //tests:new at input key " + goalOtherTestKey},
 		{"build-new-failure-exit-omitted", goalBuildEdits(goalBuildKnownAndNewFailure, func(m map[string]any) {
 			delete(goalBuildJobOfRun(goalBuildPushRun(m), goalSecondPartJob), "group_exit")
-		}), 3, "part job " + goalSecondPartJob + " of the accepted result records no Bazel exit (group_exit)"},
+		}), 3, "part job " + goalSecondPartJob + " of the accepted result: group_exit holds no exit"},
 		{"build-exit-not-a-number", func(m map[string]any) { goalBuildJobOfRun(goalBuildPushRun(m), goalAcceptedJob)["group_exit"] = "x" },
-			3, "part job " + goalAcceptedJob + ` of the accepted result has Bazel exit "x", not a number`},
+			3, "part job " + goalAcceptedJob + ` of the accepted result: group_exit holds "x", which is no exit`},
 		{"build-new-failed-test-exit-of-two-fields", goalBuildEdits(goalBuildFails(goalNewTestKey), func(m map[string]any) {
 			goalBuildJobOfRun(goalBuildPushRun(m), goalAcceptedJob)["group_exit"] = "3 0"
 		}), 1, groupRun + "added failed target //tests:new at input key " + goalNewTestKey},
 		{"build-passed-no-part-job", func(m map[string]any) { run := goalBuildPushRun(m); run["jobs"] = run["jobs"].([]any)[:1] },
-			3, "the accepted result has no part job that ended complete"},
+			3, "parts[1] has no complete Job"},
 		{"build-accepted-file-generation-missing", goalBuildEdits(goalBuildFails(goalNewTestKey), goalBuildOnMainRecord(goalNewTestKey), func(m map[string]any) {
 			delete(goalBuildAcceptedFailedObject(m), "generation")
-			delete(goalJSONRow(goalJSONRow(m, "landed", 0), "build_objects", 0), "generation")
+			delete(goalBuildObjectReadOf(m, goalAcceptedJob, mergebot.FailedTargetsName), "generation")
 		}), 3, "the failed-target file of accepted job " + goalAcceptedJob + " has no generation"},
 		{"build-accepted-job-run-missing", goalBuildEdits(goalBuildFails(goalNewTestKey), goalBuildOnMainRecord(goalNewTestKey), func(m map[string]any) {
 			delete(goalBuildJobOfRun(goalBuildPushRun(m), goalAcceptedJob), "run")
-			delete(goalJSONRow(goalJSONRow(m, "landed", 0), "build_objects", 0), "run")
+			delete(goalBuildObjectReadOf(m, goalAcceptedJob, mergebot.FailedTargetsName), "run")
 		}), 3, "complete part 1 job " + goalAcceptedJob + "-lgnr6 of the accepted result has no run key"},
 		{"build-part-job-without-run", func(m map[string]any) { delete(goalBuildJobOfRun(goalBuildPushRun(m), goalAcceptedJob), "run") },
 			3, "complete part 1 job " + goalAcceptedJob + "-lgnr6 of the accepted result has no run key"},
@@ -403,6 +465,109 @@ func TestGoalFromFileUnderTheBuildService(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(m)
 			}
+			checkGoalReplay(t, replayGoalJSON(t, m), fixtureCase{tc.name, tc.code, tc.fault})
+		})
+	}
+}
+
+func TestGoalBuildAcceptedResultEvidence(t *testing.T) {
+	t.Parallel()
+	const landed = "landed-c"
+	const stagingResult = "staging " + goalBuildStaging + " is judged on the accepted result of its full run, push 1"
+	const mainResult = "judged on the accepted result of the full run of main at landed commit " + landed
+	const newFailure = "in the accepted job " + goalSecondPartJob + " of its staging's full run, added failed target //tests:new at input key "
+
+	editSecondPart := func(edit func(map[string]any)) func(map[string]any) {
+		return goalBuildEdits(goalBuildKnownAndNewFailure, func(m map[string]any) {
+			edit(goalBuildJobOfRun(goalBuildPushRun(m), goalSecondPartJob))
+		})
+	}
+	threeParts := goalBuildEdits(goalBuildKnownAndNewFailure, func(m map[string]any) {
+		const third = "mbb-019b0234-1-k3x9qa-p3"
+		run := goalBuildPushRun(m)
+		run["jobs"] = append(run["jobs"].([]any), map[string]any{
+			"name": third + "-c5q8z", "run": third, "role": "part", "part": 3, "end": "complete", "group_exit": "0",
+		})
+		goalPinPlan(m, run, goalStagingPlan, goalStagingPlanGen, "staged-c", 3)
+	})
+	knownFailure := goalBuildEdits(goalBuildFails(goalNewTestKey), goalBuildOnMainRecord(goalNewTestKey))
+	restartedPart := func(end string) func(map[string]any) {
+		return goalBuildEdits(knownFailure, func(m map[string]any) {
+			run := goalBuildPushRun(m)
+			run["jobs"] = append(run["jobs"].([]any), map[string]any{
+				"name": goalRestartedJob + "-v3m8c", "run": goalRestartedJob, "role": "part", "part": 1, "end": end,
+			})
+			goalBuildFailedPart(m, run, goalRestartedJob, goalRestartedFileGen, goalFailedTargets(goalOtherTestKey))
+		})
+	}
+	laterObject := goalBuildEdits(knownFailure, func(m map[string]any) {
+		goalBuildFailedPart(m, goalBuildPushRun(m), goalAcceptedJob, goalRestartedFileGen, goalFailedTargets(goalOtherTestKey))
+	})
+	twoAcceptedMainRuns := goalBuildEdits(goalBuildMovedMain, goalBuildSecondAcceptedMainRun)
+
+	for _, tc := range []struct {
+		name  string
+		edit  func(map[string]any)
+		code  int
+		fault string
+	}{
+		{"complete-three-parts-report-new-failure", threeParts, 1, newFailure + goalOtherTestKey},
+		{"all-parts-in-pinned-plan-pass", knownFailure, 0, stagingResult},
+		{"missing-trailing-part-in-pinned-plan", goalBuildEdits(knownFailure, func(m map[string]any) {
+			run := goalBuildPushRun(m)
+			run["jobs"] = slices.DeleteFunc(run["jobs"].([]any), func(row any) bool {
+				return row.(map[string]any)["run"] == goalSecondPartJob
+			})
+		}), 3, "parts[2] has no complete Job"},
+		{"pinned-plan-generation-not-read", goalBuildEdits(knownFailure, func(m map[string]any) {
+			goalBuildObjectReadOf(m, goalStagingPlan, "plan.json")["generation"] = goalStagingPlanGen + 1
+		}), 3, "plan.json of accepted job " + goalStagingPlan + " at generation 1765263540000001 was not read"},
+		{"pinned-plan-digest-differs", goalBuildEdits(knownFailure, func(m map[string]any) {
+			goalBuildObjectReadOf(m, goalStagingPlan, "plan.json")["data"] = goalPlanBytes("staged-c", 1)
+		}), 3, "is not the accepted SHA-256"},
+		{"repeated-job-run", goalBuildEdits(knownFailure, func(m map[string]any) {
+			run := goalBuildPushRun(m)
+			run["jobs"] = append(run["jobs"].([]any), goalBuildJobOfRun(run, goalAcceptedJob))
+		}), 3, "duplicates the key " + goalAcceptedJob},
+		{"repeated-object-read", goalBuildEdits(knownFailure, func(m map[string]any) {
+			read := goalBuildObjectReadOf(m, goalAcceptedJob, mergebot.FailedTargetsName)
+			goalJSONRow(m, "landed", 0)["build_objects"] = append(goalBuildObjectReads(m), read)
+		}), 3, "was read more than once"},
+		{"failed-part-without-role", editSecondPart(func(job map[string]any) { delete(job, "role") }), 3, landed},
+		{"failed-part-without-end", editSecondPart(func(job map[string]any) { delete(job, "end") }), 3, landed},
+		{"failed-part-still-running", editSecondPart(func(job map[string]any) { job["end"] = "running" }), 3, landed},
+		{"failed-part-lost", editSecondPart(func(job map[string]any) { job["end"] = "lost" }), 3, landed},
+		{"failed-part-missing-between-complete-parts", goalBuildEdits(threeParts, func(m map[string]any) {
+			secondPart := func(row any) bool { return row.(map[string]any)["run"] == goalSecondPartJob }
+			run := goalBuildPushRun(m)
+			run["jobs"] = slices.DeleteFunc(run["jobs"].([]any), secondPart)
+			land := goalJSONRow(m, "landed", 0)
+			land["build_objects"] = slices.DeleteFunc(land["build_objects"].([]any), secondPart)
+		}), 3, landed},
+		{"passing-part-with-run-key-but-without-server-name", func(m map[string]any) {
+			delete(goalBuildJobOfRun(goalBuildPushRun(m), goalAcceptedJob), "name")
+		}, 0, stagingResult},
+		{"running-rerun-does-not-supplant-complete-part", restartedPart("running"), 0, stagingResult},
+		{"two-complete-jobs-for-one-part", restartedPart("complete"), 3, landed},
+		{"two-generations-listed-for-failed-targets-object", laterObject, 3, landed},
+		{"unlisted-later-generation-does-not-supplant-accepted-object", goalBuildEdits(laterObject, func(m map[string]any) {
+			part := goalBuildJobOfRun(goalBuildPushRun(m), goalAcceptedJob)
+			objects := part["objects"].([]any)
+			part["objects"] = objects[:len(objects)-1]
+		}), 0, stagingResult},
+		{"two-accepted-full-runs-at-landed-commit", twoAcceptedMainRuns, 3, "2 full runs of main at landed commit " + landed},
+		{"first-full-run-without-outcome", goalBuildEdits(twoAcceptedMainRuns, func(m map[string]any) {
+			delete(goalBuildMainRun(m)["result"].(map[string]any), "outcome")
+		}), 3, landed},
+		{"first-full-run-without-result", goalBuildEdits(twoAcceptedMainRuns, func(m map[string]any) {
+			delete(goalBuildMainRun(m), "result")
+		}), 3, landed},
+		{"explicit-none-allows-later-full-run-at-landed-commit", goalBuildEdits(goalBuildMovedMain, goalBuildMainRunRelaunch), 0, mainResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := goalBuildWeek(t)
+			tc.edit(m)
 			checkGoalReplay(t, replayGoalJSON(t, m), fixtureCase{tc.name, tc.code, tc.fault})
 		})
 	}

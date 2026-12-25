@@ -327,7 +327,8 @@
                   {
                     "name": "plan.json",
                     "generation": 1765263540000001,
-                    "sha256": "2ecae3e98dbd1629a4e69971a6addf17a0494fe5293136eb63add8546697c340"
+                    "size": 53,
+                    "sha256": "65cb934f243e9aefbe3e99419074ae23b60e3ebe028d3ebdf9df9bd1fab155e8"
                   },
                   {
                     "name": "run-manifest.json",
@@ -421,7 +422,8 @@
                   {
                     "name": "plan.json",
                     "generation": 1765267140000001,
-                    "sha256": "f5921ce780705f002ab18e42627db9efab5e0b810f4caa13a1b8e8f0752f117a"
+                    "size": 53,
+                    "sha256": "dee49224cb752e8d6fc085e643790d7f8599351c452e91c1ddf925159d237d04"
                   },
                   {
                     "name": "run-manifest.json",
@@ -556,6 +558,20 @@
       "tree": "tree-c",
       "merged_at": "2026-12-09T07:00:00Z",
       "staging": "019b0234-1234-7000-8000-000000000001",
+      "build_objects": [
+        {
+          "run": "mbb-019b0234-1-k3x9qa-plan",
+          "name": "plan.json",
+          "generation": 1765263540000001,
+          "data": "eyJjb21taXQiOiJzdGFnZWQtYyIsInBhcnRzIjpbeyJwYXJ0IjoxfSx7InBhcnQiOjJ9XX0="
+        },
+        {
+          "run": "mbb-019b0234-main-r7m2te-plan",
+          "name": "plan.json",
+          "generation": 1765267140000001,
+          "data": "eyJjb21taXQiOiJsYW5kZWQtYyIsInBhcnRzIjpbeyJwYXJ0IjoxfSx7InBhcnQiOjJ9XX0="
+        }
+      ],
       "publications": [
         {
           "publication": {

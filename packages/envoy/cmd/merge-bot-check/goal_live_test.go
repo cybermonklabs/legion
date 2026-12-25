@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -583,17 +581,21 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	accepted, restarted := goalBuildFileBytes(goalFailedTargets(goalNewTestKey)), goalBuildFileBytes(goalFailedTargets(goalOtherTestKey))
-	acceptedSum := sha256.Sum256(accepted)
 	const objects = "gs://acme-builds/out/legion/"
 	acceptedURL := fmt.Sprintf("%s%s/%s#%d", objects, goalAcceptedJob, mergebot.FailedTargetsName, goalAcceptedFileGen)
 	restartedURL := fmt.Sprintf("%s%s/%s#%d", objects, goalRestartedJob, mergebot.FailedTargetsName, goalRestartedFileGen)
+	plan := goalPlanBytes(fixture.Stagings[0].SHA, 1)
+	planURL := fmt.Sprintf("%s%s/plan.json#%d", objects, goalStagingPlan, goalStagingPlanGen)
+	wantReads := []string{"storage cat " + planURL, "storage cat " + acceptedURL}
 	buildStaging := func(m map[string]any) {
 		m["tester"] = "build"
 		m["pushes"] = []any{map[string]any{"n": 1, "intended_at": fixture.Stagings[0].StartedAt.Add(10 * time.Second), "run": 0, "build": map[string]any{
 			"jobs": []any{
-				map[string]any{"name": "mbb-019b0234-1-k3x9qa-plan-h2v7d", "run": "mbb-019b0234-1-k3x9qa-plan", "role": "plan", "part": 0, "end": "complete", "group_exit": "", "objects": []any{}},
+				map[string]any{"name": goalStagingPlan + "-h2v7d", "run": goalStagingPlan, "role": "plan", "part": 0, "end": "complete", "group_exit": "", "objects": []any{
+					goalBuildObjectRef("plan.json", goalStagingPlanGen, plan),
+				}},
 				map[string]any{"name": goalAcceptedJob + "-q7x2k", "run": goalAcceptedJob, "role": "part", "part": 1, "end": "complete", "group_exit": "3", "objects": []any{
-					map[string]any{"name": mergebot.FailedTargetsName, "generation": goalAcceptedFileGen, "size": len(accepted), "sha256": hex.EncodeToString(acceptedSum[:])},
+					goalBuildObjectRef(mergebot.FailedTargetsName, goalAcceptedFileGen, accepted),
 				}},
 				map[string]any{"name": goalRestartedJob + "-j4w9p", "run": goalRestartedJob, "role": "part", "part": 1, "end": "running", "group_exit": "", "objects": []any{}},
 			},
@@ -601,14 +603,14 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}}}
 	}
 	t.Run("build-service full run reads the accepted job's object", func(t *testing.T) {
-		gcloudLog := goalFakeGcloud(t, map[string][]byte{acceptedURL: accepted, restartedURL: restarted})
+		gcloudLog := goalFakeGcloud(t, map[string][]byte{planURL: plan, acceptedURL: accepted, restartedURL: restarted})
 		record := filepath.Join(t.TempDir(), "goal-build.json")
 		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes, "--build-objects", objects, "--record", record)
 		if g.code != 0 || !strings.Contains(g.stdout, "staging "+fixture.Stagings[0].ID+" is judged on the accepted result of its full run, push 1") {
 			t.Fatalf("exit %d: %s; want a pass judged on push 1's accepted result", g.code, g.report())
 		}
-		if calls := gcloudLog(); !slices.Equal(calls, []string{"storage cat " + acceptedURL}) {
-			t.Fatalf("gcloud calls %q; want one read of %s alone", calls, acceptedURL)
+		if calls := gcloudLog(); !slices.Equal(calls, wantReads) {
+			t.Fatalf("gcloud calls %q; want %q", calls, wantReads)
 		}
 		var collected struct {
 			Landed []struct {
@@ -624,11 +626,15 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		if err == nil {
 			err = json.Unmarshal(b, &collected)
 		}
-		if err != nil || len(collected.Landed) != 1 || len(collected.Landed[0].BuildObjects) != 1 {
-			t.Fatalf("record %s (%v); want one landing with one object read", b, err)
+		if err != nil || len(collected.Landed) != 1 || len(collected.Landed[0].BuildObjects) != 2 {
+			t.Fatalf("record %s (%v); want one landing with a plan and a failed-target object read", b, err)
 		}
-		if read := collected.Landed[0].BuildObjects[0]; read.Run != goalAcceptedJob || read.Name != mergebot.FailedTargetsName || read.Generation != goalAcceptedFileGen || !bytes.Equal(read.Data, accepted) {
-			t.Fatalf("recorded object %s %s #%d with %d bytes; want the accepted file's bytes", read.Run, read.Name, read.Generation, len(read.Data))
+		reads := collected.Landed[0].BuildObjects
+		if got := reads[0]; got.Run != goalStagingPlan || got.Name != "plan.json" || got.Generation != goalStagingPlanGen || !bytes.Equal(got.Data, plan) {
+			t.Fatalf("recorded plan %s %s #%d with %d bytes; want the pinned plan's bytes", got.Run, got.Name, got.Generation, len(got.Data))
+		}
+		if got := reads[1]; got.Run != goalAcceptedJob || got.Name != mergebot.FailedTargetsName || got.Generation != goalAcceptedFileGen || !bytes.Equal(got.Data, accepted) {
+			t.Fatalf("recorded object %s %s #%d with %d bytes; want the accepted file's bytes", got.Run, got.Name, got.Generation, len(got.Data))
 		}
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
@@ -636,7 +642,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 	})
 	t.Run("build-service accepted object gone", func(t *testing.T) {
-		goalFakeGcloud(t, map[string][]byte{restartedURL: restarted})
+		goalFakeGcloud(t, map[string][]byte{planURL: plan, restartedURL: restarted})
 		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes, "--build-objects", objects)
 		want := fmt.Sprintf("the failed-target file of accepted job %s at generation %d cannot be read: gcloud storage cat exited 1: ERROR: (gcloud.storage.cat) The following URLs matched no objects or files", goalAcceptedJob, goalAcceptedFileGen)
 		if g.code != 3 || !strings.Contains(g.stderr, want) || strings.Contains(g.stdout, "PASS") || strings.Contains(g.stderr, "FAIL") {
@@ -645,7 +651,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	})
 	t.Run("build-service objects not named", func(t *testing.T) {
 		t.Setenv("BUILD_OBJECTS", "")
-		goalFakeGcloud(t, map[string][]byte{acceptedURL: accepted})
+		goalFakeGcloud(t, map[string][]byte{planURL: plan, acceptedURL: accepted})
 		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes)
 		if g.code != 3 || !strings.Contains(g.stderr, "neither --build-objects nor BUILD_OBJECTS names the object prefix") || strings.Contains(g.stdout, "PASS") {
 			t.Fatalf("exit %d: %s; want UNKNOWN naming --build-objects and BUILD_OBJECTS", g.code, g.report())
@@ -653,10 +659,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	})
 	t.Run("build-service objects from BUILD_OBJECTS", func(t *testing.T) {
 		t.Setenv("BUILD_OBJECTS", objects)
-		gcloudLog := goalFakeGcloud(t, map[string][]byte{acceptedURL: accepted, restartedURL: restarted})
+		gcloudLog := goalFakeGcloud(t, map[string][]byte{planURL: plan, acceptedURL: accepted, restartedURL: restarted})
 		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes)
-		if g.code != 0 || !slices.Equal(gcloudLog(), []string{"storage cat " + acceptedURL}) {
-			t.Fatalf("exit %d, gcloud calls %q: %s; want a pass after one read of %s", g.code, gcloudLog(), g.report(), acceptedURL)
+		if g.code != 0 || !slices.Equal(gcloudLog(), wantReads) {
+			t.Fatalf("exit %d, gcloud calls %q: %s; want a pass after reads %q", g.code, gcloudLog(), g.report(), wantReads)
 		}
 	})
 }

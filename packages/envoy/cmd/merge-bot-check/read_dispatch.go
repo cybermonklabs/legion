@@ -171,15 +171,20 @@ func readDispatchStagings(source string, raw []byte) ([]dispatchStaging, gaps) {
 				continue
 			}
 			pushAt := fmt.Sprintf("%s.pushes[%d].build", at, j)
-			_, jobs := uniqueBy(pushAt+".jobs", push.Build.Jobs, func(job dispatchBuildJob) string { return job.Run })
-			g = append(g, jobs.from(source)...)
-			for k, job := range push.Build.Jobs {
-				_, objects := uniqueBy(fmt.Sprintf("%s.jobs[%d].objects", pushAt, k), job.Objects, func(o dispatchBuildObject) string { return o.Name })
-				g = append(g, objects.from(source)...)
-			}
+			g = append(g, dispatchBuildIdentityGaps(pushAt, *push.Build).from(source)...)
 		}
 	}
 	return view.Stagings, g
+}
+
+func dispatchBuildIdentityGaps(path string, run dispatchBuildRun) gaps {
+	jobsAt := strictPath(path, "jobs")
+	_, g := uniqueBy(jobsAt, run.Jobs, func(job dispatchBuildJob) string { return job.Run })
+	for i, job := range run.Jobs {
+		_, objects := uniqueBy(fmt.Sprintf("%s[%d].objects", jobsAt, i), job.Objects, func(o dispatchBuildObject) string { return o.Name })
+		g = append(g, objects...)
+	}
+	return g
 }
 
 type dispatchJournal struct {
