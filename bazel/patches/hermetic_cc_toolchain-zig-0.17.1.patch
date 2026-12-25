@@ -1,14 +1,15 @@
 hermetic_cc_toolchain 4.3.0 pins Zig 0.15.2, whose initializeLLVMTarget registers LLVM's targets
 without a lock. A cold link builds compiler_rt, libc++ and the libc pieces on threads of one
 process, and two registrations that interleave drop x86-64 from LLVM's target list, which fails the
-link with "No available targets are compatible with triple" and UnableToWriteArchive. Zig 0.17.1
-takes target_registry_mutex in initializeLLVMTarget (src/codegen/llvm.zig), which the LLVM emit and
-the archive writer (src/link/Lld.zig) both call.
+link with "No available targets are compatible with triple" and UnableToWriteArchive. Zig 0.17.0
+and later take target_registry_mutex in initializeLLVMTarget (src/codegen/llvm.zig), which the LLVM
+emit and the archive writer (src/link/Lld.zig) both call.
 
 This pins the official 0.17.1 archives by sha256, ports zig-wrapper.zig to 0.17's std.process.Init
 and std.Io, and names 0.17's lib/libc/include/any-darwin-any, which replaced any-macos-any.
-MODULE.bazel applies it; drop it with the first hermetic_cc_toolchain release that pins a Zig with
-that lock.
+The archive version must match .github/actions/setup-bazel/downloader.cfg's mirror rewrites.
+MODULE.bazel applies it; drop it with the first hermetic_cc_toolchain release that pins Zig 0.17.0
+or later.
 
 diff --git a/toolchain/private/defs.bzl b/toolchain/private/defs.bzl
 index f900205..4f0ac2a 100644
