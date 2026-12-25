@@ -964,6 +964,7 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 	if held.Role == claim.RoleReviewer {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
 	}
+	read.MergedHeads = r.mergedHeadsFor(read.Issue, held.Locator.Sandbox.PodUID, read.MergedHeads)
 	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
 	if err != nil {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
