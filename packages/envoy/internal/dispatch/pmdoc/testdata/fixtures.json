@@ -4036,6 +4036,12 @@
         {
           "type": "requirement",
           "attrs": {
+            "kind": null,
+            "under": null,
+            "supports": null,
+            "about": null,
+            "base": null,
+            "removes": null,
             "blockId": "r1"
           },
           "content": [
