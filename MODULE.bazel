@@ -490,7 +490,7 @@ native_clock_inputs = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock
 
 native_clock_inputs(name = "native_clock_inputs")
 
-native_clock_carried_tree = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock.bzl", "native_clock_carried_tree")
+native_clock_carried_tree = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock_carried.bzl", "native_clock_carried_tree")
 
 native_clock_carried_tree(name = "native_clock_carried")
 

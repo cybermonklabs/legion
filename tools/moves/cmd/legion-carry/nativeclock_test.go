@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bazelbuild/buildtools/build"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -40,6 +42,7 @@ const (
 	nativeClockCarried    = "NATIVE_CLOCK_CARRIED"
 	nativeClockResults    = "NATIVE_CLOCK_RESULTS"
 	nativeClockTargets    = "NATIVE_CLOCK_TARGETS"
+	nativeClockLeftOut    = "NATIVE_CLOCK_LEFT_OUT"
 	nativeClockTagged     = "NATIVE_CLOCK_TAGGED"
 	nativeClockPatch      = "NATIVE_CLOCK_COMPATIBILITY_PATCH"
 	nativeClockPin        = "NATIVE_CLOCK_PIN"
@@ -65,6 +68,7 @@ type nativeClockResult struct {
 	ModTidy    nativeClockCommand            `json:"mod_tidy"`
 	Rules      map[string]map[string]string  `json:"rules"`
 	Targets    []string                      `json:"targets"`
+	LeftOut    []string                      `json:"left_out"`
 	Derivation string                        `json:"derivation"`
 }
 
@@ -238,6 +242,8 @@ func TestNativeClockCarry(t *testing.T) {
 
 	if result.Targets, err = nativeClockDerive(t, c, base, head); err != nil {
 		result.Derivation = err.Error()
+	} else if result.LeftOut, err = nativeClockLeavesOut(c.dir, result.Targets); err != nil {
+		result.Derivation = "the go_test_parts the build test leaves out: " + err.Error()
 	}
 	logStage("the Go targets the move reaches are derived")
 
@@ -319,6 +325,75 @@ func nativeClockDerive(t *testing.T, c *nativeCheckout, base, head string) ([]st
 	}
 	slices.Sort(targets)
 	return slices.Compact(targets), nil
+}
+
+// nativeClockPartRun names the attributes of a go_test_part call that leave its compile as its base's:
+// a part compiles its base's srcs, embed, embedsrcs and deps again (bazel/go/defs.bzl, go_test_part),
+// so building the base checks what the part compiles. A part that sets any other attribute, such as
+// srcs or gc_goopts, compiles something of its own.
+var nativeClockPartRun = []string{"name", "of", "args", "data", "env", "env_inherit", "tags", "size", "timeout", "flaky", "shard_count", "deadline", "visibility", "testonly"}
+
+// nativeClockLeavesOut gives the go_test_parts among targets that native_clock_build_test leaves out:
+// each part whose call in its package's BUILD.bazel under dir sets only nativeClockPartRun attributes,
+// and whose base, of, is one of targets, which the build test builds.
+func nativeClockLeavesOut(dir string, targets []string) ([]string, error) {
+	packages := map[string]bool{}
+	for _, target := range targets {
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(target, "//"), ":")
+		packages[pkg] = true
+	}
+	var left []string
+	for _, pkg := range slices.Sorted(maps.Keys(packages)) {
+		file := filepath.Join(dir, pkg, "BUILD.bazel")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		f, err := build.ParseBuild(file, data)
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range f.Rules("go_test_part") {
+			label, base := "//"+pkg+":"+part.Name(), "//"+pkg+":"+strings.TrimPrefix(part.AttrString("of"), ":")
+			ownCompile := slices.ContainsFunc(part.Call.List, func(arg build.Expr) bool {
+				assign, ok := arg.(*build.AssignExpr)
+				if !ok {
+					return true
+				}
+				attr, ok := assign.LHS.(*build.Ident)
+				return !ok || !slices.Contains(nativeClockPartRun, attr.Name)
+			})
+			if !ownCompile && slices.Contains(targets, label) && slices.Contains(targets, base) {
+				left = append(left, label)
+			}
+		}
+	}
+	slices.Sort(left)
+	return left, nil
+}
+
+// native_clock_build_test leaves out a go_test_part only where it compiles its base's archive again: a
+// part that sets only run attributes and whose base the build test builds. A part with srcs or
+// gc_goopts of its own, or whose base is not built, is built.
+func TestNativeClockLeavesOutPartsThatCompileTheirBase(t *testing.T) {
+	dir := t.TempDir()
+	testrepo.Write(t, dir, map[string]string{"pkg/BUILD.bazel": `go_test(name = "pkg_test", srcs = ["a_test.go"])
+
+go_test_part(name = "runs", of = "pkg_test", args = ["-test.run", "^TestA$"], data = ["//:tree"], tags = ["exclusive"])
+
+go_test_part(name = "own_srcs", of = "pkg_test", args = ["-test.run", "^TestB$"], srcs = ["b_test.go"])
+
+go_test_part(name = "noinline", of = "pkg_test", args = ["-test.run", "^TestC$"], gc_goopts = ["-l"])
+
+go_test_part(name = "other_base", of = "unbuilt_test", args = ["-test.run", "^TestD$"])
+
+go_test_part(name = "not_reached", of = "pkg_test", args = ["-test.run", "^TestE$"])
+`})
+	targets := []string{"//pkg:noinline", "//pkg:other_base", "//pkg:own_srcs", "//pkg:pkg_test", "//pkg:runs"}
+	left, err := nativeClockLeavesOut(dir, targets)
+	if err != nil || !slices.Equal(left, []string{"//pkg:runs"}) {
+		t.Fatalf("nativeClockLeavesOut = %q (%v), want only //pkg:runs: a part with srcs or gc_goopts of its own, or whose base is not built, is built", left, err)
+	}
 }
 
 func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
@@ -418,7 +493,8 @@ func nativeClockFirstDifference(lsTree, lsFiles string) string {
 // the whole tree is empty at each stage; bazel mod tidy changes no module file (MODULE.bazel and the
 // module files it includes; the lock it rewrites too is not compared); each moved package keeps its
 // target names, its libraries take the root's internal visibility and a fresh Gazelle run gives it the
-// same names; untouched model keeps its rules; and the targets the move reaches are the build test's.
+// same names; untouched model keeps its rules; and the targets the move reaches, and the parts among
+// them that the build test leaves out (nativeClockLeavesOut), are the ones native_clock_targets.bzl lists.
 func TestNativeClockResults(t *testing.T) {
 	results, targets := nativeClockRunfile(t, nativeClockResults), nativeClockRunfile(t, nativeClockTargets)
 	var r nativeClockResult
@@ -465,14 +541,22 @@ func TestNativeClockResults(t *testing.T) {
 	} else if len(r.Targets) == 0 {
 		t.Error("NativeClockCarry derived no target")
 	}
-	for _, target := range r.Targets {
-		if !slices.Contains(listed, nativeClockRepository+target) {
-			t.Errorf("the move reaches %s%s, which native_clock_targets.bzl does not list, so the build test does not build it: pin with tools/moves/cmd/legion-carry/native-clock-pin.sh", nativeClockRepository, target)
+	leftOut := nativeClockRunfile(t, nativeClockLeftOut)
+	for file, pinned := range map[string]struct {
+		listed, derived []string
+	}{
+		"native_clock_targets.bzl's NATIVE_CLOCK_TARGETS":  {listed, r.Targets},
+		"native_clock_targets.bzl's NATIVE_CLOCK_LEFT_OUT": {strings.Fields(testrepo.Read(t, filepath.Dir(leftOut), filepath.Base(leftOut))), r.LeftOut},
+	} {
+		for _, target := range pinned.derived {
+			if !slices.Contains(pinned.listed, nativeClockRepository+target) {
+				t.Errorf("NativeClockCarry derives %s%s, which %s does not list: pin with tools/moves/cmd/legion-carry/native-clock-pin.sh", nativeClockRepository, target, file)
+			}
 		}
-	}
-	for _, target := range listed {
-		if !slices.Contains(r.Targets, strings.TrimPrefix(target, nativeClockRepository)) {
-			t.Errorf("native_clock_targets.bzl lists %s, which the move does not reach: pin with tools/moves/cmd/legion-carry/native-clock-pin.sh", target)
+		for _, target := range pinned.listed {
+			if !slices.Contains(pinned.derived, strings.TrimPrefix(target, nativeClockRepository)) {
+				t.Errorf("%s lists %s, which NativeClockCarry does not derive: pin with tools/moves/cmd/legion-carry/native-clock-pin.sh", file, target)
+			}
 		}
 	}
 }

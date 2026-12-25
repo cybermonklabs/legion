@@ -1,8 +1,9 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load(":native_clock.bzl", "NATIVE_CLOCK_BUILD", "native_clock_carried")
-load(":native_clock_targets.bzl", "NATIVE_CLOCK_TARGETS")
+load(":native_clock.bzl", "native_clock_carried")
+load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
+load(":native_clock_targets.bzl", "NATIVE_CLOCK_LEFT_OUT", "NATIVE_CLOCK_TARGETS")
 
 go_library(
     name = "legion-carry_lib",
@@ -72,6 +73,7 @@ go_test(
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/vcs",
+        "@com_github_bazelbuild_buildtools//build",
         "@org_golang_x_mod//modfile",
         "@org_golang_x_mod//module",
         "@org_golang_x_mod//zip",
@@ -151,6 +153,12 @@ write_file(
     content = NATIVE_CLOCK_TARGETS,
 )
 
+write_file(
+    name = "native_clock_left_out",
+    out = "native_clock_left_out.txt",
+    content = NATIVE_CLOCK_LEFT_OUT,
+)
+
 go_test_part(
     name = "native_clock_test",
     size = "small",
@@ -160,6 +168,7 @@ go_test_part(
         anchored([
             "TestNativeClockCarriedIsPinned",
             "TestNativeClockResults",
+            "TestNativeClockLeavesOutPartsThatCompileTheirBase",
             "TestNativeClockBuildIsSandboxed",
             "TestNativeClockCompatibilityPatch",
         ]),
@@ -167,6 +176,7 @@ go_test_part(
     data = [
         "native_clock_compatibility.diff",
         ":native_clock_carried_tar",
+        ":native_clock_left_out",
         ":native_clock_results",
         ":native_clock_tagged",
         ":native_clock_targets",
@@ -177,6 +187,7 @@ go_test_part(
     env = {
         "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried_tar)",
         "NATIVE_CLOCK_COMPATIBILITY_PATCH": "$(rlocationpath native_clock_compatibility.diff)",
+        "NATIVE_CLOCK_LEFT_OUT": "$(rlocationpath :native_clock_left_out)",
         "NATIVE_CLOCK_PIN": "$(rlocationpath @native_clock_carried//.native-clock-pin:pin.txt)",
         "NATIVE_CLOCK_PIN_FILES": "$(rlocationpath @native_clock_carried//.native-clock-pin:files.txt)",
         "NATIVE_CLOCK_RESULTS": "$(rlocationpath :native_clock_results)",
@@ -186,7 +197,7 @@ go_test_part(
     tools = ["git"],
 )
 
-_NATIVE_CLOCK_BUILDS = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS})
+_NATIVE_CLOCK_BUILDS = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS if target not in NATIVE_CLOCK_LEFT_OUT})
 
 build_test(
     name = "native_clock_build_test",
