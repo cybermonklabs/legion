@@ -170,9 +170,18 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The scripts and stacks read those endpoints instead of adding a port to a fixed host.
   The `nats-server` processes that `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, route servers and rogue servers also listen at such addresses (`-a`).
 
+- Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP:
+  the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials;
+  gVisor's sources it from the address dialed).
+  Their client and monitoring ports are at addresses of their own, and a test checks that a client at `127.0.0.1` reaches none of them (`requireNoStrayReaches`).
+  A stray client can still dial such a route port.
+  The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
+  The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
+
 - `packages/envoy/internal/testnats` and the real-hub fixture require the whole route pool and a positive round trip on every ordinary route before checking cluster readiness.
   Under the supported default compression mode, `accept`, a route's round trip alone can precede the peer's registration.
-  Registration is proved for each account the caller actually uses: peer interest must appear on that account's dedicated route, or its pooled route at FNV-1a(account name) modulo the larger configured pool size of the pair.
+  Registration is proved for each account the caller actually uses: peer interest must appear on that account's dedicated route, or its pooled route at FNV-1a(account name) modulo the advertising peer's configured pool size.
+  The pair's larger configured pool size determines its required connection count, not the slot on which either peer advertises interest.
   Route monitors list pooled connections in slot order; readers preserve that order until the account's route is selected.
   The evaluator reads subscription counts per peer and per route, not local subscriptions or an aggregate subject map.
   The global account's otherwise-unused route gets interest from one retained subscription per member, validated by its own connection ID, actual account and subject.
@@ -183,14 +192,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Readiness compares route identities before and after the members' statistics and records, or the real hub's unchanged placement probe.
   A missing subscription on a fresh hold is a configuration refusal only after a new flush succeeds on the same no-reconnect connection: supported legacy teardown removes subscriptions before unregistering the connection ID.
   A failed flush retries within the existing absolute bound, and a lost established hold is rebuilt.
-
-- Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP:
-  the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials;
-  gVisor's sources it from the address dialed).
-  Their client and monitoring ports are at addresses of their own, and a test checks that a client at `127.0.0.1` reaches none of them (`requireNoStrayReaches`).
-  A stray client can still dial such a route port.
-  The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
-  The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
+  The real-hub hold adapts its existing context with `clock.WithShownDeadline` at both native flushes, preserving its deadline, cancellation and values.
+  With no deadline, the adapter supplies the deadline visibility nats.go requires without adding a cancellation timer.
 
 - A port another process binds, such as the host side of a port Docker publishes, is chosen by the kernel on that address (`testport.LoopbackPorts`).
   Docker asked for port 0 picks from its own record of what it has published there.

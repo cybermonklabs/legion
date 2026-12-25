@@ -28,6 +28,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -500,6 +501,8 @@ const hubInterestSubject = "_testnats.route.interest.held.here"
 
 func (h *hub) holdInterest(t *testing.T) error {
 	t.Helper()
+	ctx, cancel := clock.WithShownDeadline(h.ctx)
+	defer cancel()
 	if h.interest == nil {
 		h.interest = make(map[int]*nats.Conn, len(h.urls))
 	}
@@ -538,7 +541,7 @@ func (h *hub) holdInterest(t *testing.T) error {
 			conn.Close()
 			return fmt.Errorf("hold member n%d's interest in %s in account $G: %w", i+1, hubInterestSubject, err)
 		}
-		if err := conn.FlushWithContext(h.ctx); err != nil {
+		if err := conn.FlushWithContext(ctx); err != nil {
 			conn.Close()
 			return fmt.Errorf("hold member n%d's interest in %s in account $G: %w", i+1, hubInterestSubject, err)
 		}
@@ -554,7 +557,7 @@ func (h *hub) holdInterest(t *testing.T) error {
 		}
 		switch {
 		case !subscribed:
-			if err := conn.FlushWithContext(h.ctx); err != nil {
+			if err := conn.FlushWithContext(ctx); err != nil {
 				conn.Close()
 				return fmt.Errorf("member n%d's connection %d stopped answering after its subscription to %s in account %s was absent: %w", i+1, cid, hubInterestSubject, account, err)
 			}

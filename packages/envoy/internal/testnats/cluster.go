@@ -821,7 +821,7 @@ func settledRoutes(members []string, routes map[string][]RouteConn, pools map[st
 				}
 				continue
 			}
-			if err := peerInterest(member, other, routes[member], pool, accounts); err != nil {
+			if err := peerInterest(member, other, routes[member], pools[other], accounts); err != nil {
 				return "", err
 			}
 			for _, route := range routes[member] {
