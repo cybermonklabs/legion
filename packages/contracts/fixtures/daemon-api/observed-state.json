@@ -362,27 +362,16 @@
     ],
     "blocked": [
       {
-        "issue": "LEGION-209",
-        "blockedBy": [
-          "LEGION-210",
-          "LEGION-213"
-        ]
+        "issue": "LEGION-209"
       },
       {
-        "issue": "LEGION-216",
-        "blockedBy": [
-          "LEGION-210"
-        ]
+        "issue": "LEGION-216"
       }
     ],
     "held": [
       {
         "issue": "LEGION-209",
-        "reason": "dispatch_blocker",
-        "heldBy": [
-          "LEGION-210",
-          "LEGION-213"
-        ]
+        "reason": "dispatch_blocker"
       },
       {
         "issue": "LEGION-214",

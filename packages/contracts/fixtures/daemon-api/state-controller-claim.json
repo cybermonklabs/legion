@@ -41,16 +41,10 @@
     ],
     "blocked": [
       {
-        "issue": "LEGION-209",
-        "blockedBy": [
-          "LEGION-300"
-        ]
+        "issue": "LEGION-209"
       },
       {
-        "issue": "LEGION-210",
-        "blockedBy": [
-          "LEGION-301"
-        ]
+        "issue": "LEGION-210"
       }
     ],
     "held": [
@@ -279,7 +273,7 @@
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank. It waits on LEGION-301, which is not done."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank. It waits on blockers Dispatch reports unfinished."
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T17:22:11Z",
