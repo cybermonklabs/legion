@@ -6,12 +6,15 @@ PARTS[n - 1], dealt by their measured run times so that each part stays well und
 deadline. Each test of SUBTESTS, a (test, prefix, subtests) row, takes longer than one part may,
 so it runs one part a subtest: <prefix>_<the subtest's name in lower case, each run of other
 characters an underscore>_test. A subtest is its name below the test as go test reads it, the names
-of nested t.Run calls joined by /. RUNS holds each part's name and its args. writerhold_test itself
-skips each test NAMED lists and runs the rest.
+of nested t.Run calls joined by /. RUNS holds each part's name and its args, and REQUIRED the
+cases each part's run must pass: its top-level tests, or its test and subtest, which its check
+(writerhold_parts_check) requires, so a test or subtest a part names that the binary no longer
+runs fails that part. writerhold_test itself skips each test NAMED lists and runs the rest.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
+load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 PARTS = [
     [
@@ -322,23 +325,36 @@ def _subtest_run(test, subtest):
     levels = [test] + subtest.split("/")
     return shell.quote("/".join(["^%s$" % _literal(level) for level in levels]).replace("$", "$$"))
 
-def _runs():
-    runs = {}
+def _selections():
+    selections = {}
     for index, cases in enumerate(PARTS):
-        runs["writerhold_part_%d_test" % (index + 1)] = ["-test.run", anchored(cases)]
+        selections["writerhold_part_%d_test" % (index + 1)] = (["-test.run", anchored(cases)], cases)
     for test, prefix, subtests in SUBTESTS:
         for subtest in subtests:
-            runs["%s_%s_test" % (prefix, _slug(subtest))] = ["-test.run", _subtest_run(test, subtest)]
-    return runs
+            selections["%s_%s_test" % (prefix, _slug(subtest))] = (
+                ["-test.run", _subtest_run(test, subtest)],
+                [test, "%s/%s" % (test, subtest.replace(" ", "_"))],
+            )
+    return selections
 
-RUNS = _runs()
+_SELECTIONS = _selections()
+
+RUNS = {name: args for name, (args, _) in _SELECTIONS.items()}
+
+REQUIRED = {name: cases for name, (_, cases) in _SELECTIONS.items()}
 
 def writerhold_test_parts():
-    """Declare each part of RUNS as a shared part of writerhold_test, written before it in the package."""
+    """Declare each part of RUNS as a shared part of writerhold_test, written before it in the
+    package, with the check that it passes the cases REQUIRED names."""
+    selected_cases_check(
+        name = "writerhold_parts_check",
+        cases = REQUIRED,
+    )
     for name, args in RUNS.items():
         go_test_part(
             name = name,
             of = "writerhold_test",
             args = args,
+            check = ":writerhold_parts_check",
             shared = True,
         )

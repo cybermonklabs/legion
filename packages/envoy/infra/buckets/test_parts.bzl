@@ -4,10 +4,12 @@ Each part runs its tests on buckets_test's binary, and buckets_test skips every 
 runs the rest in its three shards. A hold part runs one test, which starts the writer hold's whole
 stack (writerhold/holdtest): a broker over a test Postgres, a cluster of nats-servers and the
 clustered hub's Kubernetes objects. The other parts' tests were dealt by their measured run times,
-so that each part stays within its 60 s deadline.
+so that each part stays within its 60 s deadline. Each part's check, buckets_parts_check, requires
+each test it names to pass, so a test a part names that the binary no longer runs fails that part.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
+load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
     "buckets_commands_test": [
@@ -64,12 +66,17 @@ RUNS = {
 }
 
 def buckets_test_parts():
-    """Declares the parts, after buckets_test."""
+    """Declares the parts, after buckets_test, with their check."""
+    selected_cases_check(
+        name = "buckets_parts_check",
+        cases = {name: cases for parts in [_PARTS, _HOLD_PARTS] for name, cases in parts.items()},
+    )
     for name in _PARTS:
         go_test_part(
             name = name,
             of = "buckets_test",
             args = RUNS[name],
+            check = ":buckets_parts_check",
             shared = True,
         )
     for name in _HOLD_PARTS:
@@ -77,6 +84,7 @@ def buckets_test_parts():
             name = name,
             of = "buckets_test",
             args = RUNS[name],
+            check = ":buckets_parts_check",
             services = ["postgres"],
             shared = True,
             tags = _HOLD_TAGS,
