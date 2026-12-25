@@ -21,6 +21,7 @@ type runAt struct {
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
+	lingered      map[string]bool
 	handOffs      []handOff
 	after         []afterStart
 	settled       bool
@@ -30,6 +31,8 @@ type factRuns struct {
 	carried       map[string][]record.Defect
 	slotStarts    []string
 	backward      map[string]string
+	totalsAgents  []claim.Token
+	endReads      map[endReadKey]uint64
 }
 
 type afterStart struct {
@@ -96,7 +99,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	runs.settled = true
 	settled := map[string]bool{}
-	lingered := map[string]bool{}
+	runs.lingered = map[string]bool{}
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
@@ -104,10 +107,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(runs.lingered) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
-		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
+		if err := e.settleBeside(ctx, tx, runs, own, settled, runs.lingered); err != nil {
 			return err
 		}
 		for _, key := range own {

@@ -152,6 +152,10 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+func (h droppingHandlers) ReadFromSettlement(ctx context.Context) intake.SettlementRead {
+	return intake.ReadFromSettlement(ctx, h.handlers...)
+}
+
 func (w *workflowRuntime) run(ctx context.Context) error {
 	if w.endLife != nil {
 		defer w.endLife()
