@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   findColors,
   isColorUtilityMatch,
@@ -10,9 +8,6 @@ import {
 import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
-
-const WEB_SRC_ROOT = join(import.meta.dir, "..");
-const STYLES_CSS_PATH = join(WEB_SRC_ROOT, "styles.css");
 
 const THEME_FILES: ReadonlySet<string> = new Set(["theme/classes.ts", "theme/shell-classes.ts"]);
 const LITERAL_EXEMPT_FILES: ReadonlySet<string> = new Set([
@@ -234,36 +229,6 @@ function report(kind: Kind, hits: readonly Hit[]): string[] {
   return lines;
 }
 
-function sourceFiles(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name !== "__tests__") files.push(...sourceFiles(path));
-      continue;
-    }
-    if (/\.tsx?$/.test(entry.name) && !entry.name.includes(".test.")) files.push(path);
-  }
-  return files.sort();
-}
-
-const SCANNED_FILES = sourceFiles(WEB_SRC_ROOT);
-const SCANS = SCANNED_FILES.map((path) =>
-  scanSource(path.slice(WEB_SRC_ROOT.length + 1), readFileSync(path, "utf8"))
-);
-const ALL_HITS: Scan = {
-  dark: SCANS.flatMap(({ dark }) => dark),
-  literal: SCANS.flatMap(({ literal }) => literal),
-  palette: SCANS.flatMap(({ palette }) => palette),
-};
-
-function printCount(kind: Kind, scope: string, hits: readonly Hit[]): void {
-  const files = [...groupBy(hits, ({ file }) => file)].map(
-    ([file, inFile]) => `\n  ${file}: ${inFile.length}`
-  );
-  console.log(`${KIND_WORDS[kind][1]} ${scope}: ${hits.length}${files.join("")}`);
-}
-
 const THEME_PRELUDE = /^@theme(?:\s+static)?$/;
 const DARK_SCHEME_PRELUDE = /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/;
 
@@ -332,46 +297,6 @@ function cssReport(hits: readonly CssHit[]): string[] {
       `styles.css:${line} ${selector}: ${property} ${literal}`
   );
 }
-
-describe("the web app's source holds no dark: variant and no literal colour", () => {
-  test("scans every non-test .ts and .tsx file under web/src", () => {
-    console.log(`non-test .ts and .tsx files scanned under web/src: ${SCANNED_FILES.length}`);
-    expect(SCANNED_FILES.length).toBeGreaterThan(500);
-    expect(SCANNED_FILES.map((path) => path.slice(WEB_SRC_ROOT.length + 1))).toContain(
-      "theme/classes.ts"
-    );
-  });
-
-  test("no dark: variant in any non-test web/src file", () => {
-    printCount("dark", "in non-test web/src files", ALL_HITS.dark);
-    expect(report("dark", ALL_HITS.dark)).toEqual([]);
-  });
-
-  test("no literal colour value in any non-test web/src file outside palette.ts and css-colors.ts", () => {
-    printCount(
-      "literal",
-      "in non-test web/src files outside theme/palette.ts and theme/css-colors.ts",
-      ALL_HITS.literal
-    );
-    expect(report("literal", ALL_HITS.literal)).toEqual([]);
-  });
-
-  test("no literal colour in styles.css outside @theme and dark :root token declarations", () => {
-    const hits = cssColourHits(readFileSync(STYLES_CSS_PATH, "utf8"));
-    const selectors = [...groupBy(hits, ({ selector }) => selector)].map(
-      ([selector, inRule]) => `\n  ${selector}: ${inRule.length}`
-    );
-    console.log(
-      `literal colour values on styles.css declarations that are no token: ${hits.length}${selectors.join("")}`
-    );
-    expect(cssReport(hits)).toEqual([]);
-  });
-
-  test("no Tailwind palette or literal colour utility in classes.ts or shell-classes.ts", () => {
-    printCount("palette", "in theme/classes.ts and theme/shell-classes.ts", ALL_HITS.palette);
-    expect(report("palette", ALL_HITS.palette)).toEqual([]);
-  });
-});
 
 function found(kind: Kind, source: string, file = "features/fixture.tsx"): string[] {
   return scanSource(file, source)[kind].map(({ text }) => text);

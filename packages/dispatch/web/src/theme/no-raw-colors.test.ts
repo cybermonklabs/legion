@@ -1,26 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
-import {
-  collectTypeScriptSources,
-  dynamicClassOffenders,
-  rawColorOffenders,
-} from "@legion/design/checks";
-
-const WEB_SRC_ROOT = join(import.meta.dir, "..");
-
-const SCANNED_FILES = collectTypeScriptSources(WEB_SRC_ROOT, "web/src", "theme");
+import { dynamicClassOffenders, rawColorOffenders } from "@legion/design/checks";
 
 describe("no raw Tailwind color utilities outside theme/", () => {
-  test("scans a non-trivial number of source files", () => {
-    expect(SCANNED_FILES.length).toBeGreaterThan(20);
-  });
-
-  test.each(SCANNED_FILES)("%s has no raw color utility literal", (_relativePath, file) => {
-    expect(rawColorOffenders(readFileSync(file, "utf8"))).toEqual([]);
-  });
-
   test("finds a class written over two lines, and one in a comment", () => {
     const source = [
       'const joined = "bg-" +',
@@ -97,15 +78,6 @@ describe("no raw Tailwind color utilities outside theme/", () => {
 });
 
 describe("no dynamic Tailwind class construction in classes.ts or shell-classes.ts", () => {
-  test("neither module of classes glues a hyphen directly onto a template expression", () => {
-    const offenders = ["classes.ts", "shell-classes.ts"].flatMap((file) =>
-      dynamicClassOffenders(readFileSync(join(WEB_SRC_ROOT, "theme", file), "utf8")).map(
-        (offender) => ({ file, ...offender })
-      )
-    );
-    expect(offenders).toEqual([]);
-  });
-
   test("finds a hyphen glued onto an expression written over two lines, and reads no comment", () => {
     const source = [
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literals these are.

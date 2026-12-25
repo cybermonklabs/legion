@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import type { Page } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
@@ -25,29 +25,13 @@ export async function resetToPlanner(): Promise<void> {
   await setLiveSessions([planner]);
 }
 
-const STYLESHEET = readFileSync(new URL("../web/src/styles.css", import.meta.url), "utf8");
-
 export const DEFAULT_FONT = 16;
 
-export function containerWidth(name: string, rem = DEFAULT_FONT): number {
-  const found = new RegExp(`--container-${name}:\\s*([\\d.]+)rem;`).exec(STYLESHEET);
-  if (found?.[1] === undefined) {
-    throw new Error(`web/src/styles.css's @theme names no --container-${name} in rem`);
-  }
-  return Number(found[1]) * rem;
-}
-
-const ASK_BLOCK_LINE = containerWidth("ask-block-line");
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
 
 const CARD_LINES: Lines = [
   [ASK_BODY_WIDE, 1, 3],
   [0, 2, 3],
-];
-
-const ANSWERED_BLOCK_LINES: Lines = [
-  [ASK_BLOCK_LINE, 1, 2],
-  [0, 3, 4],
 ];
 
 export const CARD_HEADER: Drawn = {
@@ -65,20 +49,34 @@ export const CARD_HEADER: Drawn = {
   sized: "[data-ask-body]",
 };
 
-export const ANSWERED_BLOCK: Drawn = {
-  fields: {
-    answered: "[data-dispatch-ask-answered]",
-    asked: "[data-dispatch-ask-asked]",
-    asker: "[data-dispatch-ask-asked] > [title]",
-    copy: "[data-copy-ref] button",
-    decision: "strong",
-    label: "[data-ask-state-label]",
-    time: "[data-dispatch-ask-asked] time",
-    urgency: "[data-dispatch-ask-pill]",
-  },
-  lines: ANSWERED_BLOCK_LINES,
-  row: "header",
-};
+export async function answeredBlockLayout(page: Page): Promise<Drawn> {
+  const breakpoint = await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    const token = root.getPropertyValue("--container-ask-block-line").trim();
+    const rem = Number(token.slice(0, -3));
+    if (!token.endsWith("rem") || !Number.isFinite(rem) || rem <= 0) {
+      throw new Error(`the page's ask-header breakpoint is not a positive rem length: ${token}`);
+    }
+    return rem * Number.parseFloat(root.fontSize);
+  });
+  return {
+    fields: {
+      answered: "[data-dispatch-ask-answered]",
+      asked: "[data-dispatch-ask-asked]",
+      asker: "[data-dispatch-ask-asked] > [title]",
+      copy: "[data-copy-ref] button",
+      decision: "strong",
+      label: "[data-ask-state-label]",
+      time: "[data-dispatch-ask-asked] time",
+      urgency: "[data-dispatch-ask-pill]",
+    },
+    lines: [
+      [breakpoint, 1, 2],
+      [0, 3, 4],
+    ],
+    row: "header",
+  };
+}
 
 export async function seedAnsweredBlock() {
   await createProject({ key: "CORE", name: "Core" });

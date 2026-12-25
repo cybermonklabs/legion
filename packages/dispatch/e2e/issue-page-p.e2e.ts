@@ -86,6 +86,7 @@ import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -159,7 +160,6 @@ async function openInApp(page: Page, key: string): Promise<void> {
   ).toBeVisible();
 }
 
-// If this test fails because it is brittle, delete it.
 test("the header shows issue properties and opens its controls @phone", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -365,6 +365,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await closeDetails(page);
       await header.getByTestId("issue-details-control").click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
+      if (width === 1024) await expectTintedShadow(details(page), "--color-margin-shadow");
       await closeDetails(page);
       const actionsControl = header.getByRole("button", {
         exact: true,
@@ -380,6 +381,10 @@ test("the header shows issue properties and opens its controls @phone", async ({
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
       if (width === 1024) {
+        const menuId = await actionsControl.getAttribute("aria-controls");
+        if (menuId === null) throw new Error("The actions control names no menu");
+        await expectTintedShadow(page.locator(`[id="${menuId}"]`), "--color-menu-shadow");
+
         const actionHeights = await header
           .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
           .evaluate((control) => {

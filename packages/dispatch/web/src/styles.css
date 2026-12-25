@@ -22,7 +22,8 @@
   }
 }
 
-@theme {
+/* Container queries inline the breakpoint, but browser tests also read its computed value. */
+@theme static {
   --container-ask-block-line: 36rem;
 }
 

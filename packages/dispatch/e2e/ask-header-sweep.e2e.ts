@@ -41,8 +41,8 @@ import {
   WIDEST,
 } from "./ask-header-reader";
 import {
-  ANSWERED_BLOCK,
   ASK_BODY_WIDE,
+  answeredBlockLayout,
   asker,
   CARD_HEADER,
   DEFAULT_FONT,
@@ -436,7 +436,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
       {
-        drawn: ANSWERED_BLOCK,
+        drawn: await answeredBlockLayout(page),
         header: answeredBlock.locator("header[data-ask-header]"),
         what: "a closed issue's answered block",
       },
@@ -536,8 +536,7 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
   ).not.toBe("none");
 }
 
-// SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads copy failures on the Inbox and three issue pages.
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
@@ -572,7 +571,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -648,8 +647,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   }
 }
 
-// SLOW(>=2s): six asks, a person's ask and two issues of decision blocks seeded, the Inbox,
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads successful copies on the Inbox and three issue pages.
 test("a press of the copy control changes no line of the header and moves no part of it, and confirms in the control's own box, in the Inbox card, the margin card, a decision block and the records, for a person and an agent asker @phone", async ({
   browser,
 }, testInfo) => {
@@ -710,7 +708,7 @@ test("a press of the copy control changes no line of the header and moves no par
     await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 

@@ -979,9 +979,8 @@ The helpers are `e2e/task-drawing/`:
 - `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update for either the corpus or the near set.
   The stored-version hook uses `processHook` (`e2e/witness/surfaces.ts`).
 
-- `paint-probes.ts`: the tree each drawing function was handed in the built page.
-  It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
-  A function the maps do not place fails the row, and so does a chunk served with bytes other than the dist's, which is served unprobed.
+- `paint-probes.ts`: records the input tree and scope from the test build's drawing hooks.
+  The rows fail if a required draw does not report its tree or changes the input.
 
 - `excerpt-seeds.ts`: the graph excerpt sources and their stored cuts, which the authenticated `_test/block-cut` hook writes through the same `processHook`, and the wait for each edge to be indexed.
   A citing document is created on Dispatch A, and its cuts are hooked only once no index pass, block-index or reference forms, will index it again; each row reads every hooked cut back before each build reads it (`expectCutsHeld`).
@@ -1031,7 +1030,7 @@ cd packages/dispatch
 bun run e2e:multiprocess:run -- --project=chromium --workers=1 task-comment-drawing.multiprocess
 ```
 
-Every command runs after `bun run build:contracts` and a built `web/dist`, whose `source-maps/` the probes read.
+Before running these commands, run `bun run build:contracts` and `bun run build:web:test`.
 
 ## Projects
 

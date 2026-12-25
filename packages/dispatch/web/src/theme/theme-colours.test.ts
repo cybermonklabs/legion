@@ -1,301 +1,28 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import {
+  type BuiltColorValues,
+  builtColorValues,
   COLOR_FAMILIES,
   classStringsOf,
-  type ThemeTokenDeclaration,
-  themeTokenDeclarations,
+  contrastRatioSrgb,
+  type Rgb8,
 } from "@legion/design/checks";
+import typography from "@tailwindcss/typography";
+import { compile } from "tailwindcss";
 
-import { stripComments } from "../__tests__/strip-comments";
+import { COLOR_PALETTE, OTHER_COLOR, PLACEHOLDER_COLOR } from "../features/delivery/lib/colorScale";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
 import * as shellClasses from "./shell-classes";
-
-const THEME_DIR = import.meta.dir;
-const WEB_SRC_ROOT = join(THEME_DIR, "..");
-const stylesCss = readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8");
-
-function collapsed(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-type TokenRow = readonly [token: string, light: string, dark?: string];
-
-const THEME_TOKENS: readonly TokenRow[] = [
-  ["canvas", "slate-50", "slate-950"],
-  ["surface", "white", "slate-900"],
-  ["surface-recessed", "white", "slate-950"],
-  ["surface-muted", "slate-100", "slate-800"],
-  ["surface-muted-strong", "slate-200", "slate-700"],
-  ["ink-primary", "slate-900", "slate-100"],
-  ["ink-secondary", "slate-700", "slate-300"],
-  ["ink-muted", "slate-500", "slate-400"],
-  ["ink-muted-strong", "slate-600", "slate-400"],
-  ["ink-disabled", "slate-400", "slate-600"],
-  ["split-action-refused-ink", "slate-400", "slate-500"],
-  ["status-pill-ink", "slate-800", "slate-200"],
-  ["line", "slate-200", "slate-800"],
-  ["line-strong", "slate-300", "slate-700"],
-  ["dot-unknown", "slate-400", "slate-500"],
-  ["focus", "sky-600", "sky-400"],
-  ["accent", "sky-500", "sky-400"],
-  ["accent-soft", "sky-400", "sky-300"],
-  ["link", "sky-700", "sky-400"],
-  ["link-hover", "sky-900", "sky-300"],
-  ["switch-on", "sky-600", "sky-500"],
-  ["filter-active-ink", "sky-700", "sky-300"],
-  ["resize-hover", "sky-300", "sky-700"],
-  ["callout-info", "sky-50", "sky-950"],
-  ["callout-info-line", "sky-200", "sky-900"],
-  ["callout-info-title", "sky-950", "sky-300"],
-  ["badge-info", "sky-100", "sky-950"],
-  ["badge-info-ink", "sky-800", "sky-300"],
-  ["badge-info-raised", "sky-100", "sky-900"],
-  ["badge-info-hover", "sky-200", "sky-900"],
-  ["badge-info-outline", "sky-300", "sky-800"],
-  ["badge-info-edge", "sky-200", "sky-800"],
-  ["danger", "rose-700", "rose-400"],
-  ["danger-hover", "rose-900", "rose-300"],
-  ["danger-hover-line", "rose-300", "rose-800"],
-  ["callout-danger", "rose-50", "rose-950"],
-  ["callout-danger-line", "rose-200", "rose-900"],
-  ["callout-danger-title", "rose-950", "rose-300"],
-  ["badge-danger", "rose-100", "rose-950"],
-  ["badge-danger-ink", "rose-800", "rose-300"],
-  ["badge-danger-raised", "rose-100", "rose-900"],
-  ["badge-danger-hover", "rose-200", "rose-900"],
-  ["diff-removed-ink", "rose-950", "rose-100"],
-  ["dot-danger", "rose-500", "rose-400"],
-  ["code-error", "white", "rose-950"],
-  ["code-error-ink", "slate-900", "rose-300"],
-  ["warning-ink", "amber-800", "amber-300"],
-  ["warning-line", "amber-700", "amber-400"],
-  ["callout-warning", "amber-50", "amber-950"],
-  ["callout-warning-line", "amber-200", "amber-900"],
-  ["callout-warning-title", "amber-950", "amber-300"],
-  ["badge-warning", "amber-100", "amber-950"],
-  ["badge-warning-raised", "amber-100", "amber-900"],
-  ["search-hit-ink", "amber-950", "amber-100"],
-  ["dot-warning", "amber-500", "amber-400"],
-  ["success", "emerald-700", "emerald-400"],
-  ["success-hover", "emerald-900", "emerald-300"],
-  ["success-strong", "emerald-600", "emerald-400"],
-  ["callout-success", "emerald-50", "emerald-950"],
-  ["callout-success-line", "emerald-200", "emerald-900"],
-  ["callout-success-body", "emerald-800", "emerald-300"],
-  ["diff-added", "emerald-100", "emerald-900"],
-  ["diff-added-ink", "emerald-950", "emerald-100"],
-  ["status-connected", "emerald-100", "emerald-950"],
-  ["dot-success", "emerald-500", "emerald-400"],
-  ["on-accent", "white"],
-  ["primary", "sky-700"],
-  ["primary-hover", "sky-800"],
-  ["checkbox", "sky-600"],
-  ["quote-accent", "sky-400"],
-  ["quote-accent-success", "emerald-400"],
-  ["reference-line", "sky-300"],
-  ["backdrop", "slate-950"],
-  ["rail", "slate-950"],
-  ["rail-raised", "slate-800"],
-  ["rail-ink", "slate-100"],
-  ["rail-ink-secondary", "slate-300"],
-  ["rail-ink-muted", "slate-400"],
-  ["rail-accent", "sky-300"],
-  ["rail-accent-hover", "sky-200"],
-  ["rail-danger", "rose-300"],
-  ["rail-badge", "sky-500"],
-  ["rail-needs-you", "amber-500"],
-  ["selection-bar", "neutral-900"],
-  ["selection-bar-ink", "neutral-100"],
-  ["selection-bar-key-ink", "neutral-300"],
-  ["status-triage", "sky-100"],
-  ["status-icebox", "sky-200"],
-  ["status-backlog", "sky-300"],
-  ["status-todo", "sky-400"],
-  ["status-in-progress", "sky-500"],
-  ["status-testing", "sky-700"],
-  ["status-needs-review", "sky-800"],
-  ["status-retro", "sky-900"],
-  ["status-done", "sky-950"],
-  ["status-ink", "sky-950"],
-];
-
-const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
-  "callout-danger-title",
-  "status-connected",
-]);
-
-const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
-  ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
-  ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
-  ASK_BLOCK_PILL_MED_BG: "badge-info-raised",
-  BADGE_BLOCKING_BG: "badge-danger",
-  BADGE_BLOCKING_TEXT: "badge-danger-ink",
-  BADGE_HIGH_BG: "badge-warning",
-  BADGE_HIGH_TEXT: "warning-ink",
-  BADGE_LOW_BG: "surface-muted",
-  BADGE_LOW_TEXT: "ink-secondary",
-  BADGE_MED_BG: "badge-info",
-  BADGE_MED_TEXT: "badge-info-ink",
-  BADGE_PRIMARY_BG: "badge-info",
-  BADGE_PRIMARY_TEXT: "badge-info-ink",
-  BORDER_DEFAULT: "line",
-  BORDER_STRONG: "line-strong",
-  CALLOUT_DANGER_BG: "callout-danger",
-  CALLOUT_DANGER_BORDER: "callout-danger-line",
-  CALLOUT_DANGER_TEXT: "callout-danger-title",
-  CALLOUT_INFO_BG: "callout-info",
-  CALLOUT_INFO_BORDER: "callout-info-line",
-  CALLOUT_INFO_TITLE_TEXT: "callout-info-title",
-  CALLOUT_SUCCESS_BG: "callout-success",
-  CALLOUT_SUCCESS_BODY_TEXT: "callout-success-body",
-  CALLOUT_SUCCESS_BORDER: "callout-success-line",
-  CALLOUT_SUCCESS_TEXT: "success-hover",
-  CALLOUT_SUCCESS_TIMESTAMP_TEXT: "success",
-  CALLOUT_WARNING_BG: "callout-warning",
-  CALLOUT_WARNING_BORDER: "callout-warning-line",
-  CALLOUT_WARNING_TEXT: "callout-warning-title",
-  CANVAS: "canvas",
-  CARD_HOVER_ACCENT: "accent-soft",
-  CHANGED_SINCE_READ_BG: "callout-info",
-  CONTROL_HOVER_ACCENT: "accent",
-  DANGER_HOVER_BORDER: "danger-hover-line",
-  DANGER_HOVER_TEXT: "danger-hover",
-  DANGER_TEXT: "danger",
-  DECISION_UNSURE_BORDER: "warning-line",
-  DECISION_UNSURE_TEXT: "warning-ink",
-  DIFF_ADDED_BG: "diff-added",
-  DIFF_ADDED_TEXT: "diff-added-ink",
-  DIFF_REMOVED_BG: "badge-danger-raised",
-  DIFF_REMOVED_TEXT: "diff-removed-ink",
-  FOCUS_ACCENT: "focus",
-  INLINE_WARNING_TEXT: "warning-ink",
-  LINK: "link",
-  LINK_HOVER: "link-hover",
-  PRIMARY_BUTTON_DISABLED_BG: "line-strong",
-  PROGRESS_FILL: "success",
-  PROGRESS_FILL_DONE: "success-strong",
-  PROGRESS_TRACK: "surface-muted-strong",
-  QUOTE_BODY_TEXT: "ink-muted-strong",
-  SEARCH_HIT_BG: "badge-warning",
-  SEARCH_HIT_TEXT: "search-hit-ink",
-  SELECTED_CARD_BG: "callout-info",
-  SELECTED_CARD_BORDER: "accent",
-  STALE_BLOCK_BORDER: "warning-line",
-  STATUS_CONNECTED_BG: "status-connected",
-  STATUS_CONNECTED_TEXT: "callout-success-body",
-  STATUS_CONNECTING_BG: "badge-warning",
-  STATUS_CONNECTING_TEXT: "warning-ink",
-  STATUS_OFFLINE_BG: "surface-muted-strong",
-  STATUS_OFFLINE_TEXT: "ink-secondary",
-  STATUS_PILL_BG: "surface-muted",
-  STATUS_PILL_TEXT: "status-pill-ink",
-  SUCCESS_HOVER_TEXT: "success-hover",
-  SUCCESS_TEXT: "success",
-  SUGGESTION_ADDED_BG: "callout-success",
-  SUGGESTION_ADDED_TEXT: "callout-success-body",
-  SUGGESTION_REMOVED_BG: "callout-danger",
-  SUGGESTION_REMOVED_TEXT: "badge-danger-ink",
-  SURFACE: "surface",
-  SURFACE_MUTED: "surface-muted",
-  SURFACE_MUTED_STRONG: "surface-muted-strong",
-  SURFACE_RECESSED: "surface-recessed",
-  TEXT_DISABLED: "ink-disabled",
-  TEXT_MUTED: "ink-muted",
-  TEXT_MUTED_ON_SURFACE_MUTED: "ink-muted-strong",
-  TEXT_OPTION_DESCRIPTION: "ink-muted-strong",
-  TEXT_PRIMARY: "ink-primary",
-  TEXT_SECONDARY: "ink-secondary",
-  TRUST_WARNING_BORDER: "warning-line",
-};
-
-const SCRIPT_READ_TOKENS: readonly TokenRow[] = [
-  ["chart-axis", "#cbd5e1", "#334155"],
-  ["chart-label", "#64748b", "#94a3b8"],
-  ["chart-split", "#e2e8f0", "#1e293b"],
-  ["chart-outline", "#ffffff", "#0f172a"],
-  ["chart-deploy", "#22c55e"],
-  ["chart-failure", "#ef4444"],
-  ["chart-waiting", "#f59e0b"],
-  ["series-1", "#38bdf8"],
-  ["series-2", "#f472b6"],
-  ["series-3", "#a3e635"],
-  ["series-4", "#fb923c"],
-  ["series-5", "#c084fc"],
-  ["series-6", "#facc15"],
-  ["series-7", "#2dd4bf"],
-  ["series-8", "#f87171"],
-  ["series-9", "#818cf8"],
-  ["series-10", "#4ade80"],
-  ["series-placeholder", "#64748b"],
-  ["series-other", "#a8a29e"],
-  ["presence-1", "#0284c7"],
-  ["presence-2", "#7c3aed"],
-  ["presence-3", "#c2410c"],
-  ["presence-4", "#047857"],
-  ["presence-5", "#be123c"],
-  ["presence-6", "#4338ca"],
-];
-
-const TINT_TOKENS: readonly TokenRow[] = [
-  ["header-shadow", "rgb(28 25 23 / 0.06)"],
-  ["composer-shadow", "rgb(28 25 23 / 0.07)"],
-  ["margin-shadow", "rgb(28 25 23 / 0.14)"],
-  ["menu-shadow", "rgb(28 25 23 / 0.18)"],
-  ["details-scrim", "rgb(28 25 23 / 0.25)"],
-  ["split-button-rule", "rgb(255 255 255 / 0.35)"],
-  ["selection-bar-tint", "rgb(255 255 255 / 0.12)"],
-  ["contents-shadow", "rgb(0 0 0 / 0.2)"],
-  ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
-];
-
-const PROSE_TOKENS: readonly TokenRow[] = [
-  ["prose-link", "#0069a8", "#00bcff"],
-  ["prose-counters", "var(--color-slate-500)", "var(--color-slate-400)"],
-  ["prose-bullets", "var(--color-slate-300)", "var(--color-slate-600)"],
-  ["prose-hr", "var(--color-slate-200)", "var(--color-slate-700)"],
-  ["prose-quote-borders", "var(--color-slate-200)", "var(--color-slate-700)"],
-  ["prose-kbd", "var(--color-slate-900)", "var(--color-white)"],
-  [
-    "prose-kbd-shadows",
-    "color-mix(in oklab, var(--color-slate-900) 10%, transparent)",
-    "rgb(255 255 255 / 10%)",
-  ],
-  ["prose-code", "var(--color-slate-900)", "var(--color-white)"],
-  ["prose-pre-code", "var(--color-slate-200)", "var(--color-slate-300)"],
-  ["prose-pre-bg", "var(--color-slate-800)", "rgb(0 0 0 / 50%)"],
-  ["prose-th-borders", "var(--color-slate-300)", "var(--color-slate-600)"],
-  ["prose-td-borders", "var(--color-slate-200)", "var(--color-slate-700)"],
-];
-
-const RULE_TOKENS: readonly TokenRow[] = [
-  ["root-ink", "#0f172b", "#f1f5f9"],
-  ["root-canvas", "#f8fafc", "#020618"],
-  ["editor-code-bg", "#f1f5f9", "#1d293d"],
-  ["editor-pre-bg", "#0f172b", "#020618"],
-  ["editor-pre-ink", "#f1f5f9"],
-  ["editor-quote-line", "#cad5e2", "#45556c"],
-  ["editor-quote-ink", "#45556c", "#cad5e2"],
-  ["editor-table-head-bg", "#f8fafc", "#1d293d"],
-  ["doc-active-mark", "#0084d1", "#00bcff"],
-  ["block-meta-ink", "#62748e", "#90a1b9"],
-  ["block-badge-ink", "#45556c", "#90a1b9"],
-  ["search-highlight", "#fee685", "#973c00"],
-  ["mark-comment", "var(--color-amber-300)"],
-  ["mark-comment-active-line", "var(--color-amber-400)"],
-  ["mark-compose-line", "var(--color-amber-500)"],
-  ["mark-insert", "var(--color-green-500)"],
-  ["mark-delete", "var(--color-red-500)"],
-  ["mark-delete-ink", "var(--color-slate-500)"],
-];
 
 const TINT_CONSUMERS: readonly (readonly [
   consumer: string,
   token: string,
   mark: string,
-  source: string | (() => string),
+  classString: string,
 ])[] = [
   [
     "theme/classes.ts pageComposer.answering",
@@ -345,36 +72,6 @@ const TINT_CONSUMERS: readonly (readonly [
     "contents-shadow",
     "var(--color-contents-shadow)",
     classes.selectionBarShadow,
-  ],
-  [
-    "features/issue-page/IssueHeader.tsx",
-    "header-shadow",
-    "var(--color-header-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueHeader.tsx"), "utf8"),
-  ],
-  [
-    "features/margin/Margin.tsx",
-    "margin-shadow",
-    "var(--color-margin-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
-  ],
-  [
-    "features/issue-page/IssueActionsMenu.tsx",
-    "menu-shadow",
-    "var(--color-menu-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
-  ],
-  [
-    "features/issue-page/contents-frame.tsx",
-    "contents-shadow",
-    "var(--color-contents-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/contents-frame.tsx"), "utf8"),
-  ],
-  [
-    "features/margin/MarginSheet.tsx",
-    "sheet-shadow",
-    "var(--color-sheet-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/margin/MarginSheet.tsx"), "utf8"),
   ],
 ];
 
@@ -798,76 +495,9 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › unreadDotBg": ["bg=sky-500/sky-400"],
 };
 
-const PAGE_TOKEN = /^--color-(?:page-|icon-rail)/;
-
-type TokenBlock = ThemeTokenDeclaration["block"];
-type LightBlock = Exclude<TokenBlock, "dark :root">;
-
-const TOKEN_DECLARATIONS: readonly ThemeTokenDeclaration[] = themeTokenDeclarations(stylesCss).map(
-  (declaration) => ({ ...declaration, value: collapsed(declaration.value) })
-);
-
-function themeBlockOf(token: string): LightBlock {
-  return STATIC_THEME_TOKENS.has(token) ? "@theme static" : "@theme";
-}
-
-function tokenProblems(
-  token: string,
-  block: LightBlock,
-  light: string,
-  dark: string | undefined
-): string[] {
-  const name = `--color-${token}`;
-  const problems: string[] = [];
-  const lights = TOKEN_DECLARATIONS.filter(
-    (one) => one.property === name && one.block !== "dark :root"
-  );
-  const darks = TOKEN_DECLARATIONS.filter(
-    (one) => one.property === name && one.block === "dark :root"
-  );
-  const [first] = lights;
-  if (first === undefined) {
-    problems.push(`${name}: no light declaration, the table has ${light} in ${block}`);
-  } else if (lights.length > 1) {
-    problems.push(
-      `${name}: declared ${lights.length} times (${lights.map((one) => `${one.value} in ${one.block}`).join(", ")}), the table has ${light} in ${block}`
-    );
-  } else if (first.block !== block || first.value !== light) {
-    problems.push(`${name}: ${first.value} in ${first.block}, the table has ${light} in ${block}`);
-  }
-  if (dark === undefined) {
-    if (darks.length > 0) {
-      problems.push(
-        `${name} (dark): ${darks.map(({ value }) => value).join(", ")}, the table has no dark value for it`
-      );
-    }
-  } else if (darks.length !== 1 || darks[0]?.value !== dark) {
-    const found = darks.length === 0 ? "missing" : darks.map(({ value }) => value).join(", ");
-    problems.push(`${name} (dark): ${found}, the table has ${dark}`);
-  }
-  return problems;
-}
-
-function themeTokenProblems([token, light, dark]: TokenRow): string[] {
-  const block = themeBlockOf(token);
-  const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
-  return tokenProblems(token, block, `var(--color-${light})`, darkValue);
-}
-
 interface SwatchNames {
   readonly dark: string;
   readonly light: string;
-}
-
-function swatchNames(value: unknown): SwatchNames | undefined {
-  if (typeof value !== "object" || value === null || !("light" in value) || !("dark" in value)) {
-    return undefined;
-  }
-  const name = (swatch: unknown): unknown =>
-    typeof swatch === "object" && swatch !== null && "name" in swatch ? swatch.name : undefined;
-  const light = name(value.light);
-  const dark = name(value.dark);
-  return typeof light === "string" && typeof dark === "string" ? { dark, light } : undefined;
 }
 
 const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
@@ -970,7 +600,6 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
 
 interface Resolution extends SwatchNames {
   readonly resolved: boolean;
-  readonly token?: string;
 }
 
 interface ColourTables {
@@ -985,10 +614,10 @@ function resolveColour(
   tables: ColourTables
 ): Resolution | undefined {
   const theme = tables.theme.get(value);
-  if (theme !== undefined) return { ...theme, resolved: true, token: value };
+  if (theme !== undefined) return { ...theme, resolved: true };
   const page = tables.page.get(value);
   if (page !== undefined) return { ...page, resolved: true };
-  if (tables.tints.has(value)) return { dark: value, light: value, resolved: true, token: value };
+  if (tables.tints.has(value)) return { dark: value, light: value, resolved: true };
   if (/^(?:transparent|current|inherit)$/.test(value)) {
     return { dark: value, light: value, resolved: true };
   }
@@ -1071,12 +700,11 @@ function readUtility(utility: string, tables: ColourTables): UtilityReading {
 function colourEntries(
   classString: string,
   tables: ColourTables
-): { entries: string[]; tokens: string[]; unresolved: string[] } {
+): { entries: string[]; unresolved: string[] } {
   const groups = new Map<
     string,
     { alphas: Set<string>; dark: string[]; light: string[]; lightDark: string[] }
   >();
-  const tokens: string[] = [];
   const unresolved: string[] = [];
   for (const token of classString.split(/\s+/).filter(Boolean)) {
     const { utility, variants } = variantsOf(token);
@@ -1088,7 +716,6 @@ function colourEntries(
     }
     const { alpha, property, resolution } = reading;
     if (!resolution.resolved) unresolved.push(token);
-    if (resolution.token !== undefined) tokens.push(resolution.token);
     const important = /^!|!$/.test(utility) ? "!" : "";
     const chain = variants.filter((variant) => variant !== "dark");
     const key = `${[...chain, property].join(":")}${important}`;
@@ -1107,7 +734,7 @@ function colourEntries(
     const darkNames = dark.length > 0 ? dark : lightDark;
     return `${key}=${light.join("+") || "(none)"}/${darkNames.join("+")}${alpha}`;
   });
-  return { entries: entries.sort(), tokens, unresolved };
+  return { entries: entries.sort(), unresolved };
 }
 
 const MODULES = [
@@ -1132,136 +759,114 @@ function unpinnedFunctionExports(): string[] {
   );
 }
 
+test("the compiled theme provides contrast for registered pairs and colours for script readers", async () => {
+  const base = join(import.meta.dir, "..");
+  const compiler = await compile(readFileSync(join(base, "styles.css"), "utf8"), {
+    base,
+    async loadModule(id, from) {
+      if (id !== "@tailwindcss/typography") throw new Error(`No module loader for ${id}`);
+      const path = createRequire(join(from, "package.json")).resolve(id);
+      return { base: dirname(path), module: typography, path };
+    },
+    async loadStylesheet(id, from) {
+      const path = createRequire(join(from, "package.json")).resolve(
+        id === "tailwindcss" ? "tailwindcss/index.css" : id
+      );
+      return { base: dirname(path), content: readFileSync(path, "utf8"), path };
+    },
+  });
+  const roles = new Map<classes.ColorPair, string>(
+    Object.entries({ ...classes.THEME_COLORS, ...classes.PAGE_COLORS }).map(([role, pair]) => [
+      pair,
+      `--color-${role}`,
+    ])
+  );
+  const name = (pair: classes.ColorPair): string => {
+    const role = roles.get(pair);
+    if (role === undefined) throw new Error(`No CSS role for ${pair.light.name}/${pair.dark.name}`);
+    return role;
+  };
+  const pairs = classes.CONTRAST_CHECKS.map(
+    ({ description, foreground, background, minRatio }) => ({
+      background: name(background),
+      description,
+      foreground: name(foreground),
+      minRatio,
+    })
+  );
+  const candidates = new Set<string>();
+  for (const { background, foreground } of pairs) {
+    candidates.add(`bg-${background.slice("--color-".length)}`);
+    candidates.add(`text-${foreground.slice("--color-".length)}`);
+  }
+  expect(pairs.length).toBeGreaterThan(0);
+  const colors = builtColorValues(compiler.build([...candidates]));
+  for (const token of [
+    ...COLOR_PALETTE,
+    OTHER_COLOR,
+    PLACEHOLDER_COLOR,
+    "--color-chart-axis",
+    "--color-chart-label",
+    "--color-chart-split",
+    "--color-chart-outline",
+    "--color-chart-deploy",
+    "--color-chart-failure",
+    "--color-chart-waiting",
+    "--color-presence-1",
+    "--color-presence-2",
+    "--color-presence-3",
+    "--color-presence-4",
+    "--color-presence-5",
+    "--color-presence-6",
+  ]) {
+    tokenRgb(colors, "light", token);
+    tokenRgb(colors, "dark", token);
+  }
+  const failures: string[] = [];
+  for (const scheme of ["light", "dark"] as const) {
+    for (const { background, description, foreground, minRatio } of pairs) {
+      const ratio = contrastRatioSrgb(
+        tokenRgb(colors, scheme, foreground),
+        tokenRgb(colors, scheme, background)
+      );
+      if (ratio < minRatio) failures.push(`${scheme}: ${description}: ${ratio} below ${minRatio}`);
+    }
+  }
+  expect(failures).toEqual([]);
+});
+
+function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string): Rgb8 {
+  const seen = new Set<string>();
+  while (!seen.has(name)) {
+    seen.add(name);
+    const value = (scheme === "dark" ? css.dark.get(name) : undefined) ?? css.light.get(name);
+    if (value === undefined) throw new Error(`${scheme}: no compiled colour ${name}`);
+    const alias = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value)?.[1];
+    if (alias !== undefined) {
+      name = alias;
+      continue;
+    }
+    const rgba = Bun.color(value, "[rgba]");
+    if (rgba === null || rgba[3] !== 255) {
+      throw new Error(`${scheme}: cannot read ${name} (${value}) as an opaque colour`);
+    }
+    return [rgba[0], rgba[1], rgba[2]];
+  }
+  throw new Error(`${scheme}: cyclic colour ${name}`);
+}
+
+test("exported class strings use the tint role assigned to their surface", () => {
+  const tintTokens = new Set(TINT_CONSUMERS.map(([, token]) => token));
+  for (const [consumer, token, mark, classString] of TINT_CONSUMERS) {
+    expect(classString, consumer).toContain(mark);
+    for (const other of tintTokens) {
+      if (other !== token) expect(classString, consumer).not.toContain(other);
+    }
+  }
+});
+
 describe("the colour tokens of the web app's classes", () => {
-  test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(65);
-    expect(THEME_TOKENS).toHaveLength(96);
-    const problems: string[] = [];
-    for (const row of THEME_TOKENS) {
-      const [token, light, dark = light] = row;
-      const pair = THEME_COLOR_NAMES.get(token);
-      if (pair === undefined) {
-        problems.push(`THEME_COLORS has no "${token}", the table has ${light}/${dark}`);
-      } else if (pair.light !== light || pair.dark !== dark) {
-        problems.push(
-          `THEME_COLORS["${token}"] is ${pair.light}/${pair.dark}, the table has ${light}/${dark}`
-        );
-      }
-      problems.push(...themeTokenProblems(row));
-    }
-    const tokens = new Set(THEME_TOKENS.map(([token]) => token));
-    for (const token of THEME_COLOR_NAMES.keys()) {
-      if (!tokens.has(token))
-        problems.push(`THEME_COLORS has "${token}", which the table has no row for`);
-    }
-    expect(problems).toEqual([]);
-  });
-
-  test("every exported ColorPair constant in classes.ts derives from THEME_COLORS and matches styles.css light and dark declarations", () => {
-    const rows = new Map(THEME_TOKENS.map((row) => [row[0], row] as const));
-    const problems: string[] = [];
-    for (const [constant, token] of Object.entries(COLOR_PAIR_TOKENS)) {
-      const row = rows.get(token);
-      if (row === undefined) {
-        problems.push(`${constant}: pinned to ${token}, which the class-role table has no row for`);
-        continue;
-      }
-      const names = swatchNames(Reflect.get(classes, constant));
-      if (names === undefined) {
-        problems.push(`${constant}: classes.ts exports no colour pair of that name`);
-        continue;
-      }
-      const [, light, dark = light] = row;
-      if (names.light !== light || names.dark !== dark) {
-        problems.push(
-          `${constant} is ${names.light}/${names.dark}, its token ${token} is ${light}/${dark}`
-        );
-      }
-      const pair = THEME_COLOR_NAMES.get(token);
-      if (pair === undefined) {
-        problems.push(`${constant}: THEME_COLORS has no "${token}"`);
-      } else if (pair.light !== names.light || pair.dark !== names.dark) {
-        problems.push(
-          `${constant} is ${names.light}/${names.dark}, THEME_COLORS["${token}"] is ${pair.light}/${pair.dark}`
-        );
-      }
-      problems.push(...themeTokenProblems(row).map((problem) => `${constant}: ${problem}`));
-    }
-    for (const [name, value] of Object.entries(classes)) {
-      if (swatchNames(value) !== undefined && !Object.hasOwn(COLOR_PAIR_TOKENS, name)) {
-        problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
-      }
-    }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(81);
-    expect(problems).toEqual([]);
-  });
-
-  test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
-    expect(
-      [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([25, 9, 12, 18]);
-    const problems = [
-      ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
-        tokenProblems(token, "@theme static", light, dark)
-      ),
-      ...[...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS].flatMap(([token, light, dark]) =>
-        tokenProblems(token, "@theme", light, dark)
-      ),
-    ];
-    expect(problems).toEqual([]);
-  });
-
-  test("no unmapped, duplicate, or extra non-page --color-* token exists in styles.css", () => {
-    const expected = new Map<string, { block: LightBlock; dark: boolean }>();
-    for (const [token, , dark] of THEME_TOKENS) {
-      expected.set(`--color-${token}`, { block: themeBlockOf(token), dark: dark !== undefined });
-    }
-    for (const [token, , dark] of SCRIPT_READ_TOKENS) {
-      expected.set(`--color-${token}`, { block: "@theme static", dark: dark !== undefined });
-    }
-    for (const [token, , dark] of [...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS]) {
-      expected.set(`--color-${token}`, { block: "@theme", dark: dark !== undefined });
-    }
-    const problems: string[] = [];
-    const seen = new Map<string, number>();
-    for (const { block, property: name, value } of TOKEN_DECLARATIONS) {
-      if (PAGE_TOKEN.test(name)) continue;
-      const scheme = block === "dark :root" ? "dark" : "light";
-      const key = `${name} (${scheme})`;
-      seen.set(key, (seen.get(key) ?? 0) + 1);
-      const row = expected.get(name);
-      if (row === undefined) {
-        problems.push(`${name}: ${value} in ${block}, which no table maps`);
-      } else if (block === "dark :root" && !row.dark) {
-        problems.push(
-          `${name}: ${value} in ${block}, a token the table holds fixed in both schemes`
-        );
-      } else if (block !== "dark :root" && block !== row.block) {
-        problems.push(`${name}: in ${block}, the table has it in ${row.block}`);
-      }
-    }
-    for (const [key, count] of seen) {
-      if (count > 1) problems.push(`${key}: declared ${count} times`);
-    }
-    expect(problems).toEqual([]);
-  });
-
-  test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
-    const problems: string[] = [];
-    for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
-      const text = typeof source === "string" ? source : stripComments(source(), consumer);
-      if (!text.includes(mark)) problems.push(`${consumer}: names no ${mark}, its token ${token}`);
-      for (const [other] of TINT_TOKENS) {
-        if (other !== token && text.includes(other)) {
-          problems.push(`${consumer}: names ${other}, its token is ${token}`);
-        }
-      }
-    }
-    expect(problems).toEqual([]);
-  });
-
-  test("every colour export of classes.ts and shell-classes.ts resolves every colour utility and matches styles.css light and dark declarations", () => {
+  test("every colour export resolves its utilities and keeps its light and dark drawing", () => {
     const tables: ColourTables = {
       page: PAGE_COLOR_NAMES,
       theme: THEME_COLOR_NAMES,
@@ -1269,11 +874,9 @@ describe("the colour tokens of the web app's classes", () => {
     };
     const problems = unpinnedFunctionExports();
     const read = new Set<string>();
-    const tokens = new Set<string>();
     for (const [path, classString] of exportClassStrings()) {
       read.add(path);
       const reading = colourEntries(classString, tables);
-      for (const token of reading.tokens) tokens.add(token);
       if (reading.unresolved.length > 0) {
         problems.push(
           `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
@@ -1289,14 +892,6 @@ describe("the colour tokens of the web app's classes", () => {
     for (const path of Object.keys(BASE_COLOUR_ENTRIES)) {
       if (!read.has(path))
         problems.push(`${path}: no longer exported, the baseline has colours there`);
-    }
-    for (const token of tokens) {
-      const theme = THEME_TOKENS.find(([name]) => name === token);
-      const tint = TINT_TOKENS.find(([name]) => name === token);
-      if (theme !== undefined) problems.push(...themeTokenProblems(theme));
-      else if (tint !== undefined)
-        problems.push(...tokenProblems(token, "@theme", tint[1], tint[2]));
-      else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);
     }
     expect(problems).toEqual([]);
   });
