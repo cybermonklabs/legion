@@ -148,7 +148,7 @@ func TestReadCancellationTellsATimeoutFromACallerThatLeft(t *testing.T) {
 
 // The server's cancel of a statement whose request's client ended it comes back as a 57014, not
 // context.Canceled, so a reader of a client's close on a statement's error takes a 57014 that came
-// back once the statement's context had ended canceled, and context.Canceled as before; a 57014 on
+// back once the statement's context had ended canceled, and takes context.Canceled too; a 57014 on
 // a live context, or on one that ended at its own deadline, is the statement's own bound. A
 // statement_timeout that the close raced reads as the close, as the client has gone either way.
 func TestClientLeftReadsACancelsAnswerOnAnEndedContext(t *testing.T) {

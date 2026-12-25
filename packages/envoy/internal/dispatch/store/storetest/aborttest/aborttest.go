@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -98,20 +99,21 @@ func AdvisoryLockHolders(t testing.TB, q Querier) []uint32 {
 	return holders
 }
 
-// Idler is a pool whose idle connections KeptBackends reads: a store.Pool or a pgxpool.Pool.
+// Idler is a pool whose idle connections KeptLockHolders reads: a store.Pool or a pgxpool.Pool.
 type Idler interface {
 	AcquireAllIdle(ctx context.Context) []*pgxpool.Conn
 }
 
-// KeptBackends lists the backends of the idle connections pool keeps, which its next acquires
-// hand out.
-func KeptBackends(pool Idler) []uint32 {
-	var backends []uint32
+// KeptLockHolders lists the backends of the idle connections pool keeps, which its next acquires
+// hand out, that hold a granted advisory lock (AdvisoryLockHolders, read on q).
+func KeptLockHolders(t testing.TB, pool Idler, q Querier) []uint32 {
+	t.Helper()
+	var kept []uint32
 	for _, conn := range pool.AcquireAllIdle(context.Background()) {
-		backends = append(backends, conn.Conn().PgConn().PID())
+		kept = append(kept, conn.Conn().PgConn().PID())
 		conn.Release()
 	}
-	return backends
+	return slices.DeleteFunc(AdvisoryLockHolders(t, q), func(holder uint32) bool { return !slices.Contains(kept, holder) })
 }
 
 // Execer runs a statement: a store.Pool, a pgxpool.Pool or a transaction.

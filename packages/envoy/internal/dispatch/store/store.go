@@ -139,7 +139,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off"}
+var sessionSettings = map[string]string{"jit": "off", "standard_conforming_strings": "on", "client_encoding": "UTF8"}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -147,18 +147,23 @@ func applySessionSettings(config *pgx.ConnConfig) {
 	}
 }
 
-// PoolConfig is the configuration the store opens its pools from, on databaseURL. Where the
+// PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
+// starts with jit off, and with standard_conforming_strings on and client_encoding UTF8, which pgx
+// needs to send a statement's arguments on the simple protocol (ExecSessionLockWait). Where the
 // client of a request ends it while one of the request's statements runs
 // (accesslog.ClientEnded), each connection cancels that statement and keeps the connection only
-// where, within AbortedStatementBound, the cancel's own connection was closed from the far end,
-// which the server does once it has taken the cancel, and the statement ended with a 57014 of a
-// cancel request (accesslog.CancelRequested). That close is read on the connection the dialer
-// made, so it shows the server's close only through a proxy that relays it, as the deployment's
-// database proxy does, holding a cancel's connection open up to the 2.8 s a cancel took at its
-// slowest; a proxy that closes its side before it forwards the cancel would read as delivered.
-// CancelRequest answers nil also when the bound cuts its read with the cancel still in a proxy, so
-// its answer alone shows nothing; a 57014 alone can be another session's cancel
-// (pg_cancel_backend), behind which the server's own can still land; and pgx's
+// where CancelRequest answered nil, the cancel's own connection was closed from the far end within
+// AbortedStatementBound, which the server does once it has taken the cancel, and the statement
+// ended with a 57014 of a cancel request (accesslog.CancelRequested). The server's close is read
+// as the cancel socket's EOF or reset, whether or not TLS runs over it, the reset being what
+// follows when the client's close_notify reaches a server socket that is closing: crypto/tls stops
+// its read at the server's close_notify and sends its own, so that socket is read to its end,
+// within the bound, as pgx closes it. The close shows the server's own only through a proxy that
+// relays it, as the deployment's database proxy does, holding a cancel's connection open up to the
+// 2.8 s a cancel took at its slowest; a proxy that closes its side before it forwards the cancel
+// would read as delivered. CancelRequest answers nil also when the bound cuts its read with the
+// cancel still in a proxy, so its answer alone shows nothing; a 57014 alone can be another
+// session's cancel (pg_cancel_backend), behind which the server's own can still land; and pgx's
 // CancelRequestContextWatcherHandler hands a connection back 100 ms after its cancel whether the
 // cancel landed or not. A late cancel can end the connection's next statement
 // (https://github.com/authzed/spicedb/issues/2434). Any other ended context closes the

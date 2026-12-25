@@ -2,11 +2,18 @@ package store
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,21 +52,33 @@ import (
 // cancel, and another session's pg_cancel_backend ends the aborted statement with the same 57014:
 // the pool hands that connection out no more, since the cancel behind it could land on its next
 // statement. In (d) the cancel's own connection is refused, and in (e) the cancel is held past the
-// bound: either way the aborted connection closes. An abort near a session-level lock leaves no
-// connection the pool kept holding the lock, an ended request's commit rolls back and answers the
-// request's error, a detached write of that request still commits, and the four pools that close
-// their connection on every ended context do so on an abort.
+// bound: either way the aborted connection closes. The TLS rows run the pool over TLS, as
+// sslmode=require and sslmode=verify-full render it, through the proxy, which answers the
+// SSLRequest, ends TLS with a test certificate and relays plaintext to Postgres. Once Postgres has
+// taken a forwarded cancel, the proxy ends the cancel's connection with close_notify, as
+// PostgreSQL does, and then either with a FIN or, once the client's own close_notify arrives, with
+// a reset, as PostgreSQL's close answers a close_notify that reaches it as it closes: either way
+// the aborted statement keeps its connection. One whose cancel the proxy holds past the bound
+// closes it, and the two-canceller row keeps no connection. Rows (a) and (b) run over TLS too
+// where the test database is a TLS server (DISPATCH_TEST_DATABASE_URL with sslmode=require). An
+// abort near a session-level lock leaves no connection the pool kept holding the lock, an ended
+// request's commit rolls back and answers the request's error, a detached write of that request
+// still commits, and the four pools that close their connection on every ended context do so on
+// an abort.
 //
 // Controls: PoolConfig with pgx's own handler, and rows (a) and (b) see NewConnsCount rise; pgx's
 // CancelRequestContextWatcherHandler with its DeadlineDelay at AbortedStatementBound, and row (c)
 // sees a reused connection's next statement fail with 57014; the keep rule without its reading of
 // the cancel connection's close, and (c)'s second row sees its next statement run on the aborted
-// backend with no new connection; ExecSessionLockWait's statement on conn.Exec with no close on
-// its error, and the GitHub GraphQL slot's row finds a kept backend holding the lock;
-// accesslog.ClientEnded without its reading of the context's own end, and the detached write
-// rolls back.
+// backend with no new connection; that close read without the socket's read to its end as pgx
+// closes it, and the TLS rows that keep their connection, and rows (a) and (b) over a TLS server,
+// see a new connection; that read without its reading of a reset, and the TLS rows whose proxy
+// resets, and rows (a) and (b) over a TLS server, see a new connection; ExecSessionLockWait's
+// statement on conn.Exec with no close on its error, and the GitHub GraphQL slot's row finds a kept
+// backend holding the lock; accesslog.ClientEnded without its reading of the context's own end,
+// and the detached write rolls back.
 //
-//nolint:paralleltest // rows (d) and (e) hold wall-clock bounds (a refused cancel closes within 1 s of the abort; a held one within AbortedStatementBound and 1 s), and row (c) needs the held cancels' statements answered inside AbortedStatementBound: the parallel tests' load could break either.
+//nolint:paralleltest // rows (d) and (e) and the TLS held row hold wall-clock bounds (a refused cancel closes within 1 s of the abort; a held one within AbortedStatementBound and 1 s), and row (c) needs the held cancels' statements answered inside AbortedStatementBound: the parallel tests' load could break either.
 func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	t.Run("the README states AbortedStatementBound", func(t *testing.T) {
 		bound := readmeAbortBound(t)
@@ -163,7 +182,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	})
 
 	t.Run("(c) a held cancel lands on no connection the pool hands out", func(t *testing.T) {
-		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce)
+		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce, nil)
 		pool := abortPool(t, database, proxy.carries(4))
 		warmConnections(t, pool.pool, 4)
 		lockerHold := holdAbortRow(t, watch, 1)
@@ -259,7 +278,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	})
 
 	t.Run("(c) a statement another session cancels while the server's cancel is held keeps no connection", func(t *testing.T) {
-		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, relaysCancelClose)
+		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, relaysCancelClose, nil)
 		pool := abortPool(t, database, proxy.carries(1))
 		warmConnections(t, pool.pool, 1)
 		before := pool.pool.Stat().NewConnsCount()
@@ -290,7 +309,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	})
 
 	t.Run("(d) an aborted connection whose cancel is refused closes at once", func(t *testing.T) {
-		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce)
+		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce, nil)
 		pool := abortPool(t, database, proxy.carries(1))
 		warmConnections(t, pool.pool, 1)
 		before, accepted := pool.pool.Stat().NewConnsCount(), proxy.acceptedCount()
@@ -331,7 +350,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	})
 
 	t.Run("(e) an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
-		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce)
+		proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce, nil)
 		pool := abortPool(t, database, proxy.carries(1))
 		warmConnections(t, pool.pool, 1)
 		before := pool.pool.Stat().NewConnsCount()
@@ -368,6 +387,129 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}
 	})
 
+	serverTLS, roots := abortTestCertificates(t)
+	for _, mode := range []struct {
+		name   string
+		client *tls.Config
+	}{
+		{"sslmode=require", &tls.Config{InsecureSkipVerify: true}},
+		{"sslmode=verify-full", &tls.Config{RootCAs: roots, ServerName: "localhost"}},
+	} {
+		overTLS := func(proxy *cancelProxy) func(*pgxpool.Config) {
+			return func(config *pgxpool.Config) {
+				proxy.carries(1)(config)
+				config.ConnConfig.TLSConfig = mode.client.Clone()
+			}
+		}
+
+		for _, end := range []struct {
+			name   string
+			answer cancelAnswer
+		}{
+			{"close_notify and FIN", relaysCancelClose},
+			{"close_notify, then a reset of the client's own", relaysCancelReset},
+		} {
+			t.Run("TLS ("+mode.name+"): an aborted statement whose cancel the server takes and ends with "+end.name+" keeps its connection", func(t *testing.T) {
+				proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, end.answer, serverTLS)
+				pool := abortPool(t, database, overTLS(proxy))
+				warmConnections(t, pool.pool, 1)
+				before := pool.pool.Stat().NewConnsCount()
+				marker := "abort over TLS, " + mode.name + ", " + end.name
+				request := aborttest.Serve(t, func(ctx context.Context) error {
+					_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+					return err
+				})
+				backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+				request.End()
+				held := testwait.Receive(t, "the server's cancel at the proxy", proxy.held)
+				if held.pid != backend {
+					t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.pid, backend)
+				}
+				proxy.forward(t, held)
+				err := request.Answer(t, "the aborted sleep")
+				next := backendRunning(t, pool.pool)
+				if after := pool.pool.Stat().NewConnsCount(); after != before {
+					t.Errorf("the pool dialed %d connections after the abort, want none", after-before)
+				}
+				if next != backend {
+					t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
+				}
+				if !accesslog.CancelRequested(err) {
+					t.Errorf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
+				}
+			})
+		}
+
+		t.Run("TLS ("+mode.name+"): an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
+			proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, closesCancelAtOnce, serverTLS)
+			pool := abortPool(t, database, overTLS(proxy))
+			warmConnections(t, pool.pool, 1)
+			before := pool.pool.Stat().NewConnsCount()
+			marker := "abort over TLS held past the bound, " + mode.name
+			var closed bool
+			var closedAt time.Time
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				conn, err := pool.pool.Acquire(ctx)
+				if err != nil {
+					return err
+				}
+				defer conn.Release()
+				_, err = conn.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+				closed, closedAt = conn.Conn().IsClosed(), time.Now()
+				return err
+			})
+			backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+			request.End()
+			held := testwait.Receive(t, "the sleep's cancel at the proxy", proxy.held)
+			err := request.Answer(t, "the sleep whose cancel is held")
+			if held.pid != backend {
+				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.pid, backend)
+			}
+			proxy.forward(t, held)
+			if err == nil || !closed {
+				t.Fatalf("the sleep whose cancel is held answered %v on a connection closed: %t, want an error on a closed connection", err, closed)
+			}
+			if took := closedAt.Sub(request.Ended()); took >= AbortedStatementBound+time.Second {
+				t.Errorf("the connection closed %s after its request ended, want within the bound of %s", took, AbortedStatementBound)
+			}
+			backendRunning(t, pool.pool)
+			if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
+				t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
+			}
+		})
+
+		t.Run("TLS ("+mode.name+"): a statement another session cancels while the server's cancel is held keeps no connection", func(t *testing.T) {
+			proxy := newCancelProxy(t, database.Pool.Config().ConnConfig, relaysCancelClose, serverTLS)
+			pool := abortPool(t, database, overTLS(proxy))
+			warmConnections(t, pool.pool, 1)
+			before := pool.pool.Stat().NewConnsCount()
+			marker := "abort over TLS, two cancellers, " + mode.name
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+				return err
+			})
+			backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+			request.End()
+			held := testwait.Receive(t, "the server's cancel at the proxy", proxy.held)
+			if held.pid != backend {
+				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.pid, backend)
+			}
+			if _, err := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); err != nil {
+				t.Fatalf("cancel backend %d from another session: %v", backend, err)
+			}
+			if err := request.Answer(t, "the sleep another session cancelled"); !accesslog.CancelRequested(err) {
+				t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
+			}
+			next := backendRunning(t, pool.pool)
+			if next == backend {
+				t.Errorf("the next statement ran on backend %d, the one whose cancel the proxy still holds, want a new connection", next)
+			}
+			if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
+				t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the one whose cancel was never delivered", after-before)
+			}
+		})
+	}
+
 	t.Run("an abort near the GitHub GraphQL slot's lock leaves no kept connection holding it", func(t *testing.T) {
 		aborttest.ShadowLocks(t, watch)
 		pool := abortPool(t, database, aborttest.ShadowedLocks)
@@ -390,11 +532,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
 		}
-		kept := aborttest.KeptBackends(slots)
-		for _, holding := range aborttest.AdvisoryLockHolders(t, watch) {
-			if slices.Contains(kept, holding) {
-				t.Errorf("backend %d holds an advisory lock and the pool kept it (the lock was granted to backend %d)", holding, holder)
-			}
+		for _, holding := range aborttest.KeptLockHolders(t, slots, watch) {
+			t.Errorf("backend %d holds an advisory lock and the pool kept it (the lock was granted to backend %d)", holding, holder)
 		}
 	})
 
@@ -738,7 +877,10 @@ func awaitRunning(t *testing.T, watch *Pool, marker string, queued bool, want in
 
 const pgxCancelGuard = 100 * time.Millisecond
 
-const cancelRequestCode = 80877102
+const (
+	cancelRequestCode = 80877102
+	sslRequestCode    = 80877103
+)
 
 type heldCancel struct {
 	pid    uint32
@@ -751,12 +893,14 @@ type cancelAnswer int
 const (
 	closesCancelAtOnce cancelAnswer = iota
 	relaysCancelClose
+	relaysCancelReset
 )
 
 type cancelProxy struct {
 	network, address string
 	at               string
 	answer           cancelAnswer
+	serverTLS        *tls.Config
 	held             chan heldCancel
 
 	mu       sync.Mutex
@@ -767,14 +911,14 @@ type cancelProxy struct {
 	carrying sync.WaitGroup
 }
 
-func newCancelProxy(t *testing.T, config *pgx.ConnConfig, answer cancelAnswer) *cancelProxy {
+func newCancelProxy(t *testing.T, config *pgx.ConnConfig, answer cancelAnswer, serverTLS *tls.Config) *cancelProxy {
 	t.Helper()
 	network, address := pgconn.NetworkAddress(config.Host, config.Port)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the proxy: %v", err)
 	}
-	proxy := &cancelProxy{network: network, address: address, at: listener.Addr().String(), answer: answer, held: make(chan heldCancel, 64)}
+	proxy := &cancelProxy{network: network, address: address, at: listener.Addr().String(), answer: answer, serverTLS: serverTLS, held: make(chan heldCancel, 64)}
 	proxy.serve(listener)
 	t.Cleanup(proxy.close)
 	return proxy
@@ -830,6 +974,17 @@ func (p *cancelProxy) carry(client net.Conn) {
 		_ = client.Close()
 		return
 	}
+	if p.serverTLS != nil && binary.BigEndian.Uint32(head[4:8]) == sslRequestCode {
+		if _, err := client.Write([]byte{'S'}); err != nil {
+			_ = client.Close()
+			return
+		}
+		client = tls.Server(client, p.serverTLS)
+		if _, err := io.ReadFull(client, head[:]); err != nil {
+			_ = client.Close()
+			return
+		}
+	}
 	length := binary.BigEndian.Uint32(head[0:4])
 	if binary.BigEndian.Uint32(head[4:8]) == cancelRequestCode && length >= 12 && length <= 1024 {
 		packet := make([]byte, length)
@@ -839,7 +994,7 @@ func (p *cancelProxy) carry(client net.Conn) {
 			return
 		}
 		cancel := heldCancel{pid: binary.BigEndian.Uint32(packet[8:12]), packet: packet}
-		if p.answer == relaysCancelClose {
+		if p.answer != closesCancelAtOnce {
 			cancel.client = client
 		} else {
 			_ = client.Close()
@@ -886,8 +1041,27 @@ func (p *cancelProxy) forward(t *testing.T, cancel heldCancel) {
 	}
 	_, _ = io.Copy(io.Discard, conn)
 	if cancel.client != nil {
-		_ = cancel.client.Close()
+		p.endCancel(cancel.client)
 	}
+}
+
+func (p *cancelProxy) endCancel(client net.Conn) {
+	session, ok := client.(*tls.Conn)
+	if !ok {
+		_ = client.Close()
+		return
+	}
+	raw := session.NetConn().(*net.TCPConn)
+	_ = session.CloseWrite()
+	if p.answer == relaysCancelClose {
+		_ = raw.CloseWrite()
+	}
+	_ = session.SetReadDeadline(time.Now().Add(AbortedStatementBound))
+	_, _ = io.Copy(io.Discard, session)
+	if p.answer == relaysCancelReset {
+		_ = raw.SetLinger(0)
+	}
+	_ = raw.Close()
 }
 
 func (p *cancelProxy) refuse(t *testing.T) {
@@ -928,4 +1102,48 @@ func (p *cancelProxy) close() {
 		_ = socket.Close()
 	}
 	p.carrying.Wait()
+}
+
+func abortTestCertificates(t *testing.T) (*tls.Config, *x509.CertPool) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("make the test CA's key: %v", err)
+	}
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "abort test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("make the test CA: %v", err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("read the test CA: %v", err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("make the proxy's key: %v", err)
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("make the proxy's certificate: %v", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}}, roots
 }

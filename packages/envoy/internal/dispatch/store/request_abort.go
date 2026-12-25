@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,7 @@ type requestAbort struct {
 
 type sentCancel struct {
 	answered     chan struct{}
+	sent         bool
 	delivered    bool
 	acknowledged bool
 }
@@ -79,7 +81,9 @@ func (a *requestAbort) HandleCancel(ctx context.Context) {
 		defer stop()
 		if err := a.pgConn.CancelRequest(cancelCtx); err != nil {
 			_ = conn.SetDeadline(time.Now())
+			return
 		}
+		cancel.sent = true
 	}()
 }
 
@@ -98,7 +102,7 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	acknowledged := cancel.acknowledged
 	a.cancel = nil
 	a.mu.Unlock()
-	if !cancel.delivered || !acknowledged {
+	if !cancel.sent || !cancel.delivered || !acknowledged {
 		a.pgConn.CustomData()[abortedKey] = true
 	}
 }
@@ -106,24 +110,53 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 func confirmCancelDelivery(dial pgconn.DialFunc) pgconn.DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
-		if cancel, ok := ctx.Value(cancelDeliveryKey{}).(*sentCancel); ok && err == nil {
-			return &cancelConn{Conn: conn, cancel: cancel}, nil
+		cancel, ok := ctx.Value(cancelDeliveryKey{}).(*sentCancel)
+		if !ok || err != nil {
+			return conn, err
 		}
-		return conn, err
+		deadline, _ := ctx.Deadline()
+		return &cancelConn{Conn: conn, cancel: cancel, deadline: deadline}, nil
 	}
 }
 
 type cancelConn struct {
 	net.Conn
-	cancel *sentCancel
+	cancel   *sentCancel
+	deadline time.Time
+	unread   bool
+	closing  sync.Once
+	closeErr error
+}
+
+func (c *cancelConn) Write(b []byte) (int, error) {
+	c.unread = true
+	return c.Conn.Write(b)
 }
 
 func (c *cancelConn) Read(b []byte) (int, error) {
+	c.unread = false
 	n, err := c.Conn.Read(b)
 	if errors.Is(err, io.EOF) {
 		c.cancel.delivered = true
 	}
 	return n, err
+}
+
+func (c *cancelConn) Close() error {
+	c.closing.Do(func() {
+		if c.unread && !c.cancel.delivered && !c.deadline.IsZero() && c.Conn.SetReadDeadline(c.deadline) == nil {
+			var rest [64]byte
+			for {
+				_, err := c.Conn.Read(rest[:])
+				if err != nil {
+					c.cancel.delivered = errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+					break
+				}
+			}
+		}
+		c.closeErr = c.Conn.Close()
+	})
+	return c.closeErr
 }
 
 func (a *requestAbort) noteError(err *pgconn.PgError) {

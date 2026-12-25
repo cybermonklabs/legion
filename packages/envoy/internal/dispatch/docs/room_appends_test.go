@@ -1086,11 +1086,8 @@ func TestARoomAppendEndedOnceItHoldsTheRoomsLockLeavesNoKeptConnectionHoldingIt(
 		t.Fatalf("the append ended once it held the room's lock answered %v, want context.Canceled", err)
 	}
 
-	kept := aborttest.KeptBackends(appends)
-	for _, holder := range aborttest.AdvisoryLockHolders(t, database.Pool) {
-		if slices.Contains(kept, holder) {
-			t.Fatalf("backend %d of the room-appends pool still holds an advisory lock after the ended append", holder)
-		}
+	for _, holder := range aborttest.KeptLockHolders(t, appends, database.Pool) {
+		t.Fatalf("backend %d of the room-appends pool still holds an advisory lock after the ended append", holder)
 	}
 	if failed := testwait.Until(t, "another session to take the room's lock", func() (error, bool) {
 		var took bool

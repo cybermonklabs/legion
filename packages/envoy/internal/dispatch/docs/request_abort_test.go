@@ -238,10 +238,7 @@ func newRoomLockHolder(t *testing.T, database *store.Store, before []uint32, wha
 
 func requireNoKeptRoomLockHolder(t *testing.T, database, pool *store.Store, granted uint32) {
 	t.Helper()
-	kept := aborttest.KeptBackends(pool.Pool)
-	for _, holder := range aborttest.AdvisoryLockHolders(t, database.Pool) {
-		if slices.Contains(kept, holder) {
-			t.Errorf("backend %d holds an advisory lock and the pool kept it (the room's lock was granted to backend %d)", holder, granted)
-		}
+	for _, holder := range aborttest.KeptLockHolders(t, pool.Pool, database.Pool) {
+		t.Errorf("backend %d holds an advisory lock and the pool kept it (the room's lock was granted to backend %d)", holder, granted)
 	}
 }
