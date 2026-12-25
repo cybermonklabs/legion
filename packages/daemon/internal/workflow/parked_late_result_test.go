@@ -182,6 +182,11 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
 		{name: "a result opened it after a not-run close, then a person's done", kind: "issue.closed", status: "done", parks: reopenedByAResult},
 		{name: "look 1's wake and its bound came due, then a person's done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
+		{name: "its last look ended, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: lastLookEnded},
+		{name: "its last look ended, then a person's testing", kind: "issue.updated", status: "testing", parks: lastLookEnded},
+		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
+		{name: "a result opened it after a not-run close, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: reopenedByAResult},
+		{name: "look 1's wake and its bound came due, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: wakeAndBoundCameDue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -195,8 +200,8 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			}
 			before := armed()
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V"})
-			if left := rig.issue(waitChild); left.Status != tc.status || record.VerificationParked(left) {
-				t.Fatalf("%s after %s stands at %s with status %s, want status %s and not parked", waitChild, tc.name, left.Phase, left.Status, tc.status)
+			if left := rig.issue(waitChild); record.OutOfWorkflow(tc.status) && left.Status != tc.status || record.VerificationParked(left) {
+				t.Fatalf("%s after %s stands at %s with status %s, want it out of its park", waitChild, tc.name, left.Phase, left.Status)
 			}
 			if got := rig.check(waitChild); got.Open() && !got.LookOpen && armed() == before {
 				t.Fatalf("the check of %s once it left its park without a resume = %+v: open with no look, and nothing queued that looks at it or closes it",
