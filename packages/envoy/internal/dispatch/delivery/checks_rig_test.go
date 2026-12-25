@@ -415,18 +415,58 @@ func newChecksRig(t *testing.T) *checksRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
-	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), checksStart, checksStart); err != nil {
-		t.Fatalf("finish the checks backfill: %v", err)
-	}
-	scope := runsStepScope(settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production())
-	if err := RecordReconcileProgress(ctx, pool, checksRunsStep, scope, checksStart.Add(-10*time.Minute)); err != nil {
-		t.Fatalf("record the poll's progress: %v", err)
-	}
+	recordChecksProgress(t, ctx, pool, runsStepScope(settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production()), checksStart.Add(-10*time.Minute))
 	github := newRunsGitHub(t, settings.DeployRepo)
 	reconcile := NewReconcile(pool, github.client, events.NewBroker(), NewAttributor())
 	passes := clocktest.New(checksStart)
 	reconcile.clock = passes
 	return &checksRig{t: t, ctx: ctx, pool: pool, settings: settings, github: github, clock: passes, reconcile: reconcile}
+}
+
+func recordChecksProgress(t *testing.T, ctx context.Context, pool *store.Pool, scope string, through time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into delivery_reconcile_progress (step, scope, through) values ($1, $2, $3)
+		on conflict (step) do update set scope = excluded.scope, through = excluded.through, updated_at = now()`,
+		checksRunsStep, scope, through); err != nil {
+		t.Fatalf("record the five-minute listing's progress through %s: %v", describeMoment(&through), err)
+	}
+}
+
+func finishCheckHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update delivery_check_history set through = ends_at where lower(repo) = lower($1)`, repo); err != nil {
+		t.Fatalf("finish the queued PR-checks history of %s: %v", repo, err)
+	}
+}
+
+func storedRunOrder(t *testing.T, ctx context.Context, pool *store.Pool, repo string, id int64) (*string, *time.Time) {
+	t.Helper()
+	var status *string
+	var updated *time.Time
+	if err := pool.QueryRow(ctx, `select run_status, run_updated_at from delivery_runs where repo = $1 and run_id = $2`, repo, id).Scan(&status, &updated); err != nil {
+		t.Fatalf("read the order of run %d of %s: %v", id, repo, err)
+	}
+	return status, updated
+}
+
+func (r *checksRig) previousBuildPoll(run FetchedRun, skipJobs map[int64]bool) error {
+	r.t.Helper()
+	owner, repo := r.ownerAndName()
+	repoFull, production := r.settings.DeployRepo, r.settings.Production()
+	stored, err := storeRunNotOlder(r.ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run))
+	if err != nil || !stored.jobsDue || skipJobs[run.RunID] {
+		return err
+	}
+	if run.RunAttempt == nil {
+		err = r.reconcile.storeUnnumberedJobs(r.ctx, owner, repo, repoFull, production, run.RunID)
+	} else {
+		err = storeAttemptJobs(r.ctx, pageRetry(r.clock), r.pool, r.github.client, repoFull, production, owner, repo, run)
+	}
+	if errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
+		return MarkRunJobsUnfetchable(r.ctx, r.pool, repoFull, run.RunID, run.RunAttempt, err.Error())
+	}
+	return err
 }
 
 func (r *checksRig) putChecksRun(id int64, attempt int, created, started time.Time, done *time.Time) {

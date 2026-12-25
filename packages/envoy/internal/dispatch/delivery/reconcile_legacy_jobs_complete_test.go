@@ -19,7 +19,7 @@ func TestALegacyJobsCompleteMarkerDoesNotHideJobsCreatedAfterItsListing(t *testi
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
+			settings := seedDeliverySettings(t, ctx, pool)
 			github := newStoredJobsGitHub(t)
 			reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
 			if err := UpsertRun(ctx, pool, runningCheckRun(995, 1, "2024-01-01T02:00:00Z")); err != nil {
@@ -46,7 +46,7 @@ func TestALegacyJobsCompleteMarkerDoesNotHideJobsCreatedAfterItsListing(t *testi
 
 			github.answerJobs(995, build, listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
 			github.list(listedRun(995, 1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
-			reconcile.runOnce(ctx)
+			requireStoredJobsBackfill(t, ctx, reconcile, settings.Production())
 			requireStoredJob(t, ctx, pool, 995, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 		})
 	}

@@ -67,6 +67,31 @@ const (
 				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at,
 				fanned_out_at = case when $9::bool then null else deploys.fanned_out_at end,
 				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end`
+	previousPutSettings = `
+		with cleared as (delete from delivery_reconcile_progress)
+		insert into delivery_settings (
+			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
+			pr_checks_workflow_path, population_authors, excluded_repos,
+			staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
+		)
+		values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		on conflict (singleton) do update set
+			deploy_repo = excluded.deploy_repo,
+			deploy_workflow_path = excluded.deploy_workflow_path,
+			production_job_names = excluded.production_job_names,
+			production_apply_step_name = excluded.production_apply_step_name,
+			pr_checks_workflow_path = excluded.pr_checks_workflow_path,
+			population_authors = excluded.population_authors,
+			excluded_repos = excluded.excluded_repos,
+			staging_e2e_job_name = excluded.staging_e2e_job_name,
+			staging_apply_job_name = excluded.staging_apply_job_name,
+			pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
+			last_event_at = null,
+			last_reconcile_at = null,
+			last_error = null,
+			updated_by = excluded.updated_by,
+			updated_at = now()
+		returning ` + SettingsColumns
 )
 
 var previousDeployCandidates = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
@@ -144,6 +169,19 @@ func (p previousRelease) jobs(repo string, runID int64, jobs []DeliveryRunJob) {
 		jobsComplete(jobs)).Scan(&found); err != nil || !found {
 		p.t.Fatalf("the previous release's jobs write of run %d = found %v, %v", runID, found, err)
 	}
+}
+
+func (p previousRelease) settings(settings DeliverySettings) DeliverySettings {
+	p.t.Helper()
+	saved, err := ScanSettings(p.pool.QueryRow(p.ctx, previousPutSettings,
+		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
+		settings.PRChecksWorkflowPath, settings.PopulationAuthors, settings.ExcludedRepos,
+		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName,
+		[]byte(`{"kind":"system","id":"delivery-test"}`)))
+	if err != nil {
+		p.t.Fatalf("the previous release's settings write: %v", err)
+	}
+	return saved
 }
 
 func (p previousRelease) deploys(settings DeliverySettings) int {

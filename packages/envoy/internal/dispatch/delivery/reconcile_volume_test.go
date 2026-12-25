@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -397,99 +396,6 @@ func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 		if !retryGitHubPage(context.Background(), 1, 0, tc.err) {
 			t.Errorf("%s (%v): retryGitHubPage = false, want true: a page read that timed out is asked again", tc.name, tc.err)
 		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	finished := time.Now().UTC()
-	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
-		t.Fatalf("finish the checks backfill: %v", err)
-	}
-
-	start := finished.Add(-27 * 24 * time.Hour)
-	runs := make([]map[string]any, 0, 300)
-	for i := range 300 {
-		runs = append(runs, smallRun(int64(3000+i), start.Add(time.Duration(i)*2*time.Hour)))
-	}
-	failFrom := start.Add(13 * 24 * time.Hour)
-
-	fake := newFakeGitHub(t)
-	var mu sync.Mutex
-	failing := true
-	var windowStarts []time.Time
-	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
-		since, _, err := parseCreatedWindow(r.URL.Query().Get("created"))
-		if err != nil {
-			refuseRequest(t, w, "%v", err)
-			return
-		}
-		mu.Lock()
-		windowStarts = append(windowStarts, since)
-		refuse := failing && !since.Before(failFrom)
-		mu.Unlock()
-		if refuse {
-			http.Error(w, "server error", http.StatusInternalServerError)
-			return
-		}
-		runsPage(t, w, r, runs)
-	})
-
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-	reconcile.runOnce(ctx)
-
-	settings, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("GetSettings after the failed pass: %v", err)
-	}
-	if settings.LastError == nil || !strings.Contains(*settings.LastError, "PR-checks workflow runs") {
-		t.Fatalf("settings.LastError = %v, want the failed PR-checks step named", settings.LastError)
-	}
-	if settings.LastReconcileAt != nil {
-		t.Fatalf("settings.LastReconcileAt = %v, want nil after a failed pass", settings.LastReconcileAt)
-	}
-	stored := countRuns(t, ctx, pool)
-	if stored == 0 {
-		t.Fatal("delivery_runs is empty after the failed pass, want the windows before the failure imported")
-	}
-
-	mu.Lock()
-	failing = false
-	windowStarts = nil
-	mu.Unlock()
-	reconcile.runOnce(ctx)
-
-	settings, err = GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatalf("GetSettings after the resumed pass: %v", err)
-	}
-	if settings.LastError != nil {
-		t.Fatalf("settings.LastError = %q, want nil once the pass succeeded", *settings.LastError)
-	}
-	if settings.LastReconcileAt == nil {
-		t.Fatal("settings.LastReconcileAt = nil, want the successful pass recorded")
-	}
-	if got := countRuns(t, ctx, pool); got != 300 {
-		t.Fatalf("delivery_runs rows = %d, want 300", got)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(windowStarts) == 0 {
-		t.Fatal("the resumed pass listed no runs at all")
-	}
-	earliest := windowStarts[0]
-	for _, at := range windowStarts {
-		if at.Before(earliest) {
-			earliest = at
-		}
-	}
-	if resumeFloor := failFrom.Add(-reconcileOverlap - time.Minute); earliest.Before(resumeFloor) {
-		t.Fatalf("the resumed pass's earliest window started %s, want no earlier than %s (where the failed pass stopped, less the overlap)",
-			earliest.Format(time.RFC3339), resumeFloor.Format(time.RFC3339))
 	}
 }
 

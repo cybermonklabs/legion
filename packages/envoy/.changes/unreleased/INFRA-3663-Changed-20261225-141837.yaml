@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The delivery reconcile no longer lists the pull-request checks workflow's runs every five minutes:
+  Dispatch stores each relayed PR-checks run from its envelope, of every action, with no read of the
+  run, so a run shows as running when its first envelope arrives. The write keeps the newest
+  snapshot (a higher attempt, then a later status, then a later `updated_at`, in the new columns
+  `delivery_runs.run_status` and `run_updated_at`); a completed row a writer without that order
+  stored takes an envelope completion at the same time. The database trigger
+  `delivery_runs_keep_newer_check_run` orders every release's writes to a PR-checks row: it refuses
+  an update that lowers the attempt or clears the attempt's completion, and, on an ordered row, an
+  update of the same attempt that leaves the order as stored, unless it completes the attempt;
+  it keeps a later attempt and such a completion with the order cleared. A completed attempt's jobs
+  are still read once by number (`/attempts/{n}/jobs`); a 404 there keeps the envelope owed unless
+  GitHub then answers the run's own read with 404, which marks that attempt's jobs unfetchable and
+  ends it. The accepted-completion line and counter now count the envelope's own ordered write. The
+  28-day history import runs only on a repository's first settings save, recorded as a range in
+  `delivery_check_history`; a later save queues none, a pass with no range due reads nothing, and a
+  pass whose settings row has no range queues one as a first save does. An owed envelope from a
+  listener older than the relay keeps the row's creation and head-commit times where it names
+  neither. The catch-up writes runs by the same order. `dispatch-relay-check` is the runnable relay
+  check of the merge gate (check 3): where the CI lane holds a run's raw copy, that copy decides
+  whether the listener relays it; the GitHub listing decides only for a run the CI lane lacks. It
+  reads the raw copies one hour of `events.bus` writes a statement, so each stays within the reader
+  role's limits, and answers PASS, FAIL, UNKNOWN or SKIP, with a negative control.
+time: 2026-12-25T14:18:37Z
+custom:
+    Issue: INFRA-3663

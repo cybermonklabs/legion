@@ -281,6 +281,8 @@ var checkKinds = map[string]checkClass{
 	"definitions.definitions_one_subject":                                             rowInvariant,
 	"delivery_check_catchups.delivery_check_catchups_reread_bound":                    onlySQL("operators record a positive run ID for a reread; ordinary requests may omit the bound"),
 	"delivery_check_catchup_gaps.delivery_check_catchup_gaps_outcome":                 onlySQL("the check pairs a gap's outcome with its reason and failed_attempt; the PR-checks catch-up writes the outcome as a SQL literal and the reason from unexported constants of package delivery, so no Go set this test can read governs them"),
+	"delivery_check_history.delivery_check_history_progress":                          rowInvariant,
+	"delivery_check_history.delivery_check_history_range":                             rowInvariant,
 	"delivery_owed_envelopes.delivery_owed_envelopes_delivery_guid_check":             canonicalText,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,

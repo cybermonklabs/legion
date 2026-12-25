@@ -167,12 +167,20 @@ func requireRelayedChecksRun(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
+func orderStatusText(status *string) string {
+	if status == nil {
+		return "null"
+	}
+	return *status
+}
+
 // TestDeliveryRelayedChecksTheIntakeStoresASameRepositoryRunAndItsJobs: the payload the listener
 // relays for a real same-repository pull_request run of the PR-checks workflow (the fixture, built
-// through contracts.GithubEnvelopes) goes through routeWorkflowEnvelope. Each delivery costs one run
-// read and one read of the jobs of the attempt that read names (/attempts/{n}/jobs), and stores the
-// run with every fact GitHub answers, its jobs and that attempt's final proof: for a first attempt,
-// and for a rerun, whose attempt 2 replaces the stored attempt 1.
+// through contracts.GithubEnvelopes) goes through routeWorkflowEnvelope. Each delivery is stored
+// from its payload, with every fact the listener relays, and costs one GitHub read, of the jobs of
+// the attempt the envelope names (/attempts/{n}/jobs), and no read of the run. The run is stored
+// with its jobs and that attempt's final proof: for a first attempt, and for a rerun, whose attempt
+// 2 replaces the stored attempt 1.
 func TestDeliveryRelayedChecksTheIntakeStoresASameRepositoryRunAndItsJobs(t *testing.T) {
 	t.Parallel()
 	first := map[string]any{"run_attempt": float64(1), "run_started_at": "2026-12-24T13:54:40Z", "updated_at": "2026-12-24T13:59:58Z", "conclusion": "failure"}
@@ -198,7 +206,6 @@ func TestDeliveryRelayedChecksTheIntakeStoresASameRepositoryRunAndItsJobs(t *tes
 					t.Fatalf("route delivery %d: %v", i+1, err)
 				}
 				requireAsked(t, fmt.Sprintf("the intake's store of delivery %d", i+1), github.take(),
-					fmt.Sprintf("GET /repos/%s/actions/runs/%d", relayedChecksRepo, relayedChecksRun),
 					fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/%v/jobs", relayedChecksRepo, relayedChecksRun, answer["run_attempt"]))
 				requireRelayedChecksRun(t, ctx, pool, body)
 			}
@@ -208,17 +215,18 @@ func TestDeliveryRelayedChecksTheIntakeStoresASameRepositoryRunAndItsJobs(t *tes
 
 // TestDeliveryRelayedChecksOnlyACompletedEnvelopeReadsGitHub: the listener relays each envelope of
 // the fixture's same-repository PR-checks run in turn, requested, in_progress and completed, for a
-// first attempt and then for a rerun, and the intake routes each one (routeWorkflowEnvelope). A
-// requested or in_progress envelope costs no GitHub read, both where Dispatch holds no row of the
-// run and where it holds the attempt before, completed. A completed envelope costs one read of the
-// run and one read of the jobs of the attempt that read names (/attempts/{n}/jobs); after it the
-// run is stored as GitHub answers it, with that attempt's jobs and proof.
+// first attempt and then for a rerun, and the intake routes each one (routeWorkflowEnvelope). Each
+// envelope is stored from its payload by the ordered write (upsertCheckRun). A requested or
+// in_progress envelope stores its attempt, not completed, with its status and updated_at as the
+// row's order, and costs no GitHub read, both where Dispatch holds no row of the run and where it
+// holds the attempt before, completed, which the later attempt replaces. A completed envelope costs
+// one read, of the jobs of the attempt it names (/attempts/{n}/jobs), and no read of the run; after
+// it the run is stored as the envelope names it, with that attempt's jobs and proof.
 func TestDeliveryRelayedChecksOnlyACompletedEnvelopeReadsGitHub(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := relayedChecksSettings(t, ctx, pool, relayedChecksPath)
 	github := newRunsGitHub(t, relayedChecksRepo)
-	runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", relayedChecksRepo, relayedChecksRun)
 	for _, attempt := range []struct {
 		number                         int
 		started, running, done, result string
@@ -245,9 +253,18 @@ func TestDeliveryRelayedChecksOnlyACompletedEnvelopeReadsGitHub(t *testing.T) {
 			what := fmt.Sprintf("the intake's handling of attempt %d's %s envelope", attempt.number, envelope.action)
 			if envelope.action != "completed" {
 				requireAsked(t, what, github.take())
+				stored, found := readStoredRun(t, ctx, pool, relayedChecksRepo, relayedChecksRun)
+				if !found || stored.run.RunAttempt == nil || *stored.run.RunAttempt != attempt.number || stored.run.CompletedAt != nil || stored.run.Conclusion != nil {
+					t.Fatalf("after %s run %d is stored as %+v (found %v), want attempt %d, not completed", what, relayedChecksRun, stored.run, found, attempt.number)
+				}
+				status, updated := storedRunOrder(t, ctx, pool, relayedChecksRepo, relayedChecksRun)
+				if status == nil || *status != envelope.status || updated == nil || updated.UTC().Format(time.RFC3339) != envelope.updated {
+					t.Fatalf("after %s run %d holds run_status %s and run_updated_at %s, want %s at %s",
+						what, relayedChecksRun, orderStatusText(status), describeMoment(updated), envelope.status, envelope.updated)
+				}
 				continue
 			}
-			requireAsked(t, what, github.take(), runRead, fmt.Sprintf("%s/attempts/%d/jobs", runRead, attempt.number))
+			requireAsked(t, what, github.take(), fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/%d/jobs", relayedChecksRepo, relayedChecksRun, attempt.number))
 			requireRelayedChecksRun(t, ctx, pool, body)
 		}
 	}
@@ -264,13 +281,14 @@ func relayedCompletionIntake(t *testing.T, ctx context.Context, pool *store.Pool
 	return natsClient
 }
 
-func publishChecksCompletion(t *testing.T, natsClient *bus.Client, settings DeliverySettings, runID int64, created time.Time) string {
+func publishChecksCompletion(t *testing.T, natsClient *bus.Client, settings DeliverySettings, runID int64, created, done time.Time) string {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "workflow", "action": "completed", "repo": settings.DeployRepo, "path": settings.PRChecksWorkflowPath,
-		"event": "pull_request", "status": "completed", "conclusion": "success",
-		"run_id": strconv.FormatInt(runID, 10), "run_attempt": "1",
-		"created_at": formatWindowBound(created), "head_commit_at": formatWindowBound(created.Add(-time.Minute)),
+		"event": "pull_request", "status": "completed", "conclusion": "success", "head_sha": fmt.Sprintf("%040x", runID),
+		"run_id": strconv.FormatInt(runID, 10), "run_attempt": "1", "run_started_at": formatWindowBound(created),
+		"updated_at": formatWindowBound(done), "created_at": formatWindowBound(created),
+		"head_commit_at": formatWindowBound(created.Add(-time.Minute)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -313,12 +331,13 @@ func requireReplayedCompletion(t *testing.T, ctx context.Context, pool *store.Po
 	}
 }
 
-// TestDeliveryRelayedChecksACompletionWhoseRunReadFailsIsOwedAndReplayed: the listener relays a
-// same-repository PR-checks run's completion, and GitHub fails the intake's read of the run with a
-// 503. The completion is not lost: once the deliveries allowed are spent, the intake keeps the
-// envelope in delivery_owed_envelopes before it acknowledges it. After GitHub recovers, the
+// TestDeliveryRelayedChecksACompletionWhoseJobsReadFailsIsOwedAndReplayed: the listener relays a
+// same-repository PR-checks run's completion. The intake stores the run from the envelope, with no
+// read of the run, and GitHub fails its read of the jobs of attempt 1 (/attempts/1/jobs) with a
+// 503. The completion's jobs are not lost: once the deliveries allowed are spent, the intake keeps
+// the envelope in delivery_owed_envelopes before it acknowledges it. After GitHub recovers, the
 // reconcile's replay stores the run completed with its jobs and attempt 1's proof, and clears it.
-func TestDeliveryRelayedChecksACompletionWhoseRunReadFailsIsOwedAndReplayed(t *testing.T) {
+func TestDeliveryRelayedChecksACompletionWhoseJobsReadFailsIsOwedAndReplayed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
@@ -328,25 +347,28 @@ func TestDeliveryRelayedChecksACompletionWhoseRunReadFailsIsOwedAndReplayed(t *t
 	done := created.Add(20 * time.Minute)
 	run, jobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 1, created, created, &done)
 	github.put(runID, run, jobs)
-	github.answerRunWith(runID, http.StatusServiceUnavailable)
+	github.answerJobsWith(runID, "1", http.StatusServiceUnavailable)
 	natsClient := relayedCompletionIntake(t, ctx, pool, github)
 
-	publishChecksCompletion(t, natsClient, settings, runID, created)
+	publishChecksCompletion(t, natsClient, settings, runID, created, done)
 	awaitAcknowledged(t, natsClient)
+	requireAsked(t, "the intake's handling of the completion whose jobs read failed", github.take(),
+		fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", settings.DeployRepo, runID))
 	if owed := owedCount(t, ctx, pool); owed != 1 {
-		t.Fatalf("the intake acknowledged the completion whose run read failed with %d owed envelopes, want it kept as 1", owed)
+		t.Fatalf("the intake acknowledged the completion whose jobs read failed with %d owed envelopes, want it kept as 1", owed)
 	}
 
-	github.answerRunWith(runID, 0)
+	github.answerJobsWith(runID, "1", 0)
 	requireReplayedCompletion(t, ctx, pool, github, runID, done)
 }
 
-// TestDeliveryRelayedChecksACompletionGitHubStillReportsRunningIsOwedUntilItCompletes: the listener
-// relays a completion of attempt 1, but GitHub's REST read of the run still reports attempt 1 in
-// progress. The intake does not take that as the stored completion: it keeps the envelope in
-// delivery_owed_envelopes before it acknowledges it. Once GitHub reports the run completed, the
-// reconcile's replay stores it completed with its jobs and attempt 1's proof, and clears it.
-func TestDeliveryRelayedChecksACompletionGitHubStillReportsRunningIsOwedUntilItCompletes(t *testing.T) {
+// TestDeliveryRelayedChecksACompletionWhoseJobsAreUnfinishedIsOwedUntilTheyFinish: the listener
+// relays a completion of attempt 1. The intake stores the run completed from the envelope, with no
+// read of the run, but GitHub's numbered jobs listing of attempt 1 still lists its job in progress,
+// which proves nothing (errJobsNotProved). The intake keeps the envelope in delivery_owed_envelopes
+// before it acknowledges it. Once GitHub lists the job finished, the reconcile's replay stores it
+// with attempt 1's proof, and clears the envelope.
+func TestDeliveryRelayedChecksACompletionWhoseJobsAreUnfinishedIsOwedUntilTheyFinish(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
@@ -354,27 +376,29 @@ func TestDeliveryRelayedChecksACompletionGitHubStillReportsRunningIsOwedUntilItC
 	const runID = 9902
 	created := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	done := created.Add(20 * time.Minute)
-	running, runningJobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 1, created, created, nil)
-	github.put(runID, running, runningJobs)
+	completed, jobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 1, created, created, &done)
+	_, runningJobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 1, created, created, nil)
+	github.put(runID, completed, runningJobs)
 	natsClient := relayedCompletionIntake(t, ctx, pool, github)
 
-	publishChecksCompletion(t, natsClient, settings, runID, created)
+	publishChecksCompletion(t, natsClient, settings, runID, created, done)
 	awaitAcknowledged(t, natsClient)
+	requireAsked(t, "the intake's handling of the completion whose jobs are unfinished", github.take(),
+		fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", settings.DeployRepo, runID))
 	if owed := owedCount(t, ctx, pool); owed != 1 {
-		t.Fatalf("the intake acknowledged a completion GitHub still reports running with %d owed envelopes, want it kept as 1", owed)
+		t.Fatalf("the intake acknowledged a completion whose jobs are unfinished with %d owed envelopes, want it kept as 1", owed)
 	}
 
-	completed, jobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 1, created, created, &done)
 	github.put(runID, completed, jobs)
 	requireReplayedCompletion(t, ctx, pool, github, runID, done)
 }
 
-// TestDeliveryRelayedChecksReadsTheJobsOfTheAttemptItsRunReadNamed: the listener relays attempt 2's
-// completion. GitHub's read of the run answers attempt 2 completed, and GitHub then starts and
-// finishes attempt 3 before the intake reads the jobs. The intake reads attempt 2's own jobs listing
-// (/attempts/2/jobs), never the latest attempt's: the row is completed attempt 2 with attempt 2's
-// jobs and proof, and no job of attempt 3 is recorded as attempt 2's.
-func TestDeliveryRelayedChecksReadsTheJobsOfTheAttemptItsRunReadNamed(t *testing.T) {
+// TestDeliveryRelayedChecksReadsTheJobsOfTheAttemptItsEnvelopeNamed: the listener relays attempt
+// 2's completion, and GitHub has started and finished attempt 3 of the run by the time the intake
+// handles it. The intake stores attempt 2 from the envelope, with no read of the run, and reads
+// attempt 2's own jobs listing (/attempts/2/jobs), never the latest attempt's: the row is completed
+// attempt 2 with attempt 2's jobs and proof, and no job of attempt 3 is recorded as attempt 2's.
+func TestDeliveryRelayedChecksReadsTheJobsOfTheAttemptItsEnvelopeNamed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
@@ -383,25 +407,22 @@ func TestDeliveryRelayedChecksReadsTheJobsOfTheAttemptItsRunReadNamed(t *testing
 	created := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	secondStart, secondDone := created.Add(10*time.Minute), created.Add(20*time.Minute)
 	thirdStart, thirdDone := created.Add(30*time.Minute), created.Add(40*time.Minute)
-	second, secondJobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 2, created, secondStart, &secondDone)
+	_, secondJobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 2, created, secondStart, &secondDone)
 	third, thirdJobs := checksRunAnswer(settings.DeployRepo, settings.PRChecksWorkflowPath, runID, 3, created, thirdStart, &thirdDone)
-	github.put(runID, second, secondJobs)
-	github.onRunRead(runID, func() {
-		github.runs[runID], github.jobs[runID] = third, thirdJobs
-		github.earlierJobs[fmt.Sprintf("%d/2", runID)] = secondJobs
-	})
+	github.put(runID, third, thirdJobs)
+	github.putAttemptJobs(runID, 2, secondJobs)
 	in := &Intake{pool: pool, github: github.client, heldDurable: heldDurable{tuning: tuningFor(t), clock: clock.Real()}}
 	payload := map[string]string{
 		"kind": "workflow", "action": "completed", "repo": settings.DeployRepo, "path": settings.PRChecksWorkflowPath,
-		"event": "pull_request", "status": "completed", "conclusion": "success",
+		"event": "pull_request", "status": "completed", "conclusion": "success", "head_sha": fmt.Sprintf("%040x", runID),
 		"run_id": strconv.FormatInt(runID, 10), "run_attempt": "2", "created_at": formatWindowBound(created),
+		"run_started_at": formatWindowBound(secondStart), "updated_at": formatWindowBound(secondDone),
 	}
 	if _, err := in.routeWorkflowEnvelope(withDeliveryID(ctx, "relayed-attempt-2"), &settings, payload); err != nil {
 		t.Fatalf("route attempt 2's completion: %v", err)
 	}
 
 	requireAsked(t, "the intake's store of attempt 2's completion", github.take(),
-		fmt.Sprintf("GET /repos/%s/actions/runs/%d", settings.DeployRepo, runID),
 		fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/2/jobs", settings.DeployRepo, runID))
 	stored, found := readStoredRun(t, ctx, pool, settings.DeployRepo, runID)
 	switch {
@@ -415,11 +436,11 @@ func TestDeliveryRelayedChecksReadsTheJobsOfTheAttemptItsRunReadNamed(t *testing
 }
 
 // TestDeliveryRelayedChecksAShortJobsListingLeavesTheCompletionOwedWithNoJobsReceipt: the listener
-// relays a completion, GitHub's read of the run reports it completed, and GitHub's jobs listing of
-// that attempt counts one job more than it returns, with no next page. That read proves nothing: the
-// intake keeps the envelope in delivery_owed_envelopes before it acknowledges it, and records no
-// run_jobs receipt for the delivery. Once GitHub lists the jobs whole, the replay stores them with
-// attempt 1's proof and records the delivery's run_jobs receipt.
+// relays a completion, the intake stores the run completed from the envelope, with no read of the
+// run, and GitHub's jobs listing of that attempt counts one job more than it returns, with no next
+// page. That read proves nothing: the intake keeps the envelope in delivery_owed_envelopes before it
+// acknowledges it, and records no run_jobs receipt for the delivery. Once GitHub lists the jobs
+// whole, the replay stores them with attempt 1's proof and records the delivery's run_jobs receipt.
 func TestDeliveryRelayedChecksAShortJobsListingLeavesTheCompletionOwedWithNoJobsReceipt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -433,8 +454,10 @@ func TestDeliveryRelayedChecksAShortJobsListingLeavesTheCompletionOwedWithNoJobs
 	github.countJobsMore(1)
 	natsClient := relayedCompletionIntake(t, ctx, pool, github)
 
-	delivery := publishChecksCompletion(t, natsClient, settings, runID, created)
+	delivery := publishChecksCompletion(t, natsClient, settings, runID, created, done)
 	awaitAcknowledged(t, natsClient)
+	requireAsked(t, "the intake's handling of the completion whose jobs listing was short", github.take(),
+		fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", settings.DeployRepo, runID))
 	if owed := owedCount(t, ctx, pool); owed != 1 {
 		t.Fatalf("the intake acknowledged a completion whose jobs listing was short with %d owed envelopes, want it kept as 1", owed)
 	}
@@ -473,11 +496,12 @@ func newOwedCompletionRig(t *testing.T, runID int64) *owedCompletionRig {
 	return &owedCompletionRig{t: t, ctx: ctx, pool: pool, settings: settings, github: github, runID: runID, created: created, done: done}
 }
 
-func (r *owedCompletionRig) publish() {
+func (r *owedCompletionRig) publish() []string {
 	r.t.Helper()
 	natsClient := relayedCompletionIntake(r.t, r.ctx, r.pool, r.github)
-	r.delivery = publishChecksCompletion(r.t, natsClient, r.settings, r.runID, r.created)
+	r.delivery = publishChecksCompletion(r.t, natsClient, r.settings, r.runID, r.created, r.done)
 	awaitAcknowledged(r.t, natsClient)
+	return r.github.take()
 }
 
 func (r *owedCompletionRig) replay() []string {
@@ -513,26 +537,40 @@ func (r *owedCompletionRig) requireStored(when string, jobs bool) {
 	case jobs && (len(stored.jobs) != 1 || stored.jobs[0].CompletedAt == nil || !stored.jobs[0].CompletedAt.Equal(r.done) || stored.proof == nil || *stored.proof != 1):
 		r.t.Fatalf("%s: run %d holds the jobs %+v with the final proof of attempt %s, want attempt 1's one job and proof", when, r.runID, stored.jobs, describeCount(stored.proof))
 	}
+	if status, updated := storedRunOrder(r.t, r.ctx, r.pool, r.settings.DeployRepo, r.runID); status == nil || *status != "completed" || updated == nil || !updated.Equal(r.done) {
+		r.t.Fatalf("%s: run %d holds run_status %s and run_updated_at %s, want completed at %s, as the envelope's ordered write stored it",
+			when, r.runID, orderStatusText(status), describeMoment(updated), describeMoment(&r.done))
+	}
 }
 
-func (r *owedCompletionRig) requireNotStored(when string) {
+func (r *owedCompletionRig) requireAttemptMarked(when string) {
 	r.t.Helper()
-	if stored, found := readStoredRun(r.t, r.ctx, r.pool, r.settings.DeployRepo, r.runID); found {
-		r.t.Fatalf("%s: run %d is stored as %+v, want no row", when, r.runID, stored.run)
+	var marked bool
+	var attempt *int
+	if err := r.pool.QueryRow(r.ctx, `select coalesce(jobs_unfetchable_at is not null and jobs_unfetchable_attempt_at = jobs_unfetchable_at, false),
+		jobs_unfetchable_attempt from delivery_runs where repo = $1 and run_id = $2`, r.settings.DeployRepo, r.runID).Scan(&marked, &attempt); err != nil {
+		r.t.Fatalf("%s: read the jobs-unfetchable mark of run %d: %v", when, r.runID, err)
+	}
+	if !marked || attempt == nil || *attempt != 1 {
+		r.t.Fatalf("%s: run %d carries a current jobs-unfetchable mark: %v, of attempt %s; want attempt 1's mark", when, r.runID, marked, describeCount(attempt))
 	}
 }
 
 // TestDeliveryRelayedChecksAJobsListing404KeepsTheCompletionOwed (R2): the listener relays a
-// completion of attempt 1, GitHub's read of the run reports attempt 1 completed, and GitHub answers
-// that attempt's numbered jobs listing (/attempts/1/jobs) with a 404. The run is there, so its jobs
-// are still owed: the intake stores the run, writes its one acceptedRelayLine whether or not the
-// jobs read then succeeds, keeps the envelope in delivery_owed_envelopes before it acknowledges it,
-// and records no run_jobs receipt for the delivery, and a replay that meets the same 404 keeps the
-// envelope owed. Once GitHub answers the listing, the next replay stores attempt 1's job and proof,
-// records the delivery's run_jobs receipt and clears the envelope. Neither replay writes a line: the
-// delivery's run write committed on the live intake, and the intake's and the replay's loggers write
-// to one recorder. The controls answer the run read itself with a 404, on the live intake and on the
-// replay of an envelope a 503 left owed: the run is gone, so the envelope ends and no row is stored.
+// completion of attempt 1. The intake stores the run from the envelope, with no read of the run,
+// writes its one acceptedRelayLine before the jobs read, and GitHub answers that attempt's numbered
+// jobs listing (/attempts/1/jobs) with a 404. The intake then reads the run itself once, which
+// GitHub answers: the run is there, so its jobs are still owed. The intake keeps the envelope in
+// delivery_owed_envelopes before it acknowledges it and records no run_jobs receipt for the
+// delivery, and a replay that meets the same 404 reads the jobs and the run again and keeps the
+// envelope owed. Once GitHub answers the listing, the next replay reads the jobs alone, stores
+// attempt 1's job and proof, records the delivery's run_jobs receipt and clears the envelope.
+// Neither replay writes a line: the delivery's run write committed on the live intake, and the
+// intake's and the replay's loggers write to one recorder. The controls meet a 404 on the jobs
+// listing and then on the run's own read, as GitHub answers for a run it no longer holds, on the
+// live intake and on the replay of an envelope a 503 on the jobs read left owed: the run is gone,
+// so the envelope ends, the run row stays as the envelope's write stored it, with no job, and the
+// jobs of attempt 1 carry the jobs-unfetchable mark (MarkRunJobsUnfetchable).
 func TestDeliveryRelayedChecksAJobsListing404KeepsTheCompletionOwed(t *testing.T) {
 	t.Parallel()
 	t.Run("a 404 on the numbered jobs listing", func(t *testing.T) {
@@ -541,50 +579,62 @@ func TestDeliveryRelayedChecksAJobsListing404KeepsTheCompletionOwed(t *testing.T
 		r.github.answerJobsWith(r.runID, "1", http.StatusNotFound)
 		var records logtest.Recorder
 		tuningFor(t).log = slog.New(&records)
-		r.publish()
+		runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, r.runID)
+		jobsRead := runRead + "/attempts/1/jobs"
+		requireAsked(t, "the intake's handling of the completion whose jobs listing answered 404", r.publish(), jobsRead, runRead)
 		r.requireOwed("after the intake met the 404 on attempt 1's jobs listing", 1, false)
 		r.requireStored("after the intake met the 404 on attempt 1's jobs listing", false)
 		lines := acceptedLines{t: t, records: &records, repo: r.settings.DeployRepo}
 		lines.require("the intake's handling of the completion whose jobs listing answered 404 (the line does not wait for the jobs read)",
 			&acceptedRelay{runID: r.runID, attempt: 1, conclusion: "success"})
 
-		runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, r.runID)
-		requireAsked(t, "the replay that meets the same 404", r.replay(), runRead, runRead+"/attempts/1/jobs")
+		requireAsked(t, "the replay that meets the same 404", r.replay(), jobsRead, runRead)
 		r.requireOwed("after a replay met the same 404", 1, false)
 		lines.require("the replay that meets the same 404, after the delivery's run write committed", nil)
 
 		r.github.answerJobsWith(r.runID, "1", 0)
-		requireAsked(t, "the replay once GitHub answers the jobs listing", r.replay(), runRead, runRead+"/attempts/1/jobs")
+		requireAsked(t, "the replay once GitHub answers the jobs listing", r.replay(), jobsRead)
 		r.requireOwed("after the replay read attempt 1's jobs", 0, true)
 		r.requireStored("after the replay read attempt 1's jobs", true)
 		lines.require("the replay that reads attempt 1's jobs, after the delivery's run write committed", nil)
 	})
-	t.Run("control: a 404 on the run read", func(t *testing.T) {
+	t.Run("control: a 404 on the run's read after the jobs 404", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedCompletionRig(t, 9905)
-		r.github.answerRunWith(r.runID, http.StatusNotFound)
-		r.publish()
-		r.requireOwed("after the intake met the 404 on the run read", 0, false)
-		r.requireNotStored("after the intake met the 404 on the run read")
+		r.github.remove(r.runID)
+		var records logtest.Recorder
+		tuningFor(t).log = slog.New(&records)
+		runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, r.runID)
+		requireAsked(t, "the intake's handling of the completion of a run GitHub no longer holds", r.publish(), runRead+"/attempts/1/jobs", runRead)
+		r.requireOwed("after the intake met the 404 on the run's read", 0, false)
+		r.requireStored("after the intake met the 404 on the run's read", false)
+		r.requireAttemptMarked("after the intake met the 404 on the run's read")
+		lines := acceptedLines{t: t, records: &records, repo: r.settings.DeployRepo}
+		lines.require("the intake's handling of the completion of a run GitHub no longer holds (the line does not wait for the jobs read)",
+			&acceptedRelay{runID: r.runID, attempt: 1, conclusion: "success"})
 	})
-	t.Run("control: a 404 on the run read at the replay", func(t *testing.T) {
+	t.Run("control: a 404 on the run's read at the replay", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedCompletionRig(t, 9906)
-		r.github.answerRunWith(r.runID, http.StatusServiceUnavailable)
-		r.publish()
-		r.requireOwed("after the intake met a 503 on the run read", 1, false)
-		r.github.answerRunWith(r.runID, http.StatusNotFound)
-		r.replay()
-		r.requireOwed("after the replay met the 404 on the run read", 0, false)
-		r.requireNotStored("after the replay met the 404 on the run read")
+		r.github.answerJobsWith(r.runID, "1", http.StatusServiceUnavailable)
+		runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", r.settings.DeployRepo, r.runID)
+		requireAsked(t, "the intake's handling of the completion whose jobs read failed", r.publish(), runRead+"/attempts/1/jobs")
+		r.requireOwed("after the intake met a 503 on the jobs read", 1, false)
+		r.github.answerJobsWith(r.runID, "1", 0)
+		r.github.remove(r.runID)
+		requireAsked(t, "the replay of the completion of a run GitHub no longer holds", r.replay(), runRead+"/attempts/1/jobs", runRead)
+		r.requireOwed("after the replay met the 404 on the run's read", 0, false)
+		r.requireStored("after the replay met the 404 on the run's read", false)
+		r.requireAttemptMarked("after the replay met the 404 on the run's read")
 	})
 }
 
 // TestDeliveryRelayedChecksALateInProgressEnvelopeKeepsTheStoredCompletion: the intake stored the
 // fixture's same-repository run from its completed envelope: attempt 2 completed, with attempt 2's
-// jobs and proof. That attempt's in_progress envelope then arrives late, while GitHub would answer a
-// read of the run with a stale snapshot of attempt 2 still in progress. The intake asks GitHub
-// nothing for that envelope, and the row keeps its completion, conclusion, proof and jobs.
+// jobs and proof. That attempt's in_progress envelope then arrives late. A running snapshot ranks
+// below the completion of the same attempt, so the ordered write refuses it (upsertCheckRun): the
+// intake asks GitHub nothing for that envelope and changes no row of the run, which keeps its
+// completion, conclusion, proof and jobs.
 func TestDeliveryRelayedChecksALateInProgressEnvelopeKeepsTheStoredCompletion(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -597,140 +647,29 @@ func TestDeliveryRelayedChecksALateInProgressEnvelopeKeepsTheStoredCompletion(t 
 	late := relayedChecksDelivery(t, map[string]any{"status": "in_progress", "conclusion": nil, "updated_at": "2026-12-24T14:00:15Z"})
 	late["action"] = "in_progress"
 	github.take()
+	rows := runRowsFingerprint(t, ctx, pool, relayedChecksRepo, relayedChecksRun)
 	routeRelayedChecks(t, ctx, pool, github, settings, late)
 	requireAsked(t, "the intake's handling of the late in_progress envelope", github.take())
+	if after := runRowsFingerprint(t, ctx, pool, relayedChecksRepo, relayedChecksRun); after != rows {
+		t.Fatalf("the late in_progress envelope changed the rows of run %d from\n%s\nto\n%s\nwant them unchanged: the stored completion ranks above it",
+			relayedChecksRun, rows, after)
+	}
 	requireRelayedChecksRun(t, ctx, pool, completed)
 }
 
-// TestDeliveryRelayedChecksAnEnvelopeOfAnAttemptGitHubNeverRanWritesNothing (T2): requested and
-// in_progress envelopes name attempt 3 of the fixture's same-repository run, an attempt GitHub has
-// not run: GitHub's read of the run would answer attempt 2, completed. The intake asks GitHub
-// nothing for them and writes nothing: no row of the run, of its attempts or of its jobs changes,
-// where Dispatch holds no row of the run and where it holds attempt 2 completed. Attempt 2's
-// completed envelope, which GitHub's read confirms, is stored with attempt 2's jobs and proof. Once
-// GitHub runs attempt 3 and its completed envelope arrives, the run is stored as attempt 3
-// completed, with attempt 3's jobs and proof.
-func TestDeliveryRelayedChecksAnEnvelopeOfAnAttemptGitHubNeverRanWritesNothing(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := relayedChecksSettings(t, ctx, pool, relayedChecksPath)
-	github := newRunsGitHub(t, relayedChecksRepo)
-	runRead := fmt.Sprintf("GET /repos/%s/actions/runs/%d", relayedChecksRepo, relayedChecksRun)
-	second := relayedChecksDelivery(t, nil)
-	answer, jobs := relayedChecksAnswer(second)
-	github.put(relayedChecksRun, answer, jobs)
-	neverRun := func(held string) {
-		t.Helper()
-		for _, envelope := range []struct{ action, status string }{{action: "requested", status: "queued"}, {action: "in_progress", status: "in_progress"}} {
-			body := relayedChecksDelivery(t, map[string]any{
-				"run_attempt": float64(3), "run_started_at": "2026-12-24T15:00:00Z", "status": envelope.status, "conclusion": nil, "updated_at": "2026-12-24T15:00:05Z",
-			})
-			body["action"] = envelope.action
-			before := runRowsFingerprint(t, ctx, pool, relayedChecksRepo, relayedChecksRun)
-			routeListenerEnvelopes(t, ctx, pool, github, settings, body, fmt.Sprintf("attempt-3-%s-over-%s", envelope.action, held))
-			requireAsked(t, fmt.Sprintf("the intake's handling of attempt 3's %s envelope where Dispatch holds %s", envelope.action, held), github.take())
-			if after := runRowsFingerprint(t, ctx, pool, relayedChecksRepo, relayedChecksRun); after != before {
-				t.Fatalf("attempt 3's %s envelope, where Dispatch holds %s, changed the rows of run %d from %q to %q; want no write: an envelope of any action but completed writes nothing",
-					envelope.action, held, relayedChecksRun, before, after)
-			}
-		}
-	}
-
-	neverRun("no row of the run")
-	routeListenerEnvelopes(t, ctx, pool, github, settings, second, "attempt-2-completed")
-	requireAsked(t, "the intake's handling of attempt 2's completed envelope", github.take(), runRead, runRead+"/attempts/2/jobs")
-	requireRelayedChecksRun(t, ctx, pool, second)
-
-	neverRun("attempt 2 completed")
-	requireRelayedChecksRun(t, ctx, pool, second)
-
-	third := relayedChecksDelivery(t, map[string]any{
-		"run_attempt": float64(3), "run_started_at": "2026-12-24T15:00:00Z", "updated_at": "2026-12-24T15:40:00Z", "conclusion": "success",
-	})
-	routeRelayedChecks(t, ctx, pool, github, settings, third)
-	requireAsked(t, "the intake's handling of attempt 3's completed envelope", github.take(), runRead, runRead+"/attempts/3/jobs")
-	requireRelayedChecksRun(t, ctx, pool, third)
-}
-
-// TestDeliveryRelayedChecksThePollReadsTheAttemptItListsAgain: the intake stored a PR-checks run
-// from attempt 1's completed envelope, with attempt 1's jobs and proof. The poll then lists the run
-// at attempt 1, completed, as the relay stored it, and reads the jobs of the attempt its listing
-// names (/attempts/1/jobs), never the latest attempt's. Where GitHub has run attempt 2 since the
-// listing, with a failed job, that read answers attempt 1's own job, and the poll's write leaves
-// attempt 1's job row. Where GitHub's answer counts one job more than it lists, or lists one job
-// twice, it is partial: the poll writes none of it and returns an error, so the pass reads that
-// window again. In each row the run keeps its stored completion, job row and proof.
-func TestDeliveryRelayedChecksThePollReadsTheAttemptItListsAgain(t *testing.T) {
-	t.Parallel()
-	const id = 9986
-	created, done := checksStart.Add(-30*time.Minute), checksStart.Add(-20*time.Minute)
-	rerunStart, rerunDone := done.Add(10*time.Minute), done.Add(15*time.Minute)
-	lint := map[string]any{
-		"id": id*10 + 9, "name": "lint", "run_attempt": 1, "head_sha": fmt.Sprintf("%040x", id), "status": "completed", "conclusion": "success",
-		"started_at": formatWindowBound(created), "completed_at": formatWindowBound(done), "steps": []any{},
-	}
-	for _, row := range []struct {
-		name    string
-		answer  func(rig *checksRig, first []map[string]any)
-		partial bool
-	}{
-		{
-			name: "GitHub has run attempt 2 since the listing",
-			answer: func(rig *checksRig, first []map[string]any) {
-				rerun, rerunJobs := checksRunAnswer(rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath, id, 2, created, rerunStart, &rerunDone)
-				rerunJobs[0]["conclusion"] = "failure"
-				rig.github.put(id, rerun, rerunJobs)
-				rig.github.putAttemptJobs(id, 1, first)
-			},
-		},
-		{
-			name: "a jobs answer that counts one job more than it lists", partial: true,
-			answer: func(rig *checksRig, _ []map[string]any) {
-				rig.github.put(id, rig.github.answerOf(id), []map[string]any{lint})
-				rig.github.countJobsMore(1)
-			},
-		},
-		{
-			name: "a jobs answer that lists one job twice", partial: true,
-			answer: func(rig *checksRig, _ []map[string]any) {
-				rig.github.put(id, rig.github.answerOf(id), []map[string]any{lint, lint})
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newChecksRig(t)
-			repo := rig.settings.DeployRepo
-			listing, first := checksRunAnswer(repo, rig.settings.PRChecksWorkflowPath, id, 1, created, created, &done)
-			rig.github.put(id, listing, first)
-			rig.relayCompletion(id, 1)
-			rig.requireCompleted(id, 1, done)
-
-			row.answer(rig, first)
-			owner, name := rig.ownerAndName()
-			err := rig.reconcile.storeListedCheckRun(rig.ctx, owner, name, repo, rig.settings.Production(), fetchedOf(t, listing), nil, nil)
-			asked := rig.github.take()
-			rig.requireCompleted(id, 1, done)
-			requireAsked(t, "the poll's write where "+row.name, asked, fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", repo, id))
-			switch {
-			case row.partial && err == nil:
-				t.Fatalf("the poll's write of run %d where %s returned no error, want the partial read reported, so the pass reads the window again", id, row.name)
-			case !row.partial && err != nil:
-				t.Fatalf("the poll's write of run %d where %s: %v", id, row.name, err)
-			}
-		})
-	}
-}
-
-// TestDeliveryRelayedChecksThePollWritingAfterTheIntakeKeepsTheCompletion: the poll lists a
-// PR-checks run and decides whose jobs it skips (ListRunIDsSkippingJobs) before the intake stores
-// the run's completed envelope with its jobs and proof, and it writes its listing after that
-// (storeListedCheckRun). The poll's write keeps the relayed completion: the run keeps its stored
-// attempt, completion, proof and jobs. Each row is a listing GitHub answered before the relay: the
-// relayed attempt still running; the relayed attempt completed as the relay stored it, after which
-// the poll reads that attempt's numbered jobs listing (/attempts/1/jobs); and the attempt before a
-// relayed rerun, completed.
-func TestDeliveryRelayedChecksThePollWritingAfterTheIntakeKeepsTheCompletion(t *testing.T) {
+// TestDeliveryRelayedChecksThePreviousBuildsPollWritingAfterTheIntakeKeepsTheCompletion: during the
+// roll, the previous build's five-minute listing lists a PR-checks run and decides whose jobs it
+// skips (ListRunIDsSkippingJobs) before this build's intake stores the run's completed envelope with
+// its jobs and proof, and it writes its listing after that (previousBuildPoll: its not-older guard,
+// no order columns). That write keeps the relayed completion: the run keeps its stored attempt,
+// completion, proof, jobs and order (run_status completed at the completion). Each row is a listing
+// GitHub answered before the relay: the relayed attempt still running, which the guard refuses; the
+// relayed attempt completed as the relay stored it, which the guard lets through and which changes
+// no run fact, so delivery_runs_keep_newer_check_run lets it pass and the order stays (rule 3 acts
+// only on a write that changes a run fact), after which the listing reads that attempt's numbered
+// jobs listing (/attempts/1/jobs); and the attempt before a relayed rerun, completed, which the
+// guard refuses.
+func TestDeliveryRelayedChecksThePreviousBuildsPollWritingAfterTheIntakeKeepsTheCompletion(t *testing.T) {
 	t.Parallel()
 	const id = 9988
 	created := checksStart.Add(-40 * time.Minute)
@@ -755,21 +694,25 @@ func TestDeliveryRelayedChecksThePollWritingAfterTheIntakeKeepsTheCompletion(t *
 			listed := fetchedOf(t, listing)
 			skip, err := ListRunIDsSkippingJobs(rig.ctx, rig.pool, repo, []FetchedRun{listed})
 			if err != nil || len(skip) != 0 {
-				t.Fatalf("the poll's skip set before the relay = %v, %v; want no run, as Dispatch holds none yet", skip, err)
+				t.Fatalf("the previous build's skip set before the relay = %v, %v; want no run, as Dispatch holds none yet", skip, err)
 			}
 			rig.putChecksRun(id, row.relayed, created, row.relayedStart, &done)
 			rig.relayCompletion(id, row.relayed)
 			rig.requireCompleted(id, row.relayed, done)
 
-			owner, name := rig.ownerAndName()
-			if err := rig.reconcile.storeListedCheckRun(rig.ctx, owner, name, repo, rig.settings.Production(), listed, skip, nil); err != nil {
-				t.Fatalf("write %s of run %d as the poll does after the relay: %v", row.name, id, err)
+			if err := rig.previousBuildPoll(listed, skip); err != nil {
+				t.Fatalf("write %s of run %d as the previous build's poll does after the relay: %v", row.name, id, err)
 			}
-			asked := rig.github.take()
+			var reads []string
 			if row.pollReadsJobs {
-				requireAsked(t, "the poll's write of "+row.name, asked, fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", repo, id))
+				reads = append(reads, fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1/jobs", repo, id))
 			}
+			requireAsked(t, "the previous build's write of "+row.name, rig.github.take(), reads...)
 			rig.requireCompleted(id, row.relayed, done)
+			if status, updated := storedRunOrder(t, rig.ctx, rig.pool, repo, id); status == nil || *status != "completed" || updated == nil || !updated.Equal(done) {
+				t.Fatalf("after the previous build's write of %s run %d holds run_status %s and run_updated_at %s, want completed at %s, as the relay ordered it",
+					row.name, id, orderStatusText(status), describeMoment(updated), describeMoment(&done))
+			}
 		})
 	}
 }

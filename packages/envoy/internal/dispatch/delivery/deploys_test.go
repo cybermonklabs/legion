@@ -955,8 +955,7 @@ func TestHistoryBeforeTheUpgradeCreatesAndMovesNoDeploy(t *testing.T) {
 	database := storetest.OpenBeforeDeliveryProvenance(t)
 	ctx := t.Context()
 	const us, eu = "widgets-release / us", "widgets-release / eu"
-	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
-	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	r, previous := newPreviousProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
 	previous.run(previousRun(100, 2, r.created, r.at(20), r.done(30)))
 	previous.jobs("acme/widgets", 100, []DeliveryRunJob{
 		previousJob(100, us, r.at(2), r.done(5), DeliveryJobConclusionSuccess),

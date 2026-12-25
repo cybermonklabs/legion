@@ -50,6 +50,12 @@ func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error)
 	return settings, nil
 }
 
+// PutSettings saves the delivery settings, clears the progress the five-minute PR-checks listing of
+// the release before recorded (which the PR-checks catch-up still reads, runsStepSince), and, on the
+// first save of a repository, queues the import of its PR-checks history: the BackfillWindow before
+// the save, as one range of delivery_check_history marked automatic. Every later save of that
+// repository, whatever it changes, queues nothing (the unique index on its automatic range), so a
+// save never restarts or widens an import (Reconcile.backfillChecksRuns).
 func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySettings, actor model.Actor) (DeliverySettings, error) {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
@@ -63,7 +69,7 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 		excludedRepos = []string{}
 	}
 	return ScanSettings(pool.QueryRow(ctx, `
-		with cleared as (delete from delivery_reconcile_progress)
+		with cleared as (delete from delivery_reconcile_progress), saved as (
 		insert into delivery_settings (
 			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
 			pr_checks_workflow_path, population_authors, excluded_repos,
@@ -86,10 +92,23 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 			last_error = null,
 			updated_by = excluded.updated_by,
 			updated_at = now()
-		returning `+SettingsColumns,
+		returning `+SettingsColumns+`
+		), queued as (
+			insert into delivery_check_history (repo, workflow_path, starts_at, ends_at, through, automatic)
+			select deploy_repo, pr_checks_workflow_path,
+				date_trunc('second', updated_at) - $12::interval, date_trunc('second', updated_at),
+				date_trunc('second', updated_at) - $12::interval, true
+			from saved
+			where not exists (
+				select 1 from delivery_check_history history
+				where history.automatic and lower(history.repo) = lower(saved.deploy_repo))
+			on conflict do nothing
+		)
+		select `+SettingsColumns+` from saved`,
 		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
 		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
 		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
+		BackfillWindow,
 	))
 }
 
@@ -156,62 +175,6 @@ func previousRunsProgress(ctx context.Context, pool *store.Pool, kind DeliveryRu
 		return time.Time{}, nil
 	}
 	return through, nil
-}
-func RecordReconcileProgress(ctx context.Context, pool *store.Pool, step, scope string, through time.Time) error {
-	_, err := pool.Exec(ctx, `
-		insert into delivery_reconcile_progress (step, scope, through)
-		values ($1, $2, $3)
-		on conflict (step) do update set
-			scope = excluded.scope,
-			through = case
-				when delivery_reconcile_progress.scope = excluded.scope
-					then greatest(delivery_reconcile_progress.through, excluded.through)
-				else excluded.through
-			end,
-			updated_at = now()
-	`, step, scope, through)
-	return err
-}
-
-type backfillProgress struct {
-	through, beganAt time.Time
-	found            bool
-}
-
-func readBackfillProgress(ctx context.Context, pool *store.Pool, step, scope string) (backfillProgress, error) {
-	var row backfillProgress
-	err := pool.QueryRow(ctx, `
-		select through, began_at from delivery_reconcile_progress
-		where step = $1 and scope = $2 and began_at is not null
-	`, step, scope).Scan(&row.through, &row.beganAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return backfillProgress{}, nil
-	}
-	if err != nil {
-		return backfillProgress{}, err
-	}
-	row.found = true
-	return row, nil
-}
-
-func StartBackfillProgress(ctx context.Context, pool *store.Pool, step, scope string, through, beganAt time.Time) error {
-	_, err := pool.Exec(ctx, `
-		insert into delivery_reconcile_progress (step, scope, through, began_at)
-		values ($1, $2, $3, $4)
-		on conflict (step) do update set
-			scope = excluded.scope, through = excluded.through, began_at = excluded.began_at, updated_at = now()
-		where delivery_reconcile_progress.scope <> excluded.scope or delivery_reconcile_progress.began_at is null
-	`, step, scope, through, beganAt)
-	return err
-}
-
-func AdvanceBackfillProgress(ctx context.Context, pool *store.Pool, step, scope string, through time.Time) error {
-	_, err := pool.Exec(ctx, `
-		update delivery_reconcile_progress
-		set through = greatest(through, $3), updated_at = now()
-		where step = $1 and scope = $2 and began_at is not null
-	`, step, scope, through)
-	return err
 }
 
 const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys`
@@ -489,36 +452,37 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 }
 
 // UpsertRun writes run's row of delivery_runs whatever the row holds, and the delivery_run_attempts
-// row of its attempt. The intake and the five-minute listing of this release write the row through
-// upsertRunNotOlder instead, and the previous release writes it as UpsertRun does, with no guard.
-// Which write wins each fact of the row while both releases write it:
+// row of its attempt. This release writes a deploy run through upsertRunNotOlder, and a PR-checks
+// run, from its envelope, a history listing or the catch-up's read, through upsertCheckRun; the
+// release before writes every run through runNotOlder, and the release before that as UpsertRun
+// does, with no guard. Which write wins each fact of the row while they write it:
 //
 //   - run_attempt and the other run facts (times, head, pull request, event, url, branch, and the
-//     delivery_run_attempts row): only a read or a listing of GitHub writes them; a PR-checks
-//     envelope of any action but `completed` writes nothing. This release writes them only where
-//     Dispatch holds no attempt or a lower one, or the same attempt not completed, or completed no
-//     later (runNotOlder), so none of its writes lowers the row. The previous release can lower it,
-//     as it could before.
-//   - completed_at and conclusion: within one attempt, this release never replaces a completion
-//     with a running snapshot or an earlier completion. The previous release can, as it could
-//     before; the jobs of the stored attempt are then read only once this release writes the
-//     completion again. A relayed completion is logged as accepted only where this release's own
-//     guarded write stored it, never from a read of the row, which the previous release can restore.
-//   - kind: both releases set it from the settings match, the deploy workflow winning where one
-//     workflow is both, so neither undoes the other.
+//     delivery_run_attempts row): this release writes a deploy run only where Dispatch holds no
+//     attempt or a lower one, or the same attempt not completed, or completed no later
+//     (runNotOlder), and a PR-checks run only where its snapshot is newer than the row
+//     (checkRunNewer), so none of its writes lowers a row. On a pr_checks row the database trigger
+//     delivery_runs_keep_newer_check_run (migration 20261225134027) also refuses the writes of the
+//     releases before that lower the attempt, clear the stored attempt's completion, or put another
+//     snapshot of the stored attempt over one an ordered write stored, unless it completes that
+//     attempt.
+//   - completed_at and conclusion: within one attempt no write of this release, and on a pr_checks
+//     row no write at all, replaces a completion with a running snapshot. A relayed completion is
+//     logged as accepted only where this release's own ordered write stored it, never from a read
+//     of the row.
+//   - run_status and run_updated_at: written by upsertCheckRun alone. The releases before never
+//     name them; the trigger clears them where such a release's write is kept over an ordered row,
+//     so the next ordered write compares with the stored completion alone.
+//   - kind: every release sets it from the settings match, the deploy workflow winning where one
+//     workflow is both, so none undoes another.
+//   - created_at and head_commit_at: a PR-checks envelope of a listener older than the relay of
+//     PR-checks runs names neither. Its write keeps the row's value of each time it lacks, and only
+//     an insert takes the fallback checksRunFromPayload gives it.
 //   - workflow_path: GitHub's path for the run, which never changes; a write that names none, and
-//     every update of the previous release, keep it. A row the previous release inserts holds none.
-//   - jobs_complete and jobs_complete_attempt: both releases keep them only while the attempt stays.
-//
-// In this release a lowered attempt or a cleared completion that the previous release writes is
-// transient, though GET /api/v2/delivery/pipeline reads it until then: each pass of the five-minute
-// listing lists the runs created inside its window and writes each through runNotOlder, so the next
-// pass raises the row. A rerun of a run created before that window, which the listing does not
-// list, stays lowered until this release writes the run again. The change that deletes the listing
-// deletes that repair with it, so it must carry the database ordering trigger, which orders the
-// previous release's writes too.
+//     every update of a release that never names the column, keep it.
+//   - jobs_complete and jobs_complete_attempt: every release keeps them only while the attempt stays.
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
-	_, err := upsertRun(ctx, pool, run, "")
+	_, err := upsertRun(ctx, pool, run, nil, "")
 	return err
 }
 
@@ -530,38 +494,59 @@ var runNotOlder = `
 						or (excluded.completed_at is not null and excluded.completed_at >= delivery_runs.completed_at)))))`
 
 func upsertRunNotOlder(ctx context.Context, db windowDB, run DeliveryRun) (bool, error) {
-	return upsertRun(ctx, db, run, runNotOlder)
+	return upsertRun(ctx, db, run, nil, runNotOlder)
 }
 
-func upsertRun(ctx context.Context, db windowDB, run DeliveryRun, guard string) (bool, error) {
+type runOrder struct {
+	status    *string
+	updatedAt *time.Time
+}
+
+func upsertRun(ctx context.Context, db windowDB, run DeliveryRun, order *runOrder, guard string) (bool, error) {
 	var conclusion *string
 	if run.Conclusion != nil {
 		c := string(*run.Conclusion)
 		conclusion = &c
 	}
+	arguments := []any{run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt,
+		run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt, run.WorkflowPath}
+	orderColumns, orderValues, orderSet := "", "", ""
+	createdAt, headCommitAt := "excluded.created_at", "excluded.head_commit_at"
+	if run.keepCreatedAt {
+		createdAt = "coalesce(delivery_runs.created_at, excluded.created_at)"
+	}
+	if run.keepHeadCommitAt {
+		headCommitAt = "delivery_runs.head_commit_at"
+	}
+	if order != nil {
+		orderColumns, orderValues = ", run_status, run_updated_at", ", $16, $17"
+		orderSet = `
+			run_status = excluded.run_status,
+			run_updated_at = excluded.run_updated_at,`
+		arguments = append(arguments, order.status, order.updatedAt)
+	}
 	written := false
 	err := appliedOnce(ctx, db, effectRun, func(q dbWriter) error {
 		tag, err := q.Exec(ctx, `
-		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt, workflow_path)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt, workflow_path`+orderColumns+`)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15`+orderValues+`)
 		on conflict (repo, run_id) do update set
 			kind = excluded.kind,
 			pr_number = excluded.pr_number,
 			head_sha = excluded.head_sha,
-			head_commit_at = excluded.head_commit_at,
+			head_commit_at = `+headCommitAt+`,
 			started_at = excluded.started_at,
-			created_at = excluded.created_at,
+			created_at = `+createdAt+`,
 			completed_at = excluded.completed_at,
 			conclusion = excluded.conclusion,
 			url = excluded.url,
 			head_branch = excluded.head_branch,
 			event = excluded.event,
-			run_attempt = excluded.run_attempt,
+			run_attempt = excluded.run_attempt,`+orderSet+`
 			workflow_path = coalesce(excluded.workflow_path, delivery_runs.workflow_path),
 			jobs_complete = delivery_runs.jobs_complete and delivery_runs.run_attempt is not distinct from excluded.run_attempt,
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
-				then delivery_runs.jobs_complete_attempt end`+guard,
-			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt, run.WorkflowPath)
+				then delivery_runs.jobs_complete_attempt end`+guard, arguments...)
 		if err != nil {
 			return err
 		}
@@ -596,6 +581,10 @@ func storedAttemptCompleted(ctx context.Context, q dbWriter, run DeliveryRun) (b
 
 func storeRunNotOlder(ctx context.Context, db windowDB, run DeliveryRun) (runStored, error) {
 	written, err := upsertRunNotOlder(ctx, db, run)
+	return storedAfterWrite(ctx, db, run, written, err)
+}
+
+func storedAfterWrite(ctx context.Context, db windowDB, run DeliveryRun, written bool, err error) (runStored, error) {
 	if err != nil {
 		return runStored{}, fmt.Errorf("upsert run %d: %w", run.RunID, err)
 	}
