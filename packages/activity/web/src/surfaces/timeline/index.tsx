@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Selection, Window } from "../../../../shared/contract";
+import { type Selection, sessionsBeingAddedSource, type Window } from "../../../../shared/contract";
 import {
   activityResolutionMs,
   type IssueHours,
@@ -708,6 +708,9 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first?.receipt.coverage.some(
       ({ source, host }) => source === "legacy trial membership" && host === null
     );
+  // The sources whose incomplete coverage leaves the page's own numbers short. A refresh that
+  // holds new members back counts none of their work, and no row of the page marks them, so the
+  // page must say so here.
   const selectionIncomplete =
     first &&
     (legacyNotConfigured ||
@@ -720,7 +723,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
           (source === "read model" ||
             source === "activity buckets" ||
             source === "experiment membership" ||
-            source === "legacy trial membership")
+            source === "legacy trial membership" ||
+            source === sessionsBeingAddedSource)
       ));
 
   return (
