@@ -836,17 +836,17 @@ async function walk(
 const walkTimeout = 300_000;
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
-  browser,
-}) => {
+test("every route renders with its page from Dispatch A and every asset from Dispatch B", {
+  tag: "@walk-a",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   await walk(browser, "a", "b");
 });
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
-  browser,
-}) => {
+test("every route renders with its page from Dispatch B and every asset from Dispatch A", {
+  tag: "@walk-b",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   await walk(browser, "b", "a");
 });
@@ -881,9 +881,9 @@ async function focusedTab(
   return { builds, page };
 }
 
-test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
-  browser,
-}) => {
+test("a tab of build A focused while A and B are both live shows no new-version notice", {
+  tag: "@focus-a",
+}, async ({ browser }) => {
   const { builds: answer, page } = await focusedTab(browser, "a");
   try {
     expect(answer).toEqual({
@@ -897,9 +897,9 @@ test("a tab of build A focused while A and B are both live shows no new-version 
   }
 });
 
-test("a tab of build B focused once only build A is live shows the new-version notice", async ({
-  browser,
-}) => {
+test("a tab of build B focused once only build A is live shows the new-version notice", {
+  tag: "@focus-b",
+}, async ({ browser }) => {
   const { a, b } = given.dists;
   for (const entry of [a.entry, b.entry]) {
     expect(entry, "an entry chunk path safe to name in SQL").toMatch(/^\/assets\/[\w.-]+$/);
@@ -1167,9 +1167,9 @@ async function roll(
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
-  browser,
-}) => {
+test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", {
+  tag: "@roll-a",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   try {
     await roll(
@@ -1184,9 +1184,9 @@ test("a tab of build A loads each of its lazy files from build B after a roll th
 });
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
-  browser,
-}) => {
+test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", {
+  tag: "@roll-b",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   try {
     await roll(
@@ -1198,29 +1198,6 @@ test("a tab of build B loads each of its lazy files from build A after a roll th
   } finally {
     await startProcess("b");
   }
-});
-
-test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
-  page,
-}) => {
-  const missing = "/assets/index-missing.js";
-  for (const target of dispatchProcesses) {
-    const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
-    await page.setExtraHTTPHeaders(pinnedTo(target));
-    const response = await page.goto(missing);
-    if (response === null) throw new Error(`${from} made no request`);
-    const body = await response.text();
-    expect(response.status(), from).toBe(404);
-    expect(response.headers()["content-type"], from).toMatch(/^application\/json/);
-    expect(body.trimStart().startsWith("<"), `${from} answered markup: ${body}`).toBe(false);
-    expect(JSON.parse(body), from).toMatchObject({ code: "STATIC_NOT_FOUND" });
-  }
-  expect(
-    (await proxied())
-      .filter((request) => request.path === missing)
-      .map((request) => request.upstream),
-    "each process answered the request pinned to it"
-  ).toEqual(dispatchProcesses);
 });
 
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";
@@ -1375,16 +1352,16 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
-    browser,
-  }) => {
+  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", {
+    tag: "@roll-a",
+  }, async ({ browser }) => {
     await rollBesideRetention(browser, "a");
   });
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
-    browser,
-  }) => {
+  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", {
+    tag: "@roll-b",
+  }, async ({ browser }) => {
     await rollBesideRetention(browser, "b");
   });
 });

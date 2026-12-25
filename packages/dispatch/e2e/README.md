@@ -485,10 +485,11 @@ From the repository root, run the multiprocess suite with:
 bazel test //packages/dispatch:e2e_multiprocess
 ```
 
-The suite contains twelve same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
-`e2e_multiprocess_dashboard_12`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
-three previous-release web app shards (`e2e_multiprocess_two_builds_1` through
-`e2e_multiprocess_two_builds_3`). Each target uses the declared Chromium and starts its own PostgreSQL
+The suite contains twenty-four same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
+`e2e_multiprocess_dashboard_24`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
+six previous-release web app parts (`e2e_multiprocess_two_builds_1` through
+`e2e_multiprocess_two_builds_6`), one for each direction of the route walk, focus check, and roll.
+Each target uses the declared Chromium and starts its own PostgreSQL
 from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
@@ -510,8 +511,10 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`; the Bazel witness target sets it.
-The same-build dashboard shards run `e2e/newer-content.multiprocess.e2e.ts` and `e2e/rum.multiprocess.e2e.ts` against each process.
-The first checks that a page refuses to replace a document containing a newer element and leaves its stored tree and update head unchanged. The second checks that each server forwards the Inbox view to the loopback browser-monitoring intake and returns its receipt.
+The same-build dashboard shards check refusal to replace a document containing a newer element on either process, including the build and process that served the page.
+The unknown-event case uses the current build only. It checks that Pins, History, and Activity render the event's type instead of failing.
+The stale-room cases pause browser updates before persistence. Each case reads the deleted document before it releases the pause and waits for the room to close. The page case also checks that the editor's saved rows survive the missing-document responses on both processes.
+The RUM cases check that each server forwards the Inbox view to the loopback browser-monitoring intake and returns its receipt.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
 Each relayed HTTP response also carries `X-Dispatch-E2E-Response`: JSON containing its `process`, upstream `origin` and unique request `id`.
@@ -556,8 +559,8 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+`//packages/dispatch:e2e_cross_build_previous` and its seven numbered siblings take the earlier server and web app from
+`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:

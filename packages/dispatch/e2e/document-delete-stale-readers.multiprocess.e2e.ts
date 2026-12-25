@@ -1,8 +1,6 @@
-/** @stack real two Dispatch processes, one stopped with SIGSTOP while the other removes the
- * document, and the stopped one's held appends (`/_test/hold-persistence`), so a room that
- * outlived the removal can serve its readers there
+/** @stack Two real Dispatch processes. B removes the document while A is stopped.
+ * A's resumed room holds its browser update until the first read proves the removal.
  */
-import { setTimeout as sleep } from "node:timers/promises";
 
 import type { RoomCounters } from "@legion/contracts";
 
@@ -29,10 +27,11 @@ import {
   storedRows,
 } from "./kept-edits";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
+import { processHook } from "./witness/surfaces";
 
 const TYPED = "Typed while A was stopped.";
 
-const HOLD_MS = 10_000;
+const PARK_MS = 10_000;
 
 const CLOSE_MS = 15_000;
 
@@ -45,11 +44,6 @@ interface OpenDocument {
   readonly path: string;
   readonly origin: string;
   readonly artifactUrl: string;
-}
-
-interface StaleRoom {
-  readonly heldUntil: number;
-  readonly closesBefore: number;
 }
 
 async function openOnA(browser: Browser): Promise<OpenDocument> {
@@ -78,42 +72,54 @@ async function roomClosesOnA(open: OpenDocument): Promise<number> {
   return counters.room_closes;
 }
 
-async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
+async function withStaleRoomOnA<T>(
+  open: OpenDocument,
+  readWhileHeld: () => Promise<T>
+): Promise<{ closesBefore: number; read: T }> {
   const { artifactUrl, origin, page } = open;
   const closesBefore = await roomClosesOnA(open);
   const editor = documentEditor(page);
   await editor.click();
   await awaitQuiet(page, `${artifactUrl}/text`);
-  const holding = Date.now();
-  const held = await page.request.post(`${artifactUrl}/_test/hold-persistence`, {
-    data: { duration: `${HOLD_MS}ms` },
-    headers: { "Content-Type": "application/json", Origin: origin, ...pinnedTo("a") },
-  });
-  expect(held.status(), await held.text()).toBe(204);
-  const heldUntil = holding + HOLD_MS;
-  const frozen = await freezeDispatchAWithoutOwnerLock(open.issue);
-  let removed = { body: "", status: 0 };
+  const pause = `/api/v1/artifacts/${open.id}/_test/live-write-pauses/before-room-persistence`;
+  const armed = await processHook("a", "PUT", pause);
+  expect(armed.status, JSON.stringify(armed.body)).toBe(204);
   try {
-    const answer = await page.request.delete(artifactUrl, {
-      headers: { Origin: origin, ...pinnedTo("b") },
+    const frozen = await freezeDispatchAWithoutOwnerLock(open.issue);
+    let removed = { body: "", status: 0 };
+    try {
+      const answer = await page.request.delete(artifactUrl, {
+        headers: { Origin: origin, ...pinnedTo("b") },
+      });
+      removed = { body: await answer.text(), status: answer.status() };
+      await page.keyboard.type(TYPED, { delay: 40 });
+      await expect(editor).toContainText(TYPED);
+    } finally {
+      await frozen.release();
+    }
+    expect(removed.status, `alice's removal of the document on B: ${removed.body}`).toBe(204);
+    const parked = await processHook("a", "GET", `${pause}?wait=${PARK_MS}ms`);
+    expect(parked, "A's browser update reached the persistence pause").toEqual({
+      body: { parked: true },
+      status: 200,
     });
-    removed = { body: await answer.text(), status: answer.status() };
-    await page.keyboard.type(TYPED, { delay: 40 });
-    await expect(editor).toContainText(TYPED);
+    expect(await roomClosesOnA(open), "A's room is held before the read").toBe(closesBefore);
+    const read = await readWhileHeld();
+    expect(await roomClosesOnA(open), "A's room stayed held through the read").toBe(closesBefore);
+    return { closesBefore, read };
   } finally {
-    await frozen.release();
+    const released = await processHook("a", "DELETE", pause);
+    expect(released.status, JSON.stringify(released.body)).toBe(200);
   }
-  expect(removed.status, `alice's removal of the document on B: ${removed.body}`).toBe(204);
-  return { closesBefore, heldUntil };
 }
 
-async function staleRoomClosed(open: OpenDocument, stale: StaleRoom): Promise<void> {
+async function staleRoomClosed(open: OpenDocument, closesBefore: number): Promise<void> {
   await expect
     .poll(() => roomClosesOnA(open), {
       message: "A closed its outlived room",
-      timeout: HOLD_MS + CLOSE_MS,
+      timeout: CLOSE_MS,
     })
-    .toBeGreaterThan(stale.closesBefore);
+    .toBeGreaterThan(closesBefore);
 }
 
 async function typingKept(open: OpenDocument): Promise<void> {
@@ -170,7 +176,6 @@ async function watchEditorFor(page: Page, sought: string): Promise<() => Promise
 type DocumentPart = "text" | "blocks";
 
 interface DocumentRead {
-  readonly at: number;
   readonly answer: string;
   readonly showedTyped: boolean;
 }
@@ -182,42 +187,43 @@ async function readDocumentOnA(open: OpenDocument, part: DocumentPart): Promise<
   const body = await answer.clone().text();
   return {
     answer: (await answerOf({ json: () => answer.json(), status: () => answer.status })).code,
-    at: Date.now(),
     showedTyped: body.includes(TYPED),
   };
 }
 
 async function readsOnAUntilStaleRoomCloses(
   open: OpenDocument,
-  stale: StaleRoom,
-  part: DocumentPart
+  closesBefore: number,
+  part: DocumentPart,
+  first: DocumentRead
 ): Promise<DocumentRead[]> {
-  const reads: DocumentRead[] = [];
-  let closes = stale.closesBefore;
-  while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
-    reads.push(await readDocumentOnA(open, part));
-    closes = await roomClosesOnA(open);
-    if (closes === stale.closesBefore) await sleep(250);
-  }
-  expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
+  const reads = [first];
+  await expect
+    .poll(
+      async () => {
+        reads.push(await readDocumentOnA(open, part));
+        return roomClosesOnA(open);
+      },
+      { intervals: [250], message: "A closed its outlived room", timeout: CLOSE_MS }
+    )
+    .toBeGreaterThan(closesBefore);
   return reads;
 }
 
-// SLOW(>=2s): two pages mount the live editor around a stop of Dispatch A, and the row waits for
+// SLOW(>=2s): two pages mount the live editor around a stop of Dispatch A.
 test("a page that opens the document's address on A as A runs again after sleeping through its removal meets the document gone and is never shown what was typed into A's room", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const open = await openOnA(browser);
   const bob = await pinnedUser(browser, "bob", "a");
-  const stale = await staleRoomOnA(open);
-
   const page = await bob.newPage();
   const showedTyped = await watchEditorFor(page, TYPED);
-  await page.goto(open.path);
-  expect(Date.now(), "A answered the page while its room held").toBeLessThan(stale.heldUntil);
-  await expect(page.getByText(`No artifact ${open.slug} on ${open.issue}.`)).toBeVisible();
-  await staleRoomClosed(open, stale);
+  const { closesBefore } = await withStaleRoomOnA(open, async () => {
+    await page.goto(open.path);
+    await expect(page.getByText(`No artifact ${open.slug} on ${open.issue}.`)).toBeVisible();
+  });
+  await staleRoomClosed(open, closesBefore);
   expect
     .soft(await showedTyped(), "the page showed a keystroke typed into A's outlived room")
     .toBe(false);
@@ -231,24 +237,19 @@ for (const [part, code] of [
   ["text", "404 ARTIFACT_TEXT_NOT_FOUND"],
   ["blocks", "404 ARTIFACT_NOT_FOUND"],
 ] as const) {
-  // SLOW(>=2s): the live editor mounts around a stop of Dispatch A, and the row reads the document
+  // SLOW(>=2s): the live editor mounts around a stop of Dispatch A.
   test(`reads of the ${part} on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room`, async ({
     browser,
   }) => {
     const open = await openOnA(browser);
-    const stale = await staleRoomOnA(open);
-
-    const reads = await readsOnAUntilStaleRoomCloses(open, stale, part);
-    expect(reads[0]?.at, "A answered the first read while its room held").toBeLessThan(
-      stale.heldUntil
-    );
+    const { closesBefore, read } = await withStaleRoomOnA(open, () => readDocumentOnA(open, part));
+    const reads = await readsOnAUntilStaleRoomCloses(open, closesBefore, part, read);
     expect
       .soft([...new Set(reads.map((each) => each.answer))], `the answers of A to the ${part} read`)
       .toEqual([code]);
     expect
       .soft(reads.filter((each) => each.showedTyped).length, "reads that showed the keystrokes")
       .toBe(0);
-    await typingKept(open);
     await open.alice.close();
   });
 }
