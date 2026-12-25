@@ -179,7 +179,7 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	for address, reads := range read {
 		require.Equal(t, 2, reads, "the census read %s's /raftz %d times, not once before its barrier and once after its listing, so the plants do not stand either side of one listing", address, reads)
 	}
-	require.Equal(t, 1, code, "the census with every meta group answered")
+	require.Zero(t, code, "the census with every meta group answered")
 	require.Contains(t, stdout, "CHANGED "+bus.Stream+" consumer plant: removed")
 	require.Contains(t, stdout, "CHANGED "+bus.Stream+" consumer before: removed", "the census missed the consumer made inside its barrier, before its listing")
 	require.NotContains(t, stdout, "consumer after", "the census named the consumer made after its barrier's listing")

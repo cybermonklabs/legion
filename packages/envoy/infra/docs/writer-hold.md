@@ -39,9 +39,18 @@ The declared set is the topology table, each store of `topology.Declared()` with
 Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes one.
 `ENVOY_MEASURE` too is the operator's alone, made and updated by `update` inside a hold: no grant outside a hold, the measurement user's and the operator's `released` one included, holds a stream create or update, since either carries a configuration of the caller's choosing, whose republish could write any subject.
 The held operator holds the info, create and update of each stream of the topology table, so once `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` and the topology service can make no stream, `streams update` makes and updates them by the topology service's own rules (`internal/topology`'s `Apply`).
-The census keeps each consumer the table declares, `dispatch-ci-revisions` with the revisions it has not acknowledged among them, as it keeps every other declared consumer shape.
-It keeps the OSS Verify runner's `ossv-find-builder` as a pull consumer with explicit acknowledgement, whatever filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull consumer with explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the names and rule `natsgrant` builds their grants from; a consumer of either name in any other shape, a push one among them, it removes.
-It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on `ENVOY_NOTIFICATIONS` in the shape a listener's start creates it (`bus.ClickHouseDurableConfig`), a pull consumer with explicit acknowledgement over the build's ClickHouse filters, and removes a consumer of that name in any other shape, a push one among them.
+The census deletes no consumer that a declaration names, but one: it names each whose configuration differs from its declared shape on a `LEFT` line, which is neither a change nor a failure.
+Such a consumer's way back is its owner's recovery procedure, since no command deletes and makes again a declared consumer on a stream that stays.
+Beside the consumers the table declares, the census's own code declares the durables of `ENVOY_NOTIFICATIONS`, each in the shape its maker creates it:
+
+- the listeners', Dispatch's and the retention durable;
+- ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurableConfig`);
+- the durables of Dispatch's CI repair answers, `dispatch-ci-notifications` and the webhook listener's `listener-ci-repairs` (`bus.ListenerCIRepairsDurableConfig`);
+- the merge bot's, the consumer drill's and the OSS Verify runner's `ossv-find-builder`, pull consumers with explicit acknowledgement, whatever filters their maker gave them;
+- each `proof-frontier-dispatch-<PROJECT>`, a pull consumer with explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the name and rule `natsgrant` builds its grant from.
+
+The one exception is an `ossv-find-builder` with a filter that reads a private family: a keyed lane, `notifications.envoy.brokerwake.>` or `notifications.envoy.notice.>`, or an owner capture, `notifications.envoy.mark.owner.>` or `notifications.envoy.ownerwake.>` (`topology.PrivateFamilies`).
+No grant holds its filters back, so at limits retention the census prints the consumer's info, deletes it and names its filters and the families on standard error.
 
 ```text
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
@@ -87,19 +96,27 @@ They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usa
   [writerhold's README](../writerhold/README.md#lowering-a-limit-envoy-infra-streams-lower).
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
-  removes a stream outside the declared set and a consumer that matches no declared shape by its
-  whole configuration, and updates each declared stream that `hold set`'s preflight does not read
-  back to the build's configuration when it has a source, mirror or subject transform, or a
+  removes a stream outside the declared set, a `FAIL`, and a consumer that no declaration names, a
+  `CHANGED` line and no failure, and updates each declared stream that `hold set`'s preflight does
+  not read back to the build's configuration when it has a source, mirror or subject transform, or a
   republish its row does not declare.
-  It updates none the preflight reads: such a stream is a `FAIL` that changes nothing, and `hold
-  set`'s preflight refuses it already, naming how to remove the setting before the hold. A sealed
+  It deletes a consumer only where the stream's live retention, read under the hold, is limits: at
+  interest retention the delete takes each message that no other consumer wants. There, and on any
+  retention of `KV_envoy_context_records`, it leaves the consumer, a `LEFT` line with why. So its
+  first write to `ENVOY_NOTIFICATIONS`, before it reads a consumer of it, sets that stream to its
+  row's limits retention where a session listener's `ENVOY_NOTIFICATIONS_RETENTION` has moved it to
+  interest, and it names that setting on standard error. Where the hub refuses the change, as while
+  it moves the stream, the census deletes no consumer of it, judges every other stream and exits 1,
+  and its rerun tries again. A stream of the topology table's retired list it leaves alone.
+  It updates no other setting of a stream the preflight reads: one the server writes so is a `FAIL`
+  that changes nothing, and `hold set`'s preflight refuses it already, naming how to remove the setting before the hold. A sealed
   stream, one that allows message schedules, or one that allows per-message TTLs its row does not
   declare (`ENVOY_NOTIFICATIONS` allows them under `--notifications-allow-msg-ttl`) stops it. A listing it cannot
   complete is `UNKNOWN`. It reads the session consumers the hold records, and the recorded fresh
   names with the gone stores, only after the hold's barrier on their bucket, so a record committed
   just before a restart is read. A consumer in a family's fresh form, `<base>~<nuid>`, is kept only
   when a selection record names it: under a hold no creator runs, so an unrecorded one is a crashed
-  create's orphan, and the census removes it and names it. A consumer of a family whose store is
+  create's orphan, which no declaration names. A consumer of a family whose store is
   gone (its database no longer exists), in its own name or its fresh form, is left as it is,
   whatever its configuration, and printed `LEFT` with why: the
   records that alone tell an orphan from a selected name went with the store, which is no evidence

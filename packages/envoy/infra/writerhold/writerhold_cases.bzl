@@ -217,6 +217,12 @@ PARTS = [
         "TestHoldTheLowerRoutesCommandsRunOneAtATime",
     ],
     [
+        "TestHeldRouteDeletesOnlyARetiredStream",
+    ],
+    [
+        "TestHoldARetiredStreamsDeleteCutShortEndsOnTheRerun",
+    ],
+    [
         "TestHoldTheNextHoldsBarriersFitAJustLoweredBucket",
     ],
     [

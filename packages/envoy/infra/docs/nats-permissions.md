@@ -895,7 +895,7 @@ on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed dura
 that stream, uses explicit acknowledgements, and has exactly the filter
 `notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
 The broker authorizes by durable name. It does not create consumers or check their filters.
-The writer hold's census keeps each such durable in that shape and removes one of any other shape ([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
+The writer hold's census keeps each such durable and names one of any other shape on a `LEFT` line ([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`

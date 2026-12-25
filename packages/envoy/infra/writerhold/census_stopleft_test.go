@@ -14,20 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // A stop's record of what its command left names every change its runs made and did not undo:
 // each consumer the census removed, and this hold's barrier key in each bucket the census put it
 // in, which nothing the census does deletes. So `hold release` is refused over that stop, and
-// `hold abort` ends the hold. The census here removes an undeclared consumer, which it then reports
-// as a failure, so it stops (exit 1). An exit after an UNKNOWN records `unknown: read …; unread …;
+// `hold abort` ends the hold. The census here removes an undeclared consumer, and an undeclared stream,
+// which it then reports as a failure, so it stops (exit 1). An exit after an UNKNOWN records `unknown: read …; unread …;
 // <what the run changed>`, never `unchanged`: TestHoldReleaseAfterAStreamsCensus (no reader) and
 // TestHoldTheCensusReportsGoneAndUnreconciledStores (a store unreconciled) show it. The controls:
 // a stop that names the removal alone, without the barrier key, fails here; and with stops that
 // record no unknown reading, those two UNKNOWN stops record `unchanged`.
 func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
-	h := newHeldStack(t)
+	seed, key := testnats.User(t)
+	h := newHeldStackWith(t, holdtest.Options{Static: []testnats.StaticUser{{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}}}})
 	h.seedProtectedStreams()
 	ctx := context.Background()
 	stub := func(context.Context, *nats.Conn) ([]streams.ConsumerShape, error) { return nil, nil }
@@ -41,6 +43,11 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	_, err = ljs.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: stray, FilterSubject: "notifications.stray.>", AckPolicy: nats.AckExplicitPolicy})
 	require.NoError(t, err, "setup: the stray consumer")
 	listener.Close()
+	admin := dialSeed(t, h.s.Cluster.URL(), seed)
+	ajs, err := admin.JetStream()
+	require.NoError(t, err)
+	_, err = ajs.AddStream(&nats.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}})
+	require.NoError(t, err, "setup: the undeclared stream")
 
 	id := h.s.Prepare(t, holdrecord.WorkflowStreamsCensus)
 	h.s.HoldWithoutTheSteps(t, id)
@@ -50,7 +57,7 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
 	}
 	code, stdout, stderr := h.streamsRunReaders(CensusReaders{Recorded: stub, FreshNames: names, Stores: noStores}, "census", "--hold", id)
-	require.Equal(t, 1, code, "the census that removed an undeclared consumer: %s%s", stdout, stderr)
+	require.Equal(t, 1, code, "the census that removed an undeclared stream: %s%s", stdout, stderr)
 	require.Contains(t, stdout, "consumer "+stray+": removed")
 
 	last := h.lastEntry(id)
@@ -58,6 +65,7 @@ func TestHoldACensusStopNamesEveryChangeItLeft(t *testing.T) {
 	left := last.Outputs["left"]
 	require.False(t, strings.HasPrefix(left, "unknown: "), "a refusal's stop read as an UNKNOWN's: %q", left)
 	require.Contains(t, left, "consumer "+stray+": removed")
+	require.Contains(t, left, "PLANT: removed")
 	require.Contains(t, left, kvrecords.HoldBarrierKey+" (hold "+id+") in KV_"+bus.SessionConsumersBucket)
 
 	code, _, stderr = h.run(actionRelease, "--hold", id, "--reason", "over a census that removed a consumer")

@@ -39,6 +39,9 @@ type Deps struct {
 	// Table is the topology table the streams words apply for a deployment's inputs; nil for the
 	// build's own (topology.DeclaredFor).
 	Table func(inputs topology.Inputs) []topology.Store
+	// Retired is that table's retired list, by which every held run deletes a retired stream and the
+	// census leaves one alone; nil for the build's own (topology.Retired).
+	Retired []topology.RetiredStream
 	// BarrierDeny reads whether the hub's static users and the deployed auth service refuse every
 	// client but the held operator the hold barrier's subject on ENVOY_NOTIFICATIONS, which `streams
 	// update --barrier-capture` needs before it has the stream store what is published there. RealDeps

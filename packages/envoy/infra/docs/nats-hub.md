@@ -28,6 +28,25 @@ its identity recheck and purge are not atomic. Dispatch checks that the copy str
 retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
 touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
+## The oldest build that may apply the topology
+
+`envoy-infra topology apply` and the held `envoy-infra streams update` give the presence bucket's stream, `KV_envoy_presence`, its identity `envoy_stream_id` once, and keep it.
+They keep its recovery records too, `envoy_recovery.<stream identity>`.
+Fan-out reads both kinds of key to know which stream its recorded positions belong to.
+
+Once either command of this release has given a stack's bucket its identity, run neither command from an older build on that stack, the topology Job among them.
+An older build removes each metadata key that its table does not declare, and so these:
+
+- On a hub whose clients may still change their streams, an older topology Job and an older held `streams update` each remove the keys.
+  Fan-out's read of the identity then fails until a command of this release runs again, which gives the bucket a new identity.
+- On a hub where only the held operator changes a stream (`BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`), the hub refuses the older Job's update.
+  The Job exits 1 and holds the deploy, and the keys stay.
+  Only an older held `streams update` removes them.
+
+Nothing refuses an older build for you, since no command reads which build ran last.
+Before you move the topology Job's image back, or run a hold from an older `envoy-infra`, run that build's `envoy-infra topology list --json`.
+A build that prints no `retired` field is too old.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after

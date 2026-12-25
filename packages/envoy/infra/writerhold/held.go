@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // HeldCommand is a command that runs inside a hold, each admitted by the workflow's row of
@@ -42,6 +44,11 @@ type HeldCommand struct {
 	// Next is what the done line names after hold id's command, for one that does not complete the
 	// hold's record; nil names hold release.
 	Next func(id string) string
+
+	// rows and retired are a fixture's topology table and retired list (Deps.Table, Deps.Retired), by
+	// which the run deletes a retired stream (findRetired); nil for the build's own.
+	rows    []topology.Store
+	retired []topology.RetiredStream
 }
 
 // RunHeld runs c inside its hold and returns the hold's id. With no HoldID it prepares a hold of
@@ -50,7 +57,9 @@ type HeldCommand struct {
 // prepare` made or `hold set`'s rerun, which reads the row first and refuses one that is not
 // prepared or held under that id. Then, on the operator's connection under the held grant: its
 // admission (holdrecord.Admit: the row held under the hold id, c's command admitted in the
-// workflow, its intent written), the protected streams read, c's change, the postcheck (Postcheck)
+// workflow, its intent written), the delete of each retired stream it finds (topology.Retired),
+// which that intent names before it is sent and nothing else of the run comes before, the protected
+// streams read, c's change, the postcheck (Postcheck)
 // against what the change says it did, and its done entry. A step after the intent that fails
 // writes a stop entry naming why when the command is Stoppable, and else leaves its intent pending;
 // either way the command's rerun is admitted. An interrupt, the end of ctx, ends the change and no
@@ -93,16 +102,19 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	// refuses `hold abort` busy.
 	prior := priorLeft(d, c.Command)
 	pending := latestIs(d, c.Command, holdrecord.StateIntent)
+	var deleted string
 	var reads []string
 	stop := func(cause error, left string) error {
 		if !pending || !holdrecord.Stoppable(d.Workflow, c.Command) {
 			return cause
 		}
-		if prior != "" {
-			if left == holdrecord.LeftUnchanged {
-				left = prior
-			} else {
-				left = prior + "; " + left
+		for _, earlier := range []string{deleted, prior} {
+			switch {
+			case earlier == "":
+			case left == holdrecord.LeftUnchanged:
+				left = earlier
+			default:
+				left = earlier + "; " + left
 			}
 		}
 		if isUnknown(cause) {
@@ -123,13 +135,27 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		return id, stop(unknownf(StepPostcheck, err, "connect to the hub as the operator under the held grant"), holdrecord.LeftUnchanged)
 	}
 	defer nc.Close()
+	row, err := records.Row(ctx)
+	if err != nil {
+		return id, stop(err, holdrecord.LeftUnchanged)
+	}
+	var due, gone map[string]string
+	if row.Phase == natsgrant.OperatorPhaseHeld && row.HoldID == id {
+		// No other phase's grant reads the hub's streams, and the admission refuses any other row.
+		if due, gone, err = c.findRetired(ctx, nc, d, stdout); err != nil {
+			return id, stop(err, holdrecord.LeftUnchanged)
+		}
+	}
 	admitting, cancel := uninterrupted(ctx, recordWithin)
-	_, err = records.Admit(admitting, id, holdrecord.Request{Command: c.Command}, c.Inputs)
+	_, err = records.Admit(admitting, id, holdrecord.Request{Command: c.Command}, withRetired(c.Inputs, "delete", due))
 	cancel()
 	if err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)
 	}
 	pending = true
+	if deleted, err = deleteRetired(ctx, nc, due, stdout); err != nil {
+		return id, stop(err, holdrecord.LeftUnchanged)
+	}
 	before, err := ReadProtectedStreams(ctx, nc, c.Absent)
 	if err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)
@@ -149,7 +175,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	}
 	writing, cancel := uninterrupted(ctx, recordWithin)
 	defer cancel()
-	if err := records.AppendDone(writing, id, c.Command, outputs); err != nil {
+	if err := records.AppendDone(writing, id, c.Command, withRetired(withRetired(outputs, "deleted", due), "deleted", gone)); err != nil {
 		return id, stop(err, describeChanges(changes))
 	}
 	next := "release it with envoy-infra hold release --hold " + id + " --reason R --nats URL..."
