@@ -715,9 +715,10 @@ but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
 
 ## One strict reader per evidence shape
 
-Every command reads its inputs through the readers in `strict.go`, `read_dispatch.go`,
-`read_github.go`, `read_audit.go`, `read_objects.go`, `read_files.go` and `bind.go`, not through
-its own `json.Unmarshal`. `decodeStrict[T](source, raw, closed)` returns the value and every gap
+Shared readers in `strict.go`, `read_dispatch.go`, `read_github.go`, `read_audit.go`,
+`read_objects.go`, `read_files.go` and `bind.go` validate the evidence they handle.
+Some commands still decode parts of their own records, including `staging`, `private-names`
+and `required-set`. `decodeStrict[T](source, raw, closed)` returns the value and every gap
 between the bytes and `T`:
 
 - a field whose json tag holds no `omitempty` must be present, because the producer always serves

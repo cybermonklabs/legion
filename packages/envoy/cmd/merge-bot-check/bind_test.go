@@ -225,6 +225,7 @@ func TestStandingRunTakesTheNewestRunThatStartedByTheUpdate(t *testing.T) {
 		{"a newer run still in progress", []judgedRun{completed(1, "success", -20, -5), {ID: 2, StartedAt: at(-2)}}, false, 2, 0},
 		{"a newer run that completed after the update", []judgedRun{completed(1, "success", -20, -5), completed(2, "success", -2, 5)}, false, 2, 0},
 		{"a newer failure", []judgedRun{completed(1, "success", -20, -5), completed(2, "failure", -2, -1)}, false, 2, 0},
+		{"same start time with IDs more than 32 bits apart", []judgedRun{completed(1+(1<<32), "failure", -20, -1), completed(1, "success", -20, -5)}, false, 1 + (1 << 32), 0},
 		{"a run that started after the update does not decide", []judgedRun{completed(1, "success", -20, -5), completed(2, "failure", 1, 2)}, true, 1, 0},
 		{"no run started by the update", []judgedRun{completed(2, "success", 1, 2)}, false, 0, 1},
 		{"a conclusion with no completion time", []judgedRun{{ID: 3, Conclusion: "success", StartedAt: at(-3)}}, false, 3, 1},

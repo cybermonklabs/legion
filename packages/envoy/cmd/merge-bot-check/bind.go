@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -170,7 +171,7 @@ func standingRun(path, head string, runs []judgedRun, at time.Time) (judgedRun, 
 		if order := a.StartedAt.Compare(b.StartedAt); order != 0 {
 			return order
 		}
-		return int(a.ID - b.ID)
+		return cmp.Compare(a.ID, b.ID)
 	})
 	newest := started[len(started)-1]
 	if newest.Conclusion != "" && newest.CompletedAt == nil {

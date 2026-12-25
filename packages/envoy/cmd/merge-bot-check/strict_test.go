@@ -337,6 +337,11 @@ func TestReadJUnitPositionsNeedsEveryPosition(t *testing.T) {
 		{"one position holds another root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<coverage/>"}, "//pkg:a_test.shard_2_of_2", ""},
 		{"one position holds a second root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": junitEmptySuite + "<coverage/>"}, "//pkg:a_test.shard_2_of_2", ""},
 		{"one position holds a suppressed case", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="DISABLED_test_not_run" status="notrun" result="suppressed"/></testsuite>`}, "", "SKIPPED"},
+		{"one position repeats status", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" status="notrun" status="run"/></testsuite>`}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position repeats result", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" result="suppressed" result="completed"/></testsuite>`}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position has a qualified status", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" status="notrun" xmlns:x="urn:fixture" x:status="run"/></testsuite>`}, "", "SKIPPED"},
+		{"one position has a qualified result", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" result="suppressed" xmlns:x="urn:fixture" x:result="completed"/></testsuite>`}, "", "SKIPPED"},
+		{"one position puts a case outside a suite", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuites><testcase name="orphan"/></testsuites>`}, "//pkg:a_test.shard_2_of_2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
