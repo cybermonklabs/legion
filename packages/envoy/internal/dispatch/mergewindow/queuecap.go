@@ -144,12 +144,12 @@ func (w *window) keptAsRecorded(i int) bool {
 }
 
 // kept is whether head h keeps the run published there until the queue read answers: a subject
-// at it is keptAsRecorded, and the head's own verdict is one the cap alone decides (headKind Free,
-// never held or not judged). The cap then neither frees nor holds its subjects, and the kept
-// pull request's entry counts against the cap as the record says. Otherwise the head gets the
-// window's own verdict.
+// at it is keptAsRecorded, and the head's own check is one the cap alone decides (judgedKind
+// Free, never held or not judged, and never a failure a member's own unread run holds). The cap
+// then neither frees nor holds its subjects, and the kept pull request's entry counts against the
+// cap as the record says. Otherwise the head gets the window's own verdict.
 func (w *window) kept(h headJudgement) bool {
-	return headKind(h) == Free && slices.ContainsFunc(h.members, w.keptAsRecorded)
+	return judgedKind(h) == Free && slices.ContainsFunc(h.members, w.keptAsRecorded)
 }
 
 // recorded is whether the recorded queue names pull request n.
@@ -198,21 +198,11 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	})
 }
 
-// takesPlaces is whether the queue cap may give head h places: a head whose check fails for a
-// member that keeps its own unread run (combineHead) takes none, since the cap cannot free what
-// that check holds, and the places go to the heads it can free. With no cap there are no places,
-// and the list still names what every other rule frees at it.
-func (w *window) takesPlaces(h headJudgement) bool {
-	return w.s.QueueCap == 0 || h.ownRun == nil
-}
-
-// capKind is the verdict the cap's own entries carry at head h: the verdict of its top subjects
-// (headKind), except where the cap charges the head no place (takesPlaces), which is where its
-// check fails for a member that keeps its own unread run; the entries then carry what that check
-// says, so no list offers a pull request there as free to merge while it fails.
-func (w *window) capKind(h headJudgement) VerdictKind {
-	if w.takesPlaces(h) {
-		return headKind(h)
+// judgedKind is the verdict head h's own check gives (headKind), reading the own verdict of each
+// member that keeps its unread run (combineHead), so such a keep hides no failure from the cap.
+func judgedKind(h headJudgement) VerdictKind {
+	if h.queued >= 0 {
+		return Free
 	}
 	kind := Free
 	for m := range h.judged {
@@ -224,6 +214,26 @@ func (w *window) capKind(h headJudgement) VerdictKind {
 		}
 	}
 	return kind
+}
+
+// takesPlaces is whether the queue cap may give head h places: a head whose own check fails for a
+// member that keeps its own unread run (judgedKind) takes none, since the cap cannot free what
+// that check holds, and the places go to the heads it can free. A head whose check succeeds takes
+// its places as any other, a confirmed queued stay among them. With no cap there are no places,
+// and the list still names what every other rule frees at it.
+func (w *window) takesPlaces(h headJudgement) bool {
+	return w.s.QueueCap == 0 || h.ownRun == nil || judgedKind(h) == Free
+}
+
+// capKind is the verdict the cap's own entries carry at head h: the verdict of its top subjects
+// (headKind), except where the cap charges the head no place (takesPlaces), which is where its
+// check fails for a member that keeps its own unread run; the entries then carry what that check
+// says, so no list offers a pull request there as free to merge while it fails.
+func (w *window) capKind(h headJudgement) VerdictKind {
+	if w.takesPlaces(h) {
+		return headKind(h)
+	}
+	return judgedKind(h)
 }
 
 // capHeld is admissions with no entry left free at a head the cap charges no place (takesPlaces),
@@ -274,7 +284,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 		}
 		moving := -1
 		for m, i := range h.members {
-			if h.at(m).kind == Queued || !w.onItsWayIn(i) {
+			if h.at(m).kind == Queued || !w.onItsWayIn(i) || !w.takesPlaces(h) {
 				continue
 			}
 			taken = append(taken, w.prs[i].Number)

@@ -178,6 +178,100 @@ func TestAMemberWithAnotherUnreadFactIsLeftOutToo(t *testing.T) {
 	}
 }
 
+// TestACappedQueueStayKeepsEveryOtherMembersPlace: a head whose check succeeds takes its places
+// of the queue cap as any other head, a confirmed queue stay among them, so a pull request at it
+// whose own run is read keeps the entry the cap gives it although a member beside it keeps its
+// own unread run.
+func TestACappedQueueStayKeepsEveryOtherMembersPlace(t *testing.T) {
+	t.Parallel()
+	for _, bot := range []*mergewindow.BotFacts{nil, {Takes: map[int]mergewindow.BotTake{2: {Take: true}, 6: {Take: true}, 9: {Take: true}}}} {
+		s := window(
+			pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+			pull(2, issueAt("ACME", 20), layerOf(5, "b1"), atHead("hU"), queued),
+			pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+			pull(5, issueAt("ACME", 40), layerOf(8, "b4"), atHead("hU")),
+			pull(6, issueAt("ACME", 30), atHead("hU")),
+			pull(9, issueAt("ACME", 5)),
+		)
+		s.Bot = bot
+		s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+		s.QueueCap, s.Queue = 4, inQueue(2)
+		a := answer(s)
+		a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(4), Head: "hU", Protected: headOf(9)}] = staleAnswer()
+		e := mergewindow.Evaluate(s, a)
+		head, v := verdictOf(t, e.Heads, 5)
+		if head.Conclusion != "success" || v.Kind != mergewindow.NotJudged {
+			t.Fatalf("bot facts %v: the check at hU is %s and #5 is %s; want a successful check for #2's stay and #5 Not judged on its stack", bot != nil, head.Conclusion, sharedVerdictText(v))
+		}
+		k := slices.IndexFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 6 })
+		if k < 0 || e.Admissions[k].Kind != mergewindow.Free {
+			t.Fatalf("bot facts %v: admissions %+v; want #6, whose own run is read, admitted Free at the successful stay", bot != nil, e.Admissions)
+		}
+		if i := slices.IndexFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 5 }); i >= 0 {
+			t.Fatalf("bot facts %v: #5 is admitted %s, though its stack is not up to date", bot != nil, sharedKindNames[e.Admissions[i].Kind])
+		}
+	}
+}
+
+// TestAMemberKeepsItsOwnUnreadRunBesideAnUnansweredConflict: a member whose own run holds a fact
+// that was not read is in no admission list where a conflict question of the pass is unanswered
+// too, with the merge bot's facts read and not read.
+func TestAMemberKeepsItsOwnUnreadRunBesideAnUnansweredConflict(t *testing.T) {
+	t.Parallel()
+	for _, bot := range []*mergewindow.BotFacts{nil, {Takes: map[int]mergewindow.BotTake{1: {Take: true}, 5: {Take: true}}}} {
+		s := window(
+			pull(1, issueAt("ACME", 20), atHead("hU")),
+			pull(4, issueAt("ACME", 40), layerOf(8, "main")),
+			pull(5, issueAt("ACME", 40), layerOf(8, "b4"), atHead("hU")),
+			pull(9, issueAt("ACME", 5)),
+		)
+		s.Bot = bot
+		a := answer(s)
+		a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(4), Head: "hU", Protected: headOf(9)}] = staleAnswer()
+		for key := range a {
+			if key.Below == "" && key.Head == headOf(4) && key.Protected == headOf(9) {
+				delete(a, key)
+			}
+		}
+		e := mergewindow.Evaluate(s, a)
+		_, v := verdictOf(t, e.Heads, 5)
+		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #5, not up to date") {
+			t.Fatalf("bot facts %v: #5 = %s; want Not judged on its stack beside the unanswered conflict", bot != nil, sharedVerdictText(v))
+		}
+		if i := slices.IndexFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 5 }); i >= 0 {
+			t.Fatalf("bot facts %v: #5 is admitted %s, though its stack is not up to date: %+v", bot != nil, sharedKindNames[e.Admissions[i].Kind], e.Admissions[i])
+		}
+	}
+}
+
+// TestAFailingSharedHeadIsNotKeptAsPublished: a head whose check fails for a member that keeps
+// its own unread run is not one the queue cap keeps as published, so the pass writes the failure
+// it computed rather than leaving the published run as it is, and the head charges no place.
+func TestAFailingSharedHeadIsNotKeptAsPublished(t *testing.T) {
+	t.Parallel()
+	queueUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }
+	s := window(
+		pull(1, issueAt("ACME", 10), atHead("hU"), queueUnread),
+		pull(2, issueAt("ACME", 20), layerOf(5, "b3"), atHead("hU")),
+		pull(3, issueAt("ACME", 20), layerOf(5, "main")),
+		pull(4, issueAt("ACME", 40)),
+		pull(5, issueAt("ACME", 5)),
+	)
+	s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+	s.QueueCap, s.Queue, s.Published = 4, inQueue(1), []string{"hU"}
+	a := answer(s)
+	a[mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(3), Head: "hU", Protected: headOf(5)}] = staleAnswer()
+	e := mergewindow.Evaluate(s, a)
+	head, member := verdictOf(t, e.Heads, 2)
+	if head.Conclusion != "failure" || member.Kind != mergewindow.NotJudged || head.Kept {
+		t.Fatalf("#2 = %s at a %s check, kept %t; want Not judged on its stack, a failing check and no keep of the published run", sharedVerdictText(member), head.Conclusion, head.Kept)
+	}
+	k := slices.IndexFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 4 })
+	if k < 0 || e.Admissions[k].Kind != mergewindow.Free {
+		t.Fatalf("admissions %+v; want #4 Free, since the failing head charges the cap no place", e.Admissions)
+	}
+}
+
 // sharedHeadCase is one combination. sibSingle makes #4 a pull request directly on main at hU,
 // with no stack and no #7, in place of the upper layer of stack 8.
 type sharedHeadCase struct {
