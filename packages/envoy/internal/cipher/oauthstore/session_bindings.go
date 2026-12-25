@@ -39,6 +39,8 @@ type ExchangeClaim struct {
 	Registrar          string
 	Actor              string
 	Key, KeyHolder     string
+	// MoveFrom is the one legacy account a verified person's pod may take Session from.
+	MoveFrom string
 }
 
 func (s *Store) SessionHolder(ctx context.Context, session string) (string, error) {
@@ -60,6 +62,7 @@ type SessionHandover struct {
 type SessionTake struct {
 	From       string
 	HandedOver bool
+	Moved      bool
 	Holder     string
 	Enrollment string
 }
@@ -83,11 +86,17 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
+	reservedFor, reserved := s.Reserved[session]
+	if claim.MoveFrom != "" && reserved && reservedFor != principal {
+		return SessionTake{}, &SessionHeldError{Session: session, Holder: reservedFor, Fixed: true}
+	}
 	handover, listed := s.sessionHandovers[session]
 	declared := listed && claim.Registrar != "" && !fixed && handover.To == principal && handover.Registrar == claim.Registrar
 	from := ""
 	if declared {
 		from = handover.From
+	} else if !fixed {
+		from = claim.MoveFrom
 	}
 	var holder string
 	var live, held bool
@@ -110,7 +119,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			return SessionTake{}, nil
 		}
 	}
-	_, reserved := s.Reserved[session]
 	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved {
 		if _, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2) where session = $1`, session, until); err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
@@ -149,7 +157,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
+		return SessionTake{From: holder, HandedOver: declared && holder == from, Moved: !declared && from != "" && from == holder}, nil
 	}
 	return SessionTake{}, nil
 }

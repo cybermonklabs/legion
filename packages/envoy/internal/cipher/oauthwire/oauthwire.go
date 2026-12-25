@@ -329,6 +329,15 @@ const NotHeldUntilPassed int64 = 1
 
 const MaxValidFor = 8 * time.Second
 
+// PriorRegistration identifies the stopped Envoy registration that a reviewed Sandbox may replace.
+type PriorRegistration struct {
+	// Principal is the stopped registration's Envoy principal, service:<subject> of the legacy
+	// account BROKER_SESSION_MOVE_LEGACY_ACCOUNT names.
+	Principal string `json:"principal"`
+	// KeyThumbprint is the thumbprint of the key the stopped registration holds.
+	KeyThumbprint string `json:"key_thumbprint"`
+}
+
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
 // through (internal/ciphertoken). The broker's tokens are opaque, so everything here comes from
@@ -358,6 +367,8 @@ type Introspection struct {
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// PriorRegistration is scoped to Session and SandboxUID, not to the person or pod account.
+	PriorRegistration *PriorRegistration `json:"prior_registration,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no
