@@ -207,6 +207,7 @@ test("open work shows its blocked and in-progress issues, and the rest only afte
   const container = show(pages.ready);
   const card = container.querySelector<HTMLElement>("#open-work") ?? expect.unreachable();
   const { rows, total } = pages.ready.overview.work.issues;
+  if (total === null) expect.unreachable();
   const leading = rows.filter(({ group }) => group !== "rest").map(({ key }) => key);
   expect(leading.length).toBeGreaterThan(0);
   expect(leading.length).toBeLessThan(rows.length);

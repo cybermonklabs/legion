@@ -5,9 +5,14 @@ const day = 86_400_000;
 /** The test holds out issues whose first open record arrived in these days before the cut. */
 export const testDays = 14;
 const minimumTraining = 10;
-const targetCoverage = 0.8;
-const minimumCoverage = 0.7;
-const minimumSample = 20;
+/** The share of finishes a range is meant to hold. */
+export const targetCoverage = 0.8;
+/** The least share of counted test issues that must finish inside their range for a date to show. */
+export const minimumCoverage = 0.7;
+/** The least counted test issues that must have finished for a date to show. */
+export const minimumSample = 20;
+/** Every reason for no date starts with this, so the page states it as one line. */
+export const noDate = "No date: ";
 const method =
   "The method counts from the event time of the issue's first open record. The range runs from the 10th to the 90th percentile of earlier open-to-done times in the same project and type label. The method needs 10 earlier times.";
 const outcome = "The first Dispatch record of the issue as done. This is not delivery.";
@@ -149,11 +154,11 @@ export function decideForecast(
   const { finished, overdue, sample, covered } = validation;
   let reason: string;
   if (finished < minimumSample)
-    reason = `No date: only ${count(finished)} past issues finished in the test${overdue ? `, and ${count(overdue)} more are still open after the predicted range` : ""}; it needs ${minimumSample}.`;
+    reason = `${noDate}only ${count(finished)} past issues finished in the test${overdue ? `, and ${count(overdue)} more are still open after the predicted range` : ""}; it needs ${minimumSample}.`;
   else if (!forecastGatePassed(validation))
-    reason = `No date: in the test, ${count(covered)} of ${count(sample)} past issues (${Math.floor((100 * covered) / sample)}%) finished inside the predicted range; it needs ${minimumCoverage * 100}%.`;
+    reason = `${noDate}in the test, ${count(covered)} of ${count(sample)} past issues (${Math.floor((100 * covered) / sample)}%) finished inside the predicted range; it needs ${minimumCoverage * 100}%.`;
   else if (dated === 0)
-    reason = `No date: no open issue in this selection has ${minimumTraining} earlier finishes of the same project and type label.`;
+    reason = `${noDate}no open issue in this selection has ${minimumTraining} earlier finishes of the same project and type label.`;
   else return { status: "available", reason: null, validation, dated };
   return { status: "unavailable", reason, validation };
 }

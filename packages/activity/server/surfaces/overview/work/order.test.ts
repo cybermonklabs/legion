@@ -2,13 +2,16 @@ import { expect, test } from "bun:test";
 import { pageSize } from "../../../../shared/contract";
 import { createHandler } from "../../../http";
 import { openModel } from "../../../model";
+import { type SelectionRead, withSelection } from "../../../selection";
 import { createSources } from "../../../sources";
 import type { StoreReader } from "../../../sources/store";
 import { checkinMigrations } from "../checkin";
+import { claimContext, claimsFor, readOverviewSources } from "../claims";
 import { routes } from "../index";
-import { type WorkValidation, workPageSchema, workSchema } from "./contract";
-import { decideForecast } from "./forecast";
+import { type WorkValidation, workGroups, workPageSchema, workSchema } from "./contract";
+import { decideForecast, minimumCoverage, minimumSample, noDate, targetCoverage } from "./forecast";
 import { workMigrations, workRefresh } from "./index";
+import { groupOfRank, readWorkFirst, readWorkPage, type WorkClaims } from "./read";
 import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./source";
 
 const from = Date.parse("2026-12-23T15:00:00Z");
@@ -83,7 +86,18 @@ async function openWork(snapshots: Snapshot[]) {
         })
       )
     ).json();
-  return Object.assign(model, { get, [Symbol.dispose]: () => model.close() });
+  /** Runs `use` inside the selection's transaction, with the claims of its sources. */
+  const read = <T>(use: (read: SelectionRead, claims: WorkClaims) => T) =>
+    withSelection(
+      model,
+      { scope: { kind: "roots", roots: ["TEST-1"] }, window: { from: iso(from), to: iso(to) } },
+      (selected) =>
+        use(
+          selected,
+          claimsFor(readOverviewSources(model.db, selected, { observedAt }), claimContext(selected))
+        )
+    );
+  return Object.assign(model, { get, read, [Symbol.dispose]: () => model.close() });
 }
 
 test("open work lists the blocked issues first, then those in progress, then the rest, each by key, and names each row's group", async () => {
@@ -133,26 +147,22 @@ test("a later page of open work continues after the rank and key its cursor carr
   expect(first.issues.total).toBe(keys.length);
   expect(first.issues.rows.map(({ key }) => key)).toEqual(keys.slice(0, pageSize));
   const cursor = first.issues.next ?? expect.unreachable();
-  const decoded: unknown[] = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-  expect(decoded.slice(-2)).toEqual([2, keys[pageSize - 1]]);
   const second = workPageSchema.parse(await model.get("/api/overview/work/page", { cursor }));
   expect(second.issues.next).toBeNull();
+  // The page boundary is the list's own: the second page starts right after the first page's last row.
+  expect(second.issues.rows[0]?.key).toBe(keys[pageSize]);
   expect([...first.issues.rows, ...second.issues.rows].map(({ key }) => key)).toEqual(keys);
-  const earlier = Buffer.from(JSON.stringify([...decoded.slice(0, -2), 0, "TEST-62"])).toString(
-    "base64url"
-  );
-  const fromBlocked = workPageSchema.parse(
-    await model.get("/api/overview/work/page", { cursor: earlier })
-  );
-  expect(fromBlocked.issues.rows[0]?.key).toBe("TEST-60");
+  // A page read from the first page's cursor again repeats that page, so the cursor names a place, not a count.
+  const again = workPageSchema.parse(await model.get("/api/overview/work/page", { cursor }));
+  expect(again.issues.rows.map(({ key }) => key)).toEqual(second.issues.rows.map(({ key }) => key));
 });
 
 const validation = (finished: number, covered: number, overdue = 0): WorkValidation => ({
   method: "Earlier finishes of the same project and type",
   outcome: "First done record",
-  targetCoverage: 0.8,
-  minimumCoverage: 0.7,
-  minimumSample: 20,
+  targetCoverage,
+  minimumCoverage,
+  minimumSample,
   testFrom: iso(from),
   testTo: iso(to),
   training: 40,
@@ -173,17 +183,70 @@ test("the forecast says why there is no date in one line that starts with it, an
     decideForecast(validation(20, 15), 0),
   ].map(({ reason }) => reason ?? expect.unreachable());
   for (const reason of reasons) {
-    expect(reason.startsWith("No date: ")).toBe(true);
+    expect(reason.startsWith(noDate)).toBe(true);
     expect([reason, reason.slice(0, -1).match(/[.?!]\s/g)]).toEqual([reason, null]);
     expect(reason).not.toMatch(/ended range|at the cut/);
   }
   const numbers = (text: string) => text.match(/\d+%?/g);
-  expect(numbers(reasons[0] ?? "")).toEqual(["12", "20"]);
-  expect(numbers(reasons[1] ?? "")).toEqual(["14", "6", "20"]);
-  expect(numbers(reasons[2] ?? "")).toEqual(["139", "200", "69%", "70%"]);
+  expect(numbers(reasons[0] ?? "")).toEqual(["12", String(minimumSample)]);
+  expect(numbers(reasons[1] ?? "")).toEqual(["14", "6", String(minimumSample)]);
+  expect(numbers(reasons[2] ?? "")).toEqual(["139", "200", "69%", `${minimumCoverage * 100}%`]);
   expect(numbers(reasons[3] ?? "")).toEqual(["10"]);
   expect(decideForecast(validation(20, 14), 3)).toMatchObject({
     status: "available",
     reason: null,
   });
+});
+
+test("the whole list's size stands on the first page of a known list, on no later page, and on no unknown one", async () => {
+  using model = await openWork([
+    ...Array.from({ length: pageSize + 1 }, (_, i) => snapshot(`TEST-${i + 1}`, "todo")),
+  ]);
+  const first = workSchema.parse(await model.get("/api/overview/work"));
+  expect(first.issues.total).toBe(pageSize + 1);
+  const cursor = first.issues.next ?? expect.unreachable();
+  const later = workPageSchema.parse(await model.get("/api/overview/work/page", { cursor }));
+  expect(later.issues.rows.length).toBeGreaterThan(0);
+  // The reader of a later page does not count the list, and the response states no size.
+  expect(JSON.stringify(later)).not.toContain('"total"');
+  const page = model.read((read, claims) =>
+    readWorkPage(
+      { db: model.db, read, observedAt, dispatchOrigin: undefined },
+      { rank: 2, key: "TEST-1" },
+      claims
+    )
+  );
+  expect(page.total).toBeNull();
+  expect(
+    model.read((read, claims) =>
+      readWorkFirst({ db: model.db, read, observedAt, dispatchOrigin: undefined }, claims)
+    ).issues.total
+  ).toBe(pageSize + 1);
+  // With the work data gone, the counts are unknown, so the page states no size at all.
+  model.db.run("DELETE FROM surface_preparations WHERE surface = 'overview'");
+  const unknown = workSchema.parse(await model.get("/api/overview/work"));
+  expect(unknown.claims.counts.state).toBe("unknown");
+  expect(unknown.issues).toEqual({ rows: [], next: null, total: null });
+});
+
+test("the groups of the open-work list are its ranks, so an unnamed rank is a fault, not a row in the rest", async () => {
+  using model = await openWork([
+    snapshot("TEST-1", "in_progress"),
+    snapshot("TEST-2", "todo", { blocked: ["TEST-1"] }),
+    snapshot("TEST-3", "todo"),
+  ]);
+  const work = workSchema.parse(await model.get("/api/overview/work"));
+  expect(work.issues.rows.map(({ key, group }) => [key, group])).toEqual([
+    ["TEST-2", "blocked"],
+    ["TEST-1", "in_progress"],
+    ["TEST-3", "rest"],
+  ]);
+  // Each group stands once: no two rows of one group hold ranks that the order cannot tell apart.
+  const ranks = work.issues.rows.map(({ group }) => workGroups.indexOf(group));
+  expect(ranks).toEqual(ranks.toSorted((a, b) => a - b));
+  expect(new Set(ranks).size).toBe(workGroups.length);
+  // A rank the order does not name is a fault, never a row quietly put in the rest.
+  expect(() => groupOfRank(workGroups.length)).toThrow();
+  const last = workGroups.at(-1) ?? expect.unreachable();
+  expect([groupOfRank(workGroups.length - 1)]).toEqual([last]);
 });
