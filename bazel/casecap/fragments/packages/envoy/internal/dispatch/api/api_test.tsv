@@ -1522,7 +1522,6 @@
 ["TestAVersionReadGivesEachBlockTheSameIDOnEachRead"]	300
 ["TestAVersionReadListsAPlanRoleWithItsAttributes"]	300
 ["TestAVersionReadListsATaskThatMerges"]	300
-["TestAVersionReadListsRequirementsAndChecksThatHoldAList"]	300
 ["TestAVersionReadListsTaskSizeSkillsAndDocs"]	300
 ["TestAVersionRestoringTheApprovedTextCarriesTheApproval"]	300
 ["TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte"]	300
@@ -1538,9 +1537,6 @@
 ["TestAVersionsBlocksCarryATasksAttestationTargets"]	300
 ["TestAVersionsBlocksCarryATasksPullRequest"]	300
 ["TestAVersionsBlocksCarryATasksWorkspace"]	300
-["TestAVersionsBlocksCarryTheIssueOfATaskBlock"]	300
-["TestAVersionsBlocksCarryTheOwnerOfATaskBlock"]	300
-["TestAVersionsBlocksCarryTheParentOfATaskBlock"]	300
 ["TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries"]	300
 ["TestAVersionsDisplayTreeIsStoredOnItsFirstRead"]	300
 ["TestAViewerWhoSeesARowWritesIt"]	300
@@ -1803,7 +1799,6 @@
 ["TestAnAskPartCarriesTheFactsOfEveryNode"]	300
 ["TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog"]	300
 ["TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce"]	300
-["TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers"]	300
 ["TestAnAskSourceThatIsNoIDIsRefused"]	300
 ["TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead"]	300
 ["TestAnAskThreadHydratesInItsListSnapshot"]	300
@@ -1908,7 +1903,6 @@
 ["TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString"]	300
 ["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt"]	300
 ["TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState"]	300
-["TestAnIssuesLegionRead"]	300
 ["TestAnIssuesLegionReadCountsTheRunsRevision"]	300
 ["TestAnIssuesLegionReadLogsAWaitItCannotRead"]	300
 ["TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement"]	300
@@ -2607,7 +2601,6 @@
 ["TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore"]	300
 ["TestEachBreakOfWhatARewriteKeepsLeavesTheAskAsItWas"]	300
 ["TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone"]	300
-["TestEachCIRecordCaseGivesItsState"]	300
 ["TestEachCandidateInputOfTheSecondReaderOnTheRoute"]	300
 ["TestEachChangeOfTheRoleHoldersIsOneIssueEvent"]	300
 ["TestEachCloseAndReopenWithdrawsAndRestoresOnce"]	300
@@ -3291,7 +3284,6 @@
 ["TestNoLinkNamesAMissingIssue"]	300
 ["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
 ["TestNoListingShapeReadsMoreThanMainsText"]	300
-["TestNoListingTextAtACutReadsMoreThanMains"]	300
 ["TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner"]	300
 ["TestNoMintHoldsLegionStatus"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
@@ -3385,7 +3377,6 @@
 ["TestPrioritiesReadTimeOnTheClock"]	300
 ["TestPriorityGoneTakesNoWrite"]	300
 ["TestPriorityHistory"]	300
-["TestPriorityIDFromTitleThroughTheRoute"]	300
 ["TestPriorityIDRefusesTheAnyKeyword"]	300
 ["TestPriorityIDRefusesTheNoneKeyword"]	300
 ["TestPriorityNewestEventAnswersMainsTime"]	300
@@ -3871,11 +3862,9 @@
 ["TestTheAnswersListHoldsADeclineForEachSessionItReached"]	300
 ["TestTheAnswersReadIsTimedAsTheAccessLogTimesIt"]	300
 ["TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough"]	300
-["TestTheAnswersReadRecordsTheRowsTheDoneViewDraws"]	300
 ["TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep"]	300
 ["TestTheApprovalReadNamesTheLatestReviewsEventSequence"]	300
 ["TestTheApprovalReadNamesTheReviewThatCommittedLast"]	300
-["TestTheApprovalReaderFixturesAreThisBuildsAnswers"]	300
 ["TestTheApprovedTextOverABlockDecidedSinceCarriesTheApproval"]	300
 ["TestTheAskListOfASourceAnswersItsQuestionMap"]	300
 ["TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables"]	300
@@ -4319,9 +4308,6 @@
 ["TestTheResultsReadCarriesAChecksContentWhole"]	300
 ["TestTheResultsReadCarriesEachResultsObservedTree"]	300
 ["TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds"]	300
-["TestTheResultsReadOfAPartMergedFirst"]	300
-["TestTheResultsReadOfEachCodeState"]	300
-["TestTheResultsReadOfEachLiveState"]	300
 ["TestTheRetiredDocumentRefusalNamesAReadableAddressOfItsVersions"]	300
 ["TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints"]	300
 ["TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMoment"]	300
@@ -4348,7 +4334,6 @@
 ["TestTheSerialCountsEachStateEventOfTheIssue"]	300
 ["TestTheServedModelIsStoredWithLineFeeds"]	300
 ["TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson"]	300
-["TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous"]	300
 ["TestTheSettleSettlesAnOwedSpecsDecisionAndRefusesItsOtherBlocks"]	300
 ["TestTheSettlerGivesEachHeadOnlyTheChecksThatApplyToIt"]	300
 ["TestTheSettlerKeepsAFormerHeadToItsPullRequestsChecks"]	300
@@ -4393,7 +4378,6 @@
 ["TestTheSpecFormNamesNoRootItsReaderMayNotRead"]	300
 ["TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue"]	300
 ["TestTheStateAtAHeadComesOnlyFromItsCommit"]	300
-["TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason"]	300
 ["TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue"]	300
 ["TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk"]	300
 ["TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk"]	300
@@ -4412,10 +4396,7 @@
 ["TestTheStopAnswersOnlyAfterTheWithdrawalCommits"]	300
 ["TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits"]	300
 ["TestTheStopRouteAnswersEachOutcomeTheSessionGives"]	300
-["TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession"]	300
-["TestTheStopRouteLogsOneLineForEachStop"]	300
 ["TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply"]	300
-["TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow"]	300
 ["TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn"]	300
 ["TestTheStopRouteRefusesASessionIDThatIsNoUUIDBeforeAnySubject"]	300
 ["TestTheStopRouteWithNoRelayIsStreamUnavailable"]	300
