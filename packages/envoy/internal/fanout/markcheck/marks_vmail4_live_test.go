@@ -5,6 +5,7 @@ package markcheck
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func (d *deposedPull) beforePull(partition uint32) {
 	if partition != d.partition || !d.armed.Load() || d.took.Load() {
 		return
 	}
-	for until := time.Now().Add(deposedPullBound); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+	for until := time.Now().Add(deposedPullBound); d.armed.Load() && time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
 		if end := d.end.Load(); end != 0 && d.delivered() >= end {
 			d.took.Store(true)
 			return
@@ -127,6 +128,7 @@ func TestMarksVMail4(t *testing.T) {
 	applied(ended, 1, "before the first takeover")
 
 	deposedA := a.Proxy.Withhold(livenessSubject(taken), "")
+	t.Cleanup(deposedA.Drop)
 	r.AwaitRuns(t, b, taken)
 	stands(b, ended, 1, "after the first takeover")
 	applied(operated, 1, "after the first takeover")
@@ -144,16 +146,30 @@ func TestMarksVMail4(t *testing.T) {
 
 	deposedA.Drop()
 	pull.armed.Store(true)
-	b.Proxy.Withhold(livenessSubject(taken), "")
+	deposedB := b.Proxy.Withhold(livenessSubject(taken), "")
 	// The deposed owner's state batches, which end on its checkpoint key, and its read of its owner key
 	// get no answer, so it never learns of the takeover and its end reader keeps a pull pending. Its
 	// mark writes and lane answers are dropped, so it cannot apply or answer the end that pull takes,
 	// and the end takes effect only once the new owner's end reader reads it again.
-	b.Proxy.Withhold("$KV."+native.FanoutBucket+"."+listenerwire.CheckpointKey(taken), "")
-	b.Proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+store.OwnerKey(taken)+`"`)
-	b.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
-	b.Proxy.DropPublishes(native.OwnerWakePrefix + nativeaccounts.RigOwner)
+	checkpoints := b.Proxy.Withhold("$KV."+native.FanoutBucket+"."+listenerwire.CheckpointKey(taken), "")
+	ownerReads := b.Proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+store.OwnerKey(taken)+`"`)
+	markWrites := b.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
+	laneWrites := b.Proxy.DropPublishes(native.OwnerWakePrefix + nativeaccounts.RigOwner)
+	takenOver := false
+	t.Cleanup(func() {
+		pull.armed.Store(false)
+		deposedB.Drop()
+		checkpoints.Release()
+		ownerReads.Release()
+		markWrites.Release()
+		laneWrites.Release()
+		if takenOver {
+			for until := time.Now().Add(10 * time.Second); slices.Contains(b.Owned(), taken) && time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+			}
+		}
+	})
 	r.AwaitRuns(t, a, taken)
+	takenOver = true
 	takenAt := time.Now()
 	seq, err := fanouttest.NewOperator(t, r.Rig, 0, r.Ops).End(ctx, nativeaccounts.RigOwner, operated, 2, fanouttest.OwnerActor, 1)
 	if err != nil {
