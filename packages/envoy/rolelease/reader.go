@@ -64,13 +64,15 @@ type ListenerAnswer struct {
 type Reader struct {
 	// ServiceRead sends a lease read's request, the text that native.EncodeRoleLeaseReadRequest
 	// writes, to the role service's read endpoint envoy.roles.v1.read.<kind>.<caller> on the
-	// caller's own connection, and returns the answer's bytes. Each try runs under its own
-	// ReadTryLimit; a try that gets no answer within it is asked again, and NATS's no-responders
-	// answer and every other error make the read unavailable at once.
+	// caller's own connection, and returns the answer's bytes. Read passes each try a context that
+	// ends at the try's limit, ReadTryLimit or the caller's deadline if that is sooner, and
+	// ServiceRead returns when that context ends. A try that fails once its limit has passed, with
+	// whatever error, got no answer, and Read asks again while the caller's deadline lasts; NATS's
+	// no-responders answer and every other failure before the limit make the read unavailable.
 	ServiceRead func(ctx context.Context, request []byte) ([]byte, error)
-	// ListenerRead is the caller's reader of the listener's role route for role. Each try runs
-	// under its own ReadTryLimit as ServiceRead's does, and every other error makes the read
-	// unavailable.
+	// ListenerRead is the caller's reader of the listener's role route for role. Read bounds and
+	// repeats its tries as it does ServiceRead's, and ListenerRead returns when its context ends;
+	// every other failure makes the read unavailable.
 	ListenerRead func(ctx context.Context, role string) (ListenerAnswer, error)
 }
 
@@ -130,10 +132,19 @@ func (r Reader) serviceRead(ctx context.Context, request []byte) (native.RoleLea
 func askAgain[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	for {
 		deadline, bounded := ctx.Deadline()
-		last := bounded && time.Until(deadline) <= ReadTryLimit
-		try, cancel := context.WithTimeout(ctx, ReadTryLimit)
+		now := time.Now()
+		if bounded && !now.Before(deadline) {
+			var none T
+			return none, context.DeadlineExceeded
+		}
+		limit := now.Add(ReadTryLimit)
+		last := bounded && !deadline.After(limit)
+		if last {
+			limit = deadline
+		}
+		try, cancel := context.WithDeadline(ctx, limit)
 		answer, err := ask(try)
-		silent := !last && err != nil && errors.Is(try.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		silent := !last && err != nil && !time.Now().Before(limit) && ctx.Err() == nil
 		cancel()
 		if !silent {
 			return answer, err
