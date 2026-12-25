@@ -358,11 +358,11 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if first < 0 {
 			return observed, errors.New("graph observer needs an ordinary migration before the baseline")
 		}
-		if err = db.MigrateVersions(ctx, files, []int{migrations[first].Version}); err != nil {
+		if _, err = db.MigrateVersions(ctx, files, []int{migrations[first].Version}); err != nil {
 			return observed, err
 		}
 	}
-	err = db.MigrateVersions(ctx, files, nil)
+	_, err = db.MigrateVersions(ctx, files, nil)
 	return observed, err
 }
 
