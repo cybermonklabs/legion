@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type storedOpenedHit struct {
@@ -147,6 +149,66 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createSixIssuesNaming(t, handler, "EARLY", "Lanternwick")
+	var maintenance <-chan error
+	t.Run("the case owner holds statistics without blocking search writes", func(t *testing.T) {
+		ctx := t.Context()
+		if _, err := database.Pool.Exec(ctx, `update people set last_request_at = now() - interval '2 hours' where email = 'alice'`); err != nil {
+			t.Fatal(err)
+		}
+		sampler := holdCutPlannerInputs(t, database)
+		var ownerPID int32
+		if err := database.Pool.QueryRow(ctx, `select pid from pg_stat_activity
+			where datname = current_database() and application_name = 'test-cut-planner-inputs'`).Scan(&ownerPID); err != nil {
+			t.Fatal(err)
+		}
+		connection, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid := int32(connection.Conn().PgConn().PID())
+		done := make(chan error, 1)
+		maintenance = done
+		go func() {
+			defer connection.Release()
+			_, err := connection.Exec(context.WithoutCancel(ctx), "analyze public.issues")
+			done <- err
+		}()
+		testwait.Until(t, "ANALYZE of issues to wait for the case owner", func() ([]int32, bool) {
+			select {
+			case err := <-done:
+				maintenance = nil
+				t.Fatalf("ANALYZE finished before the case owner released the statistics fence: %v", err)
+			default:
+			}
+			var blockers []int32
+			if err := database.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, pid).Scan(&blockers); err != nil {
+				t.Fatal(err)
+			}
+			return blockers, slices.Contains(blockers, ownerPID)
+		})
+		record, _ := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
+		served.detached.Wait()
+		oneSearchRecord(t, database, "id = $1::uuid", record)
+		var refreshed bool
+		if err := database.Pool.QueryRow(ctx, `select last_request_at > now() - interval '5 minutes' from people where email = 'alice'`).Scan(&refreshed); err != nil {
+			t.Fatal(err)
+		}
+		if !refreshed {
+			t.Fatal("the search did not record Alice's activity while the planner fence was held")
+		}
+		plan, counts := explainSearchSamplesWithPlannerFence(t, sampler.database, explaintest.Statement{
+			SQL: `select key from public.issues where key = 'EARLY-1'`,
+		}, nil, "analyze, buffers, timing off", "issue read with the case owner held", 1, 2, sampler.inputsHeld)
+		if nodes := explaintest.Nodes(t, plan); len(nodes) == 0 || nodes[0].Rows != 1 || len(counts) != 2 {
+			t.Fatal("the sampler did not finish two counted reads of the issue while ANALYZE waited")
+		}
+		t.Log("the sampler, the activity update, and the audit write all completed with ANALYZE still fenced")
+	})
+	if maintenance != nil {
+		if err := testwait.Receive(t, "ANALYZE to finish after the case cleanup", maintenance); err != nil {
+			t.Fatal(err)
+		}
+	}
 	release := holdLock(t, database, "lock table search_records in share mode")
 	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
 	awaitLockWaiters(t, database, 1)
