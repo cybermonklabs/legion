@@ -309,8 +309,11 @@ class CheckinRead {
 
   private pullRead: CheckinPulls | null | undefined;
 
-  /** Every pull request of the check-in, read once for each request. */
-  pulls(): CheckinPulls | null {
+  /**
+   * Every pull request of the check-in, read once for each request. A read that shows no merge,
+   * such as a later page of one Not merged group, leaves the credit at merge unread.
+   */
+  pulls(merges = true): CheckinPulls | null {
     if (this.pullRead !== undefined) return this.pullRead;
     const claims = this.claims();
     if (claims.merged.state === "unknown") {
@@ -324,7 +327,7 @@ class CheckinRead {
       since: Date.parse(this.checkpoint.at) + 1,
       observedAt: this.requested,
       dispatchOrigin: this.input.dispatchOrigin,
-      credits: current,
+      credits: merges && current,
       prerequisites: current,
       searched: claims.openPulls.state === "complete",
     });
@@ -482,7 +485,7 @@ class CheckinRead {
 
   /** The rest of one Not merged group after its cursor. */
   notMergedPage(reason: NotMergedReason, cursor: Cursor): Page<CheckinOpenPull> {
-    const pulls = this.pulls();
+    const pulls = this.pulls(false);
     if (pulls === null) return emptyPage();
     const rows = this.groups(pulls).find(([group]) => group === reason)?.[1] ?? [];
     return this.listPage("notMerged", rows, pullKey, groupRows, cursor, reason);

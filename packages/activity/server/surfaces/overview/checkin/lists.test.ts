@@ -1,11 +1,24 @@
 import { expect, test } from "bun:test";
 import type { Selection } from "../../../../shared/contract";
 import type { OpenPull } from "../../pulls/holds";
-import { type Checkin, checkinPageSchema, checkinSchema } from "./contract";
+import {
+  type Checkin,
+  checkinPageSchema,
+  checkinSchema,
+  doneRows,
+  type NotMergedReason,
+} from "./contract";
 import { bounds, cut, dispatch, epoch, failure, fixture, iso, origin, selection } from "./fixture";
 import type { PullHoldsReader } from "./index";
 import { dispatchLink } from "./links";
-import { holdReasons } from "./pulls";
+
+/**
+ * One page of a Pulls list as readPullHolds gives it: at most `limit` rows, with a default page
+ * smaller than these tests' lists, so a check-in that leaned on the default would miss rows.
+ */
+function pullsPage<T>(rows: readonly T[], limit = 2) {
+  return { rows: rows.slice(0, limit), next: rows.length > limit ? "more" : null };
+}
 
 test("each open pull request keeps its own hold record, else the link to its issue's first open prerequisite, else no recorded reason; a merge keeps the credit it had when it merged", async () => {
   const calls: Parameters<PullHoldsReader>[2][] = [];
@@ -38,22 +51,19 @@ test("each open pull request keeps its own hold record, else the link to its iss
       pull(6, "VLX-5013"),
       pull(7, "VLX-5014"),
     ];
-    return {
-      open: { rows: open, next: null, total: open.length, held: 1, unknown: 3 },
-      merged: {
-        rows: [
-          {
-            repo: "example/one",
-            number: 4,
-            title: "Change 4",
-            issueKeys: ["VLX-5011"],
-            mergedAt: iso(50),
-            url: "https://github.com/example/one/pull/4",
-          },
-        ],
-        next: null,
-        total: 1,
+    const merged = [
+      {
+        repo: "example/one",
+        number: 4,
+        title: "Change 4",
+        issueKeys: ["VLX-5011"],
+        mergedAt: iso(50),
+        url: "https://github.com/example/one/pull/4",
       },
+    ];
+    return {
+      open: { ...pullsPage(open, options.limit), total: open.length, held: 1, unknown: 3 },
+      merged: { ...pullsPage(merged, options.limit), total: merged.length },
       coverage: [],
     };
   };
@@ -110,8 +120,9 @@ test("each open pull request keeps its own hold record, else the link to its iss
         )
       );
     const atCut = checkinSchema.parse(f.read({ since: iso(30) }));
-    const all = Number.MAX_SAFE_INTEGER;
-    expect(calls).toEqual([{ observedAt: cut.observedAt, since: epoch + 31, limit: all }]);
+    const cutoffs = () => calls.map(({ observedAt, since }) => ({ observedAt, since }));
+    expect(cutoffs()).toEqual([{ observedAt: cut.observedAt, since: epoch + 31 }]);
+    expect((atCut.notMerged?.groups ?? []).reduce((sum, { count }) => sum + count, 0)).toBe(6);
     expect(atCut.pullCounts).toEqual({ open: 6, merged: 1, unknown: 3 });
     for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
       expect([figure, atCut.claims[figure].state]).toEqual([figure, "partial"]);
@@ -163,7 +174,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
     expect(doneIssues(atCut)).toEqual([["VLX-5011", [merge]]]);
 
     const earlier = checkinSchema.parse(f.read({ since: iso(30), observedAt: epoch + 250 }));
-    expect(calls.at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31, limit: all });
+    expect(cutoffs().at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31 });
     expect(holds(earlier).get(7)).toBeNull();
     expect(holds(earlier).get(2)).toMatchObject({ at: iso(5), receivedAt: iso(6) });
     expect(doneIssues(earlier)).toEqual([["VLX-5003", [{ ...merge, creditAtMerge: "VLX-5003" }]]]);
@@ -201,33 +212,34 @@ const pullsHold = (kind: "check" | "review" | "queue", number: number) => ({
 });
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
-/**
- * Twenty-six open pull requests: thirteen drafts (one approved), four failing checks (one a
- * draft), two that wait for another issue, two with no approval, one approved, two whose newest
- * decision is a dismissal or a requested change with no hold, one review and one queue removal.
- */
-const reasonRows: OpenPull[] = [
-  ...range(1, 3).map((n) => openRow(n, { hold: pullsHold("check", n) })),
-  openRow(4, { hold: pullsHold("review", 4) }),
-  openRow(5, { hold: pullsHold("queue", 5) }),
-  openRow(7, { issueKey: "VLX-5011" }),
-  openRow(8, { issueKey: "VLX-5011" }),
-  ...range(9, 20).map((n) => openRow(n, { draft: true })),
-  openRow(21, { draft: true, hold: pullsHold("check", 21) }),
-  openRow(22, {}),
-  openRow(23, {}),
-  openRow(24, { decision: "approved" }),
-  openRow(25, { decision: "unknown" }),
-  openRow(26, { decision: "changes_requested" }),
-  openRow(27, { draft: true, decision: "approved" }),
+/** Each fixture row of the Not merged tests with the reason the Overview must give it. */
+const reasonFixtureRows: { row: OpenPull; reason: NotMergedReason }[] = [
+  ...range(1, 3).map((n) => ({
+    row: openRow(n, { hold: pullsHold("check", n) }),
+    reason: "failing_check" as const,
+  })),
+  { row: openRow(4, { hold: pullsHold("review", 4) }), reason: "changes_requested" },
+  { row: openRow(5, { hold: pullsHold("queue", 5) }), reason: "out_of_queue" },
+  { row: openRow(7, { issueKey: "VLX-5011" }), reason: "waits_for_issue" },
+  { row: openRow(8, { issueKey: "VLX-5011" }), reason: "waits_for_issue" },
+  ...range(9, 20).map((n) => ({ row: openRow(n, { draft: true }), reason: "draft" as const })),
+  { row: openRow(21, { draft: true, hold: pullsHold("check", 21) }), reason: "failing_check" },
+  { row: openRow(22, {}), reason: "no_approval" },
+  { row: openRow(23, {}), reason: "no_approval" },
+  { row: openRow(24, { decision: "approved" }), reason: "approved" },
+  { row: openRow(25, { decision: "unknown" }), reason: "no_recorded_reason" },
+  { row: openRow(26, { decision: "changes_requested" }), reason: "no_recorded_reason" },
+  { row: openRow(27, { draft: true, decision: "approved" }), reason: "draft" },
 ];
+const reasonRows = reasonFixtureRows.map(({ row }) => row);
 
 async function reasonFixture() {
   const calls: Parameters<PullHoldsReader>[2][] = [];
+  const open = [...reasonRows];
   const f = await fixture([], (_db, _read, options) => {
     calls.push(options);
     return {
-      open: { rows: reasonRows, next: null, total: reasonRows.length, held: 6, unknown: 0 },
+      open: { ...pullsPage(open, options.limit), total: open.length, held: 6, unknown: 0 },
       merged: { rows: [], next: null, total: 0 },
       coverage: [],
     };
@@ -238,7 +250,8 @@ async function reasonFixture() {
     ('VLX-5011', ${epoch + 5}, 2, ${epoch + 6}, 'Root B', 'todo', NULL, 'open', 1, '[]', NULL)`);
   f.db.run(`INSERT INTO overview_work_edge (issue_key, at, event_id, observed_at, blocker)
     VALUES ('VLX-5011', ${epoch + 5}, 2, ${epoch + 6}, 'VLX-5600')`);
-  return { ...f, calls };
+  /** `open` is the list the reader answers with, so a test can change it between two reads. */
+  return { ...f, calls, open };
 }
 
 const grouped = (checkin: Checkin) =>
@@ -253,7 +266,7 @@ test("Not merged groups every open pull request by its one reason, in one read o
   const f = await reasonFixture();
   try {
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
-    expect(f.calls.map(({ limit }) => limit)).toEqual([Number.MAX_SAFE_INTEGER]);
+    expect(f.calls).toHaveLength(1);
     expect(checkin.claims.openPulls.state).toBe("complete");
     expect(grouped(checkin)).toEqual([
       { reason: "draft", count: 13, rows: [9, 10, 11, 12, 13], more: true },
@@ -268,9 +281,21 @@ test("Not merged groups every open pull request by its one reason, in one read o
     const { notMerged, pullCounts } = checkin;
     const sum = notMerged?.groups.reduce((total, { count }) => total + count, 0);
     expect([sum, notMerged?.total]).toEqual([reasonRows.length, pullCounts?.open]);
-    for (const { reason, rows } of notMerged?.groups ?? [])
-      for (const { hold } of rows)
-        if (hold !== null) expect([reason, hold.kind]).toEqual([holdReasons[hold.kind], hold.kind]);
+    // Every row of the fixture, with the reason written beside it, is in that group.
+    const placed = new Map(
+      (notMerged?.groups ?? []).flatMap(({ reason, rows }) =>
+        rows.map(({ number }) => [number, reason] as const)
+      )
+    );
+    for (const { row, reason } of reasonFixtureRows)
+      if (placed.has(row.number))
+        expect([row.number, placed.get(row.number)]).toEqual([row.number, reason]);
+    // Each group's count is the number of fixture rows whose written reason is that group's.
+    for (const { reason, count } of notMerged?.groups ?? [])
+      expect([reason, count]).toEqual([
+        reason,
+        reasonFixtureRows.filter((row) => row.reason === reason).length,
+      ]);
     const forged = {
       ...checkin,
       notMerged: { total: reasonRows.length + 1, groups: notMerged?.groups ?? [] },
@@ -376,9 +401,9 @@ test("Done by issue gives each issue its merges, issues that reached done first,
         done(String(5 + i), 45 + i, key)
       ),
     ],
-    () => ({
+    (_db, _read, options) => ({
       open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
-      merged: { rows: merged, next: null, total: merged.length },
+      merged: { ...pullsPage(merged, options.limit), total: merged.length },
       coverage: [],
     })
   );
@@ -413,7 +438,7 @@ test("Done by issue gives each issue its merges, issues that reached done first,
       ]);
     const first = checkin.doneByIssue ?? expect.unreachable();
     expect(first.total).toBe(order.length);
-    expect(rows(first.rows)).toEqual(order.slice(0, 8));
+    expect(rows(first.rows)).toEqual(order.slice(0, doneRows));
     expect(first.rows[0]).toMatchObject({
       title: "Root A",
       href: dispatchLink(origin, "VLX-5003"),
@@ -437,7 +462,7 @@ test("Done by issue gives each issue its merges, issues that reached done first,
       await (await f.get("/page", params({ section: "doneByIssue", cursor }))).json()
     );
     if (page.section !== "doneByIssue") expect.unreachable();
-    expect(rows(page.page.rows)).toEqual(order.slice(8));
+    expect(rows(page.page.rows)).toEqual(order.slice(doneRows));
     expect(page.page.next).toBeNull();
     expect(page.claims).toEqual({ doneThrough: response.claims.doneThrough });
     const invalidCursor = { status: 400, code: "invalid_cursor" };
@@ -445,6 +470,144 @@ test("Done by issue gives each issue its merges, issues that reached done first,
     expect(await failure(await f.get("/page", other))).toEqual(invalidCursor);
     const later = params({ section: "doneByIssue", cursor, since: iso(31) });
     expect(await failure(await f.get("/page", later))).toEqual(invalidCursor);
+  } finally {
+    f.close();
+  }
+});
+
+/** The query of a Not merged read of the fixture's selection. */
+const groupQuery = (more: Record<string, string> = {}) => {
+  const params = new URLSearchParams({
+    root: "VLX-5003",
+    related: "VLX-5011",
+    ...bounds,
+    since: iso(30),
+    ...more,
+  });
+  return params;
+};
+
+test("a cursor of one Not merged group is refused on another group, even where the rank holds a row of that other group", async () => {
+  const f = await reasonFixture();
+  try {
+    // Both groups must hold a row at the cursor's rank, so that only the group binding can refuse it.
+    for (const number of [28, 29, 30])
+      f.open.push(openRow(number, { hold: pullsHold("check", number) }));
+    const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
+    const groups = first.notMerged?.groups ?? expect.unreachable();
+    const drafts = groups.find(({ reason }) => reason === "draft") ?? expect.unreachable();
+    const checks = groups.find(({ reason }) => reason === "failing_check") ?? expect.unreachable();
+    const cursor = drafts.next ?? expect.unreachable();
+    // The failing-check group holds a row at the draft cursor's rank, so the rank alone cannot refuse it.
+    expect(checks.count).toBeGreaterThan(drafts.rows.length - 1);
+    const other = groupQuery({ section: "notMerged", reason: "failing_check", cursor });
+    f.calls.length = 0;
+    expect(await failure(await f.get("/page", other))).toEqual({
+      status: 400,
+      code: "invalid_cursor",
+    });
+    // The group is in the cursor's own key, so the refusal comes before any pull request is read.
+    expect(f.calls).toEqual([]);
+    const own = groupQuery({ section: "notMerged", reason: "draft", cursor });
+    expect((await f.get("/page", own)).status).toBe(200);
+    expect(f.calls).toHaveLength(1);
+  } finally {
+    f.close();
+  }
+});
+
+test("a cursor whose rank no longer holds its key is refused, so a changed list never drops or repeats rows", async () => {
+  const f = await reasonFixture();
+  try {
+    const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
+    const drafts =
+      first.notMerged?.groups.find(({ reason }) => reason === "draft") ?? expect.unreachable();
+    const cursor = drafts.next ?? expect.unreachable();
+    const rest = () =>
+      f.get("/page", groupQuery({ section: "notMerged", reason: "draft", cursor }));
+    expect((await rest()).status).toBe(200);
+    // One more draft before the cursor's rank: the group, selection, checkpoint and cutoffs are unchanged.
+    f.open.unshift(openRow(6, { draft: true }));
+    expect(await failure(await rest())).toEqual({ status: 400, code: "invalid_cursor" });
+  } finally {
+    f.close();
+  }
+});
+
+test("a cursor binds the pull request read's own cutoff, which two reads can differ in while the Dispatch tables are read at one time", async () => {
+  const f = await reasonFixture();
+  try {
+    // The Overview's tables were prepared earlier, so both reads below read them at that one time.
+    f.db.run("UPDATE surface_preparations SET observed_at = ? WHERE surface = 'overview'", [
+      epoch + 100,
+    ]);
+    const read = async (observedAt: string) =>
+      checkinSchema.parse(await (await f.get("", groupQuery({ observedAt }))).json());
+    const earlier = await read(iso(250));
+    const later = await read(iso(300));
+    expect([earlier.observedAt, later.observedAt]).toEqual([iso(100), iso(100)]);
+    expect([earlier.pullsObservedAt, later.pullsObservedAt]).toEqual([iso(250), iso(300)]);
+    const cursor =
+      earlier.notMerged?.groups.find(({ reason }) => reason === "draft")?.next ??
+      expect.unreachable();
+    const page = (observedAt: string) =>
+      f.get("/page", groupQuery({ section: "notMerged", reason: "draft", cursor, observedAt }));
+    expect((await page(iso(250))).status).toBe(200);
+    expect(await failure(await page(iso(300)))).toEqual({
+      status: 400,
+      code: "invalid_cursor",
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("a later page of one Not merged group shows no merge, so it reads nothing of what each merge was credited to", async () => {
+  const merged = [
+    {
+      repo: "example/one",
+      number: 40,
+      title: "Change 40",
+      issueKeys: ["VLX-5011"],
+      mergedAt: iso(50),
+      url: "https://github.com/example/one/pull/40",
+    },
+  ];
+  const open = [...reasonRows];
+  const f = await fixture(
+    [
+      dispatch(
+        "1",
+        "issue.pull_request_attribution_changed",
+        45,
+        { repo: "example/one", number: 40, to: "VLX-5011" },
+        {}
+      ),
+    ],
+    (_db, _read, options) => ({
+      open: { ...pullsPage(open, options.limit), total: open.length, held: 6, unknown: 0 },
+      merged: { ...pullsPage(merged, options.limit), total: merged.length },
+      coverage: [],
+    })
+  );
+  try {
+    const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
+    expect(first.doneByIssue?.rows[0]?.pulls[0]?.creditAtMerge).toBe("VLX-5011");
+    const cursor =
+      first.notMerged?.groups.find(({ reason }) => reason === "draft")?.next ??
+      expect.unreachable();
+    // The credit at merge is the only thing these reads take from the Dispatch records.
+    f.db.run("DROP TABLE checkin_dispatch");
+    const page = await f.get(
+      "/page",
+      groupQuery({ section: "notMerged", reason: "draft", cursor })
+    );
+    expect(page.status).toBe(200);
+    const rows = checkinPageSchema.parse(await page.json());
+    if (rows.section !== "notMerged") expect.unreachable();
+    expect(rows.page.rows.length).toBeGreaterThan(0);
+    // The control: a read that shows the merges still reads them, so it cannot answer now.
+    expect((await f.get("", groupQuery())).status).toBe(500);
   } finally {
     f.close();
   }
