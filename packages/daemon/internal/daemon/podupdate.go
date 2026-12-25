@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -1932,6 +1933,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	plans := s.readPodPlanRoles(ctx, issue, waiting, roles)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, roles, plans)...)
+	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		return nil, err
@@ -2652,6 +2654,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, claimRoles, plans)...)
+	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -2726,6 +2729,28 @@ func reviewCommitsLack(rt runtime.Runtime, issue, pod string, role claim.Role, p
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := podReviews.PodLacksReviewCommits(issue, role)
+	return reason, lacks && live == pod
+}
+
+func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []supervise.Claim) runtime.DriftReasons {
+	var reasons runtime.DriftReasons
+	for _, c := range group {
+		if reason, waits := sha256ReviewHeadLack(rt, issue, pod, c); waits {
+			reasons = reasons.Union(reason)
+		}
+	}
+	return reasons
+}
+
+// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
+// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
+// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
+func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
+	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
+	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
+		return runtime.DriftReason{}, false
+	}
+	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)
 	return reason, lacks && live == pod
 }
 
@@ -2831,6 +2856,9 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
+		}
+		if !waits {
+			_, waits = sha256ReviewHeadLack(rt, issue, pod, c)
 		}
 		if waits {
 			older(c.AwaitsPodSince)

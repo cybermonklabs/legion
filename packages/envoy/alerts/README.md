@@ -19,7 +19,7 @@ rules:
         reason: A session's next registration, about 103 s away, makes its consumer, so one still missing after 10 minutes is a fault.
 ```
 
-The file holds one list, `rules`, and each rule has every one of these fields:
+The file holds one list, `rules`, and each rule has every one of these fields but `owner`, which is optional:
 
 | Field | What it holds |
 | --- | --- |
@@ -28,16 +28,17 @@ The file holds one list, `rules`, and each rule has every one of these fields:
 | `expr` | A PromQL expression with a placeholder `${<parameter>}` for each threshold, where `<parameter>` is a key of the rule's `params`; any other `$`, a regular expression's `$` anchor or `label_replace`'s `$1`, stays as written |
 | `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
+| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; an omitted or YAML-null value names no annotation, while an explicitly empty or whitespace-only string is refused |
 
 The file is one YAML document.
-`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, or a parameter's `reason` is empty, and a file with anything after its one document.
+`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, or an `owner` string is explicitly empty or whitespace-only, and a file with anything after its one document.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
 
-`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, and `summary` an annotation.
+`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, `summary` an annotation, and `owner`, where the rule names one, an annotation too.
 It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
 It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
 The render with the production values is committed beside the file as `delivery.rules.rendered.yaml`.
@@ -89,9 +90,14 @@ The expression test parses with the PromQL parser of the same release (below), a
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels) by their paths in the tree:
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name. Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`. A matcher on a label the scrape adds rather than the process (`project_id`, `location`, `cluster`, `namespace`, `job`, `instance` and `pod`, Managed Prometheus's target labels) is not read against the lists, which hold the process's own labels only. The test names each matcher whose value no listed sample carries, so a value renamed in code fails it once the served-series test writes its list again, and refuses a regular expression whose values that cannot list, such as `.+`. Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+  Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`.
+  A matcher on a label the scrape adds rather than the process (`project_id`, `location`, `cluster`, `namespace`, `job`, `instance` and `pod`, Managed Prometheus's target labels) is not read against the lists, which hold the process's own labels only.
+  The test names each matcher whose value no listed sample carries, so a value renamed in code fails it once the served-series test writes its list again, and refuses a regular expression whose values that cannot list, such as `.+`.
+  Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
-- `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`. It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
+- `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`.
+  It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
 
 - `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
 
