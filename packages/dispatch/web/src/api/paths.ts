@@ -78,7 +78,16 @@ export function artifactDeleteSegment(request: {
   // Fetch and XMLHttpRequest resolve against the document before sending.
   try {
     const { pathname } = new URL(request.path, globalThis.document?.baseURI ?? "http://localhost/");
-    return /^\/api\/v[12]\/artifacts\/([^/]+)$/u.exec(pathname)?.[1];
+    // The server cleans repeated slashes and compares decoded route segments.
+    const match = /^\/+([^/]+)\/+([^/]+)\/+([^/]+)\/+([^/]+)$/u.exec(pathname);
+    if (match === null) return undefined;
+    const [, root = "", version = "", resource = "", id] = match;
+    const apiVersion = decodeURIComponent(version);
+    return decodeURIComponent(root) === "api" &&
+      (apiVersion === "v1" || apiVersion === "v2") &&
+      decodeURIComponent(resource) === "artifacts"
+      ? id
+      : undefined;
   } catch {
     return undefined;
   }

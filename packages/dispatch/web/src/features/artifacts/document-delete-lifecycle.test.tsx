@@ -807,13 +807,20 @@ test.each(queuedLegacyDeletes)(
     })
 );
 
-test.each(["v1", "v2"])(
-  "a saved normalized %s artifact DELETE is migrated before startup can send it",
-  (version) =>
+const equivalentSavedDeletes = ["v1", "v2"].flatMap((version) =>
+  ["artifacts/unused/%2e%2e", "%61rtifacts", "artifacts/"].map((prefix) => ({
+    version,
+    prefix,
+  }))
+);
+
+test.each(equivalentSavedDeletes)(
+  "a saved equivalent $version artifact DELETE ($prefix) is migrated before startup can send it",
+  ({ version, prefix }) =>
     onFakeClock(async () => {
       const h = harness();
       const key = "legacy-normalized-delete";
-      const path = `/api/${version}/artifacts/unused/%2e%2e/${doc.id}?source=restored`;
+      const path = `/api/${version}/${prefix}/${doc.id}?source=restored`;
       try {
         await h.coldLoad([
           [

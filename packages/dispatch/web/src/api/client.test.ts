@@ -68,9 +68,16 @@ test.each(["v1", "v2"])(
   }
 );
 
-test.each(["v1", "v2"])(
-  "an unguarded normalized %s artifact DELETE cannot reach fetch",
-  async (version) => {
+const equivalentDeletePaths = ["v1", "v2"].flatMap((version) =>
+  ["artifacts/unused/..", "%61rtifacts", "artifacts/"].map((prefix) => ({
+    version,
+    prefix,
+  }))
+);
+
+test.each(equivalentDeletePaths)(
+  "an unguarded equivalent $version artifact DELETE ($prefix) cannot reach fetch",
+  async ({ version, prefix }) => {
     const received: string[] = [];
     const client = createApiClient(async (input, init) => {
       const request = new Request(new URL(String(input), "https://dispatch.example"), init);
@@ -84,7 +91,7 @@ test.each(["v1", "v2"])(
     expect(received).toEqual(["DELETE /api/v1/delivery/session-groups/control"]);
     const result = await client
       .send(
-        { method: "DELETE", path: `/api/${version}/artifacts/unused/../notes-1?source=restored` },
+        { method: "DELETE", path: `/api/${version}/${prefix}/notes-1?source=restored` },
         { key: "delete-1" }
       )
       .catch((error: unknown) => error);
