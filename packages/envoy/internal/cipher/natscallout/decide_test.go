@@ -701,22 +701,20 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 		operatorMade: natsgrant.Permissions{
 			Publish: []string{
 				"$JS.API.INFO",
-				"$JS.API.STREAM.INFO.KV_envoy_listener",
-				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
+				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
+				"$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
+				"$JS.API.STREAM.INFO.ENVOY_CONTROL",
+				"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
+				"$JS.API.STREAM.INFO.KV_legion_agents",
 				"$JS.API.STREAM.INFO.KV_legion_tasks",
-				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
 				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
-				"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
-				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>",
-				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>",
-				"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
 				"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
@@ -725,6 +723,26 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
+				"$JS.API.STREAM.INFO.KV_envoy_interests",
+				"$JS.API.STREAM.INFO.KV_envoy_sessions",
+				"$JS.API.STREAM.INFO.KV_envoy_known_sessions",
+				"$JS.API.STREAM.INFO.KV_envoy_roles",
+				"$JS.API.STREAM.INFO.KV_envoy_ci_state",
+				"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+				"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>",
+				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>",
+				"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+				"$JS.API.STREAM.INFO.KV_envoy_listener",
+				"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+				"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+				"$JS.API.STREAM.INFO.KV_envoy_fanout",
+				"$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
 			},
 			Subscribe: []string{"_INBOX_envoy._topology.>"},
 		},
@@ -1257,6 +1275,8 @@ func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
 	now := time.Now()
 	signer, stranger := newHoldSigner(t), newHoldSigner(t)
 	held := rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1"))
+	paused := signedrecord.PausedConsumer{Stream: bus.Stream, Consumer: "clickhouse-notifications"}
+	pausing := rowOf(signer.reading(t, 4, natsgrant.OperatorPhaseHeld, "h-1", paused))
 	older := rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1"))
 	failed := holdAnswer{err: fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)}
 	for _, row := range []struct {
@@ -1264,11 +1284,14 @@ func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
 		answers []holdAnswer
 		refused bool
 		phase   natsgrant.OperatorPhase
+		paused  []signedrecord.PausedConsumer
 		cause   error
 		reads   int
 	}{
 		{name: "a failed read", answers: []holdAnswer{failed}, refused: true, cause: context.DeadlineExceeded, reads: 1},
 		{name: "an older row, then the current one", answers: []holdAnswer{older, held}, phase: natsgrant.OperatorPhaseHeld, reads: 2},
+		{name: "an older row, then a current one that lists a consumer", answers: []holdAnswer{older, pausing}, phase: natsgrant.OperatorPhaseHeld,
+			paused: []signedrecord.PausedConsumer{paused}, reads: 2},
 		{name: "an older row twice", answers: []holdAnswer{older}, phase: natsgrant.OperatorPhaseReleased, cause: signedrecord.ErrReplay, reads: 2},
 		{name: "an older row, then a failed read", answers: []holdAnswer{older, failed}, refused: true, cause: context.DeadlineExceeded, reads: 2},
 		{name: "no row", answers: []holdAnswer{{}}, phase: natsgrant.OperatorPhaseReleased, cause: errNoHoldRow, reads: 1},
@@ -1306,7 +1329,7 @@ func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, natsgrant.Operator(row.phase), decision.Grant)
+			require.Equal(t, natsgrant.Operator(row.phase, row.paused...), decision.Grant)
 			require.ErrorIs(t, decision.HoldUnknown, row.cause)
 		})
 	}

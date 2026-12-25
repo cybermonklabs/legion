@@ -139,6 +139,7 @@ go_test(
         "metadata_test.go",
         "mint_echo_test.go",
         "minted_installations_test.go",
+        "nats_hold_paused_test.go",
         "nats_hold_test.go",
         "oauth_login_test.go",
         "oauth_routes_test.go",

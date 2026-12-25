@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The NATS writer hold's row can list the paused consumers that its hold resumes. While a `held` row
+  lists one, the operator's grant adds that consumer's `CONSUMER.PAUSE` and no other's. No command
+  writes a list yet. A row with no list is signed as before, so brokers, auth services and
+  operators' commands of the earlier release keep working beside this one. A row with a list is
+  signed under a new tag, `nats-hold-v2`, which they refuse or read as unknown. The operator's client
+  signs one only after it reads that every auth ReplicaSet with a pod runs a build that knows the
+  list. Broker migration `0072_nats_hold_paused_consumers` adds the list's nullable columns to
+  `nats_hold` and `nats_hold_log`. Before you roll the broker back below this release while the row
+  lists a consumer, end the hold (`packages/envoy/infra/docs/writer-hold.md`).
+time: 2026-12-25T13:30:00Z
+custom:
+  Issue: INFRA-7052

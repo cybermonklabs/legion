@@ -20,6 +20,7 @@ const (
 	WorkflowStreamsUpdate     Workflow = "streams-update"
 	WorkflowHubRestore        Workflow = "hub-restore"
 	WorkflowStreamsCensus     Workflow = "streams-census"
+	WorkflowMeasure           Workflow = "measure"
 )
 
 type Operation struct {
@@ -75,6 +76,8 @@ const CommandSet = "hold set"
 const CommandProve = "hold prove"
 
 const CommandAbort = "hold abort"
+
+const CommandMeasure = "hold measure"
 
 const LeftUnchanged = "unchanged"
 

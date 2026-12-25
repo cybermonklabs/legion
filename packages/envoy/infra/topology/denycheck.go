@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -17,7 +18,7 @@ type denyCheckRun struct {
 	stdout, stderr io.Writer
 	stores         []topology.Store
 	pod            podInput
-	configMap      func(configMapName) configMaps
+	configMap      func(topologyrecord.Name) topologyrecord.ConfigMap
 	families       familyTable
 }
 

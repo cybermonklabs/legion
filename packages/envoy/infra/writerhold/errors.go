@@ -19,6 +19,7 @@ const (
 	StepBarrier   = "barrier"
 	StepReport    = "report"
 	StepPostcheck = "postcheck"
+	StepMeasure   = "measure"
 )
 
 // Refusal is a finding that stops the hold: a writer, a fault or a configuration the hold does not

@@ -29,6 +29,9 @@ type holdRestoreBody struct {
 	SignedAt string `json:"signed_at"`
 	// The operator's signature over the row's lines at gen (signedrecord.HoldRow).
 	Sig string `json:"sig"`
+	// The paused consumers the hold resumes, which a held row alone may list: those of the hold's
+	// latest verified held log entry, or none where it has no such entry. Absent for none.
+	PausedConsumers []signedrecord.PausedConsumer `json:"paused_consumers,omitempty"`
 }
 
 // errHoldLogUnknown is a restore refused because a record it judges by reads as unknown: the log's
@@ -66,7 +69,11 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "gen is a gen, at least 1, and signed_at an RFC 3339 time at a whole microsecond", nil)
 		return
 	}
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(uint64(body.Gen), body.Phase, body.HoldID, signedAt)); err != nil {
+	if !pausedAdmitted(body.Phase, body.PausedConsumers) {
+		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", pausedRefusal, nil)
+		return
+	}
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(uint64(body.Gen), body.Phase, body.HoldID, signedAt, body.PausedConsumers...)); err != nil {
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at its gen: "+err.Error(), nil)
 		return
 	}
@@ -77,7 +84,7 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		return s.restoreAdmitted(log, journals, next)
 	}
 	row, err := s.holdStore().Restore(r.Context(), natshold.Row{
-		Gen: uint64(body.Gen), Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig,
+		Gen: uint64(body.Gen), Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig, PausedConsumers: body.PausedConsumers,
 	}, natshold.RestoreJudge{Trust: s.restoreTrusted, Admit: admit})
 	var conflict *natshold.Conflict
 	switch {
@@ -96,6 +103,9 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		return
 	case errors.Is(err, natshold.ErrHoldMismatch):
 		s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict)
+		return
+	case errors.Is(err, natshold.ErrPausedMismatch):
+		s.writeHoldConflict(w, http.StatusConflict, "paused_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrRowExists):
 		s.writeHoldConflict(w, http.StatusConflict, "row_exists", err.Error(), conflict)
@@ -127,7 +137,7 @@ func (s *server) restoreTrusted(latest *natshold.LogEntry) error {
 		}
 		return nil
 	}
-	lines := signedrecord.HoldRow(latest.Gen, latest.Phase, latest.HoldID, latest.SignedAt)
+	lines := logEntryLines(*latest)
 	if err := signedrecord.Verify(s.deps.NATSHold.Keys, latest.Sig, lines); err != nil {
 		return fmt.Errorf("%w: the entry at gen %d: %w", errHoldLogUnknown, latest.Gen, err)
 	}
@@ -150,7 +160,7 @@ func (s *server) restoreTrusted(latest *natshold.LogEntry) error {
 // writer emptied or cut back, on a replica whose floor started again, would otherwise free every
 // client mid-hold. Held follows only a prepare or held entry of its own hold id, so a hold the log
 // shows ended, by a release or by abort from prepare, which leaves no journal entry, is not held
-// again.
+// again, and only with the paused consumers the log gives that hold (restoredPaused).
 func (s *server) restoreAdmitted(log []natshold.LogEntry, journals []natshold.Record, next natshold.Row) error {
 	refuse := func(why string) error {
 		return &natshold.Conflict{Err: fmt.Errorf("%w: %s", natshold.ErrBadTransition, why)}
@@ -172,7 +182,7 @@ func (s *server) restoreAdmitted(log []natshold.LogEntry, journals []natshold.Re
 	}
 	if next.Phase == string(natsgrant.OperatorPhaseHeld) {
 		if (latest.Phase == string(natsgrant.OperatorPhasePrepare) || latest.Phase == string(natsgrant.OperatorPhaseHeld)) && latest.HoldID == next.HoldID {
-			return nil
+			return s.restoredPaused(log, next)
 		}
 		return refuse(fmt.Sprintf("the log's latest entry is %s with hold id %q, and a held row is restored only after a prepare or held entry of its own hold", latest.Phase, latest.HoldID))
 	}
@@ -194,6 +204,27 @@ func (s *server) restoreAdmitted(log []natshold.LogEntry, journals []natshold.Re
 		return nil
 	}
 	return refuse("the log's latest entry is held, and its hold's journal shows no done hold release or hold abort, so a released row restored after it would free every client mid-hold; restore the row held with its hold id")
+}
+
+// restoredPaused refuses a restored held row whose paused consumers are not those of its hold's
+// latest verified held log entry (409 paused_mismatch, carrying that entry), or that lists any
+// where the hold has no such entry. The client cannot read the log, so the broker alone can hold a
+// restored row to the consumers that the hold was set to resume.
+func (s *server) restoredPaused(log []natshold.LogEntry, next natshold.Row) error {
+	var entry *natshold.LogEntry
+	for i := range log {
+		if log[i].Phase == string(natsgrant.OperatorPhaseHeld) && log[i].HoldID == next.HoldID && s.verifiedLogEntry(log[i]) {
+			entry = &log[i]
+		}
+	}
+	var listed []signedrecord.PausedConsumer
+	if entry != nil {
+		listed = entry.PausedConsumers
+	}
+	if signedrecord.SamePausedConsumers(listed, next.PausedConsumers) {
+		return nil
+	}
+	return &natshold.Conflict{Err: natshold.ErrPausedMismatch, HeldEntry: entry}
 }
 
 // heldByRecord refuses a released restore while a hold's own record holds it. It first judges

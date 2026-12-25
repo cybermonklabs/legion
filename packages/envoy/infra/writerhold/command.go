@@ -35,18 +35,22 @@ const (
 	actionProve       = "prove"
 	actionKeygen      = "keygen"
 	actionBrokerCheck = "broker-check"
+	actionMeasure     = "measure"
 )
 
-const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check [options]
+const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|measure|keygen|broker-check [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
-  prepare  --workflow W --reason R   (and the writer's options below)
+  prepare  --workflow W --reason R --nats URL...   (and the writer's options below)
   set      (--hold ID | --workflow W) --reason R (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
   abort    --hold ID --reason R --nats URL...
   release  --hold ID --reason R --nats URL...
   restore  [--bootstrap | --hold ID] --reason R
   prove    --hold ID --restored T=D...
+  measure  --reason R --nats URL...   the largest message ENVOY_NOTIFICATIONS holds, in bytes as
+           its max_msg_size counts one: it prepares a hold of its own, which refuses no writer,
+           reads the stream's headers in it, and aborts it, after a failure or a signal too
   keygen   --signing-key-secret projects/P/secrets/` + SigningKeySecret + `
   broker-check  (the serving broker below): its read alone, which writes nothing and sends the
                 secrets broker no request
@@ -58,7 +62,13 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
   (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
-  prepare's stdout is the hold id alone.
+  prepare's stdout is the hold id alone, and measure's is one line of key=value pairs, printed only
+  for a read of every message. On an empty stream every value but stream and messages is none.
+  prepare, set --workflow, and a buckets or streams command that sets its own hold, first read
+  each live session's plugin and version from KV_envoy_sessions. Any workflow but hub-restore,
+  selection-recovery and buckets-restore is refused while a session runs a claude-envoy or
+  codex-envoy channel server that a refused dial ends (4.7.0 to 4.15.2), and UNKNOWN when the read
+  is not whole, each with the row still released. measure reads none: its hold refuses no dial.
   set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
   --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at. Every
   running pod of that Deployment (each whose ReplicaSet it owns) must run H in every container,
@@ -94,7 +104,7 @@ type KeyStore interface {
 // hub-restore's abort runs (the census's own, CensusReaders), and the other readers are the
 // census's alone.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
-	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck}
+	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionMeasure, actionKeygen, actionBrokerCheck}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
@@ -175,6 +185,11 @@ func (o options) usageProblem() string {
 		if o.holdID != "" {
 			add("--hold is not taken: prepare makes the hold's id")
 		}
+		// The start reads the live sessions' builds on an operator connection (checkSessionBuilds);
+		// with no URL nats.go would dial its own default with the operator's token.
+		if len(o.NATS) == 0 {
+			add("--nats is required: the hub's client URLs")
+		}
 	case actionSet:
 		if o.holdID == "" && o.workflow == "" {
 			add("--hold, for a prepared hold, or --workflow, for a hold with no prepare step, is required")
@@ -203,6 +218,16 @@ func (o options) usageProblem() string {
 		}
 		problems = append(problems, o.HubFlags.Problems(o.holdID)...)
 		add(need("probe-token-file", o.ProbeTokenFile))
+	case actionMeasure:
+		if o.holdID != "" {
+			add("--hold is not taken: measure prepares a hold of its own and ends it")
+		}
+		if o.workflow != "" {
+			add("--workflow is not taken: measure's hold is of its own workflow")
+		}
+		if len(o.NATS) == 0 {
+			add("--nats is required: the hub's client URLs")
+		}
 	}
 	slices.Sort(problems)
 	problems = slices.Compact(problems)
@@ -225,7 +250,8 @@ func reasonFor(o options) string {
 	return o.reason
 }
 
-// workflows are the hold's workflows, as holdrecord's table names them.
+// workflows are the workflows --workflow takes: every one of holdrecord's table but the measure
+// hold's, which `hold measure` alone prepares.
 func workflows() []string {
 	return []string{
 		string(holdrecord.WorkflowCutover), string(holdrecord.WorkflowRollback), string(holdrecord.WorkflowSelectionRecovery),
@@ -269,7 +295,7 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	case actionRestore:
 		return restore(ctx, records, o, stdout)
 	case actionPrepare:
-		return prepare(ctx, records, op, o, stdout)
+		return prepare(ctx, records, op, o, stdout, stderr)
 	case actionAbort:
 		return abort(ctx, records, op, d.Readers.Stores, o, stdout)
 	case actionRelease:
@@ -278,6 +304,8 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		return set(ctx, records, op, o, d.servingBroker, stdout)
 	case actionProve:
 		return prove(ctx, records, op, o, stdout)
+	case actionMeasure:
+		return measure(ctx, records, op, o, stdout, stderr)
 	}
 	return fmt.Errorf("no action %q", o.action)
 }
@@ -311,6 +339,7 @@ func status(ctx context.Context, records *holdrecord.Client, holdID string, stdo
 // printJournal prints a hold's journal: its workflow, completion and each entry.
 func printJournal(stdout io.Writer, holdID string, d holdrecord.Done, gen uint64) {
 	fmt.Fprintf(stdout, "hold %s: workflow %s, record gen %d, complete %t, hold_gen %d\n", holdID, d.Workflow, gen, d.Complete, d.HoldGen)
+	printStep1Sessions(stdout, d.Step1)
 	for i, op := range d.Ops {
 		fmt.Fprintf(stdout, "  %d. %s %s%s%s\n", i+1, op.Command, op.State, mapLine(" inputs", op.Inputs), mapLine(" outputs", op.Outputs))
 	}

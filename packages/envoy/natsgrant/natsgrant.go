@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -1041,6 +1042,7 @@ func operatorReleased() []string {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
 	return append(publish,
+		jsAPI+"DIRECT.GET."+kvStream+bus.SessionBucket,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		bus.StreamConsumerNamesSubject,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
@@ -1056,7 +1058,7 @@ func operatorPrepare() []string {
 	return publish
 }
 
-func operatorHeld() []string {
+func operatorHeld(stores []topology.Store) []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
 		jsAPI+"STREAM.DELETE."+HoldBarrierStream,
@@ -1093,7 +1095,7 @@ func operatorHeld() []string {
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
-	for _, store := range topology.Declared() {
+	for _, store := range stores {
 		stream := store.Name()
 		publish = union(publish, []string{
 			jsAPI + "STREAM.INFO." + stream,
@@ -1115,17 +1117,41 @@ func operatorHeld() []string {
 	return publish
 }
 
-func Operator(phase OperatorPhase) Permissions {
-	var publish []string
+// PauseSubject is the JetStream request that pauses and resumes consumer, and false where either
+// of its names is not one subject token: a wildcard there would reach other consumers.
+func PauseSubject(consumer signedrecord.PausedConsumer) (string, bool) {
+	return jsAPI + "CONSUMER.PAUSE." + consumer.Stream + "." + consumer.Consumer,
+		native.ValidSubjectToken(consumer.Stream) && native.ValidSubjectToken(consumer.Consumer)
+}
+
+// Operator is the operator's grant while the hold row holds phase. Under held alone it adds the
+// PauseSubject of each consumer in paused, the row's list, so a hold that resumes one consumer
+// can pause no other.
+func Operator(phase OperatorPhase, paused ...signedrecord.PausedConsumer) Permissions {
+	var stores []topology.Store
+	if phase == OperatorPhaseHeld {
+		stores = topology.Declared()
+	}
+	return Permissions{Publish: OperatorPublish(phase, stores, paused...), Subscribe: []string{OperatorInbox + ".>"}}
+}
+
+// OperatorPublish is the publish list of Operator(phase, paused...) with stores in place of
+// topology.Declared(). Only the held phase reads stores and paused.
+func OperatorPublish(phase OperatorPhase, stores []topology.Store, paused ...signedrecord.PausedConsumer) []string {
 	switch phase {
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		return operatorPrepare()
 	case OperatorPhaseHeld:
-		publish = operatorHeld()
+		publish := operatorHeld(stores)
+		for _, consumer := range paused {
+			if subject, ok := PauseSubject(consumer); ok {
+				publish = append(publish, subject)
+			}
+		}
+		return publish
 	default:
-		publish = operatorReleased()
+		return operatorReleased()
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}}
 }
 
 const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"

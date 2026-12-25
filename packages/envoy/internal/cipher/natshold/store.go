@@ -10,17 +10,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var (
-	ErrNoRow         = errors.New("natshold: there is no hold row; the operator restores it")
-	ErrGenMismatch   = errors.New("natshold: the gen named is not the one stored")
-	ErrHoldMismatch  = errors.New("natshold: the hold id named is not the current hold row's")
-	ErrBadTransition = errors.New("natshold: the hold row may not move to that phase with that hold id")
-	ErrRowExists     = errors.New("natshold: the hold row exists, so there is nothing to restore")
-	ErrGenLogged     = errors.New("natshold: the log already holds the gen the write would store")
+	ErrNoRow          = errors.New("natshold: there is no hold row; the operator restores it")
+	ErrGenMismatch    = errors.New("natshold: the gen named is not the one stored")
+	ErrHoldMismatch   = errors.New("natshold: the hold id named is not the current hold row's")
+	ErrPausedMismatch = errors.New("natshold: the paused consumers named are not the ones the hold's log entry lists")
+	ErrBadTransition  = errors.New("natshold: the hold row may not move to that phase with that hold id")
+	ErrRowExists      = errors.New("natshold: the hold row exists, so there is nothing to restore")
+	ErrGenLogged      = errors.New("natshold: the log already holds the gen the write would store")
 )
 
 type Conflict struct {
@@ -28,6 +30,9 @@ type Conflict struct {
 	Current    *Row
 	RestoreGen uint64
 	HoldID     string
+	// HeldEntry is the log entry whose paused consumers a restored held row must list, on an
+	// ErrPausedMismatch.
+	HeldEntry *LogEntry
 }
 
 func (c *Conflict) Error() string { return c.Err.Error() }
@@ -42,6 +47,8 @@ type Row struct {
 	UpdatedBy string
 	SignedAt  time.Time
 	Sig       string
+	// PausedConsumers are the consumers the hold resumes, which the row's signature covers.
+	PausedConsumers []signedrecord.PausedConsumer
 }
 
 const (
@@ -92,7 +99,15 @@ type Store struct {
 	Schema string
 }
 
-const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig`
+const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, paused_consumers`
+
+// pausedColumn stores an empty list as NULL, which a row from before the column holds.
+func pausedColumn(paused []signedrecord.PausedConsumer) any {
+	if len(paused) == 0 {
+		return nil
+	}
+	return paused
+}
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
@@ -118,7 +133,7 @@ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) 
 func scanRow(row pgx.Row) (Row, error) {
 	var out Row
 	var gen int64
-	if err := row.Scan(&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig); err != nil {
+	if err := row.Scan(&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig, &out.PausedConsumers); err != nil {
 		return Row{}, err
 	}
 	if gen < 0 {
@@ -202,15 +217,15 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 		}
 		moved, err = scanRow(tx.QueryRow(ctx, `with moved as (
 				update `+s.table("nats_hold")+` set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(),
-					updated_by = $5, signed_at = $6, sig = $7
+					updated_by = $5, signed_at = $6, sig = $7, paused_consumers = $8
 				where id = 1 and gen = $1
 				returning `+rowColumns+`
 			), logged as (
-				insert into `+s.table("nats_hold_log")+` (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig)
-				select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved
+				insert into `+s.table("nats_hold_log")+` (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig, paused_consumers)
+				select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, paused_consumers from moved
 			)
 			select `+rowColumns+` from moved`,
-			int64(expectedGen), next.Phase, next.HoldID, next.Reason, next.UpdatedBy, next.SignedAt, next.Sig))
+			int64(expectedGen), next.Phase, next.HoldID, next.Reason, next.UpdatedBy, next.SignedAt, next.Sig, pausedColumn(next.PausedConsumers)))
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return &Conflict{Err: ErrGenMismatch, Current: &current}
@@ -228,6 +243,8 @@ type LogEntry struct {
 	HoldID   string
 	SignedAt time.Time
 	Sig      string
+	// PausedConsumers are the consumers the logged row listed, which its signature covers.
+	PausedConsumers []signedrecord.PausedConsumer
 }
 
 type RestoreJudge struct {
@@ -320,16 +337,16 @@ func (s Store) Restore(ctx context.Context, next Row, judge RestoreJudge) (Row, 
 			return err
 		}
 		restored, err = scanRow(tx.QueryRow(ctx, `with restored as (
-				insert into `+s.table("nats_hold")+` (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
-				values (1, $1, $2, $3, $4, now(), $5, $6, $7)
+				insert into `+s.table("nats_hold")+` (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, paused_consumers)
+				values (1, $1, $2, $3, $4, now(), $5, $6, $7, $8)
 				on conflict (id) do nothing
 				returning `+rowColumns+`
 			), logged as (
-				insert into `+s.table("nats_hold_log")+` (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig)
-				select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from restored
+				insert into `+s.table("nats_hold_log")+` (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig, paused_consumers)
+				select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, paused_consumers from restored
 			)
 			select `+rowColumns+` from restored`,
-			int64(next.Gen), next.Phase, next.HoldID, next.Reason, next.UpdatedBy, next.SignedAt, next.Sig))
+			int64(next.Gen), next.Phase, next.HoldID, next.Reason, next.UpdatedBy, next.SignedAt, next.Sig, pausedColumn(next.PausedConsumers)))
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return &Conflict{Err: ErrRowExists}
@@ -342,14 +359,14 @@ func (s Store) Restore(ctx context.Context, next Row, judge RestoreJudge) (Row, 
 }
 
 func (s Store) logIn(ctx context.Context, tx pgx.Tx) ([]LogEntry, error) {
-	rows, err := tx.Query(ctx, `select gen, phase, hold_id, signed_at, sig from `+s.table("nats_hold_log")+` order by gen`)
+	rows, err := tx.Query(ctx, `select gen, phase, hold_id, signed_at, sig, paused_consumers from `+s.table("nats_hold_log")+` order by gen`)
 	if err != nil {
 		return nil, fmt.Errorf("natshold: read the log: %w", err)
 	}
 	log, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LogEntry, error) {
 		var e LogEntry
 		var gen int64
-		if err := row.Scan(&gen, &e.Phase, &e.HoldID, &e.SignedAt, &e.Sig); err != nil {
+		if err := row.Scan(&gen, &e.Phase, &e.HoldID, &e.SignedAt, &e.Sig, &e.PausedConsumers); err != nil {
 			return LogEntry{}, err
 		}
 		if gen < 1 {

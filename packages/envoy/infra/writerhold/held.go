@@ -62,7 +62,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	}
 	if id == "" {
 		var err error
-		if id, err = startHold(ctx, records, op, c.Workflow, c.Reason); err != nil {
+		if id, err = startHold(ctx, records, op, c.Workflow, c.Reason, stdout); err != nil {
 			return id, err
 		}
 		fmt.Fprintf(stdout, "prepared hold %s (%s)\n", id, c.Workflow)

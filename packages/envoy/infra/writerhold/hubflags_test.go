@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,12 +54,17 @@ func TestASeedGivenAsNatsIsRefusedUnechoed(t *testing.T) {
 	}
 }
 
-// `hold release` and `hold abort` dial the hub to remove barrier keys before their row moves.
-// A hub-restore abort also reconciles the daemon stores on an operator connection.
+// `hold prepare` dials the hub to read the live sessions' builds before its row move, and `hold
+// release` and `hold abort` to remove barrier keys before theirs. A hub-restore abort also
+// reconciles the daemon stores on an operator connection.
 // Without --nats each command is a usage error, 2, naming --nats, before anything opens.
 // The control is a command that takes no --nats, which opens the broker's routes.
-func TestHoldReleaseAndAbortTakeNats(t *testing.T) {
-	for _, action := range []string{actionAbort, actionRelease} {
+func TestHoldPrepareReleaseAndAbortTakeNats(t *testing.T) {
+	for action, args := range map[string][]string{
+		actionPrepare: {"--workflow", string(holdrecord.WorkflowHubRestore)},
+		actionAbort:   {"--hold", "h"},
+		actionRelease: {"--hold", "h"},
+	} {
 		t.Run(action, func(t *testing.T) {
 			opened := false
 			deps := Deps{Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {
@@ -66,7 +72,7 @@ func TestHoldReleaseAndAbortTakeNats(t *testing.T) {
 				return nil, errors.New("the broker's routes, which a usage error never opens")
 			}}
 			var stdout, stderr bytes.Buffer
-			code := Command(context.Background(), append([]string{action, "--hold", "h", "--reason", "r"}, commonArgs...), &stdout, &stderr, deps)
+			code := Command(context.Background(), slices.Concat([]string{action, "--reason", "r"}, args, commonArgs), &stdout, &stderr, deps)
 			require.Equal(t, 2, code, "%s with no --nats: %s%s", action, stdout.String(), stderr.String())
 			require.Contains(t, stderr.String(), "--nats is required")
 			require.False(t, opened, "%s with no --nats opened the broker's routes", action)

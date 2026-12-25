@@ -488,6 +488,7 @@
       "409 clock_skew",
       "409 gen_mismatch",
       "409 hold_mismatch",
+      "409 paused_mismatch",
       "409 row_exists",
       "413 too_large",
       "429 RATE_LIMITED",
@@ -535,6 +536,7 @@
       "403 PERSON_ACCOUNT",
       "403 POD_ACCOUNT_NOT_LISTED",
       "403 POD_CALLER_IS_THE_POD",
+      "403 POD_ISSUER_NOT_LISTED",
       "403 POD_REGISTRAR_NOT_LISTED",
       "409 SESSION_FIXED",
       "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
@@ -810,6 +812,7 @@
     "bad_request": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -817,6 +820,7 @@
     "bad_signature": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -824,6 +828,7 @@
     "bad_transition": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -831,6 +836,7 @@
     "below_floor": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -838,6 +844,7 @@
     "clock_skew": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -845,6 +852,7 @@
     "gen_mismatch": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -852,6 +860,7 @@
     "hold_mismatch": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -859,6 +868,7 @@
     "issuer_unavailable": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -866,6 +876,7 @@
     "no_row": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -873,6 +884,15 @@
     "not_operator": [
       "current",
       "error",
+      "held_entry",
+      "hold_id",
+      "message",
+      "restore_gen"
+    ],
+    "paused_mismatch": [
+      "current",
+      "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -880,6 +900,7 @@
     "row_exists": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"
@@ -887,6 +908,7 @@
     "too_large": [
       "current",
       "error",
+      "held_entry",
       "hold_id",
       "message",
       "restore_gen"

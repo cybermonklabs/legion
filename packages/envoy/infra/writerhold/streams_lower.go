@@ -235,9 +235,9 @@ func (w *heldWord) boundToLower(ctx context.Context, holdID string) error {
 	return nil
 }
 
-// routeEndWithin bounds the release or the abort that ends the lower route's hold, whose longest step
-// removes the barrier key from each bucket.
-const routeEndWithin = 5 * time.Minute
+// holdEndWithin bounds the release or the abort by which a command ends the hold it began, whose
+// longest step removes the barrier key from each bucket.
+const holdEndWithin = 5 * time.Minute
 
 // lowerRoute ends its hold on a failure and on an interrupt too, so neither leaves a writer held.
 func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error {
@@ -257,7 +257,7 @@ func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error 
 	if id == "" {
 		return failed
 	}
-	ending, cancel := uninterrupted(ctx, routeEndWithin)
+	ending, cancel := uninterrupted(ctx, holdEndWithin)
 	defer cancel()
 	end := options{holdID: id, reason: w.o.reason}
 	if failed == nil {

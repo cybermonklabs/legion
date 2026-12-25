@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -128,12 +129,12 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap, families: releasedFamilies()})
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: topologyrecord.InCluster, families: releasedFamilies()})
 }
 
 type surroundings struct {
 	clock     waitClock
-	configMap func(configMapName) configMaps
+	configMap func(topologyrecord.Name) topologyrecord.ConfigMap
 	families  familyTable
 }
 

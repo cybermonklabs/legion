@@ -7,12 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/sjawhar/envoy/infra/topologyrecord"
 )
 
 const (
 	holdEnv          = "ENVOY_TOPOLOGY_HOLD"
 	repairEnv        = "ENVOY_COPIED_BUCKET_REPAIR"
-	reportEnv        = "ENVOY_TOPOLOGY_REPORT"
+	reportEnv        = topologyrecord.Variable
 	generationsEnv   = "ENVOY_TOPOLOGY_AUTH_GENERATIONS"
 	switchEnv        = "ENVOY_TOPOLOGY_AUTH_SWITCH"
 	standUpEnv       = "ENVOY_TOPOLOGY_STAND_UP"
@@ -36,12 +38,6 @@ func (g grant) String() string {
 	return "pre-cut grant, with the create of " + probeSubject
 }
 
-type configMapName struct {
-	namespace, name string
-}
-
-func (n configMapName) String() string { return n.namespace + "/" + n.name }
-
 type generation struct {
 	deployment string
 	value      int64
@@ -54,11 +50,11 @@ type podInput struct {
 	expect         grant
 	refusal        string
 	generationsDue bool
-	report         *configMapName
+	report         *topologyrecord.Name
 	generations    []generation
 	denied         deniedFamilies
 	accountsBlock  string
-	authConf       *configMapName
+	authConf       *topologyrecord.Name
 }
 
 type deniedFamilies struct {
@@ -72,17 +68,7 @@ const (
 	accountsBlockNone = "none"
 )
 
-var (
-	labelName     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	subdomainName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-	blockDigest   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
-
-func namespaced(value string) (configMapName, bool) {
-	namespace, name, ok := strings.Cut(value, "/")
-	return configMapName{namespace, name}, ok && len(namespace) <= 63 && labelName.MatchString(namespace) &&
-		len(name) <= 253 && subdomainName.MatchString(name)
-}
+var blockDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	var input podInput
@@ -124,7 +110,7 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	}
 	input.accountsBlock = block
 	if authConf, _ := lookup(authConfEnv); authConf != "" {
-		name, ok := namespaced(authConf)
+		name, ok := topologyrecord.ParseName(authConf)
 		if !ok {
 			return podInput{}, fmt.Errorf("%s is %q: want <namespace>/<name> of the ConfigMap that holds the hub's auth.conf", authConfEnv, authConf)
 		}
@@ -134,7 +120,7 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	if !ok || report == "" {
 		return input, nil
 	}
-	name, ok := namespaced(report)
+	name, ok := topologyrecord.ParseName(report)
 	if !ok {
 		return podInput{}, fmt.Errorf("%s is %q: want <namespace>/<name> of a ConfigMap", reportEnv, report)
 	}
@@ -174,7 +160,7 @@ func parseGenerations(raw string) ([]generation, error) {
 	var generations []generation
 	for _, entry := range strings.Split(raw, ",") {
 		deployment, value, ok := strings.Cut(entry, "=")
-		name, named := namespaced(deployment)
+		name, named := topologyrecord.ParseName(deployment)
 		number, err := strconv.ParseInt(value, 10, 64)
 		if !ok || !named || err != nil || number < 1 {
 			return nil, fmt.Errorf("%s holds %q: want <namespace>/<deployment>=<generation>, comma-separated, each generation a whole number of 1 or more", generationsEnv, entry)

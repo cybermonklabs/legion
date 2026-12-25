@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire/native",
@@ -46,6 +47,7 @@ go_test(
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
+        "paused_consumers_test.go",
         "private_projects_live_test.go",
         "private_projects_test.go",
         "privatehub_test.go",
@@ -64,6 +66,7 @@ go_test(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",

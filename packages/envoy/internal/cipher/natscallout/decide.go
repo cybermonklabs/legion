@@ -194,7 +194,7 @@ const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 const heldReason = "held: the NATS writer hold is set, and admits only its operator"
 
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
+	phase, _, err := deps.Hold.phase(ctx)
 	switch {
 	case err != nil:
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
@@ -208,9 +208,9 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 }
 
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
-	phase, unknown := deps.Hold.phase(ctx)
+	phase, paused, unknown := deps.Hold.phase(ctx)
 	if errors.Is(unknown, signedrecord.ErrReplay) {
-		phase, unknown = deps.Hold.phase(ctx)
+		phase, paused, unknown = deps.Hold.phase(ctx)
 	}
 	switch {
 	case errors.Is(unknown, errHoldUnread):
@@ -218,7 +218,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	case unknown != nil:
 		phase = natsgrant.OperatorPhaseReleased
 	}
-	grant, err := scopeGrant(entry, natsgrant.Operator(phase))
+	grant, err := scopeGrant(entry, natsgrant.Operator(phase, paused...))
 	if err != nil {
 		return Decision{}, err
 	}
