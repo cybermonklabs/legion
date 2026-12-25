@@ -1,0 +1,127 @@
+# Scratch: run one Bun browser shard on a GitHub runner, with the Bun runner's TMPDIR probe, and
+# list the tests a change to bazel/bun/runner.sh reaches. Not for main.
+name: Scratch Bun TMPDIR peak
+
+on:
+  push:
+    branches: ['infra-8091/scratch-buntmp-gh']
+
+permissions:
+  contents: read
+
+jobs:
+  tmpdir-peak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      TARGET: //packages/dispatch:e2e_verified_github
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Find the comparison base
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base HEAD refs/remotes/origin/main)
+          printf 'Testing %s against %s\n' "$head" "$base"
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=pull-request\n'
+            printf 'REGISTRY_MODE=head\n'
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'TESTED_SHA=%s\n' "$head"
+          } >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Show the runner's /dev/shm and /tmp
+        run: |
+          df -PkT /dev/shm /tmp
+          findmnt -no SOURCE,FSTYPE,OPTIONS /dev/shm
+          nproc
+          free -m
+
+      - name: Build the shard
+        run: |
+          set -euo pipefail
+          bazel build --config=ci --remote_download_minimal --remote_upload_local_results=false \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" \
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" \
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA" \
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            "$TARGET"
+
+      - name: Test the shard, sampling /dev/shm
+        run: |
+          set -euo pipefail
+          sampler() {
+            local peak=0 used
+            while :; do
+              used=$(df -Pk /dev/shm | awk 'NR == 2 { print $3 }')
+              if [ "$used" -gt "$peak" ]; then peak=$used; printf '%s\n' "$peak" > "$RUNNER_TEMP/shm-peak"; fi
+              sleep 1
+            done
+          }
+          sampler &
+          sampler_pid=$!
+          start=$SECONDS
+          status=0
+          bazel test --config=ci --remote_download_minimal --remote_upload_local_results=false --nocache_test_results --test_output=all \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" \
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" \
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA" \
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            "$TARGET" || status=$?
+          kill "$sampler_pid" || :
+          printf 'scratch: bazel test took %s s, exit %s; /dev/shm used peak %s KiB\n' \
+            "$((SECONDS - start))" "$status" "$(cat "$RUNNER_TEMP/shm-peak" 2>/dev/null || echo unknown)"
+          exit "$status"
+
+      - name: List the tests a change to bazel/bun/runner.sh reaches
+        if: always()
+        run: |
+          set -euo pipefail
+          bazel query 'tests(rdeps(//..., //bazel/bun:runner.sh))' --output=label > "$RUNNER_TEMP/reached.txt"
+          printf 'scratch: %s tests reach //bazel/bun:runner.sh\n' "$(wc -l < "$RUNNER_TEMP/reached.txt")"
+          grep -E '^//bazel/' "$RUNNER_TEMP/reached.txt" | sed 's/^/scratch: reached /' || :
+          bazel query 'attr(size, small, tests(rdeps(//bazel/..., //bazel/bun:runner.sh)))' --output=label | sed 's/^/scratch: small under bazel: /'
+          bazel query 'attr(size, small, tests(rdeps(//bazel/..., //bazel/bun:runner.sh)))' --output=label > "$RUNNER_TEMP/reached-small.txt"
+          if [[ -s "$RUNNER_TEMP/reached-small.txt" ]]; then
+            bazel test --config=ci --remote_upload_local_results=false --nocache_test_results --test_output=all \
+              "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" \
+              "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" \
+              "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA" \
+              "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" \
+              "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+              "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+              "--target_pattern_file=$RUNNER_TEMP/reached-small.txt"
+          fi
