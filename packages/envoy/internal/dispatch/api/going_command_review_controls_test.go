@@ -108,7 +108,6 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				requireCommandStatus(t, "approve the real edit", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
 				applyCommandRows(t, client, plan.Run, []int{0})
 				e4IssueTitle(t, w.bob, issue, "", changed)
-				// The private project's owner makes a later edit, so the real receipt names its writer.
 				requireCommandStatus(t, "edit the applied title", dispatchRequest(t, w.bob, http.MethodPatch,
 					"/api/v2/issues/"+issue, map[string]string{"title": "Private chart marker from later edit"}, ""), http.StatusOK)
 				body = nil
@@ -518,8 +517,6 @@ func TestApprovedCommandResumesAfterLeaseLossBeforeSavingTheStep(t *testing.T) {
 		t.Fatalf("apply first row: %d %s (%v)", answer.Status, answer.Body, err)
 	}
 	after := w.issues(t)
-	// Simulate the original worker disappearing after the canonical PATCH committed.
-	// It never records StepRequest for this write.
 	if err := goingrun.ReleaseClaim(t.Context(), w.db.Pool, run.ID, run.LeaseToken); err != nil {
 		t.Fatal(err)
 	}
@@ -634,8 +631,6 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 			w.unchanged(t, before)
 
 			if len(tc.ticks) == 0 {
-				// Sending no ticks may be refused or settle the plan without
-				// writes. Neither outcome may release a row to the worker.
 				if res.Code == http.StatusBadRequest {
 					if got := decodeBody[struct{ Code string }](t, res).Code; got != apicode.GoingPlanReviewInput.Name() {
 						t.Fatalf("empty review refused for the wrong reason: %s", res.Body)
@@ -667,8 +662,6 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 			}
 			e4IssueTitle(t, w.alice, first, "", "First public chart")
 			afterFirst := w.issues(t)
-			// Try the exact omitted change after row 0 lands, so the
-			// execution-order fence cannot explain the refusal.
 			_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 				Step: step + 1, Call: 1, Kind: agentwire.KindRoute,
 				Row: &agentwire.PlanRow{Plan: plan.Number, Row: 1}, Tool: change1.Tool, Arguments: change1.Arguments})
@@ -780,8 +773,6 @@ func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
 
 func TestSignedCookieCommandUndo(t *testing.T) {
 	t.Parallel()
-	// Make a real landed change without depending on signed-cookie approval.
-	// The same owner then reverses it through the registered cookie route.
 	w := newHeaderCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))

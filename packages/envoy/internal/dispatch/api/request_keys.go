@@ -310,8 +310,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
 		}
-		// A handler may reject any supplied body, even a reader with zero bytes. Do not
-		// turn an absent body into such a reader as a side effect of judging the key.
 		if source != http.NoBody {
 			replayable, err := body.reader()
 			if err != nil {
