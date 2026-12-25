@@ -33,9 +33,10 @@ var answeringAccountWords = []string{
 // letter, the notice lane, and the witness and confirmation record on their ENVOY_CONTROL subjects,
 // each literal; a predecessor's progress key on envoy_session_positions, p.<pred>
 // (native.PredecessorProgressKeyToken), its one put on that bucket, which matches no session's own
-// position key n.<pkey> and no move tool's <sid>.legacy; the stream info and leader message get of
-// each store it reads; the info, pull and acknowledgements of its two durables; the create, pull
-// and delete of its mailbox readers; and the direct get of fan-out's readiness key
+// position key n.<pkey>, and of the move tool's keys <sid>.legacy only p.legacy, that of a session
+// whose id is p, which catch-up never writes; the stream info and leader message get of each store
+// it reads; the info, pull and acknowledgements of its two durables; the create, pull and delete of
+// its mailbox readers; and the direct get of fan-out's readiness key
 // (fanoutReadinessDirectGet), its only call on that bucket. It holds no call on
 // envoy_session_marks, no direct get of ENVOY_CONTROL, whose replicas all answer one, and no call
 // naming no store, such as $JS.API.STREAM.NAMES, which the storage account's import list refuses.
