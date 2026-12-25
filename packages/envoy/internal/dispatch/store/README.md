@@ -257,7 +257,7 @@ The Deployment's progress deadline reports a failed rollout but does not itself 
 
 **A copy of rows the build before still writes runs in committed batches, never in a migration.**
 A migration commits as one transaction, so a migration that reads rows `for share` or writes them holds each row's lock until it commits, and the build before, which serves through the roll, waits that long to write any of those rows.
-Such a copy is a release pass (above) that commits each batch, under a `lock_timeout` below `deadlock_timeout`, with its cursor moved in the batch's own transaction, and with batches small enough that none holds a row for much more than a second on the migrate Job.
+Such a copy is a release pass (above) that commits each batch, under a `lock_timeout` below `deadlock_timeout`, with its cursor moved in the batch's own transaction, and with each batch sized to hold its rows for about half a second, a batch after a slower one being half its size.
 Release 1's copy of the moved posts is one ("Every stored message is a comment with the same id", below).
 
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
@@ -641,7 +641,7 @@ A base write to a row that a batch holds waits for that batch's commit and then 
 Each batch runs under the mirroring guard, takes the copy's one record, `moved_posts_copy`, `for update` before any base row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
 The record holds the step and the keys of the last row carried, never a post's content, so the release that drops the message tables keeps it.
 A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle with a base transaction ends the batch with a lock timeout (55P03) or a deadlock (40P01); the batch rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, and any other error fails the pass, so the release fails and the build before serves on.
-Each step's batch size (`movedPostsCopySteps`) keeps a batch to about half a second: over 100,000 messages and 250,000 other comments on a 4-CPU build Job, the longest batch took 0.58 s, a one-row base write waited at most 0.44 s, and the whole copy took 1 min 55 s.
+Each step's batch size (`movedPostsCopySteps`) is the size measured to hold its rows for 500 ms (`movedPostsCopyHold`) over 100,000 messages and 250,000 other comments.
 That size is each step's first batch and its ceiling: a later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms, never above that size (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
 Once every step has ended, the pass records the texts of the block revisions the copy queued (`docs.DrainCopiedBlockTexts`, for at most 5 minutes, logging a failure and going on) and then marks the copy done (`store.MarkMovedPostsCopyDone`).
 Readiness holds this build until then (`readiness.PassMovedPostsCopy`), so no process of this build serves before every message is a comment.

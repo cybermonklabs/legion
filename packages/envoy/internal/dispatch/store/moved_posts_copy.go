@@ -68,10 +68,11 @@ const (
 	copyBatchRetries           = 10
 )
 
-// movedPostsCopyHold is how long a batch of the copy is to hold its rows (this issue's architect's
-// batch sizing). Each step's first batch reads its measured size (copyStep.batch), the most any of
-// its batches reads; each later batch's size follows the hold of the one before
-// (nextMovedPostsCopyBatch), never below the step's floor (movedPostsCopyFloor).
+// movedPostsCopyHold is how long a batch of the copy is to hold its rows, since a base write to a
+// row a batch holds waits for that batch to commit. Each step's first batch reads its measured
+// size (copyStep.batch), the most any of its batches reads; each later batch's size follows the
+// hold of the one before (nextMovedPostsCopyBatch), never below the step's floor
+// (movedPostsCopyFloor).
 const movedPostsCopyHold = 500 * time.Millisecond
 
 // nextMovedPostsCopyBatch is the size of a step's next batch after one of rows rows held them for
@@ -109,10 +110,9 @@ type copyStep struct {
 }
 
 // movedPostsCopySteps is the copy, in order. Each step's batch size, its first batch's and the
-// most any of its batches reads, keeps a batch to about half a second, measured on a 4-CPU build
-// Job over 100,000 messages and 250,000 other comments, which leaves a slower machine room under
-// the second a batch may hold a base row (store README, "Every stored message is a comment with
-// the same id"); nextMovedPostsCopyBatch sizes each later batch by the hold of the one before.
+// most any of its batches reads, is the size measured to hold its rows for movedPostsCopyHold over
+// 100,000 messages and 250,000 other comments (store README, "Every stored message is a comment
+// with the same id"); nextMovedPostsCopyBatch sizes each later batch by the hold of the one before.
 var movedPostsCopySteps = []copyStep{
 	{name: "message_threads", sql: `
 		insert into moved_posts_copy_threads (id, depth, created_at)

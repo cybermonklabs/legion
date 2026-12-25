@@ -765,7 +765,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - Every route of the earlier build that takes a comment id refuses a direct post, moved or new, for every caller with `403 THREAD_FORBIDDEN`, so a read of one that reaches the earlier build fails where the same read on this build succeeds.
 
-  - While the copy runs, a write of the earlier build to a row that a batch of the copy holds (a message, an attempt or another row that names a message) waits for that batch to commit, which is about half a second at 100,000 messages on a 4-CPU build Job ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
+  - While the copy runs, a write of the earlier build to a row that a batch of the copy holds (a message, an attempt or another row that names a message) waits for that batch to commit; each batch is sized to hold its rows for about half a second, and a batch after a slower one is half its size ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
 
   - A write that Postgres aborts on a lock cycle between the two builds over one moved post answers an error and changes nothing, and its writer's retry applies it once.
 
