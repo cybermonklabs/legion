@@ -556,12 +556,18 @@ func (p *ownWorktreeRun) ticks(name string) int {
 	return n
 }
 
+// growing waits until a's writer has written twice, which is the fact the driver needs before it
+// reads a window: the first reading is kept and the wait ends when a later one is greater.
 func (p *ownWorktreeRun) growing(name string) {
 	p.t.Helper()
+	first := 0
 	p.r.await("a's "+name+" writer to write", 10*time.Minute, func() bool {
-		first := p.ticks(name)
-		time.Sleep(3 * time.Second)
-		return first > 0 && p.ticks(name) > first
+		now := p.ticks(name)
+		if first == 0 {
+			first = now
+			return false
+		}
+		return now > first
 	})
 }
 
@@ -674,7 +680,14 @@ func (p *ownWorktreeRun) attach(ticks string, step string, rows map[string]*ownW
 		rows[id] = &row
 	}
 	period.TicksJoined = p.ticks(ticks)
-	time.Sleep(20 * time.Second)
+	// The window stays open until a's writer has written past the attach, which is the overlap the
+	// judge reads. The wait-for-implementer control stops that writer before the attach on purpose,
+	// so there is nothing to wait for and the reading that follows is its own evidence.
+	if !(p.arm.waitForImplementer && ticks == "a-fg") {
+		p.r.await("a's "+ticks+" writer to write on past the attach", 5*time.Minute, func() bool {
+			return p.ticks(ticks) > period.TicksJoined
+		})
+	}
 	period.TicksAfter = p.ticks(ticks)
 	period.After = p.state()
 	to := ownWorktreeNow()
