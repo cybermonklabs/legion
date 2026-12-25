@@ -5,8 +5,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "legacy_source_sandbox_uid": {
+      "description": "The stopped source Sandbox UID for a legacy move. Only the configured central watch can set it.",
+      "format": "uuid",
+      "type": "string"
+    },
     "person": {
-      "description": "The owner label, or full login, that the watch observed. Dispatch stores its own recorded login.",
+      "description": "The recorded owner. Legacy moves require the canonical full login.",
       "type": "string"
     },
     "sandbox_uid": {
