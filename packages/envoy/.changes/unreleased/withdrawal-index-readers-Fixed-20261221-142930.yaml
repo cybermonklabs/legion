@@ -9,10 +9,11 @@ body: |-
   more than once under one event id. The recovery hold bound stays measured from the issue time of
   the original recovery started from when recovery goes past a replacement. The listener logs each
   late acceptance (`listener recovery accepted a late replacement`), each marked replacement
-  recovery goes past (`listener recovery went past a marked replacement`) and each late frame a
+  recovery goes past (`listener recovery went past a marked replacement`), each late frame a
   session relay sends its own holder (`listener session relay sent a late role message to its own
-  holder`), and counts the first two in `envoy_role_late_acceptances_total`, by `copy`, and
-  `envoy_role_recovery_marks_passed_total`.
+  holder`), and each relay copy (`listener session relay copied a role message to the role's kept
+  lane: another session holds the role, or none does`). It counts the first two in
+  `envoy_role_late_acceptances_total`, by `copy`, and `envoy_role_recovery_marks_passed_total`.
 time: 2026-12-21T14:29:30Z
 custom:
   Issue: withdrawal-index-readers

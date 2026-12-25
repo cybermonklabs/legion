@@ -139,8 +139,8 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	// clock reads it (crashRig.storedAt), so the measured listener's forwards record that offset too.
 	if lateAcceptance {
 		forward := rig.recordStores(cfg.forwardRole)
-		cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
-			stored, err := forward(subject, item, msgID, timeout, keep, bound)
+		cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
+			stored, err := forward(ctx, subject, item, msgID, timeout, keep, bound)
 			if err != nil {
 				return nil, err
 			}
@@ -212,7 +212,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 		if err := json.Unmarshal(original.Data, &item); err != nil {
 			t.Fatal(err)
 		}
-		winner, err := rig.cfg().forwardAndWait(original.Subject, item, withdrawnForwardMsgID(original.MsgID, original.Sequence), roleForwardBound(), original.Keep, holdBound{})
+		winner, err := rig.cfg().forwardAndWait(copyCtx, original.Subject, item, withdrawnForwardMsgID(original.MsgID, original.Sequence), roleForwardBound(), original.Keep, holdBound{})
 		if err != nil || winner.Duplicate {
 			t.Fatalf("store the earlier late winner: %+v %v", winner, err)
 		}

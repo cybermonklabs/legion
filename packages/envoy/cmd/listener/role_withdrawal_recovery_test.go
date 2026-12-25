@@ -524,7 +524,7 @@ func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
 	rig.clock.advance(lateFrameAge + time.Minute)
 	msgID := withdrawnForwardMsgID(original.MsgID, original.Sequence)
 	// An earlier attempt stored W late under the exact id recovery will use. It has no mark.
-	winner, err := cfg.forwardAndWait(original.Subject, item, msgID, roleForwardBound(), original.Keep, holdBound{})
+	winner, err := cfg.forwardAndWait(ctx, original.Subject, item, msgID, roleForwardBound(), original.Keep, holdBound{})
 	if err != nil || winner.Duplicate {
 		t.Fatalf("store the earlier late winner: %+v %v", winner, err)
 	}

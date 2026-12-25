@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -183,8 +182,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	againstPath := strings.TrimSpace(*against)
 	compared := againstPath != ""
-	// The two descriptors come together and beside --against, which they compare the
-	// configuration of; a flag given blank names no file.
 	configured := false
 	flags.Visit(func(f *flag.Flag) { configured = configured || f.Name == configFlag || f.Name == againstConfigFlag })
 	newConfigPath, oldConfigPath := strings.TrimSpace(*newConfig), strings.TrimSpace(*oldConfig)
@@ -198,10 +195,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	// The destinations are read here and not by a flag.Value, whose refusal the flag package
-	// writes with the value quoted whole: config.ParsePrivateUpstreams, the parser config.Load
-	// reads the setting with, refuses quoting no part of a URL a credential can sit in. A flag
-	// given blank names no destination, as the setting does.
 	rangesGiven := false
 	flags.Visit(func(f *flag.Flag) { rangesGiven = rangesGiven || f.Name == clusterRangesFlag })
 	text := strings.TrimSpace(*upstreamFlag)
@@ -215,10 +208,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	// The cluster ranges are read the same way, by the parser config.Load reads the setting with,
-	// which names an element's position and never the element. They judge the destinations'
-	// addresses and nothing else here, so without a destination they are a usage error rather than
-	// a flag that checks nothing; given empty, they are a broker given no ranges.
 	var ranges []netip.Prefix
 	if rangesGiven {
 		if !upstreamGiven {
@@ -233,11 +222,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	// Each destination's address, held as the boot holds it: given the cluster ranges, the boot's
-	// whole rule; without them, an address a destination is on no broker is refused, and one only
-	// the cluster ranges could admit is said not to be judged against them. A destination whose
-	// address the boot refuses is no value BROKER_PROXY_PRIVATE_UPSTREAM takes, so its refusal is
-	// a usage error, as the parser's is.
 	var unjudged []netip.Addr
 	for _, upstream := range upstreams {
 		var (
@@ -263,11 +247,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
 		return 1
 	}
-	// The dpop blocks, held as the boot holds them: every rule the file alone decides
-	// (config.MintedEntryRules), and, given the destinations, the boot's whole check of the blocks
-	// against them (config.ProxyMintedRules), of which those rules are the first part. The results
-	// profile's shape is the parser's above; the boot's one rule of its own for that profile, that
-	// result entries need it (config.ResultsEntryRules), reads a setting this command has none of.
 	rules := now.FileRules()
 	if upstreamGiven {
 		err = config.ProxyMintedRules(rules, upstreams)
@@ -371,8 +350,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	if len(unread) > 0 {
 		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: not read (no --secrets-json): %s; nothing it read is refused\n", profilesCheckName, path, strings.Join(unread, ", and "))
 	}
-	// At an equal generation the configuration must be equal too, which only the two descriptors
-	// show; at a greater generation any configuration may follow.
 	configUnknown := compared && newDescriptor == nil && now.Generation() == old.Generation()
 	if configUnknown {
 		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: %s, and the file's generation %d is %s's: an equal generation needs an equal configuration; nothing it read is refused\n",
@@ -495,11 +472,9 @@ const (
 	// everyRepository is a github block with no repositories: its token reaches every repository
 	// of the installation.
 	everyRepository = "every repository the installation reaches"
-	// defaultAppOperations is an App value with no selector: the default proxy scope.
-	defaultAppOperations = "GET and HEAD under /app"
 	// noneWord is a block the profile does not have, a list that names nothing, a profile's proxy
-	// key that names no kind as a string, a profile with no allow of its own, a non-App value's
-	// absent operations selector, and a kind's max_grant left out, which caps no secret's grant.
+	// key that names no kind as a string, a profile with no allow of its own, and a kind's
+	// max_grant left out, which caps no secret's grant.
 	noneWord = "none"
 	// anyPath is an allow that is missing (nil), which allows any method and path
 	// (proxyrules.allowOK).
@@ -589,9 +564,8 @@ func kindReport(k *proxyrules.Kind) *entryReport {
 }
 
 // profileReport is every field of p, a profile of profiles, as the report writes it, in
-// policy.ParseProfiles' form: a source written out, accounts lowercased and sorted, repositories
-// sorted, or the project form in the file's own word (policy.RepositoriesProject), a value's
-// default written out, so that two spellings of one profile report alike. Its proxy block is its
+// policy.ParseProfiles' form, with normalized accounts and repositories and the value's
+// default written out. Its proxy block is its
 // dpop block, or, in an old file DecodeProfiles read, the proxy block the kinds replaced
 // (policy.Profiles.LegacyProxy).
 func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
@@ -613,20 +587,12 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 		for _, permission := range slices.Sorted(maps.Keys(b.Permissions)) {
 			permissions = append(permissions, permission+" "+b.Permissions[permission])
 		}
-		operations := noneWord
-		if b.Value == githubname.ValueApp {
-			operations = defaultAppOperations
-		}
 		repositories := listOr("github.repositories", b.Repositories, everyRepository)
-		if b.ProjectRepositories() {
-			repositories = textField("github.repositories", policy.RepositoriesProject)
-		}
 		github.fields = []reportField{
 			listField("github.accounts", b.Accounts),
 			repositories,
 			listField("github.permissions", permissions),
 			textField("github.value", b.Value),
-			textField("github.operations", cmp.Or(b.Operations, operations)),
 		}
 	}
 	google := reportBlock{name: "google"}
@@ -674,7 +640,6 @@ func writeFileChanges(out io.Writer, old, now policy.Profiles) {
 			return nil
 		}
 	}
-	// A namespace is a name and no fields, so it is added or removed and never changed.
 	namespaceOf := func(file policy.Profiles) func(string) *entryReport {
 		return func(name string) *entryReport {
 			if _, held := slices.BinarySearch(file.Namespaces(), name); held {

@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A different event may leave an unknown attempt after this event read its call
-// rows but before it records an attempt. Reconcile that current unknown result
-// before repeating the POST, even when the run's record still says in_progress:
-// both events read run a unfinished and decide to cancel it, the other event's
-// force-cancel is taken with no answer read, and the run completes.
 func TestConcurrentEventReconcilesANewUnknownAttemptBeforeRepeating(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

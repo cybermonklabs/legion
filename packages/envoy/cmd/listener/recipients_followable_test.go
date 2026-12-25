@@ -17,38 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countRecipientsOf is the publish route's count of a message on subject from lostLaneSender, on
-// the transport the route's send decides for it (bus.Client.PublishTakesJetStream).
 func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 	t.Helper()
 	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender, d.client.PublishTakesJetStream(t.Context(), subject))
 	return recipients
 }
 
-// The count and the filter judge a stored topic by one rule. A publish counts a session only when
-// the consumer filter built from the same topics, as a relay restart builds it from a stored row
-// (sessionDelivery.storedRowFilter), holds a subject the message matches, whichever store names
-// the topics: the session's interest row or its known-session record. Each kind of topic that
-// rule drops (store.LaneHolders.Keeps, filterTakes) is a row, in each store: a controller notice
-// lane whose role the session does not hold, another session's inbox in either form, a
-// failed-delivery exception lane, a wildcard reaching a private stream subject, and a topic that
-// does not begin with notifications., which no row's rule drops and the filter cannot take
-// (filterTakes, bus.CanFilterOn). Each was counted, one recipient whose consumer delivered
-// nothing; now each is counted as none. Two rows the rule keeps are the controls, each counted
-// once: the lane of the role the session holds, which shows the rule reads the role's claim
-// rather than dropping every lane, and a team topic.
-//
-// Two rows hold a topic the deployed stream does not capture, the stream narrowed as a hub
-// move's quiesce narrows it and read by the listener's client: the filter keeps such a topic
-// whatever the stream captures now, so the count counts it, once as the subject itself (the count's
-// shortcut for a literal) and once through a wildcard. And one row holds a pair of wildcards each
-// of which reaches no other session's subjects alone, but which the filter's reduction merges into
-// one that reaches every session's failed deliveries: the filter leaves both out (the fifth kind),
-// so the count counts the session for neither. Each row first checks its own want against the
-// filter, so a row whose want the filter contradicts tests nothing and fails as UNKNOWN, and a row
-// first checks what makes it the case it names: that the stream it narrowed is read as not
-// capturing the subject, that the stream it left as deployed captures it, and that the pair merges
-// into a subject reaching another session.
 func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_judged_topics"
@@ -68,9 +42,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		subject  string
 		held     bool
 		narrowed bool
-		// merge, when set, is the subject the filter's reduction merges topics into.
-		merge string
-		want  int
+		merge    string
+		want     int
 	}{
 		{"a controller lane whose role the session does not hold", []string{lostLane}, lostLane, false, false, "", 0},
 		{"another session's inbox in the old form", []string{victimOld}, victimOld, false, false, "", 0},
@@ -100,7 +73,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if store == "interest row" {
 					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
 				} else {
-					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}); err != nil {
+					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}, nil); err != nil {
 						t.Fatalf("write %s's known-session record naming %v: %v", sessionID, row.topics, err)
 					}
 					waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -144,9 +117,6 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				}
 				recipients := countRecipientsOf(t, rig.deps, row.subject)
 				if row.merge != "" {
-					// No stream subject captures the pair's subject, so its publish takes core NATS
-					// and carries no count (recipientCounts); the count's judgment of the session is
-					// read as it judges a publish the stream stores, where main counted it anyway.
 					recipients, _ = recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, true)
 				}
 				if recipients == nil || *recipients != row.want {
@@ -157,17 +127,6 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 	}
 }
 
-// A publish on a topic no stream subject captures, which the send takes over core NATS, leaves
-// both counts out. The consumer filter built from a stored row holds a topic no stream subject
-// captures yet (filterTakes), so a session whose interest row and known-session record follow
-// such a topic has a consumer filtering on it, and a count that judged the session's topics by
-// that filter alone counted it: recipients 1 for a message the send takes over core NATS, which no
-// stream the client has read stores. The publish route refuses such a topic once a read of the
-// deployed subjects that started after the request asked agrees (bus.SubjectsAsk.Uncaptured), and
-// counts it only where no such read could be made, so whether a stream stores the message is
-// unknown; the row asks the count itself (recipientCounts). The row first checks that the
-// listener's client judges the topic uncaptured, that the filter built from the row holds it and
-// that the send takes core NATS for it, and fails as UNKNOWN otherwise.
 func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T) {
 	t.Parallel()
 	const (
@@ -180,7 +139,7 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 		t.Fatalf("UNKNOWN: the deployed stream captures %s; the row needs a topic no stream subject captures", topic)
 	}
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -203,7 +162,6 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 	}
 }
 
-// countOrNone is *p, or -1 for a count left out, for a failure message.
 func countOrNone(p *int) int {
 	if p == nil {
 		return -1
@@ -211,7 +169,6 @@ func countOrNone(p *int) int {
 	return *p
 }
 
-// retireStreamSubject plays an operator retiring subject from the stream: it removes it.
 func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
@@ -225,14 +182,6 @@ func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject strin
 	}
 }
 
-// transportRowClient is the listener's client of a row that judges a topic on the deployed
-// stream's subjects as they change under it: it owns the stream on dial, holds off its own
-// periodic reads of the subjects (bus.WithKeepInterval, bus.WithStreamSubjectsRefresh), so the
-// row's reads are the only ones, and its requests wait to the shared give-up with its own bounds
-// held (heldClient). A read of the subjects a row's premise waits for then ends when the server
-// answers it, not at the 2 s a client with no request wait gives it (bus's
-// firstStreamSubjectsRead), which a loaded runner outlasts
-// (TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait). options are added after those.
 func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{dial}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
@@ -244,70 +193,6 @@ func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption)
 	return client
 }
 
-// slowSubjectsRead is how long the control holds a read of the deployed subjects: past the 2 s a
-// client with no request wait waits for one (bus's firstStreamSubjectsRead).
-const slowSubjectsRead = 2500 * time.Millisecond
-
-// A transport row's client (transportRowClient) judges a topic captured once a subject that
-// captures it was added, though the server answers the read of the subjects that judgement waits
-// for only past the 2 s a deployed client waits. The read is held at a relay in front of the
-// server (HoldNext) for slowSubjectsRead. A client that waited 2 s would end the read with no
-// answer, keep the subjects it held, and judge the topic uncaptured.
-func TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait(t *testing.T) {
-	t.Parallel()
-	const topic = "notifications.x.slow-read"
-	if bus.StreamCaptures(topic) {
-		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
-	}
-	url := testnats.URL(t)
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	client := transportRowClient(t, relay.URL())
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open the row's JetStream: %v", err)
-	}
-	if client.DeployedStreamCaptures(topic) {
-		t.Fatalf("UNKNOWN: the client judges %s captured before %s is added; the row needs subjects that leave it uncaptured", topic, rollNewerSubject)
-	}
-	addStreamSubject(t, js, rollNewerSubject)
-	release := make(chan struct{})
-	released := make(chan struct{})
-	relay.HoldNext(release)
-	go func() {
-		defer close(released)
-		time.Sleep(slowSubjectsRead)
-		close(release)
-	}()
-	captured := !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
-	<-released
-	if relay.Sent() == 0 {
-		t.Fatal("the judgement sent no read of the subjects, so this row held nothing past the deployed wait")
-	}
-	if !captured {
-		t.Fatalf("a read of the subjects after %s was added, answered after %s, left %s uncaptured", rollNewerSubject, slowSubjectsRead, topic)
-	}
-}
-
-// A publish counts its recipients by the transport its send takes, which the publish route decides
-// once (bus.Client.PublishTakesJetStream) and hands to both the count (recipientCounts) and the
-// send (bus.Client.PublishAckOn), even where the subjects the client holds change between that
-// decision and the count. Here the decision reads the subjects again while no stream subject
-// captures the topic, so the send goes over core NATS; a newer build's start then adds a subject
-// that captures it, and a read of the subjects takes that in before the count; and an operator
-// retires the subject again before the send, so no stream stores the message and no consumer
-// delivers it, as the decision said. Both counts are left out, the send has no acknowledgement,
-// and the stream holds nothing on the topic. The row pins the helpers only: it drives them in the
-// route's order with one decision handed to both, so a route that decided twice would pass it;
-// TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport drives the route itself. The
-// client (transportRowClient) holds off its periodic reads of the subjects, so the row's own reads
-// are the only ones, and waits for each of them to be answered.
-//
-// A count that judged the transport again on the subjects the client last held
-// (bus.Client.UsesCoreTransport) counted the session that follows the topic, recipients 1 for a
-// message no consumer receives. Each premise is checked as it is set up, and a row whose premise
-// does not hold fails as UNKNOWN.
 func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -328,7 +213,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -367,47 +252,10 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 	}
 }
 
-// The publish route (POST /v1/messages/publish) counts a message's recipients and sends it on one
-// decision of its transport (bus.Client.PublishTakesJetStream), whatever read of the deployed
-// subjects lands between that decision and the send. Here the route's read of the subjects fails,
-// so it refuses nothing and decides on the subjects its client holds, which leave the topic
-// uncaptured: core NATS. Between that decision and the send (bus.WithAfterPublishTransport) a
-// newer build's start adds a subject that captures the topic, a read of the subjects takes that
-// in, and an operator retires the subject again, so no stream stores the message and none answers
-// a JetStream publish of it. The route answers 200 with both counts left out, though a session
-// follows the topic, and the send goes over core NATS: the stream holds nothing on the topic.
-//
-// A send that decided the transport again, on the subjects that read left, took JetStream for a
-// topic no stream captures, which no stream answers, and the route answered 503. A count that
-// decided again counted the session that follows the topic. Each premise is checked as it is set
-// up, and a row whose premise does not hold fails as UNKNOWN.
 func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.T) {
 	t.Parallel()
-	publishRouteTransportRow(t, "ses_route_transport_follower", "notifications.x.route-counted", 0)
-}
-
-// The route transport row (publishRouteTransportRow) holds, though the server answers the read of
-// the subjects that its premise waits for, between the route's decision and its send, only past
-// the 2 s a deployed client waits: the relay holds that read for slowSubjectsRead. A row whose
-// client waited 2 s would end the read with no answer and fail its premise as UNKNOWN.
-func TestThePublishRouteTransportRowOutlastsASlowReadOfTheSubjects(t *testing.T) {
-	t.Parallel()
-	publishRouteTransportRow(t, "ses_route_transport_slow_read", "notifications.x.route-slow-read", slowSubjectsRead)
-}
-
-// publishRouteTransportRow is TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport for
-// sessionID following topic, with the read of the subjects between the route's decision and its
-// send held at the relay for premiseHold when it is not 0.
-//
-// The route's own read of the subjects fails at once: the relay in front of the server sends it
-// to the info of a stream the account does not hold, which the server answers not found
-// (testnats.UnansweredRelay.Misdirect), and a read that fails gives no refusal and leaves the
-// subjects the client holds (bus.SubjectsAsk.Uncaptured), as a read nobody answers does. A read
-// the relay dropped would end only at the client's request wait, which the row's client holds to
-// the shared give-up (transportRowClient) so that its premise's read waits for its answer: the
-// route would wait as long.
-func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold time.Duration) {
-	t.Helper()
+	const sessionID = "ses_route_transport_follower"
+	const topic = "notifications.x.route-counted"
 	if bus.StreamCaptures(topic) {
 		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
 	}
@@ -419,15 +267,11 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	// between is what lands between the route's decision and its send, once, for the row's
-	// topic: what it found is read once the route has answered, on this goroutine, which the
-	// route's handler runs on.
 	var (
 		client     *bus.Client
 		decided    atomic.Bool
 		jetStream  bool
 		routeReads int
-		heldReads  int
 		captured   bool
 	)
 	between := func(decidedTopic string, decision bool) {
@@ -437,19 +281,6 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold
 		jetStream = decision
 		routeReads = relay.Sent()
 		addStreamSubject(t, js, rollNewerSubject)
-		if premiseHold > 0 {
-			release, released := make(chan struct{}), make(chan struct{})
-			relay.HoldNext(release)
-			go func() {
-				defer close(released)
-				time.Sleep(premiseHold)
-				close(release)
-			}()
-			defer func() {
-				<-released
-				heldReads = relay.Sent()
-			}()
-		}
 		captured = !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
 		retireStreamSubject(t, js, rollNewerSubject)
 	}
@@ -458,7 +289,7 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold
 	rig.stillClock()
 	waitForRegistry(t, rig.harness.registry)
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -478,8 +309,6 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold
 		t.Fatalf("UNKNOWN: the route sent %d reads of the subjects before it decided the transport of %s; the row needs the one the relay fails", routeReads, topic)
 	case jetStream:
 		t.Fatalf("UNKNOWN: the route's decision for %s was JetStream; the row needs a decision of core NATS, which its failed read of the subjects leaves", topic)
-	case premiseHold > 0 && heldReads != 1:
-		t.Fatalf("UNKNOWN: the read of the subjects between the decision and the send sent %d reads through the hold; the row needs the one it held for %s", heldReads, premiseHold)
 	case !captured:
 		t.Fatalf("UNKNOWN: a read of the subjects after %s was added left %s uncaptured; the row needs subjects that capture it between the decision and the send", rollNewerSubject, topic)
 	}

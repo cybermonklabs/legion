@@ -13,20 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// plannedRig is a rig at planning whose planner completed its plan at c1 under its run of entry 1,
-// and the report that completion carries.
 func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 	t.Helper()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 		Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
 	return r, workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
 }
 
-// The core's move enters the place the core chose and no other: a move from planning straight to
-// testing, which the engine's table would never choose, stands the task at testing with the
-// tester's start and the issue's testing status, and the planner's run ends as the core named it.
 func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
@@ -50,11 +45,9 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	}
 }
 
-// A move back into the task's implementation step enters it through the engine's move, which
-// drops the merge forward that step owns, as every move into that step does.
 func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	report := testerFail(t, r)
 	r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: claim.Token(report.Claim), StepPlace: 3, HandoffCommit: "c3", Verdict: workflow.VerdictFail,
 		Summary: "two tests fail", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffReport: `{"head":"c3"}`, HandoffSession: "ses-tester"})
@@ -74,11 +67,9 @@ func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 	}
 }
 
-// A role's phases row of no step stands for the row of each step of that role with no row of its
-// own, as record.StepRowOf reads it: the reviewer's approval on such a row is the review step's.
 func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	approved := &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it"}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
@@ -90,11 +81,9 @@ func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 	}
 }
 
-// A run whose place a later version of the plan left off its task's line still reaches the core,
-// at place 0, with the phase its start recorded.
 func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set place = 9 where issue = $1 and role = 'tester'`, issueKey)

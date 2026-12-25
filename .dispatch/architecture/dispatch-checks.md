@@ -1,12 +1,15 @@
 ---
 title: Dispatch checks and results
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-github, dispatch-legion, dispatch-lib, dispatch-platform, envoy-listener, envoy-ci-evidence, daemon, pi-legion, clock, contracts, daemon-workflow, daemon-supervision, daemon-identity, daemon-api, daemon-state]
+depends_on: [dispatch-issues, dispatch-github, dispatch-legion, dispatch-lib, dispatch-platform, envoy-listener, envoy-ci-evidence, daemon, pi-legion, dispatch-documents, clock, contracts, daemon-workflow, daemon-supervision, daemon-identity, daemon-api, daemon-state]
 paths:
+  - packages/envoy/internal/dispatch/checkapply
   - packages/envoy/internal/dispatch/cireconcile
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/specresults
   - packages/envoy/internal/dispatch/model/checks_model.go
+  - packages/envoy/internal/dispatch/api/apicode/checks_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/checks_conditions.go
   - packages/envoy/internal/cistore/verify_watch.go
   - packages/envoy/internal/cistore/verify_watch_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go

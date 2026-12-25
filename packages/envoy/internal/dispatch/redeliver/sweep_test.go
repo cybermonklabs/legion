@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -43,7 +44,6 @@ type lockedBuffer struct {
 	logtest.Buffer
 }
 
-// count reports how many log lines carry msg and every one of the attributes.
 func (b *lockedBuffer) count(msg string, attrs ...string) int {
 	n := 0
 	for _, line := range strings.Split(b.String(), "\n") {
@@ -63,12 +63,6 @@ func (b *lockedBuffer) count(msg string, attrs ...string) int {
 	return n
 }
 
-// harness is one sweeper's world: GitHub's App webhook API, the App client, the redelivery KV
-// bucket, and the database holding the GitHub rate limits every process shares, which the client
-// and the sweeper both obey. Its clock supplies the sweep's times, the fake GitHub's timestamps
-// and the moment against which the client reads a rate-limit reset. Client timers stay real.
-// Postgres judges recorded limits on its own clock, so tests stage their ends with
-// ratelimittest.PassLimits or HoldLimits rather than advancing the fake clock to pass them.
 type harness struct {
 	t        *testing.T
 	webhook  *githubtest.Webhook
@@ -93,7 +87,6 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-// newHarnessWithoutClient leaves client construction to its caller.
 func newHarnessWithoutClient(t *testing.T) *harness {
 	t.Helper()
 	database := storetest.Open(t)
@@ -106,11 +99,6 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 
-// openState opens the sweep's state bucket on the package's shared NATS server, in a JetStream
-// account no other test holds (testnats.URL): the bucket's name is the production one for every
-// test, and an account of its own is what keeps one test's bucket out of another's reach. The
-// package's TestMain runs both harnesses so this server is shut down after the tests
-// (main_test.go).
 func openState(tb testing.TB) bus.KeyValue {
 	tb.Helper()
 	natsURL := testnats.URL(tb)
@@ -137,11 +125,8 @@ func (h *harness) sweeper() *redeliver.Sweeper {
 	}
 }
 
-// stagedAhead puts a limit beyond any test run's deadline on Postgres's clock. It sets up a
-// sweep inside a recorded limit without depending on how soon the sweep gets there.
 const stagedAhead = 24 * time.Hour
 
-// fail records an attempt GitHub made that the receiver answered with code, ago before now.
 func (h *harness) fail(guid string, code int, ago time.Duration) githubtest.Delivery {
 	return h.webhook.Record(githubtest.Attempt{GUID: guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, code, h.clock.Now().Add(-ago))
 }
@@ -155,17 +140,8 @@ func (h *harness) sweep(opts redeliver.Options) redeliver.Report {
 	return report
 }
 
-// backoffs is the sweep's doubling backoff from the first request to the sixth: the waits a
-// delivery GitHub keeps refusing passes through before its next request is an hour away, which is
-// the longest the sweep leaves between two requests.
 var backoffs = []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute}
 
-// toTheLongestBackoff takes every delivery whose redelivery requests GitHub is refusing to the
-// longest backoff: a sweep at each due time the doubling leaves, from the first request to the
-// sixth, after which the next request is an hour away. A refused request adds no attempt to
-// GitHub's log, so each delivery still has only the attempt it started with, which the listing
-// stops returning within a few sweeps, once it is older than the cursor less cursorOverlap: from
-// then on the delivery's index entry is what brings it back at each due time.
 func (h *harness) toTheLongestBackoff() {
 	h.t.Helper()
 	h.sweep(redeliver.Options{})
@@ -175,8 +151,6 @@ func (h *harness) toTheLongestBackoff() {
 	}
 }
 
-// keys is every key the state bucket holds, read through the scan every listing of a bucket goes
-// through (kvwatch.ScanExistingKeys), since bus.KeyValue keeps its legacy handle to itself.
 func (h *harness) keys() []string {
 	h.t.Helper()
 	var held []string
@@ -189,8 +163,6 @@ func (h *harness) keys() []string {
 	return held
 }
 
-// cursor is the start of the last complete sweep as the bucket records it, zero when no sweep has
-// written one.
 func (h *harness) cursor() time.Time {
 	h.t.Helper()
 	entry, err := h.state.Get("cursor")
@@ -209,8 +181,6 @@ func (h *harness) cursor() time.Time {
 	return stored.At
 }
 
-// indexEntries counts the index entries the bucket holds for guid: the one its record names, and
-// any stray a sweep has yet to repair.
 func (h *harness) indexEntries(guid string) int {
 	h.t.Helper()
 	entries := 0
@@ -222,8 +192,6 @@ func (h *harness) indexEntries(guid string) int {
 	return entries
 }
 
-// pendingOf is the index entry the record of guid names, empty when it names none and when the
-// bucket holds no record for it at all.
 func (h *harness) pendingOf(guid string) string {
 	h.t.Helper()
 	entry, err := h.state.Get("guid." + guid)
@@ -269,7 +237,6 @@ func TestSweepRedeliversAServerFailureOnce(t *testing.T) {
 		t.Fatalf("no redelivery log line for guid-a:\n%s", h.logs)
 	}
 
-	// The redelivery succeeded, so GitHub recorded it OK: nothing more to do.
 	h.clock.Advance(10 * time.Minute)
 	report = h.sweep(redeliver.Options{})
 	if got := outcome(report, "guid-a"); got != redeliver.Delivered {
@@ -317,7 +284,6 @@ func TestSweepAsksAgainForEveryFailedDeliveryUntilGitHubRecordsItOK(t *testing.T
 		}
 	}
 
-	// The seventh redelivery was answered 200, so GitHub recorded it OK.
 	h.clock.Advance(time.Minute)
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Delivered {
 		t.Fatalf("after the redelivery answered 200: outcome %q, want %q", got, redeliver.Delivered)
@@ -346,8 +312,6 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 	failed := h.fail("guid-recovered", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(failed.ID, http.StatusInternalServerError)
 
-	// Six refused requests take the record to the longest backoff. The seventh, an hour after the
-	// sixth, is the one GitHub takes, and the receiver answers its redelivery 200.
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-recovered"); got != redeliver.RequestRefused {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.RequestRefused)
 	}
@@ -366,14 +330,6 @@ func TestADeliveryRecoveredDuringTheLongestBackoffIsDeliveredAndAskedForNoMore(t
 		t.Fatalf("requests before the recovery %d, want 7", got)
 	}
 
-	// The ticks skipped here would each have moved the cursor, and the first of them would have
-	// listed the redelivery and closed the record. Jumping to the last tick before due leaves the
-	// cursor at the seventh request instead, so that tick's listing, back to two minutes before
-	// the request, still holds the redelivery, and the tick after it is past the due time, when
-	// the index brings back a record that is still open.
-	//
-	// Offset the ticks by a minute so neither lands in the due minute: the loop's tick and jitter
-	// can leave the record to a sweep just past that minute.
 	last := h.clock.Now()
 	due := last.Add(duty.LeasePeriod(time.Hour))
 	firstTick := last.Add(time.Minute)
@@ -408,8 +364,6 @@ func TestSweepExpiresADeliveryStillFailingAfter72Hours(t *testing.T) {
 	h := newHarness(t)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
 	const guid = "guid-down"
-	// Seed what the 70th hourly request wrote. The record names the failed attempt that request
-	// targeted, one hour older than the request itself.
 	last := h.clock.Now()
 	first := last.Add(-69 * time.Hour)
 	failed := h.fail(guid, http.StatusServiceUnavailable, time.Hour)
@@ -442,8 +396,6 @@ func TestSweepExpiresADeliveryStillFailingAfter72Hours(t *testing.T) {
 	if got := len(h.requests()); got != 2 {
 		t.Fatalf("requests made after the seeded 70 = %d, want 2", got)
 	}
-	// The last request's backoff is the hour, so the next is due nine tenths of it on; the sweep a
-	// second before that waits, and the one at 72 hours expires the delivery instead.
 	h.clock.Advance(duty.LeasePeriod(time.Hour) - time.Second)
 	if got := outcome(h.sweep(redeliver.Options{}), guid); got != redeliver.Waiting {
 		t.Fatalf("a second before the next request is due: outcome %q, want %q", got, redeliver.Waiting)
@@ -519,8 +471,6 @@ func TestSweepAsksAgainForALegacyTerminalOrExhaustedRecord(t *testing.T) {
 	}
 }
 
-// acceptingGitHub accepts every redelivery request and never makes the redelivery: GitHub answered
-// 202, and its log shows no new attempt.
 type acceptingGitHub struct {
 	redeliver.GitHub
 	mu       sync.Mutex
@@ -546,12 +496,6 @@ func (g *acceptingGitHub) requested() []int64 {
 func TestSweepAsksAgainWhenDueForAnAcceptedRequestWithNoNewAttempt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// From the second request on the failed attempt is older than the listing, so the sweep a
-	// second before the next request is due reads the delivery through its index entry alone,
-	// which is keyed by the minute and read up to the sweep's own (openDue): it reports the
-	// delivery waiting only when its own minute is the one the request is due in. Taking the clock
-	// to half a minute past the minute keeps each such sweep in that minute, whatever second the
-	// test starts on.
 	h.clock.Advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
 	failed := h.fail("guid-dropped", http.StatusServiceUnavailable, time.Minute)
 	github := &acceptingGitHub{GitHub: h.client}
@@ -604,7 +548,7 @@ func TestSweepDecidesAnOpenDeliveryWhoseAttemptsLeftTheWindowFromItsRecord(t *te
 		}
 		return report
 	}
-	sweep(redeliver.Options{}) // the cursor
+	sweep(redeliver.Options{})
 	failed := h.fail("guid-old", http.StatusServiceUnavailable, 2*time.Hour)
 	if got := outcome(sweep(redeliver.Options{Since: h.clock.Now().Add(-72 * time.Hour)}), "guid-old"); got != redeliver.Redelivered {
 		t.Fatalf("the operator's sweep: outcome %q, want %q", got, redeliver.Redelivered)
@@ -676,14 +620,11 @@ func TestARefusedRequestIsRetriedNotMistakenForDelivered(t *testing.T) {
 	}
 }
 
-// readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
-// sweeps recorded them, so a test reads what the running loop gave GET /healthz to answer.
 type readRecorder struct {
 	mu       sync.Mutex
 	recorded []recordedRead
 }
 
-// recordedRead is one attempt a readRecorder was handed.
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
@@ -697,7 +638,6 @@ func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeede
 	return nil
 }
 
-// take answers the attempts recorded since the last take, and forgets them.
 func (r *readRecorder) take() []recordedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -706,9 +646,6 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// runningSweep runs one sweep of sweeper's running loop -- the pass duty.Exclusive runs, which is
-// the one that records its attempt (sweepAndReport) -- under a lease of the test's own that runs
-// it once on a live context, and returns once the loop has stopped.
 func runningSweep(sweeper *redeliver.Sweeper) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -730,9 +667,6 @@ func TestEachRunningSweepRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	sweeper := h.sweeper()
 	sweeper.GitHubReads = reads.record
 
-	// The stand-in answers every listing with the status Limit gives it. A 503 is no rate limit
-	// whatever the body says (githubapp.RateLimit reads 403 and 429 alone), so the client notes it
-	// as GitHub failing to answer.
 	h.webhook.Limit(http.MethodGet, http.StatusServiceUnavailable, nil)
 	runningSweep(sweeper)
 	got := reads.take()
@@ -770,17 +704,13 @@ func TestEachRunningSweepRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// arrange sets up GitHub's answers and the shared limits before the one sweep.
+		name      string
 		arrange   func(h *harness)
 		succeeded bool
-		// causeHas is what the cause of a failed attempt must name.
-		causeHas []string
+		causeHas  []string
 	}{{
 		name: "a listing GitHub refuses",
 		arrange: func(h *harness) {
-			// A 422 is no rate limit whatever the stand-in's body says (githubapp.RateLimit reads
-			// 403 and 429 alone), and the client notes no 4xx.
 			h.webhook.Limit(http.MethodGet, http.StatusUnprocessableEntity, nil)
 		},
 		causeHas: []string{"list webhook deliveries since", "status 422"},
@@ -794,10 +724,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 	}, {
 		name: "a sweep a recorded rate limit stops",
 		arrange: func(h *harness) {
-			// The sweep's own backoff, which the sweep reads before each request and the client
-			// does not: the sweep stops before it asks GitHub anything. Stage the limit far
-			// enough ahead that it is still in force when the sweep reads it.
-			if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead); err != nil {
+			if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead, githubrate.CauseOwnBackoff); err != nil {
 				h.t.Fatalf("record the sweep's backoff: %v", err)
 			}
 			h.fail("guid-held", http.StatusServiceUnavailable, time.Minute)
@@ -877,7 +804,7 @@ func TestARefusedDeliveryOutsideTheWindowIsAskedAgain(t *testing.T) {
 		first func(h *harness) redeliver.Options
 	}{
 		{"a gap resume", func(h *harness) redeliver.Options {
-			h.sweep(redeliver.Options{}) // the cursor, then Dispatch is down for three hours
+			h.sweep(redeliver.Options{})
 			h.clock.Advance(3 * time.Hour)
 			return redeliver.Options{}
 		}},
@@ -911,7 +838,7 @@ func TestARefusedDeliveryOutsideTheWindowIsAskedAgain(t *testing.T) {
 			h.webhook.Refuse(old.ID, http.StatusUnprocessableEntity)
 			h.sweep(opts)
 			for range 8 {
-				h.clock.Advance(time.Hour) // past every backoff
+				h.clock.Advance(time.Hour)
 				h.sweep(redeliver.Options{})
 			}
 			if got := len(h.requests()); got != 9 {
@@ -941,7 +868,6 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 		{"a redelivery answered 403 with no requests remaining", http.MethodPost, http.StatusForbidden, func(h *harness) http.Header {
 			return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(h.clock.Now().Add(time.Hour).Unix(), 10)}}
 		}, time.Hour},
-		// With neither header GitHub asks for a wait of at least one minute.
 		{"a redelivery answered 403 naming a secondary rate limit", http.MethodPost, http.StatusForbidden, func(*harness) http.Header { return nil }, time.Minute},
 		{"the listing answered 429 with Retry-After", http.MethodGet, http.StatusTooManyRequests, retryAfter, time.Hour},
 	} {
@@ -966,13 +892,11 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 				t.Fatalf("rate limit logged %d times, want once:\n%s", got, h.logs)
 			}
 
-			// GitHub would answer now, but the sweep does not ask before the time GitHub gave.
 			for _, scope := range []string{"redelivery", githubapp.AppScope} {
 				if got := ratelimittest.RecordedWait(t, h.database, scope); got != tc.wait {
 					t.Fatalf("the %s limit was recorded for %s, want GitHub's %s", scope, got, tc.wait)
 				}
 			}
-			// Stage both limits past the test run so the next sweep cannot outlast them.
 			ratelimittest.HoldLimits(t, h.database, stagedAhead, "redelivery", githubapp.AppScope)
 			h.webhook.Limit(tc.method, 0, nil)
 			listings := h.webhook.Listings()
@@ -995,8 +919,6 @@ func TestARateLimitStopsTheSweepUntilGitHubsRetryTime(t *testing.T) {
 	}
 }
 
-// pausedListing is a GitHub whose listing waits to be released and then lists nothing: a sweeper
-// that has read the shared state and is still talking to GitHub while another sweeper acts.
 type pausedListing struct {
 	redeliver.GitHub
 	entered, release chan struct{}
@@ -1004,7 +926,6 @@ type pausedListing struct {
 
 func (p pausedListing) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
 	close(p.entered)
-	// The test defers releasing the listing, even if it fails before the explicit release.
 	<-p.release
 	return githubapp.DeliveryPage{}, nil
 }
@@ -1018,7 +939,7 @@ func TestASweepClearsOnlyTheRateLimitItRead(t *testing.T) {
 	h.fail("guid-limited", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"3600"}})
 	h.sweep(redeliver.Options{})
-	ratelimittest.PassLimits(t, h.database) // the limit has passed, and its row is still there
+	ratelimittest.PassLimits(t, h.database)
 
 	paused := pausedListing{GitHub: h.client, entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(paused.release) })
@@ -1052,21 +973,20 @@ func TestASweepClearsOnlyTheRateLimitItRead(t *testing.T) {
 	}
 }
 
-// pausedClaim is the sweep's state bucket, whose first Create (a sweeper claiming a delivery)
-// waits to be released once it is written: a sweeper preempted between its claim and its request.
 type pausedClaim struct {
 	natsgo.KeyValue
 	once             sync.Once
 	entered, release chan struct{}
 }
 
-func (p *pausedClaim) Create(key string, value []byte) (uint64, error) {
-	revision, err := p.KeyValue.Create(key, value)
-	p.once.Do(func() {
-		close(p.entered)
-		// The test defers releasing the claim, even if it fails before the explicit release.
-		<-p.release
-	})
+func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
+	revision, err := p.KeyValue.Update(key, value, last)
+	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
+		p.once.Do(func() {
+			close(p.entered)
+			<-p.release
+		})
+	}
 	return revision, err
 }
 
@@ -1108,7 +1028,6 @@ func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 		t.Fatalf("the paused sweeper reported complete=%t until %s, want it stopped at %s", report.Complete, report.RateLimitedUntil, first.RateLimitedUntil)
 	}
 
-	// Its claim was undone: once the limit passes, guid-newer is asked for as its first attempt.
 	h.webhook.Limit(http.MethodPost, 0, nil)
 	h.clock.Advance(2*time.Minute + time.Second)
 	ratelimittest.PassLimits(t, h.database)
@@ -1124,7 +1043,7 @@ func TestARedeliveryBackoffHoldsTheSweepAndNotTheApp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.fail("guid-limited", http.StatusServiceUnavailable, time.Minute)
-	h.webhook.Limit(http.MethodPost, http.StatusForbidden, nil) // a secondary limit: GitHub asks for a minute
+	h.webhook.Limit(http.MethodPost, http.StatusForbidden, nil)
 	for strike := 1; strike <= 3; strike++ {
 		ratelimittest.PassLimits(t, h.database)
 		if report := h.sweep(redeliver.Options{}); report.RateLimitedUntil.IsZero() {
@@ -1234,14 +1153,8 @@ func TestConcurrentSweepersRequestEachDeliveryOnce(t *testing.T) {
 	}
 }
 
-// claimDeadline is how long a sweeper's claim on a delivery stands: three of the App client's
-// request timeouts, longer than a live claimant's request to GitHub can take.
 var claimDeadline = 3 * githubapp.RequestTimeout
 
-// diesInRedeliver is the App webhook API as a sweeper sees it when its process is SIGKILLed inside
-// a redelivery request: Redeliver ends the sweeping goroutine (runtime.Goexit), so nothing the
-// sweeper would do once GitHub answered happens. With landed set the request reaches GitHub
-// first, as when the process dies after GitHub accepted it; without, it never leaves the process.
 type diesInRedeliver struct {
 	redeliver.GitHub
 	landed bool
@@ -1255,8 +1168,6 @@ func (d diesInRedeliver) Redeliver(ctx context.Context, deliveryID int64) error 
 	return nil
 }
 
-// sweepAndDie runs one sweep, on the harness's bucket and clock, that dies in its first
-// redelivery request, and returns once that sweep's goroutine has ended.
 func (h *harness) sweepAndDie(landed bool) {
 	h.t.Helper()
 	dying := h.sweeper()
@@ -1349,8 +1260,6 @@ func TestADeliveryWhoseSweeperDiedAfterGitHubAcceptedItsRequestIsNotRequestedAga
 	}
 }
 
-// heldRedeliver is the App webhook API whose redelivery request waits to be released before it
-// goes to GitHub: a live sweeper whose request is still in flight.
 type heldRedeliver struct {
 	redeliver.GitHub
 	entered, release chan struct{}
@@ -1358,7 +1267,6 @@ type heldRedeliver struct {
 
 func (h heldRedeliver) Redeliver(ctx context.Context, deliveryID int64) error {
 	close(h.entered)
-	// The test defers releasing the request, even if it fails before the explicit release.
 	<-h.release
 	return h.GitHub.Redeliver(ctx, deliveryID)
 }
@@ -1471,7 +1379,7 @@ func TestFirstSweepLooksBack72HoursThenResumesFromItsCursor(t *testing.T) {
 func TestASweepCutShortKeepsItsCursor(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{}) // sets the cursor
+	h.sweep(redeliver.Options{})
 	h.clock.Advance(3 * time.Hour)
 	for i := range 3 {
 		h.fail(fmt.Sprintf("guid-gap-%d", i), http.StatusServiceUnavailable, 2*time.Hour)
@@ -1547,9 +1455,6 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 	if got := h.logs.count("webhook delivery expired undelivered", "guid=guid-expiring"); got != 1 {
 		t.Fatalf("the continuous sweep logged the expiry %d times, want once:\n%s", got, h.logs)
 	}
-	// The two deliveries it redelivered are next looked at nine tenths of the first backoff on,
-	// at the next sweep (duty.LeasePeriod), and the expired one is asked for no more, so no entry
-	// is owed it.
 	due := h.clock.Now().Add(duty.LeasePeriod(2 * time.Minute))
 	want := []string{
 		"cursor", "index",
@@ -1569,9 +1474,6 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 func TestAContinuousDryRunLeavesAStrayIndexEntry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The key is the index's own (redeliver.PendingKey): a minute inside the sweep's window and
-	// older than the margin the repair leaves an entry another sweeper may be about to name
-	// (cursorOverlap), and a GUID the bucket holds no record for.
 	stray := redeliver.PendingKey(h.clock.Now().Add(-5*time.Minute), "guid-gone")
 	if _, err := h.state.Put(stray, nil); err != nil {
 		t.Fatalf("write the stray index entry: %v", err)
@@ -1584,9 +1486,6 @@ func TestAContinuousDryRunLeavesAStrayIndexEntry(t *testing.T) {
 	if got := h.requests(); len(got) != 0 {
 		t.Fatalf("a dry run requested %v", got)
 	}
-	// A bucket with nothing in it answers ErrNoKeysFound rather than an empty list, and that is
-	// just what a dry run that deleted the entry leaves, so the keys are read through the harness
-	// and the failures below name the defect rather than the read.
 	if held := h.keys(); !slices.Contains(held, stray) {
 		t.Fatalf("a dry run deleted the stray index entry %s, leaving %v", stray, held)
 	}
@@ -1606,18 +1505,13 @@ func TestAContinuousDryRunLeavesAStrayIndexEntry(t *testing.T) {
 func TestASweepReadsOnlyDuePendingEntries(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{}) // the cursor, so the sweeps below list back to it and not 72 hours
+	h.sweep(redeliver.Options{})
 	for _, guid := range []string{"guid-later-1", "guid-later-2"} {
 		failed := h.fail(guid, http.StatusServiceUnavailable, 0)
 		h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
 	}
 	h.toTheLongestBackoff()
 
-	// The due delivery fails half a minute after the last sweep above, and the next sweep comes
-	// two and a half minutes after that: its listing, back to two minutes before the last sweep,
-	// holds the failed attempt, so it requests the delivery. The sweep eight minutes on lists back
-	// only to two minutes before that request, which is after the failed attempt, so by the time
-	// the delivery is due its index entry is all that brings it back.
 	h.clock.Advance(30 * time.Second)
 	due := h.fail("guid-due", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
@@ -1645,8 +1539,6 @@ func TestASweepReadsOnlyDuePendingEntries(t *testing.T) {
 	}
 }
 
-// refusingIndex is the sweep's state bucket whose index entries NATS will not take: every Put of
-// a `pending.` key fails, and every other write is the bucket's own.
 type refusingIndex struct {
 	natsgo.KeyValue
 	refused error
@@ -1667,7 +1559,7 @@ func (r refusingIndex) Put(key string, value []byte) (uint64, error) {
 func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{}) // the cursor the failed write must leave where it is
+	h.sweep(redeliver.Options{})
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
 	failed := h.fail("guid-unwritten", http.StatusServiceUnavailable, time.Minute)
@@ -1700,10 +1592,6 @@ func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 	}
 }
 
-// refusingRecord is the sweep's state bucket whose record writes NATS will not take: every write
-// of a `guid.` key fails with an error that is not a conflict, and every other write is the
-// bucket's own. Such a refusal is not a compare-and-set lost to another sweeper: no other writer
-// moved the delivery on, and the record keeps exactly what it held.
 type refusingRecord struct {
 	natsgo.KeyValue
 	refused error
@@ -1734,7 +1622,7 @@ func (r refusingRecord) Update(key string, value []byte, last uint64) (uint64, e
 func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{}) // the cursor the refused write must leave where it is
+	h.sweep(redeliver.Options{})
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
 	failed := h.fail("guid-unwritten", http.StatusServiceUnavailable, 2*time.Hour)
@@ -1794,14 +1682,12 @@ func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 func TestAStaleIndexEntryIsDeletedAndTheDeliveryIsNotLost(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{})                            // the cursor
-	h.fail("guid-closed", http.StatusServiceUnavailable, 0) // its redelivery succeeds, so the sweep after closes it
+	h.sweep(redeliver.Options{})
+	h.fail("guid-closed", http.StatusServiceUnavailable, 0)
 	waiting := h.fail("guid-waiting", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(waiting.ID, http.StatusUnprocessableEntity)
 	h.toTheLongestBackoff()
 
-	// As in TestASweepReadsOnlyDuePendingEntries: the sweep below lists guid-due's failed attempt
-	// and requests it, and the one eight minutes on lists it no more.
 	h.clock.Advance(30 * time.Second)
 	due := h.fail("guid-due", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
@@ -1811,8 +1697,6 @@ func TestAStaleIndexEntryIsDeletedAndTheDeliveryIsNotLost(t *testing.T) {
 	}
 	h.webhook.Refuse(due.ID, 0)
 	h.clock.Advance(8 * time.Minute)
-	// Both strays fall in the window the sweep below reads: one names a record the sweep closed
-	// five minutes after its first request, the other a record whose own entry is an hour on.
 	strays := []string{
 		redeliver.PendingKey(h.clock.Now().Add(-5*time.Minute), "guid-closed"),
 		redeliver.PendingKey(h.clock.Now().Add(-5*time.Minute), "guid-waiting"),
@@ -1860,13 +1744,8 @@ func TestAStaleIndexEntryIsDeletedAndTheDeliveryIsNotLost(t *testing.T) {
 func TestAStrayIndexEntryIsDeletedOnlyPastTheMargin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The margin is measured from now against a key truncated to its minute, so it stands clear
-	// of a key only on a clock that is not on a minute boundary. The harness starts on whatever
-	// second the test began at; this takes it forward to the next :30. The sweeper's own clock is
-	// all this moves -- a recorded rate limit is judged by the database's clock, and this test
-	// records none.
 	h.clock.Advance(time.Duration((90-h.clock.Now().Second())%60) * time.Second)
-	h.sweep(redeliver.Options{}) // the cursor
+	h.sweep(redeliver.Options{})
 	waiting := h.fail("guid-waiting", http.StatusServiceUnavailable, 0)
 	h.webhook.Refuse(waiting.ID, http.StatusUnprocessableEntity)
 	h.toTheLongestBackoff()
@@ -1875,13 +1754,8 @@ func TestAStrayIndexEntryIsDeletedOnlyPastTheMargin(t *testing.T) {
 		t.Fatalf("the record of guid-waiting names no index entry: %v", h.keys())
 	}
 
-	// Eight minutes on, the sweep's window reaches back past all three strays and its minute is
-	// not the one the record's own entry, an hour out, is keyed in.
 	h.clock.Advance(8 * time.Minute)
 	fresh := redeliver.PendingKey(h.clock.Now(), "guid-waiting")
-	// cursorOverlap before the sweep's own minute: the oldest key an entry another sweeper is
-	// about to name can carry. The margin is read from the sweep's own constant, so the test
-	// cannot hold one margin while the sweep keeps another.
 	edge := redeliver.PendingKey(h.clock.Now().Truncate(time.Minute).Add(-redeliver.CursorOverlap), "guid-waiting")
 	old := redeliver.PendingKey(h.clock.Now().Add(-5*time.Minute), "guid-waiting")
 	for _, stray := range []string{fresh, edge, old} {
@@ -1909,9 +1783,6 @@ func TestAStrayIndexEntryIsDeletedOnlyPastTheMargin(t *testing.T) {
 	}
 }
 
-// countingBucket is the sweep's state bucket as its scans reach it, the jetstream handle, counting
-// the two reads a sweep makes of it: the scan of every record the bucket holds (Watch, one pattern)
-// and the index's own window (WatchFiltered, one watch carrying one pattern per minute of it).
 type countingBucket struct {
 	jetstream.KeyValue
 	mu      sync.Mutex
@@ -1948,8 +1819,6 @@ func (c *countingBucket) counts() (scans, windows int) {
 func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The bucket as an older build left it: its cursor, and an open record that names no index
-	// entry, whose failed attempt is two hours old and so outside every window these sweeps list.
 	now := h.clock.Now().UTC()
 	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
 		t.Fatalf("write the cursor an older build left: %v", err)
@@ -2004,10 +1873,6 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 	}
 }
 
-// recordWithoutPending is a delivery's record in the shape a build without the sweep's index
-// writes it: the JSON carries no `pending` field at all, since that build's record has none. It
-// is written out as the other build's own JSON rather than taken from a record this build
-// encodes, so what the test holds is the shape a rolling deploy really leaves behind.
 func recordWithoutPending(tb testing.TB, now time.Time, failed githubtest.Delivery) []byte {
 	tb.Helper()
 	stored, err := json.Marshal(map[string]any{
@@ -2029,9 +1894,6 @@ func recordWithoutPending(tb testing.TB, now time.Time, failed githubtest.Delive
 func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The bucket as a build without the index left it: its cursor, and an open record that names
-	// no index entry, whose failed attempt is two hours old and so outside the window this sweep
-	// lists.
 	now := h.clock.Now().UTC()
 	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
 		t.Fatalf("write the cursor a build without the index left: %v", err)
@@ -2062,11 +1924,6 @@ func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) 
 	}
 }
 
-// conflictingRecord is the sweep's state bucket whose first record write loses its
-// compare-and-set, as one whose record another writer moved between the read and the write does:
-// NATS answers a write over a revision that is no longer the last with a wrong last sequence
-// error, which nats.go v1.55.0 wraps in nats.ErrKeyRevisionMismatch. Every write after that first
-// one is the bucket's own.
 type conflictingRecord struct {
 	natsgo.KeyValue
 	lost atomic.Bool
@@ -2088,9 +1945,6 @@ func (c *conflictingRecord) Update(key string, value []byte, last uint64) (uint6
 func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The bucket as a build without the index left it: its cursor, and an open record that names
-	// no index entry, whose failed attempt is two hours old and so outside the window this sweep
-	// lists.
 	now := h.clock.Now().UTC()
 	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
 		t.Fatalf("write the cursor a build without the index left: %v", err)
@@ -2129,11 +1983,6 @@ func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 func TestABackfillRunsUnderAnOlderBuildsCursorWhateverTheMarkerSays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The bucket as a rollback leaves it: a fresh marker, one whose moment is inside this
-	// sweep's Lookback, so the marker alone would hold the whole-record scan off, a cursor the
-	// older build has rewritten since, and an open record that older build created, naming no
-	// index entry, whose failed attempt is two hours old and so outside the window this sweep
-	// lists.
 	now := h.clock.Now().UTC()
 	if _, err := h.state.Put("index", fmt.Appendf(nil, `{"at":%q}`, now.Format(time.RFC3339))); err != nil {
 		t.Fatalf("write the index marker a sweep of this build left: %v", err)
@@ -2171,12 +2020,10 @@ func TestABackfillRunsUnderAnOlderBuildsCursorWhateverTheMarkerSays(t *testing.T
 func TestAnIndexEntryWhoseRecordNamesNoneIsAdopted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{}) // the cursor, and the marker that says every open record is indexed
+	h.sweep(redeliver.Options{})
 	if _, err := h.state.Get("index"); err != nil {
 		t.Fatalf("read the index marker the first sweep writes: %v", err)
 	}
-	// The delivery's failed attempt is two hours old, so no window this sweep lists returns it:
-	// its index entry is all that brings it back.
 	now := h.clock.Now().UTC()
 	failed := h.fail("guid-rewritten", http.StatusServiceUnavailable, 2*time.Hour)
 	if _, err := h.state.Create("guid.guid-rewritten", recordWithoutPending(t, now, failed)); err != nil {
@@ -2222,12 +2069,10 @@ func TestAnIndexEntryWhoseRecordNamesNoneIsAdopted(t *testing.T) {
 func TestALiveClaimOverARecordNamingNoIndexEntryIsIndexedAtItsClaimEnd(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.sweep(redeliver.Options{}) // the cursor, and the marker that says every open record is indexed
+	h.sweep(redeliver.Options{})
 	h.clock.Advance(5 * time.Minute)
 	now := h.clock.Now().UTC()
 	failed := h.fail("guid-claimed", http.StatusServiceUnavailable, 2*time.Hour)
-	// The record as the older build's claim left it: everything it held before, no `pending`
-	// field, and the claim it died under.
 	claimed, err := json.Marshal(map[string]any{
 		"attempts": 1, "refusals": 0, "last_attempt_at": now.Add(-2 * time.Hour),
 		"next_attempt_at": now.Add(-time.Hour), "first_delivered_at": failed.DeliveredAt,
@@ -2255,8 +2100,6 @@ func TestALiveClaimOverARecordNamingNoIndexEntryIsIndexedAtItsClaimEnd(t *testin
 		t.Fatalf("a sweep asked GitHub for a delivery another sweeper holds: %v", got)
 	}
 
-	// Ten minutes on the claim is void, and the entry this sweep read is behind the window the
-	// cursor leaves: only an entry written for the claim's end brings the delivery back.
 	h.clock.Advance(10 * time.Minute)
 	report = h.sweep(redeliver.Options{})
 	if report.Listed != 0 {
@@ -2270,9 +2113,6 @@ func TestALiveClaimOverARecordNamingNoIndexEntryIsIndexedAtItsClaimEnd(t *testin
 	}
 }
 
-// refusingPending is the sweep's state bucket whose index entry writes NATS will not take: every
-// write of a `pending.` key fails with an error that is not a conflict, and every other write,
-// the marker's included, is the bucket's own.
 type refusingPending struct {
 	natsgo.KeyValue
 	refused error
@@ -2355,8 +2195,6 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 		t.Fatalf("the back-fill wrote no index entry at the claim's end (%s), so nothing brings the delivery back: %v", want, held)
 	}
 
-	// The claimant's own outcome write, over the revision it claimed at: GitHub refused its
-	// request, so the record carries a refusal and its next request is four minutes out.
 	answered, err := json.Marshal(map[string]any{
 		"attempts": 1, "refusals": 1, "last_attempt_at": now,
 		"next_attempt_at": now.Add(4 * time.Minute), "first_delivered_at": failed.DeliveredAt,
@@ -2369,8 +2207,6 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 		t.Fatalf("the claimant's outcome write over the revision it claimed at: %v: GitHub's answer is lost and the delivery is asked for again", err)
 	}
 
-	// Once the claim is void the entry the back-fill wrote brings the delivery back, and the
-	// record the claimant wrote says its next request is not due, so GitHub is asked nothing.
 	h.clock.Advance(claimDeadline + time.Minute)
 	report = h.sweep(redeliver.Options{})
 	if got := outcome(report, "guid-claimed"); got != redeliver.Waiting {
@@ -2405,8 +2241,6 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 	}
 	ago := redeliver.Lookback + 4*time.Minute
 	failed := h.fail("guid-unlisted", http.StatusServiceUnavailable, ago)
-	// The record as the older build's refused request left it: one refusal, no attempt GitHub
-	// logged, the next request due two minutes after that one, and no `pending` field.
 	refused, err := json.Marshal(map[string]any{
 		"attempts": 0, "refusals": 1, "last_attempt_at": now.Add(-ago),
 		"next_attempt_at": now.Add(-ago + 2*time.Minute), "first_delivered_at": failed.DeliveredAt,
@@ -2440,9 +2274,6 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 	if entries := h.indexEntries("guid-unlisted"); entries != 1 {
 		t.Fatalf("guid-unlisted has %d index entries after the back-fill, want one: %v", entries, h.keys())
 	}
-	// The marker this back-fill wrote holds the moment its own sweep started, not the moment the
-	// marker it replaced held, so the next whole-bucket scan falls due a Lookback after this
-	// sweep: one just inside that reads the index alone, and the one past it scans again.
 	if scans, windows := counting.counts(); scans != 1 || windows != 1 {
 		t.Fatalf("the back-fill's sweep made %d whole-bucket scans and %d index reads, want 1 and 1", scans, windows)
 	}
@@ -2481,10 +2312,6 @@ func TestTheSweepSummaryCountsEveryOutcome(t *testing.T) {
 	}
 	h.clock.Advance(time.Minute)
 
-	// One sweep of the running loop, under a lease of the test's own (runningSweep), so no
-	// statement of a real lease, each bounded by duty's five-second leaseCallTimeout, can skip the
-	// one sweep this test reads; that the running sweep takes the real lease is
-	// sweep_lease_test.go's.
 	runningSweep(h.sweeper())
 
 	want := []string{
@@ -2498,8 +2325,6 @@ func TestTheSweepSummaryCountsEveryOutcome(t *testing.T) {
 	}
 }
 
-// listingGitHub lists the same failed attempts, one page, on every call and counts the
-// redelivery requests made.
 type listingGitHub struct {
 	listed   []githubapp.Delivery
 	requests atomic.Int64
@@ -2554,9 +2379,6 @@ func BenchmarkSweepWithLongPendingRecords(b *testing.B) {
 				}
 			}
 			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
-			// The warm-up leaves the cursor every later index sweep reads its window from, and
-			// the marker that says the records are indexed, so no sweep under the clock below
-			// pays for the back-fill.
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				b.Fatalf("the warm-up sweep: %v", err)
 			}
@@ -2577,8 +2399,6 @@ func BenchmarkSweepWithLongPendingRecords(b *testing.B) {
 						if got := report.Count(redeliver.Waiting); got != tc.want {
 							b.Fatalf("%d of %d deliveries waiting, want %d", got, n, tc.want)
 						}
-						// Every entry is an hour ahead of the sweep, so the index read is a
-						// window with nothing in it however many records the bucket holds.
 						if report.IndexEntries != 0 {
 							b.Fatalf("the index watch delivered %d entries, want none due", report.IndexEntries)
 						}

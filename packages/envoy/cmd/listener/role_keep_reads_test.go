@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A kept copy that carries an expects_reply word this build does not know is one the kept lane's
-// walk keeps for the role's next holder, since the walk reads a copy field by field
-// (judgeKeptRoleCopy, readRoleFrame). The two other readers of a kept copy read it the same way: the
-// keep that met the copy as a duplicate finds it held (heldKeptRoleCopy), rather than storing one
-// more copy after it, and the sweep's wake scan counts it as a copy that wakes the role
-// (keptLaneWakesItsRole).
 func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalkTheKeepAndTheWakeScan(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -33,11 +27,8 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if err != nil {
 		t.Fatalf("read the %s frame: %v", frame.shape, err)
 	}
-	// The keep stores the copy under its own message id, which its duplicate read proves.
 	want := read.envelope()
 	msgID := bus.KeptMsgID(want.DedupeKey, role)
-	// The test's reads, and the code's reads it hands this context, are bounded by the shared
-	// wait alone.
 	ctx := testwait.Context(t)
 	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.MsgId(msgID), natsgo.Context(ctx))
 	if err != nil {
@@ -49,7 +40,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	}
 
 	walk := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "", session.SessionEntry{}, stored,
-		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), time.Now, func(string, string) bool { return false })
+		keptCopyClaimOf(bus.KeptRoleCursor{}, stored.Sequence), time.Now, func(bus.MsgKey, string) bool { return false })
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)
 	}

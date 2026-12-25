@@ -230,7 +230,7 @@ func recoveryMessage(original roleStoredFrame) contracts.Envelope {
 	if !strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) || storedFrameRole(item, "") == "" || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
 		return item
 	}
-	for _, root := range [...]string{bus.ForwardMsgID(item.DedupeKey, original.stored.Subject), bus.ForwardMsgID(item.EventID, original.stored.Subject)} {
+	for _, root := range [...]string{bus.ForwardMsgID(bus.MsgIDKey(item).String(), original.stored.Subject), bus.ForwardMsgID(item.EventID, original.stored.Subject)} {
 		if original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark) {
 			item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 			return item
@@ -301,7 +301,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if verdict.kind != forwardAllowed {
 			return roleStoredFrame{}, fmt.Errorf("%w: the replacement holder refuses recovery (judgment %d): %s", errLateFrameUnsettled, verdict.kind, verdict.refusal)
 		}
-		forward := roleForward{item: message, sessionID: resolved.Holder}
+		forward := roleForward{item: message, sessionID: resolved.Holder, holderEpoch: resolved.HolderEpoch}
 		subject := contracts.LegacyAgentSubject(resolved.Holder)
 		msgID := forward.msgID(subject)
 		if original.stored.Subject == subject && original.stored.MsgID != "" {
@@ -315,7 +315,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if err := ctx.Err(); err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: the recovery operation ended before its forward: %v", errLateFrameUnsettled, err)
 		}
-		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound(), original.stored.Keep, bound)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward.forwarded(), msgID, roleForwardBound(), original.stored.Keep, bound)
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement forward: %v", errLateFrameUnsettled, err)
 		}

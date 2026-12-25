@@ -7,18 +7,16 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -27,14 +25,13 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 func TestTheEdgeReadsWithdrawalFactsButCannotPublishThem(t *testing.T) {
+	t.Parallel()
 	const machine = "index-edge"
 	grant, err := natsgrant.Edge(machine, []string{"PRIV"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	seed, public := testnats.User(t)
-	// The edge user holds exactly the Edge grant's publish allow and deny lists and its subscribe
-	// allow list; the owner is the server's admin.
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe},
@@ -45,11 +42,7 @@ func TestTheEdgeReadsWithdrawalFactsButCannotPublishThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	for _, bucket := range bus.ListenerBuckets() {
-		if _, err := owner.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	listenertest.Provision(t, granted.AdminURL, nil)
 	client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads())
 	if err != nil {
 		t.Fatal(err)
@@ -78,17 +71,15 @@ func TestTheEdgeReadsWithdrawalFactsButCannotPublishThem(t *testing.T) {
 	for token, session := range map[string]string{"sender-token": sender, "holder-token": holder} {
 		broker.Says(token, ciphertoken.Introspection{Active: true, Session: session, Person: "reader@example.test", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"PRIV"}, ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(), ExpiresAt: time.Now().Add(time.Hour).Unix()})
 	}
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../cmd/listener", Target: "."})
-	port := cmdtest.HoldPort(t)
 	account := filepath.Join(t.TempDir(), "account-token")
 	if err := os.WriteFile(account, []byte("listener-account-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	origin := "http://127.0.0.1:" + strconv.Itoa(port.Port)
-	cmd := exec.Command(binary)
-	cmd.Env = []string{"NATS_URLS=" + uri, bus.NkeySeedEnvVar + "=" + seed, "ENVOY_MACHINE_ID=" + machine, "ENVOY_EDGE_PROJECTS=PRIV", "ENVOY_LISTEN_HOST=127.0.0.1", "PORT=" + strconv.Itoa(port.Port), "ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account, "ENVOY_PUBLIC_URL=" + origin, "TMPDIR=" + os.Getenv("TMPDIR")}
-	port.Pass(cmd, "ENVOY_LISTEN_FD")
-	process := cmdtest.Start(t, "the granted Edge listener", cmd)
+	process := listenertest.Start(t, listenertest.Options{
+		NATSURL: uri, MachineID: machine, PublicURL: true, Unprovisioned: true,
+		Env: []string{bus.NkeySeedEnvVar + "=" + seed, "ENVOY_EDGE_PROJECTS=PRIV", "ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account, "TMPDIR=" + os.Getenv("TMPDIR")},
+	})
+	origin := process.URL
 	testwait.Until(t, "the granted Edge listener's ready HTTP API", func() (string, bool) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/readyz", nil)
 		if err != nil {
