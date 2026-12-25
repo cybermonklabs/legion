@@ -24,13 +24,31 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - A failed read or an `UNKNOWN` answer is read again 30 seconds later (`mergestate.LadderWait`), with no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
   Once the lease lapses, the retries stop.
+  A read that fails because the repository's installation is suspended or GitHub has no installation for it (`mergestate.ErrNoInstalledRepository`) waits for one of the events below that end an installation wait, and at most a day (`Record.AwaitsEvent`, `mergestate.waitBound`).
+  The App client keeps a repository's installation and token for a while, so a token mint GitHub refuses with 401, 403 or 404, or a query it answers 403, 404 or `NOT_FOUND` for the repository, makes one uncached lookup of the repository's installation, and a suspended or absent installation there counts as the same answer.
+  A lookup that finds the installation live, or cannot tell, is not repeated for that repository for 10 minutes, so a refusal that lasts costs one call for each retry, not two.
+  The App client drops a cached installation token GitHub answers a GraphQL query 401 for, so the next try mints a new one; a 401, a 5xx, a network failure or a rate limit makes no lookup and is read again 30 seconds later.
+  A pull request GitHub answers `NOT_FOUND` for, on the query's alias of that number, is a number the repository does not have (`mergestate.ErrNoPullRequest`) and waits the same way: for a webhook that owes it a read, such as a pull request opened with that number, for a new session, or for a listener's first scan, and at most a day; a push to the repository owes it no read, since a push opens no pull request.
+  Each of those wakes grants it four more reads on the 30-second ladder (`mergestate.eventRetries`) before it waits again, since GitHub can still answer `NOT_FOUND` just after the event.
+  A pull request left out of an answer for any other cause is read again 30 seconds later.
   Two `CONFLICTING` reads of one head and base a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
   For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all of a pass's discoveries, past the client's ten-minute caches and leaving them as they were.
   It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
-  A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or at the next pass after a new session subscribes to it.
+  A topic no installed repository matches, or whose installation is suspended, records nothing and waits for an installation event in the same way, and at most a day.
+
+- The listener ends such an installation wait, and the next pass lists the installations or reads the pull request, when it observes an installation's `created` or `unsuspend`, repositories `added` to an installation, or a repository's `created`, `renamed` or `transferred`, each for the record's owner without regard to letter case and, where the event names repositories, for the record's repository; when a webhook owes the record a read; when a new session subscribes to the topic; and at a listener process's first scan of the record, whether or not it holds a standing conflict, and when its store becomes ready.
+  With the merge window's App set (`ENVOY_MERGE_WINDOW_APP_ID`, Dispatch's App), only that App's `installation` and `installation_repositories` deliveries end a wait; another App's webhook that reaches the listener ends none.
+  A redelivered event ends the wait again: a topic it finds unresolved is listed once more, and a topic already resolved or a record already read is not.
+  GitHub answers an event's delivery once, and it has answered App server-to-server tokens with false 404s during replication lag ([incident of 2026-10-27](https://www.githubstatus.com/incidents/dnslv7xdl4fj)), so a record whose wait an installation event ended answers `ErrNoInstalledRepository` up to four more times on the 30-second ladder (`mergestate.eventRetries`) before it waits again; a resolution or a read ends those retries.
+  The first resolution or read after an installation event uses a token minted for it (`githubapp.FreshToken`), once for the wake, since a token minted before repositories were added to the installation may not see them; the record's claim or resolution spends that fresh read (`Record.FreshRead`), so a read that then fails for another cause retries with the token it minted, and a canonical record a fresh resolution creates reads with that resolution's token.
+  A query that answers `NOT_FOUND` for a repository the uncached installation lookup finds installed makes the repository's next read mint a fresh token too, so a cached token that predates the repository's addition costs one retry, not an hour of retries until it expires.
+  GitHub sends the installation events to the App's webhook, a delivery whose handling failed is redelivered by Dispatch's webhook redelivery sweep until GitHub records one answered or 72 hours pass, and a listener that answered an event before its store was ready ends the wait of every record it scans once the store is.
+  One path still loses a wake with no redelivery: GitHub's answers can lag an installation event past its four retries.
+  So a waiting record stores its next read time a day on (`mergestate.waitBound`) and is read again then, about 0.04 reads an hour for each waiting record; that bound is the backstop for a lost event and for a rollback, since a release that knows no such wait follows the same stored time.
+  A listener of the release before this one rewrites a waiting record without its wait's marker; a record whose next read is more than 30 seconds off counts as waiting all the same, so a webhook, a new session or a first scan still ends that wait at once.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
@@ -49,6 +67,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A listener whose new permissions lag keeps its webhook routes open, accepts the merge-state triggers and retries its store in the background; once the store opens, it owes a fresh read of every retained record with a live subscriber.
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
+  The listener goes first for the installation wait too: a listener older than the reader ends no wait at an installation event, so a record the reader set waiting can wait up to a day.
 
 - Dispatch can be rolled back alone: an older Dispatch runs no reader, so the owed reads and the notices they decide wait in the bucket until a reader runs again.
-  A listener can be rolled back too, but keep the bucket and its permissions while any upgraded listener remains, and never delete the bucket: a new one forgets every sent identity, and a later upgrade would tell each session again of a head it was told of.
+  A Dispatch of the release before the installation wait reads a record that waits for an installation within a day.
+  A listener can be rolled back too, and reads a waiting record within a day; keep the bucket and its permissions while any upgraded listener remains, and never delete the bucket: a new one forgets every sent identity, and a later upgrade would tell each session again of a head it was told of.

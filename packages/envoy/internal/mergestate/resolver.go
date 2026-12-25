@@ -10,14 +10,24 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// ErrNoInstalledRepository is a topic's resolution that no installation of the App names: only an
-// installation of the App on the repository changes it, so the reader waits UnresolvedWait before
-// it resolves the topic again.
+// ErrNoInstalledRepository is an answer only a change of the App's installations changes: no
+// installation names the repository, the installation that covers it is suspended, or GitHub has
+// no installation for it. A record that gets it waits for an installation event, and at most a day
+// (Record.AwaitsEvent). The listener ends the wait at an installation's creation or unsuspension,
+// at repositories added to an installation, at a repository's creation, rename or transfer, at any
+// webhook that owes the record a read, at a new session, and at its own first scan and store
+// readiness. GitHub sends those events to the App's webhook, Dispatch asks GitHub to redeliver a
+// delivery the listener failed until one is answered or 72 hours pass, and a listener whose store
+// was not ready when it answered one ends every wait it scans once its store is; the day covers a
+// wake lost with no redelivery.
 var ErrNoInstalledRepository = errors.New("no installed repository")
 
+// Installation is one installation of the App as GitHub lists it. A suspended installation's
+// repositories are not listed: GitHub mints no token for it.
 type Installation struct {
 	ID           int64
 	AccountLogin string
+	Suspended    bool
 }
 
 type RepositoryCatalog interface {
@@ -25,9 +35,32 @@ type RepositoryCatalog interface {
 	ReadInstallationRepositoriesByID(context.Context, int64) ([]string, error)
 }
 
+type freshTokenKey struct{}
+
+func withFreshToken(ctx context.Context, fresh bool) context.Context {
+	if !fresh {
+		return ctx
+	}
+	return context.WithValue(ctx, freshTokenKey{}, true)
+}
+
+// FreshToken reports whether a RepositoryCatalog's ReadInstallationRepositoriesByID or a GitHub's
+// MergeStates should read with a token minted for the read: the reader asks for it on the first
+// resolution or read after an installation event, since a token minted before repositories were
+// added to an installation may not see them.
+func FreshToken(ctx context.Context) bool {
+	fresh, _ := ctx.Value(freshTokenKey{}).(bool)
+	return fresh
+}
+
 type catalogRepositories struct {
 	names []string
 	err   error
+}
+
+type catalogListing struct {
+	id    int64
+	fresh bool
 }
 
 type catalogSnapshot struct {
@@ -35,7 +68,7 @@ type catalogSnapshot struct {
 	installations   []Installation
 	installationErr error
 	loaded          bool
-	repositories    map[int64]catalogRepositories
+	repositories    map[catalogListing]catalogRepositories
 }
 
 func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation, error) {
@@ -47,14 +80,18 @@ func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation
 }
 
 func (s *catalogSnapshot) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	if result, ok := s.repositories[id]; ok {
+	listing := catalogListing{id: id, fresh: FreshToken(ctx)}
+	if result, ok := s.repositories[catalogListing{id: id, fresh: true}]; ok {
+		return result.names, result.err
+	}
+	if result, ok := s.repositories[listing]; ok {
 		return result.names, result.err
 	}
 	if s.repositories == nil {
-		s.repositories = make(map[int64]catalogRepositories)
+		s.repositories = make(map[catalogListing]catalogRepositories)
 	}
 	names, err := s.source.ReadInstallationRepositoriesByID(ctx, id)
-	s.repositories[id] = catalogRepositories{names: names, err: err}
+	s.repositories[listing] = catalogRepositories{names: names, err: err}
 	return names, err
 }
 
@@ -74,7 +111,7 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 	repoTopic := contracts.SanitizeSubjectSegment(p.Repo)
 	var matches []PullRequest
 	for _, installation := range installations {
-		if !strings.EqualFold(contracts.SanitizeSubjectSegment(installation.AccountLogin), ownerTopic) {
+		if installation.Suspended || !strings.EqualFold(contracts.SanitizeSubjectSegment(installation.AccountLogin), ownerTopic) {
 			continue
 		}
 		repositories, err := catalog.ReadInstallationRepositoriesByID(ctx, installation.ID)

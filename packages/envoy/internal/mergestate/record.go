@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,10 +17,6 @@ const (
 	ClaimWait       = 30 * time.Second
 	ClosedRetention = 60 * 24 * time.Hour
 	TopicKind       = "merge_state"
-
-	// UnresolvedWait is how long a topic that resolves to no installed repository waits before its
-	// next resolution. Only an installation of the App on the repository can change that answer.
-	UnresolvedWait = 10 * time.Minute
 )
 
 const (
@@ -60,27 +57,50 @@ type Delivery struct {
 
 type Record struct {
 	PullRequest
-	Base          string              `json:"base,omitempty"`
-	Owed          bool                `json:"owed,omitempty"`
-	OwedSeq       uint64              `json:"owed_seq,omitempty"`
-	Resolved      bool                `json:"resolved,omitempty"`
-	NextReadAt    int64               `json:"next_read_at,omitempty"`
-	Unknown       int                 `json:"unknown,omitempty"`
-	First         *FirstRead          `json:"first,omitempty"`
-	Told          []string            `json:"told,omitempty"`
-	Pending       *Event              `json:"pending,omitempty"`
-	Standing      *Event              `json:"standing,omitempty"`
-	Reached       []string            `json:"reached,omitempty"`
-	Delivered     map[string][]string `json:"delivered,omitempty"`
-	Observed      []string            `json:"observed,omitempty"`
-	Queued        []Delivery          `json:"queued,omitempty"`
-	MovedTo       *PullRequest        `json:"moved_to,omitempty"`
-	MoveCommitted bool                `json:"move_committed,omitempty"`
-	InterestUntil int64               `json:"interest_until,omitempty"`
-	Claim         *Claim              `json:"claim,omitempty"`
-	Closed        bool                `json:"closed,omitempty"`
-	ClosedAt      int64               `json:"closed_at,omitempty"`
-	Merged        bool                `json:"merged,omitempty"`
+	Base       string `json:"base,omitempty"`
+	Owed       bool   `json:"owed,omitempty"`
+	OwedSeq    uint64 `json:"owed_seq,omitempty"`
+	Resolved   bool   `json:"resolved,omitempty"`
+	NextReadAt int64  `json:"next_read_at,omitempty"`
+	// FreshRead marks the record's first claim or resolution after an installation event, which
+	// reads with a token minted for it (FreshToken): a token cached from before repositories were
+	// added to an installation may not see them. The claim or resolution clears it, so a read that
+	// fails for another cause retries with the token that read minted.
+	FreshRead bool `json:"fresh_read,omitempty"`
+	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
+	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
+	// Once the wait's retries are spent it sets NextReadAt waitBound on, and the paths that end the
+	// wait at once (an installation event, a webhook that owes the record a read, a new session, a
+	// listener's first scan) clear both. The bound is the backstop for a wake that is lost with no
+	// redelivery, as when GitHub's answers lag an installation event past its retries, and for a
+	// rollback: a release that knows no such field, or a listener that rewrites the record without
+	// it, follows the same NextReadAt, about once a day for each waiting record.
+	AwaitsEvent string `json:"awaits_event,omitempty"`
+	// InstallationRetries and PullRequestRetries are how many more ErrNoInstalledRepository and
+	// ErrNoPullRequest answers retry at LadderWait before the record waits: an installation event
+	// grants eventRetries of the first, and a webhook that owes the record a read, a new session or a
+	// listener's first scan grant eventRetries of the second. GitHub answers each delivery once, and
+	// it has answered App server-to-server tokens with false 404s during replication lag
+	// (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read after one can still find no
+	// installation or no pull request.
+	InstallationRetries int                 `json:"installation_retries,omitempty"`
+	PullRequestRetries  int                 `json:"pull_request_retries,omitempty"`
+	Unknown             int                 `json:"unknown,omitempty"`
+	First               *FirstRead          `json:"first,omitempty"`
+	Told                []string            `json:"told,omitempty"`
+	Pending             *Event              `json:"pending,omitempty"`
+	Standing            *Event              `json:"standing,omitempty"`
+	Reached             []string            `json:"reached,omitempty"`
+	Delivered           map[string][]string `json:"delivered,omitempty"`
+	Observed            []string            `json:"observed,omitempty"`
+	Queued              []Delivery          `json:"queued,omitempty"`
+	MovedTo             *PullRequest        `json:"moved_to,omitempty"`
+	MoveCommitted       bool                `json:"move_committed,omitempty"`
+	InterestUntil       int64               `json:"interest_until,omitempty"`
+	Claim               *Claim              `json:"claim,omitempty"`
+	Closed              bool                `json:"closed,omitempty"`
+	ClosedAt            int64               `json:"closed_at,omitempty"`
+	Merged              bool                `json:"merged,omitempty"`
 }
 
 type Answer struct {
@@ -90,6 +110,9 @@ type Answer struct {
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
 	Seq       uint64 `json:"seq"`
+	// NotFound is GitHub's NOT_FOUND for the number (ErrNoPullRequest): the answer holds nothing
+	// else.
+	NotFound bool `json:"not_found,omitempty"`
 }
 
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")
@@ -140,6 +163,7 @@ func (r *Record) Owe(base string) {
 	if base != "" {
 		r.Base = base
 	}
+	r.endWait()
 }
 
 func (r *Record) Take(now time.Time) Claim {
@@ -147,9 +171,60 @@ func (r *Record) Take(now time.Time) Claim {
 	return *r.Claim
 }
 
-func (r *Record) Fail(now time.Time) {
+func (r *Record) Fail(now time.Time, err error) {
+	if r.Claim != nil && r.Claim.Seq != r.OwedSeq {
+		err = nil
+	}
+	r.retryAfter(now, err)
 	r.Claim = nil
-	r.NextReadAt = ms(now) + LadderWait.Milliseconds()
+}
+
+// The events a record's read can wait for (Record.AwaitsEvent).
+const (
+	AwaitsInstallation = "installation"
+	AwaitsPullRequest  = "pull_request"
+)
+
+const (
+	waitBound    = 24 * time.Hour
+	eventRetries = 4
+)
+
+func (r *Record) retryAfter(now time.Time, err error) {
+	var retries *int
+	switch {
+	case errors.Is(err, ErrNoInstalledRepository):
+		r.AwaitsEvent, retries = AwaitsInstallation, &r.InstallationRetries
+	case errors.Is(err, ErrNoPullRequest):
+		r.AwaitsEvent, retries = AwaitsPullRequest, &r.PullRequestRetries
+	default:
+		r.AwaitsEvent = ""
+	}
+	if retries != nil && *retries == 0 {
+		r.NextReadAt = ms(now.Add(waitBound))
+		return
+	}
+	if retries != nil {
+		*retries--
+	}
+	r.NextReadAt = ms(now.Add(LadderWait))
+}
+
+func (r *Record) endWait() {
+	if r.AwaitsEvent != "" {
+		r.AwaitsEvent, r.NextReadAt = "", 0
+	}
+}
+
+func (r Record) waits(now time.Time) bool {
+	return r.AwaitsEvent != "" || r.NextReadAt > ms(now.Add(LadderWait))
+}
+
+func (r *Record) wake(now time.Time) {
+	if r.waits(now) {
+		r.AwaitsEvent, r.NextReadAt = "", 0
+	}
+	r.PullRequestRetries = eventRetries
 }
 
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
@@ -163,6 +238,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.Seq != r.OwedSeq {
 		return false
 	}
+	r.InstallationRetries, r.PullRequestRetries, r.AwaitsEvent, r.FreshRead = 0, 0, "", false
 	if r.Standing != nil && (a.State != "OPEN" || a.Mergeable == Mergeable || a.Head != r.Standing.Head) {
 		r.Standing = nil
 	}

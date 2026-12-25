@@ -981,8 +981,9 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 
 // RepositoryToken returns a live installation token for owner/repo. With an App key, it
 // caches the repository's installation and forgets it if the mint fails. A repository reader
-// obtains its token from the configured source instead.
-func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (string, error) {
+// obtains its token from the configured source instead. With FreshToken an App key mints the
+// installation's token afresh and caches the new one.
+func (c *Client) RepositoryToken(ctx context.Context, owner, repo string, read ...TokenRead) (string, error) {
 	if c != nil && c.repositoryTokens != nil {
 		token, installation, expiry, err := c.repositoryTokens(ctx, owner, repo)
 		if err != nil {
@@ -997,6 +998,16 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 		}
 		c.mu.Unlock()
 		return token, nil
+	}
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	if slices.Contains(read, FreshToken) {
+		installationID, err := c.installationID(ctx, owner, repo)
+		if err != nil {
+			return "", err
+		}
+		c.forgetToken(installationID)
 	}
 	token, _, err := c.RepositoryTokenWithStatuses(ctx, owner, repo)
 	return token, err
@@ -1073,13 +1084,24 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 	})
 }
 
+// TokenRead is an option of RepositoryToken and ReadInstallationRepositoriesByID.
+type TokenRead int
+
+// FreshToken reads with a token minted for the read, past the client's cached token: a token
+// minted before repositories were added to an installation may not see them.
+const FreshToken TokenRead = 1
+
 // ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
 // read past the repository cache and leaving that cache as it was. The merge-state reader resolves
 // a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
 // list taken before a repository was installed or renamed would resolve that trigger without it.
-func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+// With FreshToken it mints the installation's token afresh and caches the new one.
+func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64, read ...TokenRead) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
+	}
+	if slices.Contains(read, FreshToken) {
+		c.forgetToken(installationID)
 	}
 	token, err := c.Token(ctx, installationID)
 	if err != nil {
@@ -1264,6 +1286,9 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if err != nil {
 		return body, status, header, times, err
 	}
+	if status == http.StatusUnauthorized && installationID != 0 {
+		c.dropToken(installationID, as.token)
+	}
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1419,7 +1444,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return cachedToken{}, &TokenRefusedError{Status: status, text: fmt.Sprintf("POST %s: %s", ShownBody(target), StatusText(status, body))}
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
@@ -1443,6 +1468,28 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	c.tokens[installationID] = fresh
 	c.mu.Unlock()
 	return fresh, nil
+}
+
+// TokenRefusedError is GitHub's answer other than 201 to an installation token mint, by its status.
+type TokenRefusedError struct {
+	Status int
+	text   string
+}
+
+func (e *TokenRefusedError) Error() string { return e.text }
+
+func (c *Client) forgetToken(installationID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.tokens, installationID)
+}
+
+func (c *Client) dropToken(installationID int64, token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cached, ok := c.tokens[installationID]; ok && cached.token == token {
+		delete(c.tokens, installationID)
+	}
 }
 
 func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {

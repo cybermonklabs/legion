@@ -55,8 +55,8 @@ notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the 
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
 notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
 notifications.github.<owner>.<repo>.repository       repository lifecycle or visibility
-notifications.github.unknown.unknown.installation   installation deleted or suspended
-notifications.github.unknown.unknown.installation_repositories  repositories removed
+notifications.github.unknown.unknown.installation   installation deleted, suspended, created or unsuspended
+notifications.github.unknown.unknown.installation_repositories  repositories removed or added
 notifications.github.unknown.unknown.github_app_authorization   authorization revoked
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
@@ -137,9 +137,11 @@ no workflow fact.
 Repository authority events use numeric repository ids, not repository names, to end cached authority.
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
-Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
-Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
+Installation events carry `installation_id` and `account`; a deletion, a suspension and a removal also carry the comma-separated `repository_ids` that GitHub lists.
+Their actions are `deleted`, `suspend`, `created`, `unsuspend` and, for `installation_repositories`, `removed` and `added`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
+A creation, an unsuspension and an addition end no authority: their payloads carry `kind`, `action`, `installation_id` and `account` alone, with no `repository_ids`.
+Dispatch acknowledges them and writes nothing; the listener ends the merge-state waits of the account's records at them.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.

@@ -198,8 +198,8 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Workflow run with no PR (`githubWorkflowSubject`) | `notifications.github.{owner}.{repo}.workflow.{file}.{action}` |
 | The same run on the default branch, of the repository's own head (`githubDefaultBranchWorkflowSubject`) | `notifications.github.{owner}.{repo}.default_branch.workflow.{file}.{action}.{event}` |
 | Repository lifecycle or visibility | `notifications.github.{owner}.{repo}.repository` |
-| Installation deleted or suspended | `notifications.github.unknown.unknown.installation` |
-| Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
+| Installation deleted, suspended, created or unsuspended | `notifications.github.unknown.unknown.installation` |
+| Repositories removed from or added to an installation | `notifications.github.unknown.unknown.installation_repositories` |
 | GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
 | A CI delivery's copy, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
 | A watched pull request's Event Streams event, and cipher's `read` and `unwatched` of it | `notifications.github.{owner}.{repo}.stream.{number}.{type}` |
@@ -254,14 +254,17 @@ The numeric repository id identifies the repository even after a rename or trans
 - `repository`: `kind`, `action`, `repo`, `repository_id` and optional `installation_id`.
   The actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 - `installation`: `kind`, `action`, `installation_id`, optional `account` and optional comma-separated `repository_ids`.
-  The actions are `deleted` and `suspend`.
-- `installation_repositories`: the same installation fields, with action `removed`.
+  The actions are `deleted`, `suspend`, `created` and `unsuspend`.
+- `installation_repositories`: the same installation fields, with action `removed` or `added`.
+  An `added` payload carries `kind`, `action`, `installation_id` and `account` alone, as `created` and `unsuspend` do.
 - `github_app_authorization`: `kind`, action `revoked`, `github_user_id` and optional `sender`.
 
 The listener publishes no unsupported action.
 An installation list longer than 2,048 characters becomes `repositories_truncated: "true"` instead of a partial list.
 Dispatch then invalidates every repository.
 Events can only end authority.
+An installation's `created` and `unsuspend` and an `added` say that GitHub gave the App access; Dispatch grants nothing for them and ends nothing.
+Their payloads carry no `repository_ids` and no `repositories_truncated`, the fields by which a reader ends authority, so a reader of an earlier release that decodes them ends nothing either.
 A `publicized` event does not grant public source.
 
 The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository or installation event that names repositories, or every repository.

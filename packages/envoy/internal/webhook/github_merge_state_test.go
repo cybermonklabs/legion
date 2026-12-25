@@ -76,3 +76,42 @@ func TestGitHubHandlerTellsTheMergeStateRequesterOfEachPublishedDelivery(t *test
 		}
 	})
 }
+
+// TestGitHubHandlerTellsTheMergeStateOnlyOfTheConfiguredAppsInstallations: with the merge window's
+// App configured, an installation delivery from another App's webhook is not told; the configured
+// App's is, and with no App configured every installation delivery is.
+func TestGitHubHandlerTellsTheMergeStateOnlyOfTheConfiguredAppsInstallations(t *testing.T) {
+	const own, other = "1001", "2002"
+	installation := `{"action": "created", "installation": {"id": 7, "account": {"login": "acme"}}, "sender": {"login": "octocat", "type": "User", "id": 1}}`
+	added := `{"action": "added", "installation": {"id": 7, "account": {"login": "acme"}}, "repositories_added": [{"id": 9, "name": "widgets", "full_name": "acme/widgets"}], "repositories_removed": [], "sender": {"login": "octocat", "type": "User", "id": 1}}`
+	for _, row := range []struct {
+		name, configured, target, event, body string
+		told                                  bool
+	}{
+		{"another App's installation", own, other, "installation", installation, false},
+		{"another App's added repositories", own, other, "installation_repositories", added, false},
+		{"the configured App's installation", own, own, "installation", installation, true},
+		{"the configured App's added repositories", own, own, "installation_repositories", added, true},
+		{"an installation with no App configured", "", other, "installation", installation, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			observer := &recordingObserver{}
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithMergeState(observer), WithStatusApp(row.configured))
+			req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(row.body))
+			req.Header.Set("X-GitHub-Delivery", "d-app-"+row.target+"-"+row.event)
+			req.Header.Set("X-GitHub-Event", row.event)
+			req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", row.target)
+			req.Header.Set("X-Hub-Signature-256", githubSign("s", []byte(row.body)))
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != 200 {
+				t.Fatalf("status = %d, want 200", rr.Code)
+			}
+			if told := len(observer.events) > 0; told != row.told {
+				t.Fatalf("told %v, want told %t", observer.events, row.told)
+			}
+		})
+	}
+}

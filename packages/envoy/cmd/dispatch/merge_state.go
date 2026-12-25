@@ -5,8 +5,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -38,7 +40,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			}
 			return bucket, nil
 		},
-		GitHub: appMergeStates{github},
+		GitHub: newAppMergeStates(github),
 		Log:    logger,
 		NewResolver: func() mergestate.RepositoryResolver {
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
@@ -49,14 +51,41 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
-type appMergeStates struct{ client *githubapp.Client }
+const recheckQuiet = 10 * time.Minute
 
-func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+type appMergeStates struct {
+	client  *githubapp.Client
+	mu      sync.Mutex
+	checked map[string]time.Time
+	stale   map[string]bool
+}
+
+func newAppMergeStates(client *githubapp.Client) *appMergeStates {
+	return &appMergeStates{client: client, checked: map[string]time.Time{}, stale: map[string]bool{}}
+}
+
+func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
 	if err := mergestate.CheckNumbers(numbers); err != nil {
 		return nil, err
 	}
-	token, err := g.client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
+	name := owner + "/" + repo
+	g.mu.Lock()
+	fresh := mergestate.FreshToken(ctx) || g.stale[name]
+	delete(g.stale, name)
+	g.mu.Unlock()
+	var token string
+	var err error
+	if fresh {
+		token, err = g.client.RepositoryToken(ctx, owner, repo, githubapp.FreshToken)
+	} else {
+		token, err = g.client.RepositoryToken(ctx, owner, repo)
+	}
+	switch {
+	case lastingAuthority(err):
+		return nil, fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
+	case refused(err):
+		return nil, g.recheck(ctx, owner, repo, err, false)
+	case err != nil:
 		return nil, err
 	}
 	body, status, _, err := g.client.GraphQL(ctx, token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": repo})
@@ -64,9 +93,62 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
+		err := errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
+		if status == http.StatusForbidden || status == http.StatusNotFound {
+			return nil, g.recheck(ctx, owner, repo, err, status == http.StatusNotFound)
+		}
+		return nil, err
 	}
-	return mergestate.ParseAnswer(owner, repo, numbers, body)
+	answers, err := mergestate.ParseAnswer(owner, repo, numbers, body)
+	if errors.Is(err, mergestate.ErrNoRepository) {
+		return nil, g.recheck(ctx, owner, repo, err, true)
+	}
+	return answers, err
+}
+
+// recheck looks the repository's installation up past the client's cache after GitHub refused a
+// read. A query that answered NOT_FOUND on a repository the lookup finds installed marks the
+// repository's next read to mint a fresh token: the cached one may predate the repository's
+// addition to the installation.
+func (g *appMergeStates) recheck(ctx context.Context, owner, repo string, err error, notFound bool) error {
+	name := owner + "/" + repo
+	g.mu.Lock()
+	quiet := time.Since(g.checked[name]) < recheckQuiet
+	g.mu.Unlock()
+	if quiet {
+		return err
+	}
+	installed, lookupErr := g.client.Installed(ctx, owner, repo)
+	switch {
+	case lookupErr == nil && !installed:
+		return fmt.Errorf("%w: GitHub has no installation of the App on %s/%s: %w", mergestate.ErrNoInstalledRepository, owner, repo, err)
+	case lastingAuthority(lookupErr):
+		return fmt.Errorf("%w: %w: %w", mergestate.ErrNoInstalledRepository, lookupErr, err)
+	}
+	g.mu.Lock()
+	g.checked[name] = time.Now()
+	if notFound && lookupErr == nil {
+		g.stale[name] = true
+	}
+	g.mu.Unlock()
+	return err
+}
+
+func lastingAuthority(err error) bool {
+	return errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoInstallation)
+}
+
+func refused(err error) bool {
+	if _, limited := githubapp.AsRateLimit(err); limited || err == nil {
+		return false
+	}
+	status := 0
+	if mint, ok := errors.AsType[*githubapp.TokenRefusedError](err); ok {
+		status = mint.Status
+	} else if read, ok := errors.AsType[*githubapp.StatusError](err); ok {
+		status = read.Status
+	}
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound
 }
 
 type appRepositoryCatalog struct{ client *githubapp.Client }
@@ -78,11 +160,14 @@ func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergesta
 	}
 	read := make([]mergestate.Installation, len(installations))
 	for i, installation := range installations {
-		read[i] = mergestate.Installation{ID: installation.ID, AccountLogin: installation.AccountLogin}
+		read[i] = mergestate.Installation{ID: installation.ID, AccountLogin: installation.AccountLogin, Suspended: !installation.Live()}
 	}
 	return read, nil
 }
 
 func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
+	if mergestate.FreshToken(ctx) {
+		return c.client.ReadInstallationRepositoriesByID(ctx, id, githubapp.FreshToken)
+	}
 	return c.client.ReadInstallationRepositoriesByID(ctx, id)
 }

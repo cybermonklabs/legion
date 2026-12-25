@@ -85,7 +85,40 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
+type installedTrigger struct {
+	owner string
+	repos []string
+}
+
+func parseInstalled(event string, body map[string]any) (installedTrigger, bool) {
+	action := str(body, "action")
+	var trigger installedTrigger
+	switch {
+	case event == "installation" && (action == "created" || action == "unsuspend"):
+		trigger.owner = str(body, "installation", "account", "login")
+	case event == "installation_repositories" && action == "added":
+		trigger.owner = str(body, "installation", "account", "login")
+		added, _ := body["repositories_added"].([]any)
+		for _, repository := range added {
+			if entry, ok := repository.(map[string]any); ok {
+				if name := str(entry, "name"); name != "" {
+					trigger.repos = append(trigger.repos, name)
+				}
+			}
+		}
+	case event == "repository" && (action == "created" || action == "renamed" || action == "transferred"):
+		trigger.owner = str(body, "repository", "owner", "login")
+		if name := str(body, "repository", "name"); name != "" {
+			trigger.repos = []string{name}
+		}
+	}
+	return trigger, trigger.owner != ""
+}
+
 func (l *Listener) Observe(ctx context.Context, event string, body map[string]any) error {
+	if trigger, ok := parseInstalled(event, body); ok {
+		return l.installed(ctx, trigger)
+	}
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
@@ -99,10 +132,52 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 	return l.headPushed(trigger.pull, trigger.base)
 }
 
+func (l *Listener) installed(ctx context.Context, trigger installedTrigger) error {
+	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
+	if err != nil {
+		return err
+	}
+	owner := contracts.SanitizeSubjectSegment(trigger.owner)
+	covers := func(r Record) bool {
+		if !strings.EqualFold(contracts.SanitizeSubjectSegment(r.Owner), owner) {
+			return false
+		}
+		repo := contracts.SanitizeSubjectSegment(r.Repo)
+		return len(trigger.repos) == 0 || slices.ContainsFunc(trigger.repos, func(name string) bool {
+			return strings.EqualFold(contracts.SanitizeSubjectSegment(name), repo)
+		})
+	}
+	var errs []error
+	now := l.now()
+	for _, r := range recs {
+		if !covers(r) {
+			continue
+		}
+		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+			switch {
+			case current.TopicOnly && !current.Resolved:
+				current.Owe("")
+				current.NextReadAt = 0
+			case !current.TopicOnly && (current.AwaitsEvent == AwaitsInstallation || current.AwaitsEvent == "" && current.waits(now)):
+				current.AwaitsEvent, current.NextReadAt = "", 0
+			case !current.TopicOnly && current.Claim != nil:
+				current.Owe("")
+			default:
+				return ErrUnchanged
+			}
+			current.InstallationRetries, current.FreshRead = eventRetries, true
+			return nil
+		})
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
 func (l *Listener) headPushed(p PullRequest, base string) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+		r.wake(now)
 		r.Owe(base)
 		until := now
 		if interested {
@@ -120,6 +195,7 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+		r.wake(now)
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
@@ -143,7 +219,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	}
 	var errs []error
 	for _, r := range recs {
-		if r.Closed || (r.Base != "" && r.Base != branch) {
+		if r.Closed || r.AwaitsEvent == AwaitsPullRequest || (r.Base != "" && r.Base != branch) {
 			continue
 		}
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
@@ -175,6 +251,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		}
 		now := l.now()
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+			current.wake(now)
 			current.Owe("")
 			current.InterestUntil = ms(now.Add(3 * ScanInterval))
 			return nil
@@ -332,6 +409,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 			if p.TopicOnly {
 				r.NextReadAt = 0
 			}
+		}
+		if fresh {
+			r.wake(now)
 		}
 		return nil
 	})

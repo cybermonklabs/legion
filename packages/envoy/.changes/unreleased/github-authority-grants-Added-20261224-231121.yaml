@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  The listener publishes GitHub's installation `created` and `unsuspend` on `notifications.github.unknown.unknown.installation` and installation_repositories `added` on `notifications.github.unknown.unknown.installation_repositories`, with the same envelope and flat string payload as the other authority events. Their payloads carry `kind`, `action`, `installation_id` and `account` alone, with no `repository_ids`, so Dispatch, of this release or the one before, ends no authority for them. Dispatch acknowledges them and writes nothing.
+custom:
+  Issue: INFRA-3663
