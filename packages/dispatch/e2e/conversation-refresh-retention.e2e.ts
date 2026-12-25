@@ -189,6 +189,87 @@ test("older ask and handoff controls keep their original elements and local stat
   }
 });
 
+// SLOW(>=2s): writes five pages of roots, opens a handoff, then holds the page a new root pushes the last onto.
+test("an opened handoff keeps its summary's original element while a refreshed comments page is incomplete and after it answers", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "HAND", name: "An opened handoff" });
+  const issue = await createIssue({ project: "HAND", title: "The handoff stays open" });
+  const handoff = await createHandoff(
+    issue.key,
+    "implement",
+    { summary: "The reader expanded this handoff." },
+    { id: "retention-handoff", kind: "session" }
+  );
+  const roots = 100;
+  await tenAtATime(roots, (index) => createComment(issue.key, { body: `Newer root ${index}` }));
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
+  const nextCaptured = Promise.withResolvers<CommentThreadPage>();
+  const releaseNext = Promise.withResolvers<void>();
+  let refreshing = false;
+  try {
+    const page = await context.newPage();
+    await page.route(
+      (url) => commentPageRead(url, issue.key) && url.searchParams.has("before"),
+      async (route) => {
+        if (!refreshing) return route.continue();
+        const response = await route.fetch();
+        const answer = (await response.json()) as CommentThreadPage;
+        if (answer.before === null) {
+          nextCaptured.resolve(answer);
+          await releaseNext.promise;
+        }
+        await route.fulfill({ response });
+      }
+    );
+    await page.goto(threadsPath(issue.key));
+    await drawEveryPage(page, "the list of a hundred roots");
+    const cards = threadRows(page);
+    await expect(cards).toHaveCount(roots);
+    const handoffs = threadsView(page).locator("details", {
+      has: page.locator("summary", { hasText: /^Handoffs$/ }),
+    });
+    await handoffs.locator("summary").click();
+    await handoffs.getByRole("link", { name: "implement handoff, version 1" }).click();
+    const summary = threadsView(page)
+      .locator(`[data-thread-handoff="${handoff.id}"]`)
+      .locator('[data-handoff-field="summary"]');
+    await expect(summary).toContainText("The reader expanded this handoff.");
+    const originalSummary = await summary.elementHandle();
+    if (originalSummary === null) throw new Error("expected the opened handoff's summary");
+    const drawnSummary = () =>
+      originalSummary.evaluate((node) => ({
+        connected: node.isConnected,
+        text: node.textContent?.includes("The reader expanded this handoff.") === true,
+      }));
+
+    refreshing = true;
+    await createComment(issue.key, { body: "Root 101 makes another page." }, { login: "bob" });
+    const next = await heldRead(
+      nextCaptured.promise,
+      "page past the five it had read after a new root pushed the last row onto it"
+    );
+    expect(next.before).toBeNull();
+    expect(next.threads).toHaveLength(1);
+    expect(
+      await drawnSummary(),
+      "the handoff's summary left while the page the last row was pushed onto is out"
+    ).toEqual({ connected: true, text: true });
+
+    releaseNext.resolve();
+    await expect(cards).toHaveCount(roots + 1);
+    expect(
+      await drawnSummary(),
+      "the handoff's summary was drawn again after the page answered"
+    ).toEqual({ connected: true, text: true });
+    await expect(summary).toBeVisible();
+  } finally {
+    releaseNext.resolve();
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): reads six pages, moves a held root above an already-read cursor, then gates recovery.
 test("a thread omitted by a complete non-atomic refetch keeps its original Reply through the owed refetch", async ({
   browser,
