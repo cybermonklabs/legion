@@ -6,11 +6,12 @@
 // The command runs the test through testing.MainStart with testDeps, its own copy of the
 // dependencies go test passes there, and testing.MainStart is outside the Go 1 compatibility
 // promise: a Go release can change its signature or what testDeps must implement. The command
-// takes a test binary's flags and fails as a test binary does when the test fails. From the
-// repository's root, all four programs, and the listener alone:
+// takes a test binary's flags and fails as a test binary does when the test fails. Its
+// -test.timeout is 75m unless its arguments set one. From the repository's root, all four
+// programs, and the listener alone:
 //
-//	go -C packages/envoy run ./internal/headadds -test.v -test.timeout 75m
-//	go -C packages/envoy run ./internal/headadds -test.v -test.timeout 40m -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^listener$'
+//	go -C packages/envoy run ./internal/headadds -test.v
+//	go -C packages/envoy run ./internal/headadds -test.v -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^listener$'
 //
 // -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^<program>$' compares one program, where
 // <program> is listener, dispatch, intake-receiver or daemon.
@@ -22,11 +23,13 @@
 // receiver refuses to start with a setting it does not read, so none of its runs is given it. The
 // kept-lane sweep passes at a fixed phase of the wall clock's five-minute interval, so each
 // listener run lasts 5m20s, which holds a pass however the run's start falls, and then until the
-// listener has counted a pass on envoy_role_kept_sweep_passes_total.
+// listener has counted a pass on envoy_role_kept_sweep_passes_total, for at most another 5m20s: a
+// listener that has counted none by then fails the run.
 //
 // Each run's process stops as a clean stop does, or the run fails: at the run's end the test sends
-// it SIGTERM, and it exits within 30 seconds with status 0, the listener with status 1, or by that
-// SIGTERM.
+// it SIGTERM, and it exits within 30 seconds with status 0 or by that SIGTERM. The listener's
+// ordered stop exits with status 1, as its exit on a fatal error does, so a listener run passes
+// only with status 1 and the line that ordered stop logs, "received signal, shutting down".
 //
 // The head passes when:
 //   - it serves /metrics where the first run does, with the first run's series names less every
@@ -56,6 +59,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"slices"
 	"strings"
@@ -66,8 +70,13 @@ import (
 	"github.com/sjawhar/envoy/testwait"
 )
 
+const defaultTimeout = 75 * time.Minute
+
 func main() {
 	m := testing.MainStart(testDeps{}, []testing.InternalTest{{Name: "TestTheHeadAddsNoSeriesStateOrRequests", F: TestTheHeadAddsNoSeriesStateOrRequests}}, nil, nil, nil)
+	if err := flag.Set("test.timeout", defaultTimeout.String()); err != nil {
+		panic("headadds: set the default -test.timeout: " + err.Error())
+	}
 	os.Exit(storetest.RunProcesses(2, 1, func(int) int { return testwait.Run(m) }, false))
 }
 
@@ -79,6 +88,7 @@ type program struct {
 	setup       func(t *testing.T, root string)
 	closed      bool
 	stopStatus  int
+	stopLine    string
 	provision   func(t *testing.T, r *run)
 	drive       func(t *testing.T, r *run, binary string) (*process, string)
 	check       func(t *testing.T, first, second, head observation)
@@ -133,7 +143,7 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	p.provision(t, r)
 	before := r.state(t)
 	process, metrics := p.drive(t, r, binary)
-	o := r.observe(t, p.name, p.stopStatus, process, metrics, before, started)
+	o := r.observe(t, p.name, p.stopStatus, p.stopLine, process, metrics, before, started)
 	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks",
 		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks))
 	t.Logf("%s, %s: the requests it sent:\n%s", p.name, kind.label, counted(o.requests))
