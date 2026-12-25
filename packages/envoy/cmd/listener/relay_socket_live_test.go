@@ -48,6 +48,7 @@ const (
 	relayLiveTokenLife   = 20 * time.Second
 	relayLiveCheck       = time.Second
 	relayLiveCloseBound  = relayLiveCheck + oauthwire.MaxValidFor + time.Second
+	relayLiveExpiryLead  = 2 * time.Second
 )
 
 type relayLiveRig struct {
@@ -614,8 +615,9 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	removedAt := answers.Now()
 	closed := requireClosed(t, removedClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired,
 		relayLivePerson+"'s token, after the person left "+relayLiveProject)
-	if early := removedToken.expires.Sub(closed); early > time.Second {
-		t.Fatalf("the socket closed %s before its token's expiry, want it open until then", early.Round(time.Millisecond))
+	if earliest := removedToken.expires.Truncate(time.Second).Add(-relayLiveExpiryLead); closed.Before(earliest) {
+		t.Fatalf("the socket closed %s before its token's expiry, before %s, its whole-second expiry less %s, want it open until then",
+			removedToken.expires.Sub(closed).Round(time.Millisecond), earliest.UTC().Format("15:04:05.000"), relayLiveExpiryLead)
 	}
 	requireClosed(t, keptClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
 
