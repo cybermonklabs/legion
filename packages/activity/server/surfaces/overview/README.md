@@ -10,7 +10,6 @@ A comment does not show what you read.
 **Since check-in** comes first.
 **Done** lists the pull requests merged after the checkpoint and the issues that reached done.
 **Not merged** lists each open pull request of the selection with one record that holds it: a failing check on its current head, a requested change, a removal from the merge queue or a stopped automatic merge, or an open prerequisite of its issue.
-A row with none of these says "No recorded reason".
 A row shows the record's reason, source, time, age at the cutoff and link, all from that one record.
 The Pull requests surface reads the pull request records.
 The Overview adds the open prerequisite only when the pull request has no record of its own, and dates it from the first issue snapshot that holds the link.

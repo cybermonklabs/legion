@@ -118,7 +118,14 @@ const record = (
   kind: string,
   issueKey: string,
   at: number,
-  fields: { text?: string; state?: string; repo?: string; number?: number; credit?: string } = {},
+  fields: {
+    text?: string;
+    state?: string;
+    repo?: string;
+    number?: number;
+    credit?: string;
+    actor?: string;
+  } = {},
   received = at + 500
 ) => ({
   id: String(id),
@@ -126,8 +133,8 @@ const record = (
   issueKey,
   at,
   observedAt: received,
-  actor: "session-1",
-  actorKind: "session",
+  actor: fields.actor ?? "session-1",
+  actorKind: fields.actor ? "user" : "session",
   object: kind.startsWith("comment.") ? `comment-${id}` : "",
   text: fields.text ?? "",
   version: 0,
@@ -154,6 +161,10 @@ const records = [
   record(9, "comment.created", "DEMO-2", to - 3 * hour, { text: "A normal comment" }),
   record(10, "comment.created", "DEMO-2", to - 2.5 * hour, {
     text: "Decisions requested:\n1. Keep the pool at four?",
+  }),
+  record(11, "comment.created", "DEMO-2", to - 16 * hour, {
+    text: "The reader's own last comment",
+    actor: reader,
   }),
 ];
 
@@ -341,6 +352,8 @@ export async function overviewFixture(path = ":memory:") {
           cut();
         };
       },
+      /** S5: the Pulls stamp names this generation, but its prepared cut is gone, so the reader refuses. */
+      pullsCutMissing: () => changing(db, "pulls_cut", "1", "DELETE FROM pulls_cut"),
       /** S5: complete only from `completeFrom`. */
       pullsLoading: (completeFrom: number) =>
         preparation(

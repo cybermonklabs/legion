@@ -246,6 +246,15 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
       }
     expect(missing.throughs.doneThrough).toBe(iso(to));
     expect(missing.checkin.checkpoint.kind).toBe("explicit");
+    const ready = await (async () => {
+      restore();
+      const found = await read(f, {}, null);
+      f.flip.overviewMissing();
+      return found;
+    })();
+    expect(ready.checkin.checkpoint.kind).toBe("comment");
+    const unset = await read(f, {}, null);
+    expect(unset.checkin.checkpoint).toMatchObject({ kind: "window_start", comment: null });
     restore();
     await recovers(f);
   }));
@@ -304,6 +313,16 @@ test("S5 behind after a real failed Pulls refresh: the Pulls figures keep the la
     expect(failed.values.open).toEqual(baseline.open);
     expect(failed.claims.merged.detail).toContain("its refresh failed");
     await f.republish();
+    await recovers(f);
+  }));
+
+test("S5 stamped for this generation with no prepared cut: the reader refuses, and the Pulls figures are unknown with no row", () =>
+  withFixture(async (f) => {
+    const restore = f.flip.pullsCutMissing();
+    const refused = await read(f);
+    expect(refused.states).toMatchObject({ merged: "unknown", openPulls: "unknown" });
+    expect(refused.values).toMatchObject({ pulls: null, merged: [], open: [] });
+    restore();
     await recovers(f);
   }));
 
