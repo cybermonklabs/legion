@@ -449,7 +449,7 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
-		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
+		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, "", ""
 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
 	}
 	children := refs.IssueChildrenLateral("c", "a.key")
