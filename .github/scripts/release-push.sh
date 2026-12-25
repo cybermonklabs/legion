@@ -2,7 +2,7 @@
 set -euo pipefail
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
 
 is_plain_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
 
@@ -49,94 +49,6 @@ exit_removes=()
 on_exit_remove() {
   exit_removes+=("$1")
   trap 'rm -rf "${exit_removes[@]}"' EXIT
-}
-
-leak_engine_url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-leak_found=7
-leak_rules=''
-leak_engine=''
-
-leak_guard() {
-  local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
-  local setup="the leak guard could not run, so $write is refused and nothing was written:"
-  shift
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --) shift; texts=("$@"); break ;;
-      *) assets+=("$1"); shift ;;
-    esac
-  done
-  if [ -z "$leak_engine" ]; then
-    leak_rules="$(dirname -- "${BASH_SOURCE[0]}")/../private-names.toml"
-    [ -f "$leak_rules" ] ||
-      fail_error "$setup the rule file .github/private-names.toml is not in this checkout"
-    if [ -n "${RELEASE_PUSH_LEAK_ENGINE:-}" ]; then
-      leak_engine=$RELEASE_PUSH_LEAK_ENGINE
-    else
-      if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ]; then
-        dir=$(mktemp -d "$RUNNER_TEMP/release-push.XXXXXXXX")
-        cached="$RUNNER_TEMP/release-push-gitleaks-$leak_engine_sha256.tar.gz"
-      else
-        dir=$(mktemp -d)
-      fi
-      on_exit_remove "$dir"
-      archive=$dir/gitleaks.tar.gz
-      if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
-          fail_error "$setup the job's scanner archive could not be read"
-        reused=true
-      else
-        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
-          --output "$archive" "$leak_engine_url" ||
-          fail_error "$setup $leak_engine_url could not be fetched"
-      fi
-      printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
-      sha256sum --check --strict "$dir/SHA256SUMS" > /dev/null ||
-        fail_error "$setup the scanner archive is not the pinned bytes, sha256 $leak_engine_sha256"
-      if [ -n "$cached" ] && ! "$reused"; then
-        ln -T -- "$archive" "$cached" ||
-          fail_error "$setup the verified scanner archive could not be saved for the job"
-      fi
-      tar -xzf "$archive" -C "$dir" gitleaks ||
-        fail_error "$setup the fetched archive holds no gitleaks binary"
-      leak_engine=$dir/gitleaks
-    fi
-    printf 'release-push.sh leak guard probe\n' |
-      "$leak_engine" stdin --config "$leak_rules" --no-banner \
-        --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
-      status=$?
-    [ "$status" = 0 ] ||
-      fail_error "$setup gitleaks exited $status over a text no rule matches, so the rule file .github/private-names.toml does not parse, or this gitleaks refused it"
-  fi
-  for asset in "${texts[@]}"; do material+=$asset$'\n'; done
-  for asset in "${assets[@]}"; do
-    index=$((index + 1))
-    material+=$asset$'\n'
-    case $asset in
-      *.tgz | *.tar.gz)
-        listed=$(tar -tzf "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} could not be listed as a gzipped tar" ;;
-      *.zip)
-        listed=$(unzip -Z1 "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} could not be listed as a zip" ;;
-      *)
-        listed=$(cat -- "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} is no archive this lane lists and could not be read" ;;
-    esac
-    material+=$listed$'\n'
-  done
-  status=0
-  printf '%s' "$material" |
-    "$leak_engine" stdin --config "$leak_rules" --no-banner \
-      --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
-    status=$?
-  case $status in
-    0) ;;
-    "$leak_found")
-      fail_error "this repository's private-name rules refused $write, so nothing was written. Neither the text that matched nor the class it matched is printed here: this repository's Actions log is world-readable. Run .github/scripts/check-private-names.sh over what this step publishes, where a person alone reads it, to find it." ;;
-    *) fail_error "$setup gitleaks exited $status over the material of $write" ;;
-  esac
 }
 
 ssh_dir=''
@@ -362,7 +274,7 @@ readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v
 
 pin_commit_for() {
-  local tag=$1 listed mode text blob scratch tree date
+  local tag=$1 listed mode text blob scratch tree date pin_message
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
     fail_error "this clone has no tag $(quote_all "$tag")"
   [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
@@ -493,12 +405,6 @@ render_notes() {
 }
 
 case "$command" in
-  scan-release)
-    [ $# -ge 3 ] || fail_error "usage: release-push.sh scan-release <tag> <notes-file> <asset>..."
-    tag=$2 notes=$3
-    shift 3
-    leak_guard 'the release upload' "$@" -- "$tag" "$(<"$notes")"
-    ;;
   add-asset)
     usage='usage: release-push.sh add-asset <tag> <asset>'
     if [ $# -ne 3 ]; then
@@ -522,7 +428,6 @@ case "$command" in
     fi
     [ "$draft" = false ] ||
       fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
-    leak_guard 'the new asset upload to the published release' "$asset" --
     uploaded=0
     gh_wait_reset gh release upload "$tag" "$asset" --repo "$repo" || uploaded=$?
     if [ "$uploaded" -eq 0 ]; then
@@ -638,7 +543,6 @@ case "$command" in
         fail_error "fetching release tag $(quote_all "$tag") from origin failed"
     fi
     pin_commit_for "$tag" "$GITHUB_SHA"
-    leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
     deploy_key_env
     main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"

@@ -44,11 +44,6 @@ if $provider; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-script_dir=$(dirname -- "${BASH_SOURCE[0]}")
-
-scan() {
-  env -u GH_TOKEN -u GITHUB_TOKEN "$script_dir/release-push.sh" scan-release "$tag" "$notes" "$@"
-}
 
 write_sums() {
   local asset sum
@@ -95,7 +90,6 @@ if release=$(gh api "repos/$repo/releases/tags/$tag" 2>"$work/github-error"); th
         sums=("$work/SHA256SUMS")
       fi
       if [ "${#missing[@]}" -gt 0 ] || [ "${#sums[@]}" -gt 0 ]; then
-        scan "${missing[@]}" "${sums[@]}"
         if [ "${#missing[@]}" -gt 0 ]; then
           gh release upload --repo "$repo" "$tag" "${missing[@]}"
         fi
@@ -122,6 +116,5 @@ if $provider; then
   write_sums "$@"
   set -- "$@" "$work/SHA256SUMS"
 fi
-scan "$@"
 reserve_tag
 gh release create "$tag" --repo "$repo" --verify-tag --target "$sha" --title "$tag" --notes-file "$notes" "$@"

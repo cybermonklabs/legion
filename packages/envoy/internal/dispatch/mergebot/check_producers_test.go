@@ -69,7 +69,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			if err != nil || !record.Known {
 				t.Fatalf("initial CI record: known=%v, err=%v", record.Known, err)
 			}
-			given := append([]cievidence.CheckRun{run("pr-title", actionsApp, "success"), run("private-names", actionsApp, "success")}, tc.runs...)
+			given := append([]cievidence.CheckRun{run("pr-title", actionsApp, "success")}, tc.runs...)
 			record.Runs = slices.DeleteFunc(record.Runs, func(held cievidence.CheckRun) bool {
 				return slices.ContainsFunc(given, func(r cievidence.CheckRun) bool { return r.Name == held.Name })
 			})

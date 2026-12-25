@@ -1,0 +1,26 @@
+name: Pull request title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pull-request-title:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check-pr-title.sh
+          sparse-checkout-cone-mode: false
+      - name: Check pull request title
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$PR_TITLE" > "$RUNNER_TEMP/pull-request-title.txt"
+          bash .github/scripts/check-pr-title.sh "$RUNNER_TEMP/pull-request-title.txt"

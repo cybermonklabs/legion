@@ -11,36 +11,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-mkdir -p "$work/bin"
-cat > "$work/bin/leak-engine" <<'ENGINE'
-#!/usr/bin/env bash
-config='' code=1
-while [ $# -gt 0 ]; do
-  case $1 in
-    --config) config=$2; shift 2 ;;
-    --exit-code) code=$2; shift 2 ;;
-    *) shift ;;
-  esac
-done
-material=$(cat)
-grep -q '^title = ' "$config" 2> /dev/null || exit 1
-if [ -n "${LEAK_REFUSE:-}" ] && [[ $material == *"$LEAK_REFUSE"* ]]; then
-  echo "the stand-in engine found something" >&2
-  exit "$code"
-fi
-exit 0
-ENGINE
-chmod +x "$work/bin/leak-engine"
-export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
-leak_refuse=''
-leak_internal="internal"
-leak_host="quartz-lantern.$leak_internal.marble-otter"
-leak_rules_file="$script_dir/../private-names.toml"
-leak_rules_into() {
-  mkdir -p "$1/.github"
-  cp "$leak_rules_file" "$1/.github/private-names.toml"
-}
-
 identity() {
   git -C "$1" config user.name "release test"
   git -C "$1" config user.email "release-test@example.com"
@@ -131,16 +101,12 @@ deploy_run() {
   left=$(find "$dir/tmp" -mindepth 1 | wc -l)
 }
 
-echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "api rate_limit" ]; then
-  printf '%s\n' "$*" >> "$GH_TEST_DIR/rate-calls"
-  graphql=5000
-  [ -z "${GH_TEST_GRAPHQL_SPENT:-}" ] || graphql=0
-  jq -n --argjson graphql "$graphql" --argjson reset "$(($(date +%s) + 3600))" \
-    '{resources: {core: {remaining: 5000, reset: $reset}, graphql: {remaining: $graphql, reset: $reset}}}' |
+  jq -n --argjson reset "$(($(date +%s) + 3600))" \
+    '{resources: {core: {remaining: 5000, reset: $reset}, graphql: {remaining: 5000, reset: $reset}}}' |
     jq -r "$4"
   exit 0
 fi
@@ -158,44 +124,7 @@ case "$1 $2" in
     else
       echo "${GH_TEST_DRAFT:-false}"
     fi ;;
-  "api graphql")
-    if [[ " $* " != *" -f tag="* ]]; then
-      echo "a GraphQL call that is no release lookup: $*" >&2
-      exit 3
-    elif [ -n "${GH_TEST_GRAPHQL_SPENT:-}" ]; then
-      echo '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 1."}]}'
-      echo "gh: API rate limit already exceeded for installation ID 1." >&2
-      exit 1
-    else
-      case $GH_TEST_RELEASE in
-        none) echo none ;;
-        draft) echo true ;;
-        published) echo false ;;
-        odd) echo null ;;
-        *) echo "unknown GH_TEST_RELEASE $GH_TEST_RELEASE" >&2; exit 3 ;;
-      esac
-    fi ;;
-  "release view")
-    if [[ " $* " == *" --json name,body "* ]]; then
-      cat "$GH_TEST_DIR/name.md" "$GH_TEST_DIR/body.md"
-    elif [[ " $* " == *" --json body -q .body "* ]]; then
-      if [ -s "$GH_TEST_DIR/views" ]; then
-        reads=$(grep -c '^\[release\]\[view\].*\[--json\]\[body\]' "$GH_TEST_DIR/calls")
-        answers=$(wc -l < "$GH_TEST_DIR/views")
-        answer=$(sed -n "$((reads < answers ? reads : answers))p" "$GH_TEST_DIR/views")
-        if [ "$answer" = 404 ]; then
-          echo "release not found" >&2
-          exit 1
-        fi
-        cat "$GH_TEST_DIR/$answer"
-      else
-        cat "$GH_TEST_DIR/body.md"
-      fi
-    else
-      echo "view without --json name,body or --json body: $*" >&2
-      exit 3
-    fi ;;
-  "release upload" | "release edit" | "release create")
+  "release upload")
     if [ "$GH_TEST_FAIL" = "$2" ]; then
       echo "HTTP 502: the test failed this $2" >&2
       exit 1
@@ -205,7 +134,7 @@ case "$1 $2" in
       echo "ReleaseAsset.name already exists" >&2
       exit 1
     fi
-    if [ "$2" = upload ] && [[ " $* " != *" --clobber "* ]]; then
+    if [[ " $* " != *" --clobber "* ]]; then
       for arg in "${@:4}"; do
         [ "$arg" != --repo ] || break
         if grep -qxF -- "${arg##*/}" <<< "${GH_TEST_ASSETS:-}"; then
@@ -213,34 +142,23 @@ case "$1 $2" in
           exit 1
         fi
       done
-    fi
-    while [ $# -gt 1 ]; do
-      [ "$1" != --notes-file ] || cp "$2" "$GH_TEST_DIR/edited.md"
-      shift
-    done ;;
+    fi ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 GH
 chmod +x "$work/bin/gh"
 argv() { printf '[%s]' "$@"; }
 rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
-mkdir -p "$work/asset-tree/dist"
-printf 'built\n' > "$work/asset-tree/dist/index.js"
-tar -czf "$work/a.tgz" -C "$work/asset-tree" dist
-cp "$work/a.tgz" "$work/b.tgz"
-printf 'Pkg v1.0.1\n' > "$work/name.md"
-printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
 echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
 add_asset_calls=''
 add_asset_run() {
   local state=$1 fail=$2
   shift 2
   : > "$work/calls"
-  : > "$work/rate-calls"
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
     GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
-    LEAK_REFUSE="$leak_refuse" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+    PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -330,23 +248,6 @@ case "$1 $2" in
     done
     mkdir -p "$dir"
     for pattern in "${patterns[@]}"; do cp "$release/$pattern" "$dir/"; done ;;
-  "release upload")
-    assets=() clobber=false
-    shift 3
-    while [ $# -gt 0 ]; do
-      case $1 in
-        --repo) shift 2 ;;
-        --clobber) clobber=true; shift ;;
-        *) assets+=("$1"); shift ;;
-      esac
-    done
-    for asset in "${assets[@]}"; do
-      if [ -e "$release/${asset##*/}" ] && ! "$clobber"; then
-        echo "asset under the same name already exists: [${asset##*/}]" >&2
-        exit 1
-      fi
-    done
-    for asset in "${assets[@]}"; do cp "$asset" "$release/"; done ;;
   *) echo "unexpected gh call: $*" >&2; exit 3 ;;
 esac
 GH
@@ -559,7 +460,7 @@ check "pushes: github-actions[bot] wrote it, and its message names the release" 
 check "pushes: the clone's HEAD, index and work tree are as they were" \
   "$(is "$(git -C "$pp/a" rev-parse HEAD)|$(git -C "$pp/a" status --porcelain)" "$release|")"
 check "pushes: the key and the pinned host keys were owner-only while the push ran" \
-  "$(contains "$seen" '^600 key$')"
+  "$(is "$(contains "$seen" '^600 key$')|$(contains "$seen" '^600 known_hosts$')" 'true|true')"
 check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
 push_pin legion-envoy-v9.9.9
 check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
@@ -663,95 +564,6 @@ check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing 
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
 
 echo
-echo "Case: the leak guard refuses each write to GitHub, and lets a clean one through"
-mkdir -p "$work/leak-tree/dist"
-: > "$work/leak-tree/dist/$leak_host.txt"
-tar -czf "$work/leaky-member.tgz" -C "$work/leak-tree" dist
-cp "$work/a.tgz" "$work/$leak_host.tgz"
-printf 'd41d8cd98f00b204e9800998ecf8427e  legion-%s.tar.gz\n' "$leak_host" > "$work/SHA256SUMS"
-printf 'not a gzipped tar at all\n' > "$work/broken.tgz"
-printf 'Pkg v1.0.1\n' > "$work/name.md"
-leak_refuse=$leak_host
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, refused over the asset's file name: exits 1, the stub logged the read alone" \
-  "$(is "$rc|$calls" "1|$rest_view")"
-leak_refuse=''
-add_asset_run published "" pkg-v1.0.1 "$leak_host.tgz"
-check "add-asset's upload, a passing engine: uploaded, without --clobber" \
-  "$(is "$rc|$calls" "0|$rest_view"$'\n'"$(argv release upload pkg-v1.0.1 "$leak_host.tgz" --repo example/repo)")"
-
-scan() {
-  set +e
-  out=$(LEAK_REFUSE="$leak_refuse" "${scanner:-$release_push}" scan-release pkg-v1.0.1 "$@" 2>&1)
-  rc=$?
-  set -e
-}
-printf 'Notes naming %s.\n' "$leak_host" > "$work/leaky-notes"
-printf 'Public notes.\n' > "$work/clean-notes"
-leak_refuse=$leak_host
-scan "$work/leaky-notes" "$work/a.tgz"
-check "private names in release notes refuse publishing without printing the name" \
-  "$(is "$rc|$(contains "$out" 'private-name rules refused')|$(contains "$out" "$leak_host")" '1|true|false')"
-scan "$work/clean-notes" "$work/leaky-member.tgz"
-check "private names in archive member names refuse publishing" "$(is "$rc" 1)"
-scan "$work/clean-notes" "$work/SHA256SUMS"
-check "private names in non-archive contents refuse publishing" "$(is "$rc" 1)"
-leak_refuse=''
-scan "$work/clean-notes" "$work/broken.tgz"
-check "an unreadable archive refuses publishing and names its position, not its name" \
-  "$(is "$rc|$(contains "$out" 'asset 1 of 1 could not be listed')|$(contains "$out" 'broken\.tgz')" '1|true|false')"
-scan "$work/clean-notes" "$work/a.tgz"
-check "the same scanner accepts a valid public archive and notes" "$(is "$rc" 0)"
-
-mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
-leak_rules_into "$work/scanner-checkout"
-cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
-cp "$work/bin/leak-engine" "$work/gitleaks"
-tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
-scanner_digest=$(sha256sum "$work/scanner.tar.gz")
-scanner_digest=${scanner_digest%% *}
-scanner_script="$work/scanner-checkout/.github/scripts/release-push.sh"
-while IFS= read -r line; do
-  case $line in
-    leak_engine_sha256=*) printf 'leak_engine_sha256=%s\n' "$scanner_digest" ;;
-    *) printf '%s\n' "$line" ;;
-  esac
-done < "$release_push" > "$scanner_script"
-chmod +x "$scanner_script"
-cat > "$work/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-set -euo pipefail
-while [[ $1 != --output ]]; do shift; done
-[[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
-touch "$GH_TEST_DIR/downloaded-scanner"
-cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
-CURL
-chmod +x "$work/bin/curl"
-cached_scan() {
-  GITHUB_ACTIONS=true GH_TEST_DIR="$work" PATH="$work/bin:$PATH" RUNNER_TEMP="$1" \
-    RELEASE_PUSH_LEAK_ENGINE='' scanner="$scanner_script" scan "$work/clean-notes" "$work/a.tgz"
-}
-cached_scan "$work/runner"
-check "the first scan downloads and uses a pinned scanner" "$(is "$rc" 0)"
-cached_scan "$work/runner"
-check "another scan in that job reuses the pinned archive" "$(is "$rc" 0)"
-cached_scan "$work/cold-runner"
-check "a separate job refuses a scan during the outage" "$(is "$rc" 1)"
-printf 'not the pinned archive\n' > "$work/runner/release-push-gitleaks-$scanner_digest.tar.gz"
-cached_scan "$work/runner"
-check "the archive bytes are checked again before scanning" \
-  "$(is "$rc|$(contains "$out" 'archive is not the pinned bytes')" '1|true')"
-rm -f "$work/bin/curl"
-
-leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
-git -C "$pp/a" tag "$leak_pin_tag" "$release"
-pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
-push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
-check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
-  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
-push_pin "$leak_pin_tag"
-check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
-  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 echo "Case: check-built accepts a build of the Claude Envoy plugin and refuses what no build holds, writing nothing"
 pb="$work/built"
 tars="$pb/trees"
@@ -1491,4 +1303,4 @@ orphans_run
 check "fold-orphans: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-orphans: no package directory given')" "1||true")"
 
-summary "release-push.sh and release workflow publishers"
+summary "release-push.sh"

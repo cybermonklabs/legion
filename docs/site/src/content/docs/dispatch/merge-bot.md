@@ -956,9 +956,9 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
-  Actions (App 15368). It also accepts `private-names` from that App,
-  `merge-bot` from App 5341240 and `Dispatch verification` from App 5341305. A recorded split workflow instead
-  requires `ci-ok`, `pr-title` and `merge-bot`.
+  Actions (App 15368). The ruleset may also require `merge-bot` from App 5341240 and
+  `Dispatch verification` from App 5341305. A recorded split workflow requires `ci-ok` and
+  `pr-title` from App 15368 and `merge-bot` from App 5341240.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
@@ -969,18 +969,15 @@ retains the collected evidence, including an unsuccessful check.
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
   protection. It verifies `ci.yaml` on `main` by its Git blob hash. The workflow must trigger on
-  pull requests and on pushes to `automation/merge-bot/**` alone, and `ci` must be its one job,
-  since GitHub lists a skipped job in a run and the bot judges a staging run only when it lists
-  `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
-  not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft: any `if` but `main`'s draft condition under `main`'s name expression, or none; the draft
-  condition under the name `ci`; and `pull_request` types that leave out `opened`, `synchronize`
-  or `reopened`, or, for the job that skips drafts, `ready_for_review`. `ci` must run for every
-  pull request into `main`, so the check refuses any `branches`, `branches-ignore`, `paths` or
-  `paths-ignore` filter on the `pull_request` trigger, whatever its value, without reading its
-  patterns. A recorded split workflow must have `merge_group`.
+  pull requests and on pushes to `automation/merge-bot/**` alone. `ci` must be its only job
+  because GitHub includes skipped jobs in its job list and the merge bot expects one job on a
+  staging run. The job runs on every staging push and on every pull request head that is ready
+  for review. A job with the literal name `ci` or no explicit name must run unconditionally.
+  A job that skips drafts must use the workflow's paired condition and name expression so a
+  skipped draft cannot satisfy the required `ci` check. The `pull_request` trigger must cover
+  `opened`, `synchronize`, and `reopened`, plus `ready_for_review` when the job skips drafts.
+  Any `branches`, `branches-ignore`, `paths` or `paths-ignore` filter on that trigger fails.
+  A recorded split workflow must have `merge_group`.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
   GitHub Actions staging push.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
@@ -1010,7 +1007,6 @@ retains the collected evidence, including an unsuccessful check.
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
-- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

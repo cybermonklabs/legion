@@ -262,7 +262,7 @@
 ["TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace"]	300
 ["TestReadyAddsNoRepositoryList"]	300
 ["TestReadyHoldsAStackedLayerToTheRulesetsChecks"]	300
-["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]	300
+["TestReadyRefusesAMissingRulesetCheckBeforeMergeability"]	300
 ["TestReadyRefusesAnUnreadDefaultBranch"]	300
 ["TestReadyRequiresTheRulesetsChecksAlone"]	300
 ["TestReauditManualQueueRemoval"]	300
@@ -334,11 +334,11 @@
 ["TestStagingPermanentBuildFailureEndsAtTheDatabaseBound"]	300
 ["TestStagingProgressSurvivesADeletedIssue"]	300
 ["TestStagingPushRunACancelledJobRunsTheGroupAgain"]	300
-["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]	300
 ["TestStagingPushRunAMemberWhoseOwnTestFailedLeaves"]	300
 ["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300
 ["TestStagingPushRunCancellationRecoversSameMembers"]	300
 ["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300
+["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300
 ["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300
 ["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300
 ["TestStagingPushRunRequiresItsOwnCIOK"]	300
@@ -384,6 +384,6 @@
 ["TestUnobservedQueueEndExpiresWithoutAnInventedOutcome"]	300
 ["TestUnreadableArtifactCanRecoverBeforeReachEnds"]	300
 ["TestWatchedGroupReadFailuresExpireAtOutcomeReach"]	300
-["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]	300
+["TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers"]	300
 ["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300
 ["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300
