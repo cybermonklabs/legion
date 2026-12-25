@@ -1,6 +1,0 @@
---- a/packages/daemon/internal/prompts/roles/architect.md
-+++ b/packages/daemon/internal/prompts/roles/architect.md
-@@ -101,3 +101,2 @@
- - **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`, with roles ordered in `steps`. Give each task a `size` for its expected working time: a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`. Put each task's skills and docs on `Skills:` and `Docs:` lines. You are your issue's planner: without a named `planner` step, your task text is the plan. Register a version with `register_plan`.
--  - When the plan in force is still version 0 of the default steps with a `planner` step, and no `plan_task` block in `plan.md` has `steps`, `owner`, `issue`, `merges`, `parent` or the id `default`, add on your next edit of `plan.md` a top-level `plan_task` block with id `default` and no `steps`, and set the `parent` of each other block to `dispatch://<issue>/artifact/plan-md#b-default`, with the rest of each block unchanged; the current work can continue without this edit.
- - **Task decisions.** Answer scope, approved-design and plan-authority questions, and plan departures, in the task's thread. Put later decisions in the task's text. Send the recorded decision's link to a running step.
