@@ -775,10 +775,12 @@ class SizeRatchetTest(unittest.TestCase):
                     size_ratchet, "base_exceptions", return_value=({}, "fixture")
                 ),
             ):
-                size_ratchet.check(head, self.work)
+                compared_base, compared_graph = size_ratchet.check(head, self.work)
             finding = f"{LABEL}: unlisted test budget (medium, moderate, 180)"
             self.assertIn(finding, (self.work / "test-size-problems").read_text())
             self.assertEqual((self.work / "test-size-inherited").read_text(), "")
+            self.assertEqual(compared_base, os.environ["LEGION_BASE_SHA"])
+            self.assertIs(compared_graph, base)
             query.assert_called_once()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):

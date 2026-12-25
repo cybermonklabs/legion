@@ -192,10 +192,14 @@ function scan(file, text) {
     if (container === source) return "always";
     const guard = ts.isBlock(container) ? container.parent : container;
     const branch = guard === container ? node.parent : container;
-    if (!ts.isIfStatement(guard) || guard.parent !== source || guard.thenStatement !== branch)
-      return null;
-    const condition = guard.expression;
-    return ts.isCallExpression(condition) &&
+    if (!ts.isIfStatement(guard) || guard.parent !== source) return null;
+    const condition = ts.skipParentheses(guard.expression);
+    if (condition.kind === ts.SyntaxKind.TrueKeyword)
+      return guard.thenStatement === branch ? "always" : null;
+    if (condition.kind === ts.SyntaxKind.FalseKeyword)
+      return guard.elseStatement === branch ? "always" : null;
+    return guard.thenStatement === branch &&
+      ts.isCallExpression(condition) &&
       condition.arguments.length === 0 &&
       callee(condition.expression) === "isParallelWorker"
       ? "parallel"

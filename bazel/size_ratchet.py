@@ -362,7 +362,7 @@ def base_graph(base, scratch):
     try:
         with contextlib.chdir(tree):
             return RuleGraph.load(
-                pattern='kind(".*_test rule", //...)',
+                pattern='kind("(.*_test|service_test_binary) rule", //...)',
                 startup_flags=(
                     "--batch",
                     f"--output_base={tree.parent / 'size-base-output'}",
@@ -713,7 +713,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
         head = read_exceptions(EXCEPTIONS.read_bytes(), EXCEPTIONS)
     except (OSError, ValueError) as error:
         problems.append(str(error))
-    base = files = earlier = None
+    base = files = earlier = comparison_graph = None
     relative = []
     try:
         base = change_base()
@@ -732,7 +732,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             compare_timeout_pins(rc, pins, old_rc, old_pins, relative)
             before, source = base_exceptions(base, files)
             if base_rules is None:
-                earlier = earlier_state(base_graph(base, scratch), before, caps)
+                saved_graph = base_graph(base, scratch)
+                earlier = earlier_state(saved_graph, before, caps)
             else:
                 try:
                     with base_rules.open() as answer:
@@ -740,6 +741,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                     earlier = earlier_state(saved_graph, before, caps)
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
                     raise ValueError(f"{base_rules}: {error}") from error
+            comparison_graph = saved_graph
             compare(head, budgets, before, caps, relative, earlier.budgets)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
@@ -793,4 +795,4 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     (scratch / "test-case-warnings").write_text(
         "".join(f"{warning}\n" for warning in case_warnings)
     )
-    return base if files is not None else None
+    return (base if files is not None else None), comparison_graph
