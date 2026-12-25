@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-python3 -B - "${1:-$(dirname "$here")}" <<'PY'
+python3 -B - "${1:-$(dirname "$here")}" "$here" <<'PY'
 import base64
 import hashlib
 import json
@@ -14,6 +14,9 @@ import sys
 import tempfile
 
 tools = Path(sys.argv[1]).resolve()
+sys.path.insert(0, sys.argv[2])
+from external_runner_fixture import check_receipt, pin_fixture
+
 added = set("""
 TestACountStoredBetweenTheFirstFramesReadAndItsPlaceIsNoticed
 TestAFailedRightsCheckKeepsTheNoticeOwed
@@ -100,6 +103,7 @@ try:
     (local / "render").mkdir()
     shutil.copy2(tools / "render/step1.sh", local / "render/step1.sh")
     shutil.copy2(tools / "render/kept-preflight.py", local / "render/kept-preflight.py")
+    shutil.copytree(tools / "step1", local / "step1")
     for source in (tools / "inputs/step1-m9/kept-nv").iterdir():
         if source.is_file():
             shutil.copy2(source, kept / source.name)
@@ -117,7 +121,9 @@ try:
     old_selector = ("^(" + "|".join(sorted((previous_names - added) | {"TestTheWorkerKeepsQ"})) + ")$").encode()
     assert hashlib.sha256(old_selector).hexdigest() == "2ef49ebbd37e24b69c761a529036436ec6a48586cba92123242aa23bb9d6e57b", "the stale fixture is not the original executed inventory"
 
-    remote = local / "inputs/legion-remote-test.sh"
+    external = work / "external"
+    external.mkdir()
+    remote = external / "legion-remote-test.sh"
     remote.write_text('''#!/usr/bin/env python3
 import json
 from pathlib import Path
@@ -127,6 +133,7 @@ out = Path(args[args.index("--out") + 1])
 out.with_suffix(".job.json").write_text(json.dumps({"sh": args[args.index("--sh") + 1]}))
 ''')
     remote.chmod(0o755)
+    bundle = pin_fixture(tools, local, remote)
     repo = work / "repo"
     repo.mkdir()
     test_file = repo / "packages/envoy/internal/dispatch/refs/inventory_test.go"
@@ -136,7 +143,7 @@ out.with_suffix(".job.json").write_text(json.dumps({"sh": args[args.index("--sh"
         result = run("/usr/bin/git", "-C", str(repo), *args)
         assert result.returncode == 0, result.stdout
     head = run("/usr/bin/git", "-C", str(repo), "rev-parse", "HEAD").stdout.strip()
-    env = {**os.environ, "HEAD": head, "BASE": head, "REPO_GIT": str(repo / ".git"), "STEP1_DIR": str(step)}
+    env = {**os.environ, "FROZEN_REMOTE_TEST_DIR": str(bundle), "HEAD": head, "BASE": head, "REPO_GIT": str(repo / ".git"), "STEP1_DIR": str(step)}
 
     def render(label, body, want):
         (kept / "combined-job.sh").write_text(body)
@@ -165,6 +172,7 @@ out.with_suffix(".job.json").write_text(json.dumps({"sh": args[args.index("--sh"
     render("pattern", replace_selector(script, b"^TestTheWorkerKeepsQOf.*$"), 1)
     render("invalid-base64", script.replace(base64.b64encode(selector).decode(), "!invalid!"), 1)
     _, out = render("corrected", script, 0)
+    check_receipt(out.with_suffix(".remote-test.receipt"), remote)
     rendered = json.loads(out.read_text())["sh"]
     assert payload(rendered, "ckept.re") == selector, "the rendered Job executes a different selector"
     judge = work / "judge.py"

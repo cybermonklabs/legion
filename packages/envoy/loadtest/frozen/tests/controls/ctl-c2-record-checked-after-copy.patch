@@ -1,14 +1,14 @@
 --- a/collect-inputs.sh
 +++ b/collect-inputs.sh
-@@ -45,7 +45,6 @@
- for p in "${paths[@]}"; do
-   case $p in /* | *..*) echo "collect-inputs.sh: $p is not a path inside $src" >&2; exit 1 ;; esac
+@@ -55,7 +55,6 @@
+   public_input "$p" || exit 1
    [ -f "$src/$p" ] || { echo "collect-inputs.sh: no file $src/$p" >&2; exit 1; }
 -  of_record "$src/$p" "$p" || exit 1
- done
- for p in "${paths[@]}"; do
-   mkdir -p "$here/inputs/$(dirname "$p")"
-@@ -59,6 +58,7 @@
+   case $p in
+     step2-m9/page/cpagefz.sh | step2-m9/write-lag/clag/clag-body.sh)
+       grep -q '^frozen_browser_runtime ' "$src/$p" && grep -q 'frozen_browser_run env ' "$src/$p" ||
+         { echo "collect-inputs.sh: $src/$p lacks the declared browser runtime. Synchronize its active source before collection." >&2; exit 1; }
+@@ -83,6 +82,7 @@
      exit 1
    fi
    mv "$here/inputs/$p.tmp" "$here/inputs/$p"

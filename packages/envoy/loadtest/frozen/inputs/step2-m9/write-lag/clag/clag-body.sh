@@ -1,7 +1,5 @@
-# clag-body.sh: c-lag of Verification v23 at the frozen head, in one builds Job, run by
-# legion-remote-test.sh --browser --second-ref <BASE> --sh at the head's repository root. make-clag.sh
-# puts before this text EXPECT_HEAD, EXPECT_BASE and one CTL_<name> variable (commit and base64 patch)
-# for each control. It:
+# clag-body.sh runs at EXPECT_HEAD with the base checkout at RT_SECOND_ROOT.
+# The payload defines the declared browser runtime provider and each control's commit and patch.
 #   1. starts a PostgreSQL 18 of its own (pg_textsearch and pg_stat_statements preloaded) under the
 #      work directory, which cold.sh can stop, drop from the page cache and start again;
 #   2. builds the base's and the head's servers, seeds the corpus of production's sizes (ten copies of
@@ -31,11 +29,9 @@ say "JOB pod=${PROOF_POD_NAME:-?} node=${PROOF_NODE_NAME:-?} job=${PROOF_JOB_NAM
 [ "$(git -C "$base" rev-parse HEAD)" = "$EXPECT_BASE" ] || fail "the second checkout is $(git -C "$base" rev-parse HEAD), not BASE $EXPECT_BASE"
 say "HEAD $EXPECT_HEAD BASE $EXPECT_BASE"
 say "FILL-PASSES $(grep -E '^\s*backlinkCountPassesShipped\s*=' "$root/packages/envoy/cmd/dispatch/settings_backlink_count.go" | tr -s ' \t' ' ')"
+frozen_browser_runtime "$root" "$W/runtime" || fail "declared browser runtime"
 
 # ---- PostgreSQL ------------------------------------------------------------------------------------
-PGBIN=$(dirname "$(readlink -f "$(command -v pg_ctl || echo /usr/lib/postgresql/18/bin/pg_ctl)")")
-[ -x "$PGBIN/initdb" ] || PGBIN=/usr/lib/postgresql/18/bin
-export PGBIN PATH="$PGBIN:$PATH"
 PGPORT_OWN=5440
 export COLD_PGDATA=$W/pg COLD_PGLOG=$W/pg.log
 "$PGBIN/initdb" -D "$COLD_PGDATA" -U postgres --auth=trust -E UTF8 --locale-provider=icu --icu-locale=en-US --locale=C.UTF-8 --no-sync > "$W/initdb.log" 2>&1 || {
@@ -513,7 +509,7 @@ group() {
   # this script): the case's timed runs are inside the spec, so the case is the window.
   kept_begin "$db" "$db"
   started_at=$(date -u +%FT%T.%3NZ)
-  (cd packages/dispatch && env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" DISPATCH_E2E_PROCESSES=2 \
+  (cd packages/dispatch && frozen_browser_run env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" DISPATCH_E2E_PROCESSES=2 \
     DISPATCH_E2E_LOG_DIR="$logs" DISPATCH_E2E_B_ENV=DISPATCH_TEST_BACKLINK_WORKER=0 \
     DISPATCH_E2E_COLD_SCRIPT="$W/cold.sh" CI=1 \
     bunx playwright test --config e2e/playwright.config.ts "$SPEC" --project=chromium \
@@ -638,10 +634,6 @@ grep -h 'msg="dispatch: backlink count queue"' "$LAST_LOGS/dispatch-a.log" 2> /d
 grep -h 'msg="dispatch: backlink count queue"' "$LAST_LOGS/dispatch-b.log" 2> /dev/null | head -n 3 | sed "s/^/$P-QUEUE-LINE-HEAD-B /"
 
 # ---- the controls ----------------------------------------------------------------------------------
-# control <name> <commit> <patch (base64)> <case title>: the head's tree with the control commit's
-# change, each changed file checked equal to that commit's, its server built, and the case it must
-# fail; then the head's files again. A control that cannot be applied or built is said and skipped,
-# so the controls after it still run.
 control() {
   local name=$1 commit=$2 patch=$3 title=$4 files
   if [ -n "${CLAG_ONLY:-}" ] && ! [[ control-$name =~ $CLAG_ONLY ]]; then return 0; fi

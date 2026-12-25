@@ -1,7 +1,6 @@
 --- a/collect-inputs.sh
 +++ b/collect-inputs.sh
-@@ -21,7 +21,7 @@
- # of_record <file> <path>: fails, with both sha256s, where <path> has a record that <file> is not.
+@@ -34,6 +34,6 @@
  of_record() {
    local want got
 -  [ -n "${record[$2]:-}" ] || return 0

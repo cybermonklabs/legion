@@ -1,6 +1,6 @@
 --- a/inputs/step2-m9/page/cpagefz.sh
 +++ b/inputs/step2-m9/page/cpagefz.sh
-@@ -71,24 +71,6 @@
+@@ -79,24 +79,6 @@
  BASE_NEWEST=$(find "$BASE_ROOT/packages/envoy/internal/dispatch/store/migrations" -name '*.up.sql' -printf '%f\n' | sort | tail -1 | cut -d_ -f1)
  say "BASE_NEWEST $BASE_NEWEST"
  
@@ -22,10 +22,10 @@
 -  fail "the awaited-save inventory at $HEAD_SHA"
 -fi
 -
- # ---- PostgreSQL --------------------------------------------------------------------------------
- initdb -D "$W/pg" -U postgres --auth=trust -E UTF8 --locale-provider=icu --icu-locale=en-US --locale=C.UTF-8 --no-sync \
-   > "$W/initdb.log" 2>&1 || {
-@@ -114,6 +96,24 @@
+ frozen_browser_runtime "$HEAD_ROOT" "$W/runtime" || fail "declared browser runtime"
+ PGPORT=5433
+ say "TOOLS $(go version) bun $(bun --version) node $(node --version) $(postgres --version)"
+@@ -126,6 +108,24 @@
    say "BUILT $out from $tree sha256=$(sha256sum "$out" | cut -c1-64) seconds=$((SECONDS - started))"
  }
  build_server "$HEAD_ROOT" "$W/dispatch-head"
@@ -47,6 +47,6 @@
 +  grep -vE '^\s+at |^\s*$' "$W/inventory.log" | head -120 | cut -c1-600 | sed "s|^|$P-AWAITED-SAVE-INVENTORY-LOG \| |"
 +  fail "the awaited-save inventory at $HEAD_SHA"
 +fi
- # main's server lacks two test hooks the head's awaited acts call between runs: the removal of a
- # test's artifact and the insert suggestion mark. Their files from the head, and the refs function
- # the removal calls, are laid over main's tree for its build only (as INFRA-6776's cbrowser.sh laid
+ # Only absent test-hook files are added to the base; existing base implementations stay unchanged.
+ BASE_OVERLAY=('packages/envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_~test_remove+post.go'
+   'packages/envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_~test_suggestion-mark+post.go'

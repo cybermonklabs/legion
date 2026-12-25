@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory() as directory:
     result = judge()
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("\nMATCH ") + result.stdout.startswith("MATCH ") == 5, result.stdout
+    framed = run / "keep/fixture-step1-ckept-3/pod.log"
+    plain = framed.read_text()
+    framed.write_text("\n".join("\x16" + line for line in plain.splitlines()) + "\n")
+    result = judge()
+    assert result.returncode == 0 and "MATCH step1-ckept-3 " in result.stdout, result.stdout + result.stderr
+    framed.write_text(plain)
     for name, record in (("step1-ckept-2", history["step1-ckept-2"]), ("step1-ckept-3", history["step1-ckept-3"])):
         path = run / "keep" / ("fixture-" + name) / "pod.log"
         original = path.read_text()

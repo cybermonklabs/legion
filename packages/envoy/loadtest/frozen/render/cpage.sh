@@ -2,10 +2,10 @@
 # render/cpage.sh <line>: one of c-page's 27 timed queue lines (c1-c5, i1-i5, k3c-k9i, p, v25ct,
 # v25cn, v25it, v25in, v25fct, v25fcn, v25fit, v25fin, v25w10c, v25w10i) or its four trace lines
 # (trc1, trc2, tri1, tri2) as fzsubmit.sh renders it,
-# written to $OUT; creates nothing. Its preamble is M9's (fz-M9-<line>.pre: the line's plan, made by
-# prepare-H.py and prepare-v25.sh) with HEAD_SHA set to CPAGE_HEAD (the c-page harness at the frozen
-# head), BASE_SHA to BASE, FROZEN_HEAD to HEAD, and each control's commit to the one CPAGE_CONTROLS
-# names ("ctl<n> <commit>" lines).
+# written to $OUT; creates no Jobs. FROZEN_REMOTE_TEST_DIR must name the external pinned runner
+# directory. Each invocation writes <OUT without .json>.remote-test.receipt beside the render.
+# Its preamble uses CPAGE_HEAD for HEAD_SHA, BASE for BASE_SHA, HEAD for FROZEN_HEAD, and the
+# control commits in CPAGE_CONTROLS ("ctl<n> <commit>" lines).
 # v25fct, v25fcn, v25fit and v25fin run the plans of v25ct, v25cn, v25it and v25in under labels of
 # their own (..._status_first), and they and control 10 (v25w10c, v25w10i) decide the status move's
 # first-save bound alone (JUDGES=first-save). Both of their servers close a connection idle for
@@ -21,13 +21,14 @@
 # whose declared specs, the words after the last "--" of its command, hold the row's spec at
 # CPAGE_HEAD; the render prints it and stops if no target or more than one holds the spec.
 set -euo pipefail
-line=${1:?usage: cpage.sh <line>|shard|ctl7}
+line=${1:?usage: FROZEN_REMOTE_TEST_DIR=<external directory> cpage.sh <line>|shard|ctl7}
 : "${OUT:?OUT names the Job file}" "${HEAD:?}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}" "${CPAGE_FIRST_SAVE_POOL_IDLE:?CPAGE_FIRST_SAVE_POOL_IDLE is a count of seconds such as 15s}"
 case $CPAGE_POOL_IDLE in production | harness) ;; *) echo "cpage.sh: CPAGE_POOL_IDLE is production or harness, not $CPAGE_POOL_IDLE" >&2; exit 1 ;; esac
 [[ $CPAGE_FIRST_SAVE_POOL_IDLE =~ ^[1-9][0-9]*s$ ]] || { echo "cpage.sh: CPAGE_FIRST_SAVE_POOL_IDLE is a count of seconds such as 15s, not $CPAGE_FIRST_SAVE_POOL_IDLE" >&2; exit 1; }
 frozen=$(cd "$(dirname "$0")/.." && pwd)
 dir=${CPAGE_DIR:-$frozen/inputs/step2-m9/page}
-R=$frozen/inputs/legion-remote-test.sh
+. "$frozen/runtime/frozen-remote-test.sh"
+frozen_remote_test_select
 prefix=${OUT%.json}
 row_spec=e2e/backlink-count-first-drawing.e2e.ts
 # row_shard <commit>: the row's shard at <commit>. No Bazel runs at render time, so its
@@ -148,8 +149,8 @@ case $line in
   shard)
     label=$(row_shard "$CPAGE_HEAD")
     echo "cpage.sh: the first-drawing row's shard at $CPAGE_HEAD is $label" >&2
-    sh=$(cat "$dir/shard32.sh")
-    "$R" --ref "$CPAGE_HEAD" --browser --class build-nosandbox-spot --cpus 8 --mem 24Gi --work-disk 60Gi --artifacts /work/shard-out \
+    sh=$(cat "$frozen/runtime/browser-provider.sh" "$dir/shard32.sh")
+    frozen_remote_test "$prefix.remote-test.receipt" --ref "$CPAGE_HEAD" --class build-nosandbox-spot --cpus 8 --mem 24Gi --work-disk 60Gi --artifacts /work/shard-out \
       --title "INFRA-7290 frozen c-page shard ${label##*_} row at $CPAGE_HEAD" --dry-run --out "$prefix.rt.log" --sh "${sh//e2e_full_shard_32/${label#*:}}"
     cp "$prefix.rt.job.json" "$OUT"
     exit
@@ -159,9 +160,10 @@ case $line in
     [[ $ctl7 =~ ^[0-9a-f]{40}$ ]] || { echo "cpage.sh: no ctl7 in $CPAGE_CONTROLS" >&2; exit 1; }
     label=$(row_shard "$CPAGE_HEAD")
     echo "cpage.sh: the first-drawing row's shard at $CPAGE_HEAD is $label" >&2
-    q='B="npx --yes @bazel/bazelisk"; query() { echo "== $1 $(git rev-parse HEAD)"; $B query --output=build '"$label"' 2> /tmp/query-$1.err | grep -E "^  (name|tags) =|backlink-count-first-drawing" | sed "s/^/CTL7-QUERY $1 /"; echo "CTL7-QUERY-EXIT $1 ${PIPESTATUS[0]}"; }; query ctl7'
-    q="$q; git fetch -q --depth 1 https://github.com/cybermonklabs/legion $CPAGE_HEAD && git checkout -q $CPAGE_HEAD && query head"
-    "$R" --ref "$ctl7" --browser --class build-nosandbox-spot --cpus 4 --mem 16Gi \
+    q=$(cat "$frozen/runtime/browser-provider.sh")
+    q+=$'\n''set -uo pipefail; setup=$(mktemp -d "${TMPDIR:?}/cpage-query.XXXXXXXX") || exit 3; frozen_browser_bazel "$PWD" "$setup" || exit 3; query() { local status=0; echo "== $1 $(git rev-parse HEAD)"; "$BAZEL" query --output=build '"$label"' > "$setup/query-$1.build" 2> "$setup/query-$1.err" || status=$?; cat "$setup/query-$1.err" >&2; grep -E "^  (name|tags) =|backlink-count-first-drawing" "$setup/query-$1.build" | sed "s/^/CTL7-QUERY $1 /"; echo "CTL7-QUERY-EXIT $1 $status"; return "$status"; }; status=0; query ctl7 || status=1'
+    q="$q; git fetch -q --depth 1 https://github.com/cybermonklabs/legion $CPAGE_HEAD && git checkout -q $CPAGE_HEAD && query head || status=1; exit \"\$status\""
+    frozen_remote_test "$prefix.remote-test.receipt" --ref "$ctl7" --class build-nosandbox-spot --cpus 4 --mem 16Gi \
       --title "INFRA-7290 frozen c-page control 7 tags at $CPAGE_HEAD" --dry-run --out "$prefix.rt.log" --sh "$q"
     cp "$prefix.rt.job.json" "$OUT"
     exit
@@ -201,10 +203,10 @@ echo "FROZEN_HEAD=$HEAD" >> "$pre"
 [[ ${SEED_TREE:-} =~ ^[0-9a-f]{40}$ ]] || { echo "cpage.sh: SEED_TREE '${SEED_TREE:-}' is no full commit id of the tree whose seeder writes the corpus" >&2; exit 1; }
 echo "SEED_TREE=$SEED_TREE" >> "$pre"
 bash -n "$dir/cpagefz.sh"
-payload=$(cat "$pre" "$dir/kept-settle.sh" "$dir/cpagefz.sh" | gzip -9 | base64 -w0)
+payload=$(cat "$pre" "$frozen/runtime/browser-provider.sh" "$dir/kept-settle.sh" "$dir/cpagefz.sh" | gzip -9 | base64 -w0)
 cmd="run=\$(mktemp) && echo $payload | base64 -d | gunzip > \"\$run\" && bash \"\$run\""
-"$R" --ref "$CPAGE_HEAD" --second-ref "$BASE" --browser \
-  --class build-nosandbox --cpus 12 --mem 24Gi --postgres-cpus 1 --postgres-mem 2Gi --postgres-data-disk 2Gi \
+frozen_remote_test "$prefix.remote-test.receipt" --ref "$CPAGE_HEAD" --second-ref "$BASE" \
+  --class build-nosandbox --cpus 12 --mem 24Gi \
   --work-disk 80Gi --request-limits --deadline 14400 --expect-secs 9000 \
   --title "INFRA-7290 frozen c-page $line" --dry-run --out "$prefix.rt.log" --sh "$cmd"
 jq '.spec.template.spec.containers |= map(if .name == "test" then .env += [{name: "NODE_NAME", valueFrom: {fieldRef: {fieldPath: "spec.nodeName"}}}] else . end)' \

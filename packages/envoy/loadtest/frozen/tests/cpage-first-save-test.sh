@@ -153,12 +153,15 @@ grep -q '^MATCH cpage-ctl10 cpage-v25w10i j2: i_ctl10v|marks_v25_first fail$' "$
 
 # ---- render/cpage.sh, over a copy whose Job tool writes an empty Job
 mkdir -p "$T/tools/inputs"
-cp -r "$tools/render" "$tools/params-frozen.conf" "$tools/make-manifest.sh" "$T/tools"/
-for x in "$tools"/inputs/*; do [ "$(basename "$x")" = legion-remote-test.sh ] || ln -s "$x" "$T/tools/inputs/$(basename "$x")"; done
+cp -r "$tools/render" "$tools/runtime" "$tools/params-frozen.conf" "$tools/make-manifest.sh" "$T/tools"/
+for x in "$tools"/inputs/*; do ln -s "$x" "$T/tools/inputs/$(basename "$x")"; done
+mkdir -p "$T/external"
 # shellcheck disable=SC2016
 printf '%s\n' '#!/usr/bin/env bash' 'while [ $# -gt 0 ]; do [ "$1" != --out ] || out=$2; shift; done' \
-  'echo "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"test\",\"env\":[]}]}}}}" > "${out%.log}.job.json"' > "$T/tools/inputs/legion-remote-test.sh"
-chmod +x "$T/tools/inputs/legion-remote-test.sh"
+  'echo "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"test\",\"env\":[]}]}}}}" > "${out%.log}.job.json"' > "$T/external/legion-remote-test.sh"
+chmod +x "$T/external/legion-remote-test.sh"
+FROZEN_REMOTE_TEST_DIR=$(python3 -B "$here/external_runner_fixture.py" "$tools" "$T/tools" "$T/external/legion-remote-test.sh") || exit 1
+export FROZEN_REMOTE_TEST_DIR
 for row in 'v25fct 15s first-save c_t_status_first' 'v25fcn 15s first-save c_n_status_first' 'v25fit 15s first-save i_t_status_first' \
   'v25fin 15s first-save i_n_status_first' 'v25w10c 15s first-save c_ctl10v' 'v25w10i 15s first-save i_ctl10v' \
   'v25ct production all c_t_status_v25' 'c1 production all -'; do

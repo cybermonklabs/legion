@@ -1,10 +1,12 @@
 --- a/inputs/step2-m9/page/cpagefz.sh
 +++ b/inputs/step2-m9/page/cpagefz.sh
-@@ -86,7 +86,6 @@
+@@ -94,9 +94,8 @@
  else
    say "AWAITED-SAVE-INVENTORY FAIL exit=$inventory passed=${passed:-none} failed=${failed:-none} frozen_head=$FROZEN_HEAD measuring=$HEAD_SHA"
    grep -vE '^\s+at |^\s*$' "$W/inventory.log" | head -120 | cut -c1-600 | sed "s|^|$P-AWAITED-SAVE-INVENTORY-LOG \| |"
 -  fail "the awaited-save inventory at $HEAD_SHA"
  fi
  
- # ---- PostgreSQL --------------------------------------------------------------------------------
+ frozen_browser_runtime "$HEAD_ROOT" "$W/runtime" || fail "declared browser runtime"
+ PGPORT=5433
+ say "TOOLS $(go version) bun $(bun --version) node $(node --version) $(postgres --version)"

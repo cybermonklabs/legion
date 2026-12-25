@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # tests/self-contained-test.sh <commit> <head> <extra params> <live run dir>: checks that a commit of
-# the frozen tools runs the smoke's dry run with nothing of the issue's scratch tree
-# (/legion/scratch/tmp/i7290). It fetches <commit> from origin into a new repository under
-# $TMPDIR, with the blobs of packages/envoy/loadtest/frozen only, builds tests/open-log.c, and with
+# the frozen tools runs the smoke's dry run without proof inputs from the issue's scratch tree
+# (/legion/scratch/tmp/i7290). FROZEN_REMOTE_TEST_DIR must name the external pinned runner directory.
+# It fetches <commit> into a new repository under $TMPDIR, builds tests/open-log.c, and with
 # it preloaded (each path under /legion/scratch/tmp/i7290/ that a process opens, stats, executes,
 # lists or enters is logged) runs, from the clone:
 #   rebuild-on.sh params-frozen.conf <head> (no push); <extra params> appended to its params;

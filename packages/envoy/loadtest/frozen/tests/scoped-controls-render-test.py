@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from external_runner_fixture import check_receipt, pin_fixture
+
 
 tools = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
 judge = tools / "inputs/step1-m9/scoped-controls/judge-control.py"
@@ -17,7 +19,10 @@ with tempfile.TemporaryDirectory() as directory:
     (local / "render").mkdir(parents=True)
     (local / "inputs").mkdir()
     shutil.copy2(tools / "render/step1.sh", local / "render/step1.sh")
-    remote = local / "inputs/legion-remote-test.sh"
+    shutil.copytree(tools / "step1", local / "step1")
+    external = root / "external"
+    external.mkdir()
+    remote = external / "legion-remote-test.sh"
     remote.write_text('''#!/usr/bin/env python3
 import json
 from pathlib import Path
@@ -27,6 +32,7 @@ out = Path(args[args.index("--out") + 1])
 out.with_suffix(".job.json").write_text(json.dumps(args))
 ''')
     remote.chmod(0o755)
+    bundle = pin_fixture(tools, local, remote)
     repo = root / "repo"
     source = repo / "packages/envoy/fixture_test.go"
     source.parent.mkdir(parents=True)
@@ -39,15 +45,17 @@ out.with_suffix(".job.json").write_text(json.dumps(args))
     head = result.stdout.strip()
     controls = root / "controls.txt"
     controls.write_text("".join(f"{index} {name} {head}\n" for index, name in enumerate(("ckept-4", "ckept-6a", "ckept-6b"), 9)))
-    env = {**os.environ, "HEAD": head, "BASE": head, "REPO_GIT": str(repo / ".git"), "STEP1_CONTROLS": str(controls), "SCOPED_CONTROLS_JUDGE": str(judge)}
+    env = {**os.environ, "FROZEN_REMOTE_TEST_DIR": str(bundle), "HEAD": head, "BASE": head, "REPO_GIT": str(repo / ".git"), "STEP1_CONTROLS": str(controls), "SCOPED_CONTROLS_JUDGE": str(judge)}
     for name, mutation in (("ckept-4", "omit-credential"), ("ckept-6a", "omit-scoped"), ("ckept-6b", "recorded-frame")):
         output = root / f"{name}.json"
         result = subprocess.run(["bash", str(local / "render/step1.sh"), name], text=True, capture_output=True, env={**env, "OUT": str(output)})
         assert result.returncode == 0, result.stdout + result.stderr
+        check_receipt(output.with_suffix(".remote-test.receipt"), remote)
         args = json.loads(output.read_text())
         assert args[args.index("--ref") + 1] == head
         assert args[args.index("--artifacts") + 1] == "/work/out/scoped-controls"
         payload = args[args.index("--sh") + 1]
+        payload = payload.split("<<'FROZEN_STEP1_JOB'\n", 1)[1].split("\nFROZEN_STEP1_JOB\n", 1)[0]
         encoded = payload.split("judge=", 1)[1].splitlines()[0]
         assert base64.b64decode(encoded) == judge.read_bytes(), "rendered judge differs from the collected judge"
         variables = subprocess.run(["bash", "-c", '\n'.join(payload.splitlines()[:3]) + '\nprintf "%s\\n%s\\n" "$mutation" "$selector"'], text=True, capture_output=True)

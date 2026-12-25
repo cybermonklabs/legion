@@ -1,18 +1,14 @@
-# cpagefz.sh: c-page (Verification v23) at a frozen head, in one build Job of a timed set, run by
-# legion-remote-test's pod (--browser --sh) at the head's repository root, with main's tree at
-# $RT_SECOND_ROOT. Adapted from INFRA-6776's lib.sh, corpus.sh, browser.sh, cbrowser.sh and
-# savepid.py (copies in ../jobs6776-copy/) and from cpage4b.sh, to INFRA-7290's names and specs.
+# cpagefz.sh runs at HEAD_SHA with the base checkout at RT_SECOND_ROOT.
+# The payload defines the declared browser runtime provider before this body.
 #
-# Before anything is built, the awaited-save inventory (the AwaitedSaveInventory block of
+# Before any server, web or runtime build, the awaited-save inventory (the AwaitedSaveInventory block of
 # packages/dispatch/e2e/__tests__/awaited-saves.test.ts, run by package.json's test:harness) runs
 # once at the root: it fails for a write site of either issue page that the awaited-save table does
 # not name, so a Job whose table misses an act measures nothing. Its line names its result, its
 # test count, the frozen head and the measuring commit; the record (analyze/cpage.sh) reads no
 # c-page result of a Job without its PASS line.
 #
-# PostgreSQL is a cluster of this container's own (the browser image's PostgreSQL 18 with pgvector
-# and pg_textsearch, CI's settings, pg_stat_statements), so the statement log the first-save rule
-# reads (each statement with its backend pid) is in this pod.
+# PostgreSQL runs in a cluster owned by this Job, so its statement log stays beside the browser records.
 #
 # The corpus: ten copies of INFRA-481's shape seeded at main's schema (main's server migrates the
 # empty database, SEED_TREE's seeder seeds through main's newest migration) and settled by main's
@@ -69,8 +65,6 @@ say "JUDGES $JUDGES"
 HEAD_ROOT=$PWD
 BASE_ROOT=${RT_SECOND_ROOT:?the base tree comes from --second-ref}
 W=$(mktemp -d)
-export PATH="/usr/lib/postgresql/18/bin:$PATH"
-PGPORT=5433
 PGURL() { echo "postgres://postgres@127.0.0.1:$PGPORT/$1?sslmode=disable"; }
 q() { psql -X -q -tA -h 127.0.0.1 -p "$PGPORT" -U postgres -d "$1" -c "$2"; }
 rx() { python3 -c 'import re, sys; print(re.escape(sys.argv[1]))' "$1"; }
@@ -81,7 +75,6 @@ DIFF_SQL=$HEAD_ROOT/packages/dispatch/e2e/backlink-count-catalog-difference.sql
 [ "$(git -C "$HEAD_ROOT" rev-parse HEAD)" = "$HEAD_SHA" ] || fail "the root holds $(git -C "$HEAD_ROOT" rev-parse HEAD), not HEAD_SHA $HEAD_SHA"
 [ "$(git -C "$BASE_ROOT" rev-parse HEAD)" = "$BASE_SHA" ] || fail "the second tree holds $(git -C "$BASE_ROOT" rev-parse HEAD), not BASE_SHA $BASE_SHA"
 say "TREE head=$HEAD_SHA base=$BASE_SHA node=${NODE_NAME:-unknown} pod=${HOSTNAME:-unknown}"
-say "TOOLS $(go version) bun $(bun --version) node $(node --version) $(postgres --version)"
 say "CPUS nproc=$(nproc) cpu.max=$(cat /sys/fs/cgroup/cpu.max 2> /dev/null) $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
 BASE_NEWEST=$(find "$BASE_ROOT/packages/envoy/internal/dispatch/store/migrations" -name '*.up.sql' -printf '%f\n' | sort | tail -1 | cut -d_ -f1)
 say "BASE_NEWEST $BASE_NEWEST"
@@ -103,6 +96,10 @@ else
   grep -vE '^\s+at |^\s*$' "$W/inventory.log" | head -120 | cut -c1-600 | sed "s|^|$P-AWAITED-SAVE-INVENTORY-LOG \| |"
   fail "the awaited-save inventory at $HEAD_SHA"
 fi
+
+frozen_browser_runtime "$HEAD_ROOT" "$W/runtime" || fail "declared browser runtime"
+PGPORT=5433
+say "TOOLS $(go version) bun $(bun --version) node $(node --version) $(postgres --version)"
 
 # ---- PostgreSQL --------------------------------------------------------------------------------
 initdb -D "$W/pg" -U postgres --auth=trust -E UTF8 --locale-provider=icu --icu-locale=en-US --locale=C.UTF-8 --no-sync \
@@ -129,21 +126,20 @@ build_server() {
   say "BUILT $out from $tree sha256=$(sha256sum "$out" | cut -c1-64) seconds=$((SECONDS - started))"
 }
 build_server "$HEAD_ROOT" "$W/dispatch-head"
-# main's server lacks two test hooks the head's awaited acts call between runs: the removal of a
-# test's artifact and the insert suggestion mark. Their files from the head, and the refs function
-# the removal calls, are laid over main's tree for its build only (as INFRA-6776's cbrowser.sh laid
-# the removal hook); they add routes under the test hooks and change no other route.
+# Only absent test-hook files are added to the base; existing base implementations stay unchanged.
 BASE_OVERLAY=('packages/envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_~test_remove+post.go'
   'packages/envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_~test_suggestion-mark+post.go'
   packages/envoy/internal/dispatch/api/artifact_removal_hook.go
   packages/envoy/internal/dispatch/refs/block_nodes_removal.go)
+BASE_ADDED=()
 for hook in "${BASE_OVERLAY[@]}"; do
-  [ ! -e "$BASE_ROOT/$hook" ] || fail "main's tree already holds $hook"
+  [ ! -e "$BASE_ROOT/$hook" ] || continue
   cp "$HEAD_ROOT/$hook" "$BASE_ROOT/$hook" || fail "lay $hook over main"
   say "BASE-OVERLAY $hook sha256=$(sha256sum "$BASE_ROOT/$hook" | cut -c1-64)"
+  BASE_ADDED+=("$hook")
 done
 build_server "$BASE_ROOT" "$W/dispatch-base"
-for hook in "${BASE_OVERLAY[@]}"; do rm "$BASE_ROOT/$hook"; done
+for hook in "${BASE_ADDED[@]}"; do rm "$BASE_ROOT/$hook"; done
 [ -z "$(git -C "$BASE_ROOT" status --porcelain -- packages/envoy)" ] || fail "main's tree is not as it was after its build"
 
 # over <sha> <path...>: lays the changes that commit makes to the paths over the head's tree;
@@ -977,7 +973,7 @@ side() {
   shift 5
   local logs=$dir/logs-$name
   mkdir -p "$logs"
-  (cd "$HEAD_ROOT/packages/dispatch" && env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" \
+  (cd "$HEAD_ROOT/packages/dispatch" && frozen_browser_run env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" \
     DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_LOG_DIR="$logs" DISPATCH_E2E_SERVER_LOG="$logs/dispatch.log" \
     DISPATCH_E2E_TURNS="$dir" DISPATCH_E2E_TURN_SIDE="$name" CI=1 \
     DISPATCH_E2E_SERVER_TEST_ENV="DISPATCH_TEST_EDIT_NOTICE_QUIET=6h" "$@" \
@@ -1108,7 +1104,7 @@ group() {
   kept_settled "group-$label" "$db" 600
   local web=()
   [ "$server" = base ] && web=(DISPATCH_E2E_SERVER_WEB_DIST="${WEB_DIST[base]}")
-  (cd "$HEAD_ROOT/packages/dispatch" && env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" \
+  (cd "$HEAD_ROOT/packages/dispatch" && frozen_browser_run env DISPATCH_E2E_CORPUS=1 DATABASE_URL="$(PGURL "$db")" \
     DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_LOG_DIR="$logs" DISPATCH_E2E_SERVER_LOG="$logs/dispatch.log" \
     DISPATCH_E2E_SERVER_BIN="${SERVER_BIN[$server]}" CI=1 "${web[@]}" "$@" \
     bunx playwright test --config e2e/playwright.config.ts "$spec" --project="$project" \
@@ -1130,7 +1126,7 @@ row() {
   mkdir -p "$logs"
   q postgres "create database r_$label" > /dev/null && q "r_$label" "create extension if not exists vector" > /dev/null || fail "row database"
   kept_settled "row-$label" "r_$label" 600
-  (cd "$HEAD_ROOT/packages/dispatch" && env DATABASE_URL="$(PGURL "r_$label")" DISPATCH_E2E_LOG_DIR="$logs" CI=1 \
+  (cd "$HEAD_ROOT/packages/dispatch" && frozen_browser_run env DATABASE_URL="$(PGURL "r_$label")" DISPATCH_E2E_LOG_DIR="$logs" CI=1 \
     DISPATCH_E2E_SERVER_BIN="$W/dispatch-head" DISPATCH_E2E_SERVER_WEB_DIST="${WEB_DIST[$web]}" \
     bunx playwright test --config e2e/playwright.config.ts e2e/backlink-count-first-drawing.e2e.ts --project=chromium \
     --workers=1 --retries=0 --reporter=line --output "$logs/out") > "$logs/pw.log" 2>&1 || status=$?

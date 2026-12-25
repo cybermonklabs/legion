@@ -22,7 +22,7 @@ control() { # control <name> <row> <file> <sed script>
   local copy out
   [ -z "$only" ] || [ "$only" = "$test" ] || return 0
   copy=$(mktemp -d)
-  cp -r "$tools"/{analyze,render,params-frozen.conf,make-manifest.sh} "$copy"/
+  cp -r "$tools"/{analyze,render,runtime,params-frozen.conf,make-manifest.sh} "$copy"/
   mkdir -p "$copy/inputs/step2-m9"
   for x in "$tools"/inputs/*; do [ "$(basename "$x")" = step2-m9 ] || ln -s "$x" "$copy/inputs/$(basename "$x")"; done
   for x in "$tools"/inputs/step2-m9/*; do [ "$(basename "$x")" = page ] || ln -s "$x" "$copy/inputs/step2-m9/$(basename "$x")"; done

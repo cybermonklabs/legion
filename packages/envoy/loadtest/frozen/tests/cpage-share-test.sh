@@ -92,12 +92,15 @@ verdicts n1 n2 slow > /dev/null
 
 # ---- render/cpage.sh, over a copy whose Job tool writes an empty Job
 mkdir -p "$T/tools/inputs"
-cp -r "$tools/render" "$tools/params-frozen.conf" "$T/tools"/
-for x in "$tools"/inputs/*; do [ "$(basename "$x")" = legion-remote-test.sh ] || ln -s "$x" "$T/tools/inputs/$(basename "$x")"; done
+cp -r "$tools/render" "$tools/runtime" "$tools/params-frozen.conf" "$T/tools"/
+for x in "$tools"/inputs/*; do ln -s "$x" "$T/tools/inputs/$(basename "$x")"; done
+mkdir -p "$T/external"
 # shellcheck disable=SC2016
 printf '%s\n' '#!/usr/bin/env bash' 'while [ $# -gt 0 ]; do [ "$1" != --out ] || out=$2; shift; done' \
-  'echo "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"test\",\"env\":[]}]}}}}" > "${out%.log}.job.json"' > "$T/tools/inputs/legion-remote-test.sh"
-chmod +x "$T/tools/inputs/legion-remote-test.sh"
+  'echo "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"test\",\"env\":[]}]}}}}" > "${out%.log}.job.json"' > "$T/external/legion-remote-test.sh"
+chmod +x "$T/external/legion-remote-test.sh"
+FROZEN_REMOTE_TEST_DIR=$(python3 -B "$here/external_runner_fixture.py" "$tools" "$T/tools" "$T/external/legion-remote-test.sh") || exit 1
+export FROZEN_REMOTE_TEST_DIR
 params() { export FROZEN=$1 HEAD; set -a; . "$tools/params-frozen.conf"; HEAD=0000000000000000000000000000000000000000; set +a; }
 for line in trc1 trc2 tri1 tri2; do
   if ! (params "$T/tools" && OUT=$T/$line.json bash "$T/tools/render/cpage.sh" "$line") > "$T/render.log" 2>&1; then

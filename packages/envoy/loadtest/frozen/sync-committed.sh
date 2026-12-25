@@ -9,6 +9,7 @@
 # the source still has the sha256 it had when collect-inputs.sh copied it (a changed source stops
 # the sync: run collect-inputs.sh <path> to take the change, or restore the source), and each input
 # with a committed source of record is that file (collect-inputs.sh --check).
+# External runner/table bytes must be absent from inputs/. No external bundle is needed for sync.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dest=$(cd "${1:?usage: sync-committed.sh <committed dir>}" && pwd)
@@ -21,6 +22,13 @@ tools() {
 }
 bad=0
 while read -r p was copy; do
+  case ${p##*/} in
+    legion-remote-test.sh | pkgcache-env.json)
+      echo "SYNC inputs/$p: external runtime input must not be in SOURCES"
+      bad=1
+      continue
+      ;;
+  esac
   [ -f "$here/inputs/$p" ] || { echo "SYNC inputs/$p: missing"; bad=1; continue; }
   [ "$(sha256sum < "$here/inputs/$p" | cut -c1-64)" = "$copy" ] || { echo "SYNC inputs/$p: not the copy SOURCES names"; bad=1; }
   if [ -f "$src/$p" ] && [ "$(sha256sum < "$src/$p" | cut -c1-64)" != "$was" ]; then

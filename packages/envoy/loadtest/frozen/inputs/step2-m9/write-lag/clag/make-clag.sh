@@ -4,18 +4,21 @@
 # SEED_TREE, the full commit id of the tree whose seeder writes the corpus, and one
 # CTL_<name>="<commit> <base64 patch>" per line "<name> <commit>" of the controls file, each patch
 # the diff of the head to that commit), then
-# renders its Job with legion-remote-test.sh --dry-run and writes <out prefix>.job.json: the timed
-# Job of the freeze (request = limit with the cpu-qos label, the label infra-7290-freeze: timed with
-# a required pod anti-affinity on it by hostname) whose command also receives its node's name.
+# renders its Job with the pinned external runner in FROZEN_REMOTE_TEST_DIR, using --dry-run.
+# Writes <out prefix>.remote-test.receipt, <out prefix>.job.json and <out prefix>.timed.json.
+# The timed Job requests its limits and requires hostname anti-affinity against other timed Jobs.
 set -euo pipefail
-usage='usage: make-clag.sh <head> <base> <seed tree> <controls file> <out prefix>'
+usage='usage: FROZEN_REMOTE_TEST_DIR=<external directory> make-clag.sh <head> <base> <seed tree> <controls file> <out prefix>'
 head=${1:?$usage} base=${2:?$usage} seed=${3:?$usage} controls=${4:?$usage} out=${5:?$usage}
 [[ $seed =~ ^[0-9a-f]{40}$ ]] || { echo "make-clag.sh: the seed tree '$seed' is no full commit id" >&2; exit 1; }
 # CLAG_HEADER: more lines for the script's head (a diagnostic's CLAG_ONLY and CLAG_DIAG); CLAG_NAME:
 # the Job's generateName.
 job_name=${CLAG_NAME:-infra-7290-m9-clag-}
 here=$(cd "$(dirname "$0")" && pwd)
-repo=/legion/repos/github.com/cybermonklabs/legion/.git
+frozen=$(cd "$here/../../../.." && pwd)
+. "$frozen/runtime/frozen-remote-test.sh"
+frozen_remote_test_select
+repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 {
   printf 'EXPECT_HEAD=%s\nEXPECT_BASE=%s\nSEED_TREE=%s\n' "$head" "$base" "$seed"
   [ -z "${CLAG_HEADER:-}" ] || printf '%s\n' "$CLAG_HEADER"
@@ -24,14 +27,12 @@ repo=/legion/repos/github.com/cybermonklabs/legion/.git
     [ "$(git --git-dir="$repo" rev-parse "$commit^")" = "$head" ] || { echo "control $name: $commit is no child of $head" >&2; exit 1; }
     printf 'CTL_%s="%s %s"\n' "${name//-/_}" "$commit" "$(git --git-dir="$repo" diff "$head" "$commit" | base64 -w0)"
   done < "$controls"
-  cat "$here/kept-settle.sh" "$here/kept-stats.sh" "$here/clag-body.sh"
+  cat "$frozen/runtime/browser-provider.sh" "$here/kept-settle.sh" "$here/kept-stats.sh" "$here/clag-body.sh"
 } > "$out.sh"
 bash -n "$out.sh"
 echo "wrote $out.sh ($(wc -c < "$out.sh") bytes, sha256 $(sha256sum "$out.sh" | cut -c1-64))"
-# --artifacts /work/out: the pod stores, at its end, every case's dispatch-a.log, dispatch-b.log and
-# Playwright output that the script copies there, as gs://theorem-build-io/out/legion/<run>/artifacts.tar.gz.
-"$here/../../../legion-remote-test.sh" --ref "$head" --second-ref "$base" --browser \
-  --class build-nosandbox --cpus 8 --mem 24Gi --request-limits --postgres-cpus 1 --postgres-mem 2Gi --work-disk 80Gi \
+frozen_remote_test "$out.remote-test.receipt" --ref "$head" --second-ref "$base" \
+  --class build-nosandbox --cpus 8 --mem 24Gi --request-limits --work-disk 80Gi \
   --artifacts /work/out --deadline 14400 --expect-secs 9000 --title "infra-7290-m9 c-lag" \
   --dry-run --out "$out.log" --sh "$(cat "$out.sh")"
 jq --arg name "$job_name" '

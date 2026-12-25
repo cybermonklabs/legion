@@ -29,7 +29,7 @@ if not expects:
     print(f"controls.sh: {run}/run.conf holds no EXPECT line", file=sys.stderr)
     sys.exit(2)
 analyzer = os.environ.get("CPAGE_ANALYZER", os.path.join(os.environ["FROZEN"], "inputs/step2-m9/page/analyze_v29.py"))
-gate_record = os.environ.get("GATE_RECORD", os.path.join(os.environ["FROZEN"], "inputs/step1-m9/gate-record.py"))
+gate_record = os.environ.get("GATE_RECORD", os.path.join(os.environ["FROZEN"], "step1/gate-record.py"))
 repo = os.environ.get("REPO_GIT", "/legion/repos/github.com/cybermonklabs/legion/.git")
 
 def param(name):
@@ -50,6 +50,7 @@ BUILD_FAILED = re.compile(r"\[build failed\]|\[setup failed\]|: undefined: |: ca
                           r"^ERROR: .*(Compiling|GoCompilePkg|GoLink|failed to build)|Build did NOT complete successfully", re.M)
 
 def go(text, e):
+    text = text.replace("\x16", "")
     if BUILD_FAILED.search(text):
         return "BUILD-ERROR", BUILD_FAILED.search(text).group(0)
     failing = sorted(set(re.findall(r"^--- FAIL: (\S+)", text, re.M)))
@@ -139,26 +140,55 @@ def gate(text, job, e):
             commit = f[2]
     if not commit:
         return "DIFFERENT-FAILURE", f"STEP1_CONTROLS names no commit for {name}"
+    arts = os.path.join(run, "keep", job, "gcs", "artifacts.tar.gz")
+    if not os.path.exists(arts):
+        return "NO-READING", f"no gate artifacts in {arts}"
     with tempfile.TemporaryDirectory() as tmp:
         tree = os.path.join(tmp, "tree")
         os.mkdir(tree)
-        subprocess.run(f'git --git-dir="{repo}" archive {commit} .github/scripts/ci-targets packages/envoy/internal/dispatch/api | tar -x -C "{tree}"',
-                       shell=True, check=True)
-        first = subprocess.run([sys.executable, gate_record, tree], capture_output=True, text=True)
-        target = re.search(r"^GATE-RECORD target //packages/envoy/internal/dispatch/api:(\S+)", first.stdout, re.M)
-        if not target:
-            return "NO-VERDICT", "gate-record.py: " + (first.stderr.strip().splitlines() or ["no target line"])[-1]
-        arts = os.path.join(run, "keep", job, "gcs", "artifacts.tar.gz")
-        log = None
-        if target and os.path.exists(arts):
-            with tarfile.open(arts) as t:
-                for m in t.getmembers():
-                    if m.name.endswith(f"/testlogs/packages/envoy/internal/dispatch/api/{target.group(1)}/test.log"):
-                        t.extract(m, tmp, filter="data")
-                        log = os.path.join(tmp, m.name)
-        if not log:
-            return "DIFFERENT-FAILURE", f"no test.log of {target.group(1) if target else 'its target'} in {arts}"
-        record = subprocess.run([sys.executable, gate_record, tree, log], capture_output=True, text=True).stdout
+        with tarfile.open(arts) as archive:
+            native = [member for member in archive.getmembers() if member.name == "gate/rules.jsonl"]
+            if native:
+                needed = ("commit.txt", "rules.jsonl", "partition.log", "bep.json", "test.log")
+                members = {member.name: member for member in archive.getmembers()}
+                for filename in needed:
+                    name = "gate/" + filename
+                    if name not in members or not members[name].isfile():
+                        return "NO-READING", f"missing {name} in {arts}"
+                    archive.extract(members[name], tmp, filter="data")
+                with open(os.path.join(tmp, "gate/commit.txt")) as identity:
+                    if identity.read().strip() != commit:
+                        return "NO-VERDICT", "the gate artifacts identify a different control commit"
+                paths = ["bazel/bazel_patterns.py", "bazel/go/go_name_lists.py", "bazel/go/go_build_tags.py"]
+                packed = subprocess.run(["git", f"--git-dir={repo}", "archive", commit, *paths], capture_output=True)
+                if packed.returncode:
+                    return "NO-VERDICT", packed.stderr.decode(errors="replace").strip()
+                unpacked = subprocess.run(["tar", "-x", "-C", tree], input=packed.stdout, capture_output=True)
+                if unpacked.returncode:
+                    return "NO-VERDICT", unpacked.stderr.decode(errors="replace").strip()
+                command = [sys.executable, gate_record, tree, "--rules", os.path.join(tmp, "gate/rules.jsonl"),
+                           "--partition-log", os.path.join(tmp, "gate/partition.log"),
+                           "--bep", os.path.join(tmp, "gate/bep.json"), "--log", os.path.join(tmp, "gate/test.log")]
+                judged = subprocess.run(command, capture_output=True, text=True)
+            else:
+                present = subprocess.run(["git", f"--git-dir={repo}", "cat-file", "-e", f"{commit}:.github/scripts/ci-targets/targets.py"], capture_output=True)
+                if present.returncode:
+                    return "NO-READING", "no native gate record for a tree without the historical CI selector"
+                packed = subprocess.run(["git", f"--git-dir={repo}", "archive", commit, ".github/scripts/ci-targets", "packages/envoy/internal/dispatch/api"], capture_output=True, check=True)
+                subprocess.run(["tar", "-x", "-C", tree], input=packed.stdout, check=True)
+                legacy = os.path.join(os.environ["FROZEN"], "inputs/step1-m9/gate-record.py")
+                first = subprocess.run([sys.executable, legacy, tree], capture_output=True, text=True)
+                target = re.search(r"^GATE-RECORD target //packages/envoy/internal/dispatch/api:(\S+)", first.stdout, re.M)
+                if not target:
+                    return "NO-VERDICT", first.stderr.strip()
+                logs = [member for member in archive.getmembers() if member.name.endswith(f"/testlogs/packages/envoy/internal/dispatch/api/{target[1]}/test.log")]
+                if len(logs) != 1:
+                    return "NO-READING", f"expected one historical test.log in {arts}"
+                archive.extract(logs[0], tmp, filter="data")
+                judged = subprocess.run([sys.executable, legacy, tree, os.path.join(tmp, logs[0].name)], capture_output=True, text=True)
+        if judged.returncode not in (0, 1):
+            return "NO-VERDICT", judged.stderr.strip()
+        record = judged.stdout
     if "GATE-RECORD PASS" in record:
         return "NO-FAILURE", "GATE-RECORD PASS"
     if e["line"] in record:

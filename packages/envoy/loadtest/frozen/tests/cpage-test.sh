@@ -31,8 +31,6 @@ for r in head base; do
 done
 H=$(g "$T/head" rev-parse HEAD) B=$(g "$T/base" rev-parse HEAD)
 
-# cpagefz.sh puts PostgreSQL 18's bin first on PATH, so every tool is stubbed as an exported
-# function, which bash runs before any file on PATH.
 called() { echo "${PWD#"$CPT_ROOT"/} $(printf '[%s]' "$@")" >> "$CPT_TRACE"; }
 bun() {
   called bun "$@"
@@ -68,7 +66,8 @@ psql() {
   echo stub
 }
 postgres() { echo 'postgres (stub)'; }
-export -f called bun go initdb pg_ctl psql postgres
+frozen_browser_runtime() { called runtime "$@"; }
+export -f called bun go initdb pg_ctl psql postgres frozen_browser_runtime
 run() { # run <name> <pass|fail>: cpagefz.sh at the root, its log in $T/<name>.log and its calls in $T/<name>.trace
   (cd "$T/head" && env CPT_ROOT="$T" CPT_TRACE="$T/$1.trace" CPT_INVENTORY="$2" TMPDIR="$T/tmp" HEAD_SHA="$H" BASE_SHA="$B" \
     FROZEN_HEAD="$FH" PLAN='row|r|head' POOL_IDLE=production RT_SECOND_ROOT="$T/base" \
