@@ -89,7 +89,6 @@ func (failingHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result
 
 func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	seedFixtureRank(t, pool, admission)
 	chain := append(Handlers(record.NewStore(), acmeProject, admission.engine, admission), failingHandler{})
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
 		t.Fatalf("the fact applied, want it to fail and roll back after the pass")
@@ -142,6 +141,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 				acmeQueuedRoot(t, pool, "ACME-13", "b")
 				acmeQueuedRoot(t, pool, "ACME-15", "bb")
 				acmeQueuedRoot(t, pool, "ACME-14", "c")
+				seedOrder(t, pool, acmeProject, 1, "ACME-12", "ACME-13", "ACME-15", "ACME-14")
 				token, err := claim.ProjectToken(acmeProject)
 				if err != nil {
 					t.Fatal(err)
@@ -194,7 +194,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		})
 	}
 
-	t.Run("a slot taken back goes to the decision's next issue on the same pass, which reads again", func(t *testing.T) {
+	t.Run("a slot taken back goes to the line's next issue on the same pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		var logged bytes.Buffer
 		admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -208,13 +208,6 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 			Taken: []record.SlotTaken{{Issue: "ACME-3", Reason: record.TakenPastReview}}}}
 		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
 			t.Fatalf("record lines of the release pass = %+v, want %+v", got, want)
-		}
-		drainRank(t, pool, admission)
-		if accepted, _ := admission.RankDecision(); accepted == 0 {
-			t.Fatal("no fresh read was asked after the pass changed the holders")
-		}
-		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
-			t.Fatalf("record lines after the fresh read = %+v, want %+v: the read moves no slot", got, want)
 		}
 	})
 

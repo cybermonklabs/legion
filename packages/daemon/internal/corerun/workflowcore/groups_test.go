@@ -29,7 +29,7 @@ func (r *rig) openChild(key, status string) {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
-			Status: record.Carry(status), Parent: record.Carry(issueKey), Blockers: record.Carry([]string{})})
+			Status: record.Carry(status), Parent: record.Carry(issueKey), Unmet: record.Carry([]string{})})
 	})
 }
 
@@ -143,7 +143,7 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 					return nil
 				}
 				return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: project, Seq: 1,
-					Status: record.Carry("backlog"), Parent: record.Carry(key), Blockers: record.Carry([]string{})})
+					Status: record.Carry("backlog"), Parent: record.Carry(key), Unmet: record.Carry([]string{})})
 			}); err != nil {
 				t.Fatal(err)
 			}

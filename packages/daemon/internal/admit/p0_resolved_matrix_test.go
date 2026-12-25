@@ -581,7 +581,6 @@ func holdersNow(t *testing.T, pool *pgxpool.Pool) record.SlotHolders {
 
 func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets, canMove bool) {
 	t.Helper()
-	seedFixtureRank(t, pool, admission)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		issues, err := records.LiveIssues(ctx, tx, testProject)

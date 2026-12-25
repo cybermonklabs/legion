@@ -7,32 +7,35 @@ import (
 	"testing"
 )
 
-func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *testing.T) {
+func TestTheSlotsReadingCountsTheHoldersTheFirstWaitingIssueOutranks(t *testing.T) {
 	t.Parallel()
 	holders := []SlotHolder{
 		{Issue: Issue{Key: "ACME-4"}, State: HolderWorking},
 		{Issue: Issue{Key: "ACME-5"}, State: HolderWorking},
 		{Issue: Issue{Key: "ACME-6"}, State: HolderWorking},
 	}
-	below := []RankHolder{
-		{Issue: "ACME-4", BelowFirst: true},
-		{Issue: "ACME-5"},
-		{Issue: "ACME-7", BelowFirst: true},
+	member := func(key string, alone bool) SlotsLineMember {
+		return SlotsLineMember{Entry: LineEntry{Issue: Issue{Key: key}, Part: PartStarting}, WaitsAlone: alone}
 	}
+	line := []SlotsLineMember{member("ACME-1", false), member("ACME-2", true), member("ACME-3", true)}
 	for _, tc := range []struct {
-		name string
-		d    *RankDecision
-		want *BelowFirstWaiting
-		said string
+		name   string
+		line   []SlotsLineMember
+		places map[string]int
+		want   *BelowFirstWaiting
+		said   string
 	}{
-		{"stored decision", &RankDecision{First: "ACME-2", Holders: below}, &BelowFirstWaiting{Count: 1, First: "ACME-2"},
-			"1 holder ranks below ACME-2, which waits for a slot."},
-		{"a decision with no first", &RankDecision{Holders: below}, &BelowFirstWaiting{}, "No issue waits for a slot."},
-		{"no current decision", nil, nil,
-			"The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."},
+		{"above a placed holder and one the order leaves out", line, map[string]int{"ACME-5": 0, "ACME-2": 1, "ACME-4": 2, "ACME-3": 3},
+			&BelowFirstWaiting{Count: 2, First: "ACME-2"}, "2 holders rank below ACME-2, which waits for a slot."},
+		{"above one holder", line, map[string]int{"ACME-5": 0, "ACME-6": 1, "ACME-2": 2, "ACME-4": 3},
+			&BelowFirstWaiting{Count: 1, First: "ACME-2"}, "1 holder ranks below ACME-2, which waits for a slot."},
+		{"no order, by key", line, nil,
+			&BelowFirstWaiting{Count: 3, First: "ACME-2"}, "3 holders rank below ACME-2, which waits for a slot."},
+		{"no member that waits for a slot alone", []SlotsLineMember{member("ACME-1", false)}, map[string]int{"ACME-1": 0},
+			&BelowFirstWaiting{}, "No issue waits for a slot."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reading := SlotsReadingOf(4, holders, nil, nil, tc.d)
+			reading := SlotsReadingOf(4, holders, tc.line, nil, placesOf(tc.places))
 			if !reflect.DeepEqual(reading.BelowFirstWaiting, tc.want) {
 				t.Errorf("belowFirstWaiting = %+v, want %+v", reading.BelowFirstWaiting, tc.want)
 			}

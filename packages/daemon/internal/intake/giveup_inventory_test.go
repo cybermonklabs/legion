@@ -85,6 +85,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, feed, 9, "result.recorded", map[string]any{"result_id": "result-1",
 			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
+		{dispatch, issue + eligibilityChanged, dispatchEventEnvelope(t, feed, 11, eligibilityChanged, map[string]any{"key": "CAPTURE-3",
+			"eligible": false, "unmet_blockers": []string{"CAPTURE-9"}}), "intake.DispatchEligibility"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
@@ -163,7 +165,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 25 {
-		t.Fatalf("the inventory holds %d fact types, want 25", len(types))
+	if len(types) != 26 {
+		t.Fatalf("the inventory holds %d fact types, want 26", len(types))
 	}
 }

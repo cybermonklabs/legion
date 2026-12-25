@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -210,10 +209,7 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					seedMirrorChild(t, pool, crOpenChild, "backlog", crMember)
 				}
 
-				spPassBeforeRank(t, pool, admission)
-				ask := rankAsk(t, admission)
-				answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-				applyTestRank(t, pool, admission, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+				spPass(t, pool, admission)
 
 				root := issue(t, pool, crRoot)
 				if root.Phase != phase.Implementing || root.ChildrenWait != nil || root.HandedOverFrom != "" || !treeOpen(t, pool, crRoot) {

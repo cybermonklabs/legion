@@ -1164,7 +1164,7 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	w, client, installs, _, js := repositoryRigJS(t, installs, quickInstallReads)
 	engine, admission := rigHandlers(w)
 	w.bootID, w.holdPollInterval = "behind-boot", 10*time.Millisecond
-	startFixtureRankReader(t, w)
+	startFixtureOwedPasses(t, w)
 	const first, second, unrelated = "LEGION-1400", "LEGION-1401", "LEGION-1499"
 	client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1))
 	repo := "acme/widgets"

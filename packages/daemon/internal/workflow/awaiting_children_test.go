@@ -325,7 +325,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-9", Project: "OTHR", Seq: 1,
-				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Blockers: record.Carry[[]string](nil)})
+				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Unmet: record.Carry[[]string](nil)})
 		})
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		for _, tc := range []struct {

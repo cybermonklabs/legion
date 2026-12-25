@@ -74,11 +74,11 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
 		for i := 1; i <= blockers.ReadFanout+1; i++ {
-			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownBlocker(i), Status: "in_progress", LastSeq: 1})
+			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownChild(i), Status: "in_progress", Parent: &parent, LastSeq: 1})
 		}
 		w := tickRuntime(t, pool, client)
 		seedStartedParent(t, pool, startedParent)
-		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
+		seedOpenChildren(t, pool, startedParent, blockers.ReadFanout+1)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
@@ -96,21 +96,21 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 	t.Run("below the single-read bound, a failed listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}, issues: map[string]dispatch.Issue{
-			ownBlocker(1): {Key: ownBlocker(1), Project: "CAPTURE", Status: "done", LastSeq: 7},
+			ownChild(1): {Key: ownChild(1), Project: "CAPTURE", Status: "done", Parent: &parent, LastSeq: 7},
 		}}
 		w := tickRuntime(t, pool, failingListing{client})
 		seedStartedParent(t, pool, startedParent)
-		seedBlockedRoots(t, pool, 2)
+		seedOpenChildren(t, pool, startedParent, 2)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if asked, listings := slices.Sorted(slices.Values(client.asked())), client.listings(); !slices.Equal(asked, []string{ownBlocker(1), ownBlocker(2)}) || listings != 1 {
+		if asked, listings := slices.Sorted(slices.Values(client.asked())), client.listings(); !slices.Equal(asked, []string{ownChild(1), ownChild(2)}) || listings != 1 {
 			t.Fatalf("the turn read %v singly and listed the project %d times, want the one failed listing and %s and %s read singly",
-				asked, listings, ownBlocker(1), ownBlocker(2))
+				asked, listings, ownChild(1), ownChild(2))
 		}
 		mirrored := tickMirrored(t, pool)
-		if row := mirrored[ownBlocker(1)]; row.Status != "done" || row.Seq != 7 {
-			t.Fatalf("the mirror holds %s as %+v, want the single read's answer (done, 7)", ownBlocker(1), row)
+		if row := mirrored[ownChild(1)]; row.Status != "done" || row.Seq != 7 {
+			t.Fatalf("the mirror holds %s as %+v, want the single read's answer (done, 7)", ownChild(1), row)
 		}
 		if row, held := mirrored[filedChild]; held {
 			t.Fatalf("the mirror holds %s as %+v, want no row: the listing that would have read it failed", filedChild, row)

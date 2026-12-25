@@ -698,7 +698,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		dispatchProject: "CAPTURE", consumers: consumers, bootID: "pilot-boot", log: log,
 		holdPollInterval: 10 * time.Millisecond,
 	}
-	startFixtureRankReader(t, w)
+	startFixtureOwedPasses(t, w)
 
 	started := time.Now()
 	if err := w.reconcile(context.Background()); err != nil {
@@ -864,7 +864,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	settleOwedPasses(t, pool, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
-		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
+		t.Fatalf("slot holders after the closing pass = %v, want LEGION-RACE alone", holders)
 	}
 }
 
@@ -920,7 +920,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	settleOwedPasses(t, pool, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
-		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
+		t.Fatalf("slot holders after the closing pass = %v, want LEGION-RACE alone", holders)
 	}
 }
 

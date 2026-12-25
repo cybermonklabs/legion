@@ -589,6 +589,22 @@ func agentReportPair(t *testing.T) capturedPair {
 	return pair
 }
 
+func eligibilityPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.issue.eligibility_changed"
+	pair := checkStatePair(t)
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = eligibilityChanged
+		event["payload"] = map[string]any{"key": "ACME-1", "eligible": false, "unmet_blockers": []string{"ACME-2"}}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
 func pairOf(t *testing.T, event, envelope []byte) capturedPair {
 	t.Helper()
 	var head struct {

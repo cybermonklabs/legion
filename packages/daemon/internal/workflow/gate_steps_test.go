@@ -170,32 +170,27 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 		if err != nil {
 			t.Fatalf("list the mirror: %v", err)
 		}
-		rows := blockers.Rows(mirrored)
-		rows, facts, _, _, err = blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, rows, time.Now())
+		rows, facts, line, _, err := blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, blockers.Rows(mirrored), time.Now())
 		if err != nil {
 			t.Fatalf("judge the line: %v", err)
 		}
-		for _, slot := range slots {
-			if _, waits := facts.Waits[slot.Issue]; !waits {
+		for _, slot := range record.OwnSlots(issues, slots) {
+			waits := blockers.WaitsOnIssues(rows, byKey[slot.Issue], facts)
+			if waits == (slot.WaitsSince != nil) {
 				continue
 			}
-			if err := store.ReleaseSlotForWait(scoped, tx, slot.Issue, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)); err != nil {
-				t.Fatalf("release the slot of %s for what it waits on: %v", slot.Issue, err)
+			if err := store.MarkSlotWait(scoped, tx, slot.Issue, waits, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatalf("mark the wait of %s's slot: %v", slot.Issue, err)
 			}
-		}
-		issues, slots, facts = read()
-		rows, _, line, _, err := blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, rows, time.Now())
-		if err != nil {
-			t.Fatalf("judge the line again: %v", err)
 		}
 		for _, entry := range line {
 			if held != nil && held(entry.Issue.Key) {
 				break
 			}
-			if entry.Kind != record.LineFirstPhase || len(blockers.Holds(rows, entry.Issue)) > 0 {
+			if _, waits := blockers.Holds(rows, entry.Issue); entry.Kind != record.LineFirstPhase || waits {
 				continue
 			}
-			if err := engine.StartFirstPhase(scoped, tx, entry.Issue, rows[entry.Issue.Key].Blockers); err != nil {
+			if err := engine.StartFirstPhase(scoped, tx, entry.Issue, nil); err != nil {
 				t.Fatalf("StartFirstPhase %s: %v", entry.Issue.Key, err)
 			}
 		}
@@ -233,7 +228,7 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 			applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
 
 			apply("approve-one-step", stepApproval(gatedRoot, tc.approvedDoc, tc.approvedVersion, record.EventMark{Seq: 7}))
 			if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
@@ -719,7 +714,7 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 
 	longer := stepsEngine(twoSteps(), nil)
 	applyMirrored(t, pool, longer, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
+		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
 	applyFacts(t, pool, longer)("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
 	for _, held := range []string{gatedRoot, "LEGION-209"} {
 		if got := phaseOf(t, pool, held); got != phase.Admitted {
@@ -745,15 +740,17 @@ func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	if got := phaseOf(t, pool, root); got != phase.Admitted {
 		t.Fatalf("the root = %s, want admitted: its first phase waits for its open child", got)
 	}
-	var slotted int
-	if err := pool.QueryRow(t.Context(), "select count(*) from slots where issue = $1", root).Scan(&slotted); err != nil {
+	var slotted, marked int
+	if err := pool.QueryRow(t.Context(), `select count(*), count(slot_waits.issue) from slots
+		left join slot_waits on slot_waits.issue = slots.issue where slots.issue = $1`, root).Scan(&slotted, &marked); err != nil {
 		t.Fatalf("count the slot rows of %s: %v", root, err)
 	}
-	if slotted != 0 {
-		t.Fatalf("%s holds %d slot rows, want none: it gave its row back for the wait on its child", root, slotted)
+	if slotted != 1 || marked != 1 {
+		t.Fatalf("%s holds %d slot rows, %d of them marked waiting; want its one row kept and marked: it keeps its slot through the wait on its child",
+			root, slotted, marked)
 	}
-	if got := issueRecord(t, pool, root); got == nil || got.ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v, want it marked released for a wait", root, got)
+	if got := issueRecord(t, pool, root); got == nil || got.ReleasedForWaitAt != nil {
+		t.Fatalf("%s = %+v, want it recorded with no release for a wait", root, got)
 	}
 }
 
@@ -856,7 +853,7 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 			applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V", UnmetKnown: true})
 			if criteria := gatesOf(t, pool, gatedRoot)[record.DesignStepCriteria]; criteria.LatestVersion != 2 || criteria.ApprovedVersion != nil {
 				t.Fatalf("the criteria row = %#v, want it registered at version 2 and closed: a person has still to approve it", criteria)
 			}

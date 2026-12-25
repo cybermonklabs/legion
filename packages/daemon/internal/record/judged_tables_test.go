@@ -24,7 +24,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	records := record.NewStoreWithBlockerMerges("LEGION", time.Hour, func() time.Time { return now })
+	records := record.NewStore()
 	const (
 		root, child, grandchild, blocker = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9"
 		member, doneParent               = "LEGION-4", "LEGION-5"
@@ -83,22 +83,15 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		}
 		for _, mirrored := range []record.DispatchReading{
 			{Key: child, Project: "LEGION", Seq: 2, Status: record.Carry("todo"), Parent: record.Carry(root),
-				Blockers: record.Carry([]string{blocker}), ClaimedBy: "user:alice", ClaimSeq: 2},
+				Unmet: record.Carry([]string{blocker}), ClaimedBy: "user:alice", ClaimSeq: 2},
 			{Key: grandchild, Project: "LEGION", Seq: 3, Status: record.Carry("todo"), Parent: record.Carry(child),
-				Blockers: record.Carry[[]string](nil)},
-			{Key: blocker, Project: "LEGION", Seq: 4, Status: record.Carry("in_progress"), Parent: record.Carry(""),
-				Blockers: record.Carry[[]string](nil)},
+				Unmet: record.Carry[[]string](nil)},
 		} {
 			if err := records.PutDispatchIssue(ctx, tx, mirrored); err != nil {
 				return err
 			}
 		}
-		if err := records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
-			Issue: blocker, Seq: 4, ReadAt: now, Repo: "acme/widgets", Known: true,
-		}}); err != nil {
-			return err
-		}
-		if _, err := records.AcceptBlockerMerges(ctx, tx, child, 1, "merge", []string{grandchild}); err != nil {
+		if err := records.PutRankOrder(ctx, tx, "LEGION", 1, []string{child, grandchild}); err != nil {
 			return err
 		}
 		owed, err := record.NewOutboxRow(member, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
@@ -148,16 +141,14 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	facts := judged.Facts
 	var unread []string
 	for read, found := range map[string]bool{
-		"the tree's lifecycle":            len(facts.Lifecycles) > 0,
-		"the open gate":                   facts.Gates[root].Open(),
-		"the owed start":                  len(facts.OwedRows) > 0,
-		"the done parent":                 len(facts.Parents) > 0,
-		"the done root":                   len(facts.Roots) > 0,
-		"the child's open Dispatch child": len(facts.ChildWaits) > 0,
-		"the child's Dispatch row":        len(judged.Rows[child].Blockers) > 0,
-		"the blocker's merge observation": judged.Rows[blocker].Merge != nil && judged.Rows[blocker].Merge.Seq == 4 &&
-			judged.Rows[blocker].Merge.ReadAt.Equal(now),
-		"the child's accepted merge": judged.Rows[child].Accepted[grandchild] == "merge",
+		"the tree's lifecycle":                  len(facts.Lifecycles) > 0,
+		"the open gate":                         facts.Gates[root].Open(),
+		"the owed start":                        len(facts.OwedRows) > 0,
+		"the done parent":                       len(facts.Parents) > 0,
+		"the done root":                         len(facts.Roots) > 0,
+		"the child's open Dispatch child":       len(facts.ChildWaits) > 0,
+		"the child's Dispatch row":              judged.Rows[child].Known && slices.Equal(judged.Rows[child].Unmet, []string{blocker}),
+		"the child's place in Dispatch's order": judged.Rows[child].Placed && judged.Rows[child].Place == 0,
 	} {
 		if !found {
 			unread = append(unread, read)
@@ -177,11 +168,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	slices.Sort(scanned)
 	if !slices.Contains(scanned, "issues") {
 		t.Fatalf("the transaction counts scans of %v and none of issues: Postgres counted none of the judgement's reads", scanned)
-	}
-	for _, table := range []string{"blocker_merge_reads", "blocker_merge_acceptances"} {
-		if !slices.Contains(scanned, table) {
-			t.Errorf("the transaction counts scans of %v and none of %s", scanned, table)
-		}
 	}
 	var outside []string
 	for _, table := range scanned {

@@ -66,7 +66,6 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
-	seedFixtureRank(t, pool, admission)
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), source, id, fact,
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if err != nil || result.Refusal != nil {
@@ -129,7 +128,7 @@ func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		reading := record.DispatchReading{Key: key, Project: acmeProject, Seq: 1, Status: record.Carry("backlog"),
-			Parent: record.Carry(parent), Blockers: record.Carry([]string(nil))}
+			Parent: record.Carry(parent), Unmet: record.Carry([]string(nil))}
 		if err := record.NewStore().PutDispatchIssue(context.Background(), tx, reading); err != nil {
 			t.Fatalf("seed the mirror of %s: %v", key, err)
 		}

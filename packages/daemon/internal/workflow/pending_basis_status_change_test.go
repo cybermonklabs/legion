@@ -23,7 +23,7 @@ const (
 
 func ancestorEvent(seq int64, status string, changed bool, by string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: basisAncestor, Type: "issue.updated", Seq: seq, Status: status, Title: "ancestor", Rank: "T",
-		HandedOver: true, ResolvedRepo: "sjawhar/legion", StatusChanged: changed}
+		HandedOver: true, ResolvedRepo: "sjawhar/legion", StatusChanged: changed, UnmetKnown: true}
 	if changed && status == record.DoneStatus {
 		fact.Type = "issue.closed"
 	}

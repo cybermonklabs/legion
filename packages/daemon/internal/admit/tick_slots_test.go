@@ -65,7 +65,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		t.Fatalf("record the implementer's claim of ACME-5: %v", err)
 	}
 	seedWaitingForProject(t, pool, acmeProject, "ACME-4", "b")
-	seedFixtureRank(t, pool, admission)
+	seedOrder(t, pool, acmeProject, 1, "ACME-6", "ACME-1", "ACME-4", "ACME-2", "ACME-3", "ACME-5")
 
 	tick(t, pool, admission, "tick-slots")
 
@@ -152,7 +152,6 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	seedWaiting(t, pool, "LEGION-211", "B")
 	seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
 	seedWaiting(t, pool, "LEGION-212", "D")
-	seedFixtureRank(t, pool, admission)
 
 	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)

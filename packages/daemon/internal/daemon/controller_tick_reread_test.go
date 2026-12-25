@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
+func TestThePeriodicTurnReadsOnlyTheOpenChildrenOfStartedParents(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	client := &tickDispatch{}
@@ -39,19 +40,19 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "EXT-1")
-	seedWaitingRoot(t, pool, "LEGION-FREE", "B")
-	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
 	seedHeldChild(t, pool, "LEGION-CHILD", "LEGION-BLOCKED")
-	seedTickMirror(t, pool, "LEGION-CHILD", "todo", 1, "EXT-1", "EXT-2", "EXT-DONE")
-	seedTickMirror(t, pool, "EXT-DONE", "done", 1)
+	seedTickMirror(t, pool, "LEGION-CHILD", "todo", 1, "EXT-1", "EXT-2")
+	seedStartedParent(t, pool, startedParent)
+	seedTickChild(t, pool, "EXT-OPEN", startedParent, "todo", 1)
+	seedTickChild(t, pool, "EXT-DONE", startedParent, "done", 1)
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
-		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
+	if asked, want := client.asked(), []string{"EXT-OPEN"}; !slices.Equal(asked, want) {
+		t.Fatalf("the turn asked Dispatch for %v, want exactly %v: it reads the open children of a started parent and no blocker of a waiting issue", asked, want)
 	}
-	if listings := client.listings(); listings != 0 {
-		t.Fatalf("the turn listed the project %d times, want none: two blockers are far under the bound", listings)
+	if listings := client.listings(); listings != 1 {
+		t.Fatalf("the turn listed the project %d times, want once, for the children of %s in this project", listings, startedParent)
 	}
 	if processed := tickProcessed(t, pool); processed != 1 {
 		t.Fatalf("processed ticks = %d, want the one tick applied: a read Dispatch answers not-found never costs the turn", processed)
@@ -66,7 +67,6 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 	seedWaitingRoot(t, pool, "LEGION-FREE", "A")
 	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
-	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-FREE"}, []string{"LEGION-FREE"})
 
 	w.applyControllerTick(context.Background(), time.Now())
 
@@ -78,7 +78,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 	}
 }
 
-func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
+func TestARootWhoseBlockerClosedWithNoEventWaitsForDispatchsUnmetList(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	client := &tickDispatch{issues: map[string]dispatch.Issue{
@@ -89,41 +89,21 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 	seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
-	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-BLOCKED"}, nil)
-	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
-	}
 
 	w.applyControllerTick(context.Background(), time.Now())
 
-	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
-		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
+	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 0 {
+		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want neither: the turn reads no blocker", asked, listings)
 	}
-	if unread := tickRankUnread(t, pool); unread != "" {
-		t.Fatalf("the turn's rank state is unread %q, want none: the decision read while the root was held back still ranks it", unread)
+	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
+		t.Fatalf("slots = %v after the turn, want the root still waiting: Dispatch's list of its unmet blockers still names CAPTURE-B1", slotted)
 	}
-	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
-		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
-	}
-	settleOwedPasses(t, pool, w.handlers...)
-	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
-		len(decision.Holders) != 1 || decision.Holders[0].Issue != "LEGION-BLOCKED" {
-		t.Fatalf("the decision after the turn is %d, %+v; want the fresh read the turn asked for, with the root holding", accepted, decision)
-	}
-}
 
-func tickRankUnread(t *testing.T, pool *store.Pool) string {
-	t.Helper()
-	state, err := store.ReadOnly(t.Context(), pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
-		return record.NewStore().RankState(ctx, tx, "CAPTURE")
-	})
-	if err != nil {
-		t.Fatal(err)
+	applyFact(t, pool, "dispatch", "eligible", intake.DispatchEligibility{Key: "LEGION-BLOCKED", Seq: 2, Unmet: []string{}}, w.handlers...)
+
+	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
+		t.Fatalf("slots = %v, want the root admitted once Dispatch reports no unmet blocker", slotted)
 	}
-	if state.Unread == nil {
-		return ""
-	}
-	return state.Unread.Reason
 }
 
 func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T) {
@@ -133,55 +113,50 @@ func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T)
 	client := &tickDispatch{err: errors.New("dispatch is unreachable")}
 	w := tickRuntime(t, pool, client)
 
-	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
-	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "EXT-1")
+	seedStartedParent(t, pool, startedParent)
+	seedTickChild(t, pool, "EXT-1", startedParent, "todo", 1)
 
 	w.applyControllerTick(context.Background(), time.Now())
 
+	if asked := client.asked(); !slices.Equal(asked, []string{"EXT-1"}) {
+		t.Fatalf("the turn asked Dispatch for %v, want EXT-1, the open child of %s", asked, startedParent)
+	}
 	if notices := tickNotices(t, pool); notices != 1 {
 		t.Fatalf("tick controller notices = %d after a failed read, want the one wake the tick always carries", notices)
 	}
-	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-		t.Fatalf("slots = %v, want the root still waiting: a failed read tells the daemon nothing new", slotted)
+	if row := tickMirrorRow(t, pool, "EXT-1"); row.Status != "todo" || row.Seq != 1 {
+		t.Fatalf("the mirror holds EXT-1 as %+v, want it as it stood (todo, 1): a failed read tells the daemon nothing new", row)
 	}
 }
 
-func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T) {
+func TestThePeriodicTurnReadsTheOwnChildrenOfStartedParentsFromOneListing(t *testing.T) {
 	t.Parallel()
-	t.Run("at the bound, one read per key", func(t *testing.T) {
-		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{}
-		w := tickRuntime(t, pool, client)
-		seedBlockedRoots(t, pool, blockers.ReadFanout)
-
-		w.applyControllerTick(context.Background(), time.Now())
-
-		if asked, listings := client.asked(), client.listings(); len(asked) != blockers.ReadFanout || listings != 0 {
-			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockers.ReadFanout)
-		}
-	})
-	t.Run("above the bound, one listing", func(t *testing.T) {
-		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{}
-		for i := 1; i <= blockers.ReadFanout+1; i++ {
-			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownBlocker(i), Status: "done", LastSeq: 7})
-		}
-		w := tickRuntime(t, pool, client)
-		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
-
-		w.applyControllerTick(context.Background(), time.Now())
-
-		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
-			t.Fatalf("the turn made %d single reads and %d listings, want none and one", len(asked), listings)
-		}
-		mirrored := tickMirrored(t, pool)
-		for i := 1; i <= blockers.ReadFanout+1; i++ {
-			key := ownBlocker(i)
-			if row := mirrored[key]; row.Status != "done" || row.Seq != 7 {
-				t.Fatalf("the mirror holds %s at %q seq %d, want the listing's own reading (done, 7)", key, row.Status, row.Seq)
+	for _, count := range []int{blockers.ReadFanout, blockers.ReadFanout + 1} {
+		t.Run(fmt.Sprintf("%d open children", count), func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			client := &tickDispatch{}
+			parent := startedParent
+			for i := 1; i <= count; i++ {
+				client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownChild(i), Status: "done", Parent: &parent, LastSeq: 7})
 			}
-		}
-	})
+			w := tickRuntime(t, pool, client)
+			seedStartedParent(t, pool, startedParent)
+			seedOpenChildren(t, pool, startedParent, count)
+
+			w.applyControllerTick(context.Background(), time.Now())
+
+			if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
+				t.Fatalf("the turn made %d single reads and %d listings, want none and one", len(asked), listings)
+			}
+			mirrored := tickMirrored(t, pool)
+			for i := 1; i <= count; i++ {
+				key := ownChild(i)
+				if row := mirrored[key]; row.Status != "done" || row.Seq != 7 {
+					t.Fatalf("the mirror holds %s at %q seq %d, want the listing's own reading (done, 7)", key, row.Status, row.Seq)
+				}
+			}
+		})
+	}
 }
 
 func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
@@ -189,32 +164,32 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	t.Run("a single read", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{issues: map[string]dispatch.Issue{
-			"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "in_progress", LastSeq: 7, Claim: &dispatch.Claim{Kind: "user", ID: "alice"}},
+			"EXT-1": {Key: "EXT-1", Project: "EXT", Status: "in_progress", LastSeq: 7, Claim: &dispatch.Claim{Kind: "user", ID: "alice"}},
 		}}
 		w := tickRuntime(t, pool, client)
-		seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
-		seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
-		seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
+		seedStartedParent(t, pool, startedParent)
+		seedTickChild(t, pool, "EXT-1", startedParent, "todo", 1)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
-			t.Fatalf("the mirror holds CAPTURE-B1's claim as %q at %d, want the turn's reading (user:alice, 7)", row.ClaimedBy, row.ClaimSeq)
+		if row := tickMirrorRow(t, pool, "EXT-1"); row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
+			t.Fatalf("the mirror holds EXT-1's claim as %q at %d, want the turn's reading (user:alice, 7)", row.ClaimedBy, row.ClaimSeq)
 		}
 	})
 	t.Run("the listing", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{}
-		for i := 1; i <= blockers.ReadFanout+1; i++ {
-			client.summaries = append(client.summaries, dispatch.IssueSummary{Key: ownBlocker(i), Status: "in_progress", LastSeq: 7, ClaimedBy: "user:alice"})
-		}
+		parent := startedParent
+		client := &tickDispatch{summaries: []dispatch.IssueSummary{
+			{Key: ownChild(1), Status: "in_progress", Parent: &parent, LastSeq: 7, ClaimedBy: "user:alice"},
+		}}
 		w := tickRuntime(t, pool, client)
-		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
+		seedStartedParent(t, pool, startedParent)
+		seedOpenChildren(t, pool, startedParent, 1)
 
 		w.applyControllerTick(context.Background(), time.Now())
 
-		if row := tickMirrored(t, pool)[ownBlocker(1)]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
-			t.Fatalf("the mirror holds %s's claim as %q at %d, want the listing's reading (user:alice, 7)", ownBlocker(1), row.ClaimedBy, row.ClaimSeq)
+		if row := tickMirrored(t, pool)[ownChild(1)]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
+			t.Fatalf("the mirror holds %s's claim as %q at %d, want the listing's reading (user:alice, 7)", ownChild(1), row.ClaimedBy, row.ClaimSeq)
 		}
 	})
 }
@@ -396,12 +371,23 @@ func seedHeldChild(t *testing.T, pool *store.Pool, key, tree string) {
 	})
 }
 
-func seedBlockedRoots(t *testing.T, pool *store.Pool, count int) {
+func ownChild(i int) string { return fmt.Sprintf("CAPTURE-C%d", i) }
+
+func seedOpenChildren(t *testing.T, pool *store.Pool, parent string, count int) {
 	t.Helper()
 	for i := 1; i <= count; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
-		seedWaitingRoot(t, pool, key, fmt.Sprintf("A%03d", i))
-		seedTickMirror(t, pool, key, "todo", 1, ownBlocker(i))
+		seedTickChild(t, pool, ownChild(i), parent, "in_progress", 1)
+	}
+}
+
+func seedTickChild(t *testing.T, pool *store.Pool, key, parent, status string, seq int64) {
+	t.Helper()
+	project, _, _ := strings.Cut(key, "-")
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: project, Seq: seq,
+			Status: record.Carry(status), Parent: record.Carry(parent), Unmet: record.Carry[[]string](nil)})
+	}); err != nil {
+		t.Fatalf("seed the mirror row of %s under %s: %v", key, parent, err)
 	}
 }
 
@@ -483,6 +469,23 @@ func tickMirrored(t *testing.T, pool *store.Pool) map[string]record.DispatchIssu
 		rows[row.Key] = row
 	}
 	return rows
+}
+
+func tickMirrorRow(t *testing.T, pool *store.Pool, key string) record.DispatchIssueRow {
+	t.Helper()
+	rows, err := store.ReadOnly(context.Background(), pool, "read the mirror row of "+key, func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+		return record.NewStore().DispatchIssuesOf(ctx, tx, []string{key})
+	})
+	if err != nil {
+		t.Fatalf("read the mirror row of %s: %v", key, err)
+	}
+	for _, row := range rows {
+		if row.Key == key {
+			return row
+		}
+	}
+	t.Fatalf("the mirror holds no row of %s", key)
+	return record.DispatchIssueRow{}
 }
 
 func tickProcessed(t *testing.T, pool *store.Pool) int {

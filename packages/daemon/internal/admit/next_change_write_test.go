@@ -512,7 +512,6 @@ func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	}); err != nil {
 		r.t.Fatalf("Reconcile: %v", err)
 	}
-	drainRank(r.t, r.pool, r.admission)
 }
 
 func listedChild(status string, seq int64, rank, writeID string, writeSeq int64) intake.DispatchIssue {
