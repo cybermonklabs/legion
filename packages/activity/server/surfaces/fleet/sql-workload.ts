@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import type { BoundParameters } from "../../sources/sql-workload";
 import type { Param, StoreReader } from "../../sources/store";
 import type { FleetPlacement } from "./runtime";
@@ -7,8 +6,6 @@ import { readFleetTranscripts } from "./transcripts";
 
 export const recordingsFile = new URL("./testdata/recorded-sql.json", import.meta.url);
 export const host = "fixture-box";
-export const path = (id: string) => `/native/${id}.jsonl`;
-export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 function format(value: Param, nested = false): string {
   if (typeof value === "number") return String(value);
@@ -40,7 +37,7 @@ function live(id: string): FleetPlacement {
   };
 }
 
-const statements = ["calls", "events", "imports", "members", "sessions", "spend", "tails"];
+const statements = ["calls", "events", "imports", "members", "sessions", "spend"];
 const sessionIds = ["ancestor", "attributed", "child", "grandchild", "session"];
 
 export async function runFleetSqlWorkload(read: ReadSql) {
@@ -82,11 +79,6 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     { at: 14000, tool: "read", firstAt: 10000, repeats: 1, arguments: "1 argument field" },
     "Latest call and repeats"
   );
-  assert.deepEqual(
-    leaf.file,
-    { path: path("session"), offset: 60, length: 30, sha256: sha256("new") },
-    "Latest committed line receipt"
-  );
   const attributed = full.sessions.find(({ id }) => id === "attributed");
   assert(attributed, "Missing agent-attributed session");
   assert.deepEqual(
@@ -94,7 +86,6 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     { at: 2500, kind: "user", starter: "Agent-attributed input" },
     "Agent-attributed first event"
   );
-  assert.equal(attributed.file, undefined, "Dropped line receipt");
   assert.equal(full.sessions.find(({ id }) => id === "child")?.first, null, "Non-live first event");
   assert.equal(full.spend?.pass, "full");
   assert.deepEqual(full.spend.members.map(({ id }) => id).sort(), sessionIds, "Full spend members");
@@ -107,13 +98,15 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     ],
     "Full spend buckets"
   );
+  const imports = [{ host, readThrough: 19_000, newestRecord: 15_000 }];
+  assert.deepEqual(full.imports, imports, "Full pass imports");
   const coverage = [
     {
       source: "Fleet transcript imports",
       host,
-      through: new Date(20_000).toISOString(),
-      state: "complete",
-      detail: "Latest committed host import. It does not certify a file.",
+      through: new Date(19_000).toISOString(),
+      state: "partial",
+      detail: "Start of the newest committed import. Records written after it are not read yet.",
     },
   ];
   assert.deepEqual(full.coverage, coverage, "Full pass import coverage");
@@ -133,5 +126,6 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     ["child", "session"],
     "Delta spend buckets"
   );
+  assert.deepEqual(delta.imports, imports, "Delta pass imports");
   assert.deepEqual(delta.coverage, coverage, "Delta pass import coverage");
 }

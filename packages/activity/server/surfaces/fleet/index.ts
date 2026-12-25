@@ -5,12 +5,25 @@ import { defineRoute, HttpError, type Route } from "../../http";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { type Bindings, iso, type SelectionRead, scopeFilter } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
-import { type Fleet, type FleetRow, type FleetTreeRow, fleetSchema, treeSchema } from "./contract";
-import { quietMinutes, readTreeSpend } from "./storage";
+import {
+  type Fleet,
+  type FleetRow,
+  type FleetTreeRow,
+  fleetSchema,
+  rosterOrders,
+  treeSchema,
+} from "./contract";
+import { behindMs, readTreeSpend } from "./storage";
+import type { FleetImport } from "./transcripts";
 
 export { migrations, refresh } from "./storage";
 
 const order = z.tuple([z.int(), identifier, identifier]);
+const orderParameter = {
+  name: "order",
+  description:
+    "silence (default): the longest gap between the last record and the host's read time first. latest: the newest record first.",
+};
 const childOrder = z.tuple([identifier, identifier]);
 const generationParameter = {
   name: "generation",
@@ -34,6 +47,7 @@ const treeParameters = [
 interface Snapshot {
   observedAt: number;
   coverage: Coverage[];
+  imports: FleetImport[];
   callFrom: number;
   callTo: number;
 }
@@ -47,29 +61,30 @@ interface NodeRow extends PlacementKey {
   display: string;
 }
 interface PreparedRow extends PlacementKey {
-  priority: number;
+  rank: number;
   display: string;
   issueKeys: string;
 }
 interface Counts {
   total: number;
-  quiet: number;
-  unknown: number;
   noTranscript: number;
 }
 
 function snapshotFor(db: Database, read: SelectionRead): Snapshot {
   const snapshot = db
     .query<
-      Omit<Snapshot, "coverage"> & { coverage: string },
+      Omit<Snapshot, "coverage" | "imports"> & { coverage: string; imports: string },
       [string]
-    >(`SELECT observed_at AS observedAt, coverage,
+    >(`SELECT observed_at AS observedAt, coverage, imports,
     call_from AS callFrom, call_to AS callTo FROM fleet_snapshot WHERE generation = ?`)
     .get(read.receipt.generation);
   if (!snapshot)
     throw new HttpError(503, "fleet_unavailable", "No live fleet refresh has finished.");
-  const coverage: Coverage[] = JSON.parse(snapshot.coverage);
-  return { ...snapshot, coverage };
+  return {
+    ...snapshot,
+    coverage: JSON.parse(snapshot.coverage),
+    imports: JSON.parse(snapshot.imports),
+  };
 }
 
 function scopedRoster(read: SelectionRead) {
@@ -97,44 +112,36 @@ function receiptFor(read: SelectionRead, coverage: Coverage[], participating: Re
   };
 }
 
+// One entry per host the roster's records come from, with how far that host's data was read.
 function hostRows(
   db: Database,
   roster: string,
   read: SelectionRead,
   snapshot: Snapshot
 ): Fleet["hosts"] {
-  const imports = new Map(
-    snapshot.coverage
-      .filter(({ source, host }) => source === "Fleet transcript imports" && host !== null)
-      .map((receipt) => [receipt.host, receipt])
-  );
+  const imports = new Map(snapshot.imports.map((entry) => [entry.host, entry]));
   return db
-    .query<{ host: string; sourceHost: string; sessions: number }, Bindings>(`${roster}
-    SELECT host, coalesce(source_host, host) AS sourceHost, count(*) AS sessions
-    FROM roster GROUP BY host, sourceHost ORDER BY host, sourceHost`)
+    .query<{ host: string; sessions: number }, Bindings>(`${roster}
+    SELECT source_host AS host, count(*) AS sessions FROM roster
+    WHERE source_host IS NOT NULL GROUP BY source_host ORDER BY source_host`)
     .all(read.bindings)
-    .reduce<Fleet["hosts"]>((hosts, row) => {
-      const receipt = imports.get(row.sourceHost);
-      const latest = hosts.at(-1);
-      const through = receipt?.through ?? null;
-      const state =
-        through === null
-          ? "unknown"
-          : receipt?.state === "complete" && Date.parse(through) >= snapshot.callTo
-            ? "complete"
-            : "partial";
-      if (latest?.host === row.host) {
-        latest.sessions += row.sessions;
-        if (latest.through === null || through === null) {
-          latest.through = null;
-          latest.state = "unknown";
-        } else {
-          if (through < latest.through) latest.through = through;
-          if (state !== "complete") latest.state = state;
-        }
-      } else hosts.push({ host: row.host, through, state, sessions: row.sessions });
-      return hosts;
-    }, []);
+    .flatMap(({ host, sessions }) => {
+      const entry = imports.get(host);
+      if (!entry) return [];
+      const { readThrough, newestRecord } = entry;
+      const behind =
+        snapshot.callTo - readThrough > behindMs ||
+        (newestRecord !== null && readThrough - newestRecord > behindMs);
+      return [
+        {
+          host,
+          readThrough: iso(readThrough),
+          newestRecord: newestRecord === null ? null : iso(newestRecord),
+          behind,
+          sessions,
+        },
+      ];
+    });
 }
 
 function nodeFor(db: Database, host: string, id: string) {
@@ -151,23 +158,23 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
   return [
     defineRoute({
       path: "/api/fleet",
-      parameters: [cursorParameter, generationParameter],
+      parameters: [cursorParameter, generationParameter, orderParameter],
       schema: fleetSchema,
       summary:
-        "Read the live roster, import freshness and last recorded tool calls. Launch tree detail is separate.",
+        "Read the live roster: each session's last record, how far its host's data was read, and its last tool call. Launch tree detail is separate.",
       handle(context) {
+        const rosterOrder = param(context.url, "order", z.enum(rosterOrders)) ?? "silence";
+        const rank = rosterOrder === "silence" ? "silence_rank" : "latest_rank";
         return withPage(
           model,
           context,
           order,
-          [],
+          [rosterOrder],
           ({ read, after, page }) => {
             const snapshot = snapshotFor(db, read);
             const roster = scopedRoster(read);
             const counts = db
               .query<Counts, Bindings>(`${roster} SELECT count(*) AS total,
-            count(*) FILTER (WHERE activity_state = 'quiet') AS quiet,
-            count(*) FILTER (WHERE activity_state = 'unknown') AS unknown,
             count(*) FILTER (WHERE source_host IS NULL) AS noTranscript FROM roster`)
               .get(read.bindings)!;
             const hosts = hostRows(db, roster, read, snapshot);
@@ -179,26 +186,26 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
                 .map(({ host }) => host)
             );
             const bind = after
-              ? { ...read.bindings, priority: after[0], afterHost: after[1], afterId: after[2] }
+              ? { ...read.bindings, rank: after[0], afterHost: after[1], afterId: after[2] }
               : read.bindings;
             const rows = db
               .query<PreparedRow, Bindings>(`${roster}
-            SELECT p.priority, p.host, p.id, p.display,
+            SELECT p.${rank} AS rank, p.host, p.id, p.display,
               (SELECT json_group_array(issue_key ORDER BY issue_key) FROM scoped_members m
                 WHERE (m.host, m.id) = (p.host, p.id)) AS issueKeys
-            FROM roster p ${after ? "WHERE (p.priority, p.host, p.id) > ($priority, $afterHost, $afterId)" : ""}
-            ORDER BY p.priority, p.host, p.id LIMIT ${pageSize + 1}`)
+            FROM roster p ${after ? `WHERE (p.${rank}, p.host, p.id) > ($rank, $afterHost, $afterId)` : ""}
+            ORDER BY p.${rank}, p.host, p.id LIMIT ${pageSize + 1}`)
               .all(bind);
             return {
               receipt: receiptFor(read, snapshot.coverage, participating),
               observedAt: iso(snapshot.observedAt),
-              quietMinutes,
+              order: rosterOrder,
               repeatWindow: { from: iso(snapshot.callFrom), to: iso(snapshot.callTo) },
               counts,
               hosts,
               sessions: page(
                 rows,
-                ({ priority, host, id }) => [priority, host, id],
+                ({ rank, host, id }) => [rank, host, id],
                 ({ display, issueKeys }) => ({
                   ...(JSON.parse(display) as Omit<FleetRow, "issueKeys">),
                   issueKeys: JSON.parse(issueKeys),

@@ -3,7 +3,12 @@ import { Button } from "@legion/design/ui";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type Fleet, type FleetRow, fleetSchema } from "../../../../server/surfaces/fleet/contract";
+import {
+  type Fleet,
+  type FleetRow,
+  fleetSchema,
+  rosterOrders,
+} from "../../../../server/surfaces/fleet/contract";
 import type { Scope, Selection } from "../../../../shared/contract";
 import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
@@ -11,7 +16,7 @@ import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import {
   ActivityEvidence,
-  HostFreshness,
+  HostData,
   LaunchEvidence,
   SessionEvidence,
   ToolEvidence,
@@ -32,23 +37,12 @@ function Roster({
   reload: () => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  const fileCut = Date.parse(first.repeatWindow.to);
-  const hostImports = useMemo(
-    () => new Map(first.hosts.map((entry) => [entry.host, entry])),
-    [first.hosts]
-  );
   const columns = useMemo<ColumnDef<FleetRow>[]>(
     () => [
       {
         id: "activity",
-        header: "Last recorded activity",
-        cell: ({ row }) => (
-          <ActivityEvidence
-            row={row.original}
-            cut={fileCut}
-            hostImport={hostImports.get(row.original.host)}
-          />
-        ),
+        header: "Last record",
+        cell: ({ row }) => <ActivityEvidence row={row.original} />,
       },
       {
         id: "session",
@@ -62,7 +56,7 @@ function Roster({
       },
       { id: "launch", header: "Launch evidence" },
     ],
-    [fileCut, hostImports]
+    []
   );
   const table = useReactTable({
     data,
@@ -188,7 +182,18 @@ function Roster({
   );
 }
 
-function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
+const orderLabels: Record<(typeof rosterOrders)[number], string> = {
+  silence: "Longest without a record",
+  latest: "Newest record",
+};
+
+function FleetView({
+  selection,
+  setSelection,
+  onWindowRead,
+  queryParameters,
+  setQueryParameters,
+}: SurfaceProps) {
   const { scope } = selection;
   const focused = scope.kind !== "all";
   const [lastFocus, setLastFocus] = useState<Exclude<Scope, { kind: "all" }> | null>(
@@ -198,7 +203,15 @@ function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
     if (scope.kind !== "all") setLastFocus(scope);
   }, [scope]);
   const focusScope = focused ? scope : lastFocus;
-  const query = useActivityPages("/api/fleet", fleetSchema, selection, {}, (page) => page.sessions);
+  const requested = queryParameters.get("order");
+  const order = rosterOrders.find((value) => value === requested) ?? "silence";
+  const query = useActivityPages(
+    "/api/fleet",
+    fleetSchema,
+    selection,
+    order === "silence" ? {} : { order },
+    (page) => page.sessions
+  );
   const first = query.data?.pages[0];
   const readWindow = first?.receipt.window;
   useEffect(() => {
@@ -249,14 +262,12 @@ function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
       {query.error && !first && <LoadError error={query.error} reload={reload} />}
       {first && (
         <>
-          <HostFreshness hosts={first.hosts} observedAt={first.observedAt} />
+          <HostData hosts={first.hosts} observedAt={first.observedAt} />
           <div className="fleet-summary">
             <p>
               <strong>
                 {first.counts.total} observed {first.counts.total === 1 ? "session" : "sessions"}
               </strong>
-              {" · "}
-              {first.counts.quiet} quiet · {first.counts.unknown} unknown
               {first.counts.noTranscript > 0 && (
                 <> · {first.counts.noTranscript} with no imported transcript</>
               )}
@@ -265,13 +276,32 @@ function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
             <CoverageNotice receipt={first.receipt} />
           </div>
           <p className="fleet-explainer">
-            Quiet means no recorded activity for {first.quietMinutes} minutes with the file checked
-            through the cutoff. It does not mean the work is done.
+            A session's last record shows only what was imported. Data after the host's read time is
+            not known.
           </p>
           <p className="fleet-explainer">
             Tool repeats count earlier identical calls from{" "}
             <WindowBounds window={first.repeatWindow} />. The last call may be outside that window.
           </p>
+          <fieldset className="fleet-scope fleet-order">
+            <legend>Order</legend>
+            {rosterOrders.map((value) => (
+              <Button
+                key={value}
+                variant={value === order ? "primary" : "secondary"}
+                aria-pressed={value === order}
+                onClick={() => {
+                  if (value === order) return;
+                  const next = new URLSearchParams(queryParameters);
+                  if (value === "silence") next.delete("order");
+                  else next.set("order", value);
+                  setQueryParameters(next);
+                }}
+              >
+                {orderLabels[value]}
+              </Button>
+            ))}
+          </fieldset>
           {data.length === 0 ? (
             <EmptyState
               label="Empty fleet roster"
@@ -279,7 +309,7 @@ function FleetView({ selection, setSelection, onWindowRead }: SurfaceProps) {
             />
           ) : (
             <Roster
-              key={JSON.stringify([selection, first.receipt.generation])}
+              key={JSON.stringify([selection, order, first.receipt.generation])}
               first={first}
               data={data}
               selection={selection}
@@ -314,5 +344,6 @@ export default {
   path: "/fleet",
   label: "Live fleet",
   order: 30,
+  queryParameters: [{ name: "order" }],
   Component: FleetView,
 } satisfies SurfaceDescriptor;

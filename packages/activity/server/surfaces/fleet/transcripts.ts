@@ -2,7 +2,6 @@ import { z } from "zod";
 import type { Coverage } from "../../../shared/contract";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import type { FileTail } from "./file-coverage";
 import type { FleetPlacement } from "./runtime";
 
 export const spendBucketMs = 300_000;
@@ -25,8 +24,6 @@ export interface FleetTranscript {
     repeats: number | null;
     arguments: string | null;
   } | null;
-  file?: FileTail;
-  checkedThrough: number | null;
 }
 
 export interface FleetSpendBucket {
@@ -42,9 +39,16 @@ export interface FleetSpend {
   members: { host: string; id: string; batch: number }[];
   buckets: FleetSpendBucket[];
 }
+// readThrough: start of the host's newest committed import; a batch holds the lines written before it starts.
+export interface FleetImport {
+  host: string;
+  readThrough: number;
+  newestRecord: number | null;
+}
 export interface FleetTranscripts {
   sessions: FleetTranscript[];
   spend: FleetSpend | null;
+  imports: FleetImport[];
   coverage: Coverage[];
 }
 
@@ -105,20 +109,13 @@ const callRow = z.strictObject({
   argumentKind: z.enum(["none", "empty", "object", "text"]),
   fields: count,
 });
-const tailRow = z.strictObject({
-  ...identity,
-  path: key,
-  offset: count,
-  length: count,
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-});
 const spendRow = z.strictObject({
   ...identity,
   bucket: signed,
   usd: z.number().nonnegative(),
   responses: count,
 });
-const importRow = z.strictObject({ host: key, through: time });
+const importRow = z.strictObject({ host: key, through: time, newestRecord: time.nullable() });
 
 type Session = z.infer<typeof sessionRow>;
 type Identity = Pick<Session, "host" | "id">;
@@ -288,33 +285,20 @@ SELECT toString(r.host) AS host, r.session_id AS id, toUnixTimestamp64Milli(assu
 FROM repeats AS r LEFT JOIN detail AS d ON d.host = r.host AND d.session_id = r.session_id AND d.call_id = r.latest.1`;
 
 const importsSql = `-- fleet: imports
-SELECT toString(host) AS host, toUnixTimestamp64Milli(max(loaded_at)) AS through
-FROM transcripts.loads FINAL WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
-GROUP BY host`;
-
-// The receipt of a revision's last line, read after the file's last reset. A source length excludes
-// the line's newline.
-const tailsSql = `-- fleet: tails
-WITH committed AS (${committed}), selected AS (
-  SELECT f[1] AS host, f[2] AS id, f[3] AS path, toInt32(f[4]) AS batch, toInt64(f[5]) AS lines
-  FROM (SELECT arrayJoin({versions:Array(Array(String))}) AS f)
-), resets AS (
-  SELECT host, raw_file, max(batch) AS reset_batch FROM transcripts.resets
-  WHERE (host, raw_file) IN (SELECT host, path FROM selected) AND ${isCommitted}
-  GROUP BY host, raw_file
-), receipts AS (
-  SELECT s.host AS host, s.id AS id, s.path AS path,
-    argMax(tuple(r.source_offset, r.source_length, r.source_line_sha256, toString(r.status), r.drop_reason), r.batch) AS line
-  FROM transcripts.line_receipts AS r
-  INNER JOIN selected AS s ON r.host = s.host AND r.raw_file = s.path AND r.raw_line = s.lines
-  LEFT JOIN resets AS x ON r.host = x.host AND r.raw_file = x.raw_file
-  WHERE (r.host, r.raw_file, r.raw_line) IN (SELECT host, path, lines FROM selected)
-    AND (r.host, r.batch) IN (SELECT host, batch FROM committed)
-    AND r.batch BETWEEN ifNull(x.reset_batch, 0) AND s.batch
-  GROUP BY s.host, s.id, s.path
+WITH committed AS (
+  SELECT host, batch FROM transcripts.loads FINAL
+  WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
+), starts AS (
+  SELECT host, max(started_at) AS through FROM transcripts.load_starts
+  WHERE (host, batch) IN (SELECT host, batch FROM committed) GROUP BY host
+), records AS (
+  SELECT host, max(ended_at) AS newest FROM transcripts.sessions
+  WHERE (host, batch) IN (SELECT host, batch FROM committed) AND ended_at < ${upper} GROUP BY host
 )
-SELECT toString(host) AS host, id, path, line.1 AS offset, line.2 AS length, line.3 AS sha256
-FROM receipts WHERE line.4 IN ('loaded', 'no_output') AND line.5 IS NULL AND line.2 > 0`;
+SELECT toString(s.host) AS host, toUnixTimestamp64Milli(s.through) AS through,
+  toUnixTimestamp64Milli(r.newest) AS newestRecord
+FROM starts AS s LEFT JOIN records AS r ON r.host = s.host
+SETTINGS join_use_nulls = 1`;
 
 function* chunks<T>(items: Iterable<T>, size: number) {
   let batch: T[] = [];
@@ -409,21 +393,25 @@ export async function readFleetTranscripts(
     liveById.set(placement.id, placements);
   }
   const sessions = new Map<string, FleetTranscript>();
-  const liveFiles = new Map<string, Session>();
-  function witnessedPod(row: Session) {
-    if (row.machine === null || row.machine === row.host) return undefined;
-    const pod = liveById.get(row.id)?.get(row.machine);
-    if (
-      pod?.kind === "pod" &&
-      (pod.startedAt === null || (row.endedAt ?? -Infinity) >= pod.startedAt)
-    )
-      return pod.host;
-    return undefined;
+  const liveFiles: Session[] = [];
+  // A pod's transcript is imported under another host. It belongs to the pod when its last machine
+  // entry names the pod, or when it is the only copy of that session id in the store.
+  function podFor(row: Session, copies: number) {
+    if (row.machine !== null && row.machine !== row.host) {
+      const pod = liveById.get(row.id)?.get(row.machine);
+      return pod?.kind === "pod" &&
+        (pod.startedAt === null || (row.endedAt ?? -Infinity) >= pod.startedAt)
+        ? pod.host
+        : undefined;
+    }
+    if (copies !== 1) return undefined;
+    const pods = [...(liveById.get(row.id)?.values() ?? [])].filter(({ kind }) => kind === "pod");
+    return pods.length === 1 ? pods[0]?.host : undefined;
   }
-  function admit(row: Omit<FleetTranscript, "activity" | "first" | "call" | "checkedThrough">) {
+  function admit(row: Omit<FleetTranscript, "activity" | "first" | "call">) {
     const k = sessionKey(row);
     if (sessions.has(k)) return false;
-    sessions.set(k, { ...row, activity: null, first: null, call: null, checkedThrough: null });
+    sessions.set(k, { ...row, activity: null, first: null, call: null });
     return true;
   }
 
@@ -443,8 +431,9 @@ export async function readFleetTranscripts(
   const parentOf = new Map<string, string | null>();
   let ancestors = new Set<string>();
   for (const id of liveById.keys()) {
-    for (const row of byId.get(id) ?? []) {
-      const placementHost = liveById.get(id)?.has(row.host) ? undefined : witnessedPod(row);
+    const rows = byId.get(id) ?? [];
+    for (const row of rows) {
+      const placementHost = liveById.get(id)?.has(row.host) ? undefined : podFor(row, rows.length);
       if (!liveById.get(id)?.has(row.host) && placementHost === undefined) continue;
       const { host, title, parentId, startedAt, endedAt, batch } = row;
       admit({
@@ -457,7 +446,7 @@ export async function readFleetTranscripts(
         batch,
         ...(placementHost ? { placementHost } : {}),
       });
-      liveFiles.set(sessionKey(row), row);
+      liveFiles.push(row);
       hosts.add(row.host);
       parentOf.set(id, parentId);
       if (parentId !== null) ancestors.add(parentId);
@@ -513,13 +502,8 @@ export async function readFleetTranscripts(
     }
   }
 
-  const incompleteActivity = new Set<string>();
   const partialHosts = new Set<string>();
-  function activityIncomplete(row: Identity) {
-    incompleteActivity.add(sessionKey(row));
-    partialHosts.add(row.host);
-  }
-  for (const batch of chunks(liveFiles.values(), 32)) {
+  for (const batch of chunks(liveFiles, 32)) {
     const params = { files: batch.map(({ host, id, path }) => [host, id, path]) };
     try {
       for await (const row of read(eventsSql, params, eventRow, "event", 60)) {
@@ -528,11 +512,11 @@ export async function readFleetTranscripts(
         if (row.firstAt === null || row.firstAt < cut.to) session.first = firstEvent(row);
         if (row.activityAt !== null && row.activityAt < cut.to && row.activityKind !== null)
           session.activity = { at: row.activityAt, kind: row.activityKind };
-        if (row.untimedActivity > 0) activityIncomplete(row);
+        if (row.untimedActivity > 0) partialHosts.add(row.host);
       }
     } catch {
       signal.throwIfAborted();
-      for (const row of batch) activityIncomplete(row);
+      for (const row of batch) partialHosts.add(row.host);
     }
     try {
       for await (const row of read(callsSql, params, callRow, "call", 60)) {
@@ -548,28 +532,7 @@ export async function readFleetTranscripts(
       }
     } catch {
       signal.throwIfAborted();
-      for (const row of batch) activityIncomplete(row);
-    }
-  }
-  const versions = [...liveFiles.values()]
-    .filter(
-      (row) =>
-        row.format === "omp" &&
-        row.path.endsWith(".jsonl") &&
-        !incompleteActivity.has(sessionKey(row))
-    )
-    .map(({ host, id, path, batch, lines }) => [host, id, path, String(batch), String(lines)]);
-  for (const batch of chunks(versions, 200)) {
-    for await (const row of read(tailsSql, { versions: batch }, tailRow, "receipt")) {
-      const k = sessionKey(row);
-      const saved = liveFiles.get(k);
-      if (saved?.path === row.path && !incompleteActivity.has(k))
-        sessions.get(k)!.file = {
-          path: row.path,
-          offset: row.offset,
-          length: row.length,
-          sha256: row.sha256,
-        };
+      for (const row of batch) partialHosts.add(row.host);
     }
   }
 
@@ -620,14 +583,15 @@ export async function readFleetTranscripts(
     }
   }
 
-  const imports = new Map<string, number>();
+  const imports: FleetImport[] = [];
   for (const batch of chunks(hosts, 200)) {
     for await (const row of read(importsSql, { hosts: batch }, importRow, "import")) {
-      if (hosts.has(row.host) && row.through < observedAt) imports.set(row.host, row.through);
+      if (hosts.has(row.host) && row.through < observedAt)
+        imports.push({ host: row.host, readThrough: row.through, newestRecord: row.newestRecord });
     }
   }
   for (const host of hosts) {
-    const through = imports.get(host);
+    const through = imports.find((entry) => entry.host === host)?.readThrough;
     coverage.push({
       source: "Fleet transcript imports",
       host,
@@ -635,8 +599,8 @@ export async function readFleetTranscripts(
       state: through === undefined ? "unknown" : through >= cut.to ? "complete" : "partial",
       detail:
         through === undefined
-          ? "No committed host import before this observation."
-          : "Latest committed host import. It does not certify a file.",
+          ? "No committed import from this host before this observation."
+          : "Start of the newest committed import. Records written after it are not read yet.",
     });
   }
   for (const host of partialHosts)
@@ -648,5 +612,5 @@ export async function readFleetTranscripts(
       detail: "Some transcript activity could not be read or had no event time.",
     });
   signal.throwIfAborted();
-  return { sessions: [...sessions.values()], spend, coverage };
+  return { sessions: [...sessions.values()], spend, imports, coverage };
 }

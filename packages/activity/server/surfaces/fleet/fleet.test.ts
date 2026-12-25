@@ -18,13 +18,13 @@ const cut = {
   to: Date.parse("2026-12-23T21:00:15.895Z"),
   previous: null,
 };
-const staleId = "stale-file";
+const staleId = "stale-witness";
 const host = "test-box";
 const address = "http://localhost";
 const recent = cut.to - 60_000;
 const recorded = Date.parse("2026-12-23T16:55:50.886Z");
 const older = cut.to - 7_200_000;
-const historicalFileCheck = Date.parse("2026-12-23T17:52:38.336Z");
+const readThrough = Date.parse("2026-12-23T17:50:23.629Z");
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const bucket = (at: number) => Math.floor(at / spendBucketMs);
 
@@ -86,15 +86,15 @@ function session(id: string, fields: Partial<FleetTranscript> = {}): FleetTransc
     startedAt: cut.from,
     endedAt: null,
     batch: 1,
-    activity: { at: older, kind: "Model response" },
+    activity: { at: older, kind: "assistant" },
     first: null,
     call: null,
-    checkedThrough: null,
     ...fields,
   };
 }
 
 const noSpend = { pass: "full", members: [], buckets: [] } satisfies FleetSpend;
+const freshImport = [{ host, readThrough: cut.to, newestRecord: recent }];
 
 async function publish(
   model: Model,
@@ -125,58 +125,84 @@ async function serve(
 
 const bounds = "from=2026-12-22T21%3A00%3A15.895Z&to=2026-12-23T21%3A00%3A15.895Z";
 
-test("a host import cannot certify silence in another file", async () => {
+test("a row shows its last record and its host's read time, and a host whose data is behind says so", async () => {
   await serve(
-    [placement(staleId), placement("quiet"), placement("recent")],
+    [placement(staleId), placement("long-gap"), placement("recent"), placement("no-copy")],
     {
       sessions: [
         session(staleId, {
-          activity: { at: recorded, kind: "Tool result" },
-          checkedThrough: historicalFileCheck,
+          activity: { at: recorded, kind: "tool_result" },
           first: { at: cut.from, kind: "assistant", starter: null },
         }),
-        session("quiet", { checkedThrough: cut.to }),
+        session("long-gap", { activity: { at: recorded - 3_600_000, kind: "assistant" } }),
         session("recent", {
+          activity: null,
           call: {
-            at: recent,
+            at: readThrough - 1_000,
             firstAt: older,
             repeats: 2,
             tool: "bash",
-            arguments: "1 argument field",
+            arguments: null,
           },
         }),
       ],
       spend: noSpend,
-      coverage: [
-        {
-          source: "Fleet transcript imports",
-          host,
-          through: new Date(cut.to).toISOString(),
-          state: "complete",
-          detail: null,
-        },
-      ],
+      imports: [{ host, readThrough, newestRecord: readThrough - 1_000 }],
+      coverage: [],
     },
     async (fetch) => {
       const response = await fetch(`/api/fleet?${bounds}`);
       expect(response.status).toBe(200);
       const roster = fleetSchema.parse(await response.json());
       expect(roster.hosts).toEqual([
-        { host, state: "complete", through: new Date(cut.to).toISOString(), sessions: 3 },
+        {
+          host,
+          readThrough: new Date(readThrough).toISOString(),
+          newestRecord: new Date(readThrough - 1_000).toISOString(),
+          behind: true,
+          sessions: 3,
+        },
       ]);
-      const rows = new Map(roster.sessions.rows.map((row) => [row.id, row]));
-      expect(rows.get(staleId)).toMatchObject({
-        state: "unknown",
+      expect(roster.order).toBe("silence");
+      expect(roster.sessions.rows.map(({ id }) => id)).toEqual([
+        "long-gap",
+        staleId,
+        "recent",
+        "no-copy",
+      ]);
+      const witness = roster.sessions.rows.find(({ id }) => id === staleId);
+      expect(witness).toMatchObject({
+        activity: { at: "2026-12-23T16:55:50.886Z", kind: "tool_result" },
+        readThrough: new Date(readThrough).toISOString(),
         starter: null,
         firstEvent: { at: new Date(cut.from).toISOString(), kind: "assistant" },
-        activity: { at: "2026-12-23T16:55:50.886Z" },
       });
-      expect(rows.get("quiet")?.state).toBe("quiet");
-      expect(rows.get("recent")).toMatchObject({
-        state: "recent",
+      expect(roster.sessions.rows.find(({ id }) => id === "recent")).toMatchObject({
+        activity: { at: new Date(readThrough - 1_000).toISOString(), kind: "tool_call" },
         call: { tool: "bash", repeats: 2 },
       });
-      expect(roster.counts).toEqual({ total: 3, quiet: 1, unknown: 1, noTranscript: 0 });
+      expect(roster.counts).toEqual({ total: 4, noTranscript: 1 });
+      const latest = fleetSchema.parse(
+        await (await fetch(`/api/fleet?${bounds}&order=latest`)).json()
+      );
+      expect(latest.sessions.rows.map(({ id }) => id)).toEqual([
+        "recent",
+        staleId,
+        "long-gap",
+        "no-copy",
+      ]);
+      expect((await fetch(`/api/fleet?${bounds}&order=quiet`)).status).toBe(400);
+    }
+  );
+});
+
+test("a host read close to the cut with a recent record is not behind", async () => {
+  await serve(
+    [placement("recent")],
+    { sessions: [session("recent")], spend: noSpend, imports: freshImport, coverage: [] },
+    async (fetch) => {
+      const roster = fleetSchema.parse(await (await fetch(`/api/fleet?${bounds}`)).json());
+      expect(roster.hosts.map(({ behind }) => behind)).toEqual([false]);
     }
   );
 });
@@ -186,33 +212,40 @@ test("roster pages keep the generation, do not carry trees and never substitute 
     placement(`agent-${String(i).padStart(2, "0")}`)
   );
   roster.push(placement("parent"));
-  await serve(roster, { sessions: [], spend: noSpend, coverage: [] }, async (fetch, generation) => {
-    const first = await fetch(`/api/fleet?${bounds}`);
-    expect(first.status).toBe(200);
-    const page = fleetSchema.parse(await first.json());
-    expect(page.counts).toMatchObject({ total: 63, noTranscript: 63 });
-    expect(page.sessions.rows).toHaveLength(50);
-    expect(page.sessions.next).not.toBeNull();
-    const second = fleetSchema.parse(
-      await (await fetch(`/api/fleet?${bounds}&cursor=${page.sessions.next}`)).json()
-    );
-    expect(second.receipt.generation).toBe(generation);
-    expect(
-      new Set([...page.sessions.rows, ...second.sessions.rows].map((row) => row.id)).size
-    ).toBe(63);
-    expect(second.sessions.next).toBeNull();
-    const scoped = fleetSchema.parse(
-      await (await fetch(`/api/fleet?${bounds}&root=TEST-1`)).json()
-    );
-    expect(scoped.sessions.rows.map(({ id, issueKeys }) => [id, issueKeys])).toEqual([
-      ["parent", ["TEST-2"]],
-    ]);
-    const wrong = fleetSchema.parse(
-      await (await fetch(`/api/fleet?${bounds}&root=TEST-999`)).json()
-    );
-    expect(wrong.counts.total).toBe(0);
-    expect(wrong.receipt.label).toBe("TEST-999");
-  });
+  await serve(
+    roster,
+    { sessions: [], spend: noSpend, imports: [], coverage: [] },
+    async (fetch, generation) => {
+      const first = await fetch(`/api/fleet?${bounds}`);
+      expect(first.status).toBe(200);
+      const page = fleetSchema.parse(await first.json());
+      expect(page.counts).toMatchObject({ total: 63, noTranscript: 63 });
+      expect(page.sessions.rows).toHaveLength(50);
+      expect(page.sessions.next).not.toBeNull();
+      const second = fleetSchema.parse(
+        await (await fetch(`/api/fleet?${bounds}&cursor=${page.sessions.next}`)).json()
+      );
+      expect(second.receipt.generation).toBe(generation);
+      expect(
+        new Set([...page.sessions.rows, ...second.sessions.rows].map((row) => row.id)).size
+      ).toBe(63);
+      expect(second.sessions.next).toBeNull();
+      expect(
+        (await fetch(`/api/fleet?${bounds}&order=latest&cursor=${page.sessions.next}`)).status
+      ).toBe(400);
+      const scoped = fleetSchema.parse(
+        await (await fetch(`/api/fleet?${bounds}&root=TEST-1`)).json()
+      );
+      expect(scoped.sessions.rows.map(({ id, issueKeys }) => [id, issueKeys])).toEqual([
+        ["parent", ["TEST-2"]],
+      ]);
+      const wrong = fleetSchema.parse(
+        await (await fetch(`/api/fleet?${bounds}&root=TEST-999`)).json()
+      );
+      expect(wrong.counts.total).toBe(0);
+      expect(wrong.receipt.label).toBe("TEST-999");
+    }
+  );
 });
 
 test("loads the selected tree's immediate children with the recorded price and member counts", async () => {
@@ -253,6 +286,7 @@ test("loads the selected tree's immediate children with the recorded price and m
           { host, id: "grandchild", bucket: bucket(older), usd: 0, responses: 1 },
         ],
       },
+      imports: freshImport,
       coverage: [],
     },
     async (fetch, generation) => {
@@ -303,6 +337,7 @@ test("a refresh replaces only the members it read and counts a changed member it
   ];
   await publish(model, cut, [placement("parent")], {
     sessions: tree({ parent: 1, child: 1, grandchild: 1 }),
+    imports: freshImport,
     coverage: [],
     spend: {
       pass: "full",
@@ -321,6 +356,7 @@ test("a refresh replaces only the members it read and counts a changed member it
   const next = { from: cut.from + spendBucketMs, to: cut.to + spendBucketMs };
   const generation = await publish(model, next, [placement("parent")], {
     sessions: tree({ parent: 1, child: 2, grandchild: 2 }),
+    imports: freshImport,
     coverage: [],
     spend: {
       pass: "delta",
@@ -341,18 +377,19 @@ test("a refresh replaces only the members it read and counts a changed member it
   expect(spend).toMatchObject({ usd: 9, members: 3, pricedMembers: 2, unread: 1, responses: 9 });
 });
 
-test("another host's copy cannot supply activity for a live placement without a link", async () => {
+test("another host's copy supplies a placement's record only through the reader's placement link", async () => {
   const copied = "copy-matching-id";
-  const proven = "copy-with-machine";
+  const linked = "copy-with-link";
   const box = "archive";
   await serve(
-    [placement(copied), placement(proven)],
+    [placement(copied), placement(linked)],
     {
       sessions: [
-        session(copied, { host: box, checkedThrough: cut.to }),
-        session(proven, { host: box, placementHost: host, checkedThrough: cut.to }),
+        session(copied, { host: box }),
+        session(linked, { host: box, placementHost: host }),
       ],
       spend: noSpend,
+      imports: [{ host: box, readThrough: cut.to, newestRecord: older }],
       coverage: [],
     },
     async (fetch) => {
@@ -361,11 +398,15 @@ test("another host's copy cannot supply activity for a live placement without a 
       const { sessions } = fleetSchema.parse(await response.json());
       const rows = new Map(sessions.rows.map((row) => [row.id, row]));
       expect(rows.get(copied)).toMatchObject({
-        state: "unknown",
         importHost: null,
         activity: null,
+        readThrough: null,
       });
-      expect(rows.get(proven)).toMatchObject({ state: "quiet", importHost: box, host });
+      expect(rows.get(linked)).toMatchObject({
+        importHost: box,
+        host,
+        readThrough: new Date(cut.to).toISOString(),
+      });
     }
   );
 });

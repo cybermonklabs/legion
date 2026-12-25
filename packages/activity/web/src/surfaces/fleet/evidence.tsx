@@ -27,13 +27,12 @@ export function WindowBounds({ window }: { window: Window }) {
   );
 }
 
-export function HostFreshness({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedAt">) {
-  const totals = { complete: 0, partial: 0, unknown: 0 };
-  for (const { state } of hosts) totals[state]++;
+export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedAt">) {
+  const behind = hosts.filter((entry) => entry.behind);
   return (
     <section className="fleet-freshness" aria-labelledby="fleet-freshness-heading">
       <div>
-        <h2 id="fleet-freshness-heading">Host import freshness</h2>
+        <h2 id="fleet-freshness-heading">How far each host's data was read</h2>
         <p className="fleet-muted">
           Roster observed <Utc at={observedAt} />
         </p>
@@ -42,26 +41,24 @@ export function HostFreshness({ hosts, observedAt }: Pick<Fleet, "hosts" | "obse
         <details className="fleet-hosts">
           <summary>
             {hosts.length} {hosts.length === 1 ? "host" : "hosts"}
-            <span className="fleet-muted">
-              {totals.complete} complete · {totals.partial} partial · {totals.unknown} unknown
-            </span>
+            <span className="fleet-muted">{behind.length} behind</span>
           </summary>
-          <ul aria-label="Imports by placement host">
-            {hosts.map(({ host, state, through, sessions }) => (
+          <ul aria-label="Data read by host">
+            {hosts.map(({ host, readThrough, newestRecord, sessions }) => (
               <li key={host}>
                 <strong>{host}</strong>
                 <span>
                   {sessions} {sessions === 1 ? "session" : "sessions"}
                 </span>
-                <span className="fleet-status" data-state={state}>
-                  {state}
+                <span>
+                  Read through <Utc at={readThrough} />
                 </span>
                 <span>
-                  {through === null ? (
-                    "Import time unknown"
+                  {newestRecord === null ? (
+                    "No record"
                   ) : (
                     <>
-                      Through <Utc at={through} />
+                      Newest record <Utc at={newestRecord} />
                     </>
                   )}
                 </span>
@@ -70,58 +67,53 @@ export function HostFreshness({ hosts, observedAt }: Pick<Fleet, "hosts" | "obse
           </ul>
         </details>
       ) : (
-        <p className="fleet-muted">No placement hosts reported in this scope.</p>
+        <p className="fleet-muted">No session in this scope has an imported transcript.</p>
       )}
+      {behind.map(({ host, readThrough, newestRecord }) => (
+        <p key={host} className="fleet-behind" role="note">
+          Data from <strong>{host}</strong> is behind.{" "}
+          {newestRecord !== null && (
+            <>
+              Its newest record is from <Utc at={newestRecord} />.{" "}
+            </>
+          )}
+          Its data was read through <Utc at={readThrough} />.
+        </p>
+      ))}
     </section>
   );
 }
 
-const activityLabels = { quiet: "Quiet", recent: "Recent", unknown: "Unknown" } as const;
+const recordLabels: Record<string, string> = {
+  user: "User input",
+  assistant: "Assistant output",
+  thinking: "Assistant reasoning",
+  tool_call: "Tool call",
+  tool_result: "Tool result",
+  error: "Error",
+  compaction: "Compaction",
+};
+const recordLabel = (kind: string) => recordLabels[kind] ?? kind.replaceAll("_", " ");
 
-export function ActivityEvidence({
-  row,
-  cut,
-  hostImport,
-}: {
-  row: FleetRow;
-  cut: number;
-  hostImport: Fleet["hosts"][number] | undefined;
-}) {
-  const { activity, fileThrough, state, importHost } = row;
-  const stale = fileThrough !== null && Date.parse(fileThrough) < cut;
+export function ActivityEvidence({ row }: { row: FleetRow }) {
+  const { activity, readThrough, importHost } = row;
+  if (!activity)
+    return (
+      <div className="fleet-evidence">
+        {importHost === null ? "No imported transcript" : "No record in the imported transcript"}
+      </div>
+    );
   return (
     <>
-      <span className="fleet-status" data-state={state}>
-        {activityLabels[state]}
-      </span>
+      <div className="fleet-primary">{recordLabel(activity.kind)}</div>
       <div className="fleet-evidence">
-        {activity ? (
-          <>
-            {activity.kind.replaceAll("_", " ")} · <Utc at={activity.at} />
-          </>
-        ) : importHost === null ? (
-          "No imported transcript"
-        ) : (
-          "No activity recorded"
-        )}
-      </div>
-      <div className="fleet-evidence" data-stale={stale || undefined}>
-        {fileThrough === null ? (
-          "No file receipt"
+        No record since <Utc at={activity.at} />
+        {readThrough === null ? (
+          ", data read time unknown"
         ) : (
           <>
-            {stale ? "Stale · checked through" : "Checked through"} <Utc at={fileThrough} />
+            , data read through <Utc at={readThrough} />
           </>
-        )}
-      </div>
-      <div className="fleet-evidence">
-        {hostImport?.through ? (
-          <>
-            Host import {hostImport.state === "partial" ? "partial through" : "through"}{" "}
-            <Utc at={hostImport.through} />
-          </>
-        ) : (
-          "Host import time unknown"
         )}
       </div>
     </>
@@ -185,13 +177,6 @@ export function ToolEvidence({ call }: Pick<FleetRow, "call">) {
   );
 }
 
-const eventLabels: Record<string, string> = {
-  user: "User input",
-  assistant: "Assistant output",
-  thinking: "Assistant reasoning",
-  tool_call: "Tool call",
-};
-
 export function LaunchEvidence({
   parent,
   starter,
@@ -221,9 +206,7 @@ export function LaunchEvidence({
       </div>
       {firstEvent && (
         <div className="fleet-evidence">
-          First recorded event:{" "}
-          {eventLabels[firstEvent.kind] ?? firstEvent.kind.replaceAll("_", " ")} ·{" "}
-          <Utc at={firstEvent.at} />
+          First recorded event: {recordLabel(firstEvent.kind)} · <Utc at={firstEvent.at} />
         </div>
       )}
     </>

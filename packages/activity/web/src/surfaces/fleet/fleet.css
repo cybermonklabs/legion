@@ -188,24 +188,26 @@
 }
 
 .fleet-status {
+  border-color: color-mix(in oklab, var(--color-accent) 35%, var(--color-border));
+  background: color-mix(in oklab, var(--color-accent) 8%, var(--color-surface));
   color: var(--color-text-muted);
-  text-transform: capitalize;
 }
 
-.fleet-status[data-state="quiet"] {
-  border-color: color-mix(in oklab, var(--color-attention) 45%, var(--color-border));
-  background: var(--color-attention-tint);
+.fleet-behind {
+  grid-column: 1 / -1;
   color: var(--color-attention-text);
 }
 
-.fleet-status[data-state="unknown"] {
-  border-style: dashed;
+.fleet-order {
+  margin-block-start: 10px;
+  font-size: 12px;
 }
 
-.fleet-status[data-state="recent"] {
-  border-color: color-mix(in oklab, var(--color-accent) 35%, var(--color-border));
-  background: color-mix(in oklab, var(--color-accent) 8%, var(--color-surface));
-  text-transform: none;
+.fleet-order legend {
+  float: left;
+  margin-inline-end: 4px;
+  color: var(--color-text-muted);
+  font-weight: 650;
 }
 
 .fleet-issues {
