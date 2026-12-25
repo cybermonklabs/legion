@@ -556,12 +556,21 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-The cross-build comparison has five Bazel targets: `//packages/dispatch:e2e_cross_build_previous`
-for rollback, saved edits and the other compatibility rows, `:e2e_cross_build_previous_safe_delete`
-for the delete-count rows, `:e2e_cross_build_previous_earlier_input` for the earlier page typing
-through a delete and restore, `:e2e_cross_build_previous_reload` for kept writes and the retired tab,
-and `:e2e_cross_build_previous_transport` for the cross-build walks and store-ordering rows.
-All five take the earlier server and web app from
+The cross-build comparison runs in these targets under `//packages/dispatch`:
+
+| Target | Rows |
+| --- | --- |
+| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
+| `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
+| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
+| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
+| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
+| `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
+| `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
+
+All take the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.

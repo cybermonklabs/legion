@@ -3563,6 +3563,13 @@ async function onlineAndFocused(page: Page): Promise<void> {
 }
 
 async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<void> {
+  test.setTimeout(300_000);
+  skipFor(noEarlierPageOfB);
+  skipFor(
+    (await pageWritable("b", "a"))
+      ? undefined
+      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
+  );
   const [document] = await savedEditDocuments(
     "An earlier page typing through a delete",
     ["Typed notes"],
@@ -3783,15 +3790,12 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
 test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
   browser,
 }) => {
-  test.setTimeout(300_000);
-  skipFor(noEarlierPageOfB);
-  skipFor(
-    (await pageWritable("b", "a"))
-      ? undefined
-      : `UNKNOWN: ${builds.a}'s server admits ${builds.b}'s page read-only, so it types nothing`
-  );
-  await test.step("the tab reads and reconnects without interception", () =>
-    earlierInput(browser, false));
-  await test.step("the tab reconnects with its pre-delete count", () =>
-    earlierInput(browser, true));
+  await earlierInput(browser, false);
+});
+
+// SLOW(>=2s): try the stale socket with the actual earlier text response during the same events.
+test("safe delete: earlier page keeps its rows: stale count-0 reconnect after restore stores no typing from after the delete", async ({
+  browser,
+}) => {
+  await earlierInput(browser, true);
 });
