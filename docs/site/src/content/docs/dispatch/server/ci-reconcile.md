@@ -289,7 +289,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read request waits 10 minutes before the listener writes it and is no answer a listener holds a settlement on, so the minute costs nothing a person sees.
 
 - A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole:
-  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, each page conditional on the ETag of its last answer.
+  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
   Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do:
   the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
   Once 30 seconds have passed under the lease, the loop starts no more requests.
