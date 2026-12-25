@@ -127,9 +127,8 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 }
 
 const (
-	phraseBoundChaff         = 40
-	phraseBoundNeedles       = 1
-	phraseBoundChars         = 30000
+	phraseBoundChaff         = 27
+	phraseBoundChars         = 24000
 	phraseBoundReplacedEvery = 4
 	phraseBoundEditsAfter    = 3
 	phraseBoundFiller        = 200
@@ -176,6 +175,92 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 	return text.String()
 }
 
+type phraseBoundEvents struct {
+	ids, kinds, bodies []string
+}
+
+func (e *phraseBoundEvents) add(id, kind, body string) {
+	e.ids = append(e.ids, id)
+	e.kinds = append(e.kinds, kind)
+	e.bodies = append(e.bodies, body)
+}
+
+func (e phraseBoundEvents) write(t *testing.T, w *searchAtCutWorld) {
+	t.Helper()
+	seedExec(t, w.database, "the phrase corpus events", `
+		with appended as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+			select i.key, i.last_seq + p.n::int, p.kind, '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('id', p.id, 'issue_key', i.key, 'body', p.body),
+			       false, clock_timestamp(), clock_timestamp()
+			  from issues i
+			  cross join unnest($2::text[], $3::text[], $4::text[]) with ordinality as p(id, kind, body, n)
+			 where i.key = $1
+			 order by p.n
+			returning seq, created_at
+		)
+		update issues i
+		   set last_seq = a.seq, last_event_at = a.created_at, last_event_at_seq = a.seq,
+		       updated_at = greatest(i.updated_at, a.created_at)
+		  from (select seq, created_at from appended order by seq desc limit 1) a
+		 where i.key = $1`, w.issue, e.ids, e.kinds, e.bodies)
+}
+
+func seedPhraseBoundCorpus(t *testing.T, w *searchAtCutWorld) (asof.Cut, map[string]bool) {
+	t.Helper()
+	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
+	var before, after phraseBoundEvents
+	for index := range phraseBoundFiller {
+		before.add(chosenID("fb000001", index), "comment.created", phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
+	}
+	needles := make(map[string]bool, phraseBoundChaff+1)
+	for index := range phraseBoundChaff + 1 {
+		id := chosenID("fb000002", index)
+		holding := phraseBoundApart
+		if index == phraseBoundChaff {
+			holding = phraseBoundTogether
+		}
+		body := phraseBoundText(random, phraseBoundChars, holding)
+		first := body
+		if index == 0 {
+			first = phraseBoundText(random, phraseBoundChars, phraseBoundTogether)
+		}
+		before.add(id, "comment.created", first)
+		if index%phraseBoundReplacedEvery == 0 || index == phraseBoundChaff {
+			before.add(id, "comment.edited", body+" revised")
+		}
+		for edit := range phraseBoundEditsAfter {
+			revised := body
+			if index == 1 && edit == 0 {
+				revised = phraseBoundText(random, phraseBoundChars, phraseBoundTogether)
+			}
+			after.add(id, "comment.edited", revised+fmt.Sprintf(" revision %d", edit+1))
+		}
+		needles[id] = index == phraseBoundChaff
+	}
+
+	before.write(t, w)
+	cut := w.cut(t)
+	awaitDatabasePast(t, w.database, cut.Time())
+	after.write(t, w)
+	seedExec(t, w.database, "the phrase corpus present comments", `
+		with versions as (
+			select payload->>'id' as id, actor, payload, type, created_at, seq
+			  from events
+			 where issue_key = $1 and type in ('comment.created', 'comment.edited')
+		), latest as (
+			select distinct on (id) id, actor, payload, type, created_at,
+			       min(created_at) over (partition by id) as written_at
+			  from versions
+			 order by id, seq desc
+		)
+		insert into comments (id, issue_key, author, body, created_at, edited_at)
+		select id::uuid, $1, actor, payload->>'body', written_at,
+		       case when type = 'comment.edited' then created_at end
+		  from latest`, w.issue)
+	return cut, needles
+}
+
 const cutReadsBound = 1.5
 
 // If this test fails because it is brittle, delete it.
@@ -184,32 +269,9 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	ctx := t.Context()
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
-	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
-	for range phraseBoundFiller {
-		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
-	}
-	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
-	holds := map[string]phraseBoundHolds{}
-	needles := map[string]bool{}
-	for index := range phraseBoundChaff + phraseBoundNeedles {
-		holding := phraseBoundApart
-		if index >= phraseBoundChaff {
-			holding = phraseBoundTogether
-		}
-		id := w.comment(t, phraseBoundText(random, phraseBoundChars, holding))
-		if index%phraseBoundReplacedEvery == 0 {
-			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holding))
-		}
-		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
-	}
-	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
-	for range phraseBoundEditsAfter {
-		for _, id := range posts {
-			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
-		}
-	}
-	w.fill(t, cut)
+	cut, needles := seedPhraseBoundCorpus(t, w)
+	w.settle(t)
+	fillTextVersionsPastUnpaced(t, w.database, cut)
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
@@ -280,10 +342,11 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 		cut.Time(), strings.Join(phraseBoundWords[:], " & ")).Scan(&all, &after, &replaced, &outOfLine, &size, &versions, &pages); err != nil {
 		t.Fatalf("read the keyword table's versions of the phrase's words: %v", err)
 	}
+	atCut := all - after - replaced
 	t.Logf("the keyword table holds %d versions in %d pages; %d of them hold the phrase's words: %d started after the cut, %d were replaced before it, %d are versions at the cut; %d have their vector stored out of line, of %.0f bytes on average",
-		versions, pages, all, after, replaced, all-after-replaced, outOfLine, size)
-	if all == 0 || 2*(after+replaced) <= all || outOfLine != all {
-		t.Fatalf("the corpus is not the one the bound is about: want most of the versions that hold the words to be no version at the cut, and every one of them stored out of line")
+		versions, pages, all, after, replaced, atCut, outOfLine, size)
+	if after == 0 || replaced == 0 || atCut <= 0 || 2*(after+replaced) <= all || outOfLine != all {
+		t.Fatalf("the corpus is not the one the bound is about: want versions at the cut, replaced before it, and started after it; most versions that hold the words must be no version at the cut, and every one must be stored out of line")
 	}
 }
 
