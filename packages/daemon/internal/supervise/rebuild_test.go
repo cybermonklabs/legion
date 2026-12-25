@@ -343,6 +343,7 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
+	"turnEndTaken":          "kept: the turn end this machine took in this daemon's run, which no row holds, so an end the shim sends again ends no later turn",
 	"markedThrough":         built,
 	"prompts":               built,
 	"openCalls":             "kept: what this daemon observed of the agent",
