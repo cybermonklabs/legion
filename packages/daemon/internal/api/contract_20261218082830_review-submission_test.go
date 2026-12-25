@@ -2,7 +2,6 @@ package api
 
 import (
 	"maps"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -16,15 +15,17 @@ func submittedReviewContractView() SubmittedReviewView {
 		Claim: "legion-legion-legion-208-reviewer", Session: "ses_reviewer_LEGION-208", Entry: 3, SubmittedAt: time.Date(2026, 12, 14, 7, 49, 27, 0, time.UTC)}
 }
 
+type reviewSubmitAnswer struct {
+	ReviewID int64  `json:"reviewId"`
+	Head     string `json:"head"`
+}
+
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: reviewSubmissionContract,
-		requests: map[string]reflect.Type{
-			"POST /legion/v1/reviews/submit": reflect.TypeFor[ReviewSubmitRequest](),
-		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
-				AnswerReviewSubmit: {roots: typesOf(ReviewSubmitResponse{}), bodies: []any{ReviewSubmitResponse{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"}}},
+				AnswerReviewSubmit: {roots: typesOf(reviewSubmitAnswer{}), bodies: []any{reviewSubmitAnswer{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"}}},
 			}
 		},
 		states: func(*testing.T) []State {
@@ -48,5 +49,5 @@ func init() {
 
 func TestReviewSubmitAnswerGolden(t *testing.T) {
 	t.Parallel()
-	golden(t, "review-submit.json", ReviewSubmitResponse{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"})
+	golden(t, "review-submit.json", reviewSubmitAnswer{ReviewID: 4201, Head: "c0de0000000000000000000000000000000000ff"})
 }

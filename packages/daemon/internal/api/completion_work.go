@@ -89,21 +89,19 @@ func retryingCompletion(status int, code, message string) *completionProblem {
 
 func (p *completionProblem) Error() string { return p.refusal.Code + ": " + p.refusal.Message }
 
-func (p *completionWork) completionEvidence(ctx context.Context, position completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, eventID string, exactHead bool) (*intake.AttestationRead, bool, *completionProblem) {
-	proof, problem := p.readAttestation(ctx, position, req, role, entry)
-	if problem != nil || role != claim.RoleImplementer || position.phase != phase.Implementing || position.lingers || req.Report == "" {
-		return proof, false, problem
+func (p *completionWork) completionEvidence(ctx context.Context, position completionPosition, req HandoffCompleteRequest, role claim.Role, eventID string, exactHead bool) (bool, *completionProblem) {
+	if role != claim.RoleImplementer || position.phase != phase.Implementing || position.lingers || req.Report == "" {
+		return false, nil
 	}
-	unread, problem := p.implementationPullRequest(ctx, position, req.Commit, eventID, exactHead)
-	return proof, unread, problem
+	return p.implementationPullRequest(ctx, position, req.Commit, eventID, exactHead)
 }
 
-func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, proof *intake.AttestationRead, githubUnread bool, receivedAt time.Time) intake.HandoffComplete {
+func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, githubUnread bool, receivedAt time.Time) intake.HandoffComplete {
 	issue := position.issue
 	return intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task, Place: position.runStep(),
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread, Report: req.Report,
-		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
+		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, Received: receivedAt}
 }
 
 func (p *completionWork) apply(ctx context.Context, source, key string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {

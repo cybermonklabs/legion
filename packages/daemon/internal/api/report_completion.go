@@ -86,7 +86,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	}
 	req := requestOfReport(receipt)
 	entry := position.run.Entry.Entry
-	proof, unread, problem := p.completionEvidence(ctx, position, req, role, entry, key, true)
+	unread, problem := p.completionEvidence(ctx, position, req, role, key, true)
 	if problem != nil {
 		if problem.tryAgain {
 			return reportDecision{}, problem
@@ -101,7 +101,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 		returnTo = *req.ReturnTo
 	}
 	grant := credential.Grant{Issue: launch.Issue, Claim: worker, Role: role}
-	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, proof, false, p.now().UTC())
+	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, false, p.now().UTC())
 	fact.HandoffRecord, fact.HandoffVersion, fact.Session = receipt.HandoffID, receipt.HandoffVersion, launch.Session
 	outcome, err := p.applyCompletion(ctx, key, fact)
 	if err != nil {

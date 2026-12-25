@@ -488,7 +488,6 @@ type Deps struct {
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
-	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
@@ -653,9 +652,6 @@ type Machine struct {
 	sessionFrom           uint64
 	lostCause             SessionLoss
 	launchProfiles        atomic.Pointer[launchProfileAt]
-	reviewRaising         bool
-	reviewRaisedFor       reviewAt
-	reviewRefused         string
 	committing            rolePhase
 	refusedEarlierRelease uint64
 	outstanding           *awaitedPrompt
@@ -981,9 +977,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if carried := carriedPlace(ev); carried != nil {
 		defer m.leaveUntaken(carried)
-	}
-	if _, moved := ev.(ReviewHeadMoved); moved {
-		defer func() { m.reviewRaising = false }()
 	}
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
 		defer func() { m.bootRelaunchOwed = false }()
@@ -1991,11 +1984,10 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
 	retryingEnded := !requested && m.claim.DeathCharged && !m.claim.ProcessEndedAt().IsZero()
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil, retryingEnded)
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, retryingEnded)
 }
 
-func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	gate func(context.Context) (bool, error), retryingEnded bool) error {
+func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
 	if m.deps.TaskClaim != nil {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if exact || err != nil {
@@ -2006,7 +1998,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		m.relaunch = nil
 	}
 	again := func(ctx context.Context) error {
-		return m.launchGated(ctx, charged, exempt, false, nil, cause, gate, retryingEnded)
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
@@ -2017,11 +2009,6 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	}
 	if until, full := m.launchFailuresFull(); full {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
-	}
-	if gate != nil {
-		if waits, err := gate(ctx); waits || err != nil {
-			return err
-		}
 	}
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
 		retired, err := m.deps.RetireBoundReports(ctx, m.current())
@@ -2149,9 +2136,9 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 }
 
 type launchTry struct {
-	intent                                                 *pluginIntent
-	charged, exempt, requested, waiting, stopFirst, review bool
-	credentialWaits                                        int
+	intent                                         *pluginIntent
+	charged, exempt, requested, waiting, stopFirst bool
+	credentialWaits                                int
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2305,7 +2292,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
-				delay, l.review = min(delay, reviewPullRequestRetry), true
+				delay = min(delay, reviewPullRequestRetry)
 			}
 			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
 			m.relaunchAfter(l, delay)
@@ -2423,31 +2410,8 @@ func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
 
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 	return m.retryHolding(l.intent, func(ctx context.Context) error {
-		var gate func(context.Context) (bool, error)
-		if l.review {
-			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
-		}
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate, false)
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, false)
 	})
-}
-
-func (m *Machine) reviewPullRequestWaits(ctx context.Context, l launchTry) (bool, error) {
-	if m.deps.ReviewHead == nil {
-		return false, nil
-	}
-	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
-	if err != nil || head != "" {
-		return false, nil
-	}
-	if waits, err := m.firstMessageWaits(ctx); err != nil || !waits {
-		return false, nil
-	}
-	delay := min(m.deps.Timeouts.Probe, reviewPullRequestRetry)
-	m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine,
-		fmt.Errorf("no pull request is recorded for %s: %w", m.claim.Issue, ErrReviewPullRequestWaits),
-		"generation", m.claim.Generation, "retryAfter", delay)
-	m.relaunchAfter(l, delay)
-	return true, m.persist(ctx)
 }
 
 func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) error {
@@ -2808,9 +2772,6 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
 	if plan.ReviewWorker(m.claim.Role, commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
-		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
-			m.reviewRaisedFor = reviewAt{}
-		}
 	}
 	return spec, nil
 }
@@ -4014,8 +3975,6 @@ func claimOf(ev Event) claim.Token {
 	case ReportSettled:
 		return ev.Claim
 	case StallBackstop:
-		return ev.Claim
-	case ReviewHeadMoved:
 		return ev.Claim
 	case TurnPastBound:
 		return ev.Claim

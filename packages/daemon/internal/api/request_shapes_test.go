@@ -90,6 +90,8 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/close":         true,
 	"POST /legion/v1/children/park":                         true,
 	"POST /legion/v1/phase/retry":                           true,
+	"POST /legion/v1/reviews/submit":                        true,
+	"POST /legion/v1/reviews/assign":                        true,
 }
 
 func requestFieldPaths(t *testing.T, typ reflect.Type) []string {

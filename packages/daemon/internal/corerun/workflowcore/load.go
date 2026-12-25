@@ -109,7 +109,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s.Evidence = evidenceOf(attestations)
-	readCompared(stored, attestations, s.Tasks)
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -329,7 +328,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil && !c.flow.LeftBehind(&issue, pr) {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
-		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	return t, nil
 }
@@ -409,30 +407,6 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
 	})
 	return evidence
-}
-
-func LoadedRead(joined map[string]string, task string) (inputs, compared []workflow.Input, known bool) {
-	inputs = inputsOf(joined)
-	if c, ok := record.ReadCompared(joined, task); ok {
-		return inputs, inputsOf(c), true
-	}
-	return inputs, nil, false
-}
-
-func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
-	for i := range tasks {
-		if tasks[i].ReadComparedKnown {
-			continue
-		}
-		row, ok := stored.TaskOf(tasks[i].ID)
-		if !ok {
-			continue
-		}
-		inputs, ready := stored.ReadInputs(row.Task, evidence)
-		if ready && row.JoinedInputs[record.ReadInputsKey(row.Task)] == record.ReadInputsDigest(inputs) {
-			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = inputsOf(inputs), true
-		}
-	}
 }
 
 var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
@@ -706,17 +680,6 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		read.ConflictRead = pr.ConflictRead.Head
 	}
 	return read
-}
-
-func forwardOf(read *record.ForwardRead) workflow.Forward {
-	if read == nil || read.Answer == nil {
-		return workflow.Forward{}
-	}
-	carries, decided := read.Answer.Carries()
-	if !decided {
-		return workflow.Forward{}
-	}
-	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {

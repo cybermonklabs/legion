@@ -293,17 +293,16 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 			return
 		}
 	}
-	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
 		var problem *completionProblem
-		proof, githubUnread, problem = work.completionEvidence(r.Context(), position, req, role, entry, eventID, false)
+		githubUnread, problem = work.completionEvidence(r.Context(), position, req, role, eventID, false)
 		if problem != nil {
 			s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
 			return
 		}
 	}
-	fact := phaseReportFact(position, grant, req, role, serving, entry, notCurrent, 0, proof, githubUnread, receivedAt)
+	fact := phaseReportFact(position, grant, req, role, serving, entry, notCurrent, 0, githubUnread, receivedAt)
 	result, err := work.applyCompletion(r.Context(), eventID, fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a completion", "issue", grant.Issue, "role", role)

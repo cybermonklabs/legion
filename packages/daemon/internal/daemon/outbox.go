@@ -820,8 +820,7 @@ type rateLimit struct {
 }
 
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindTaskAttestationRead: {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindMergeRead:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindMergeRead: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKind, now time.Time) (rateLimit, bool) {
@@ -994,8 +993,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.AttestationRecord:
 		return r.publishAttestationRecord(ctx, row, value)
-	case record.TaskAttestationRead:
-		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
