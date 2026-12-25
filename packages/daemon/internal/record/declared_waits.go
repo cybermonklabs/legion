@@ -60,6 +60,11 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
 			continue
 		}
+		if run.Wait.EndedAt == nil && slices.ContainsFunc(waiting[issue.Key], func(standing Run) bool {
+			return standing.Ref == run.Ref
+		}) {
+			continue
+		}
 		if run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt) {
 			returns[issue.Key] = struct{}{}
 		}
