@@ -76,11 +76,12 @@ type seedProject struct {
 var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
-	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API. One issue in four
-also holds two handoffs, its Legion daemon's plan, a step run and a retro run, an uploaded file,
-a plan document, a Verification document whose check holds a session's failed and passed results,
-an open question, and a person's comment a session answers. Each project also holds one closed
-issue, with its spec and comments, for every four open ones; seed.json lists the open ones alone.
+	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API. Each project holds a
+charter, an architecture and a runbook document of its own. One issue in four also holds two
+handoffs, its Legion daemon's plan, a step run and a retro run, an uploaded file, a plan document,
+a Verification document whose check holds a session's failed and passed results, an open
+question, and a person's comment a session answers. Each project also holds one closed issue,
+with its spec and comments, for every four open ones; seed.json lists the open ones alone.
 Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
 
 JSON fields:
@@ -125,10 +126,13 @@ JSON fields:
 
 func seed(ctx context.Context, a *api, projects []seedProject, comments, workers int) (seedFile, error) {
 	var sf seedFile
-	for _, p := range projects {
+	for pi, p := range projects {
 		res := a.callRetry(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
 		if !res.ok() && res.status != 409 {
 			return sf, fmt.Errorf("create project %s: %d %s %v", p.key, res.status, trunc(res.body), res.err)
+		}
+		if err := seedProjectDocuments(ctx, a, p.key, pi); err != nil {
+			return sf, err
 		}
 		sf.Projects = append(sf.Projects, p.key)
 	}
@@ -200,6 +204,21 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 	}
 	lg.Printf("seed done: %d issues in %s", len(sf.Issues), time.Since(start).Round(time.Second))
 	return sf, nil
+}
+
+var seedProjectDocumentNames = []string{"charter", "architecture", "runbook"}
+
+func seedProjectDocuments(ctx context.Context, a *api, project string, projectIndex int) error {
+	r := rand.New(rand.NewPCG(uint64(projectIndex), 43))
+	for _, name := range seedProjectDocumentNames {
+		content := fmt.Sprintf("# %s %s\n\n%s.\n\n%s.\n", project, name, sentence(r, 40), sentence(r, 40))
+		res := a.callRetryKeyed(ctx, "POST", "/api/v1/projects/"+project+"/artifacts", who{person: seedPerson},
+			map[string]any{"name": name + ".md", "content": content}, "seed-project-"+name+"-"+project)
+		if !res.ok() && !res.landed() {
+			return fmt.Errorf("seed the %s document of %s: %d %s %v", name, project, res.status, trunc(res.body), res.err)
+		}
+	}
+	return nil
 }
 
 func seedIssueWith(ctx context.Context, a *api, sess, project string, projectIndex, n, comments int, closed bool) (seedIssue, error) {

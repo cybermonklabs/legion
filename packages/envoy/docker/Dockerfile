@@ -129,9 +129,6 @@ ENTRYPOINT ["/out/dispatchd-test"]
 # /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
 # manifests, kubectl, jq and the static loadgen and fixturebuckets loadgen-build built, and nothing
 # of the listener.
-# On each push to main, release.yaml calls loadtest-image.yaml, which builds and smoke-tests it one
-# leg per platform (loadtest_docker) and publishes it as loadtest:<sha>; image-candidate-build.yaml
-# builds a branch's, which image-candidate.yaml publishes as loadtest:test-<sha>.
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion

@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -233,7 +235,7 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 			continue
 		}
 		d := webhookDraw{event: event, action: want.action, head: testHead("acme/widgets", 7), at: time.Now(), run: 1, seq: int64(seq)}
-		if got := poster.post(context.Background(), d); got != "200" {
+		if got, _ := poster.post(context.Background(), d); got != "200" {
 			t.Errorf("the listener's GitHub route answered the sender's %s %s %s, want 200", event, want.action, got)
 			continue
 		}
@@ -252,7 +254,7 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	}
 	other := webhookPoster{client: srv.Client(), listener: srv.URL, secret: "another secret"}
 	d := webhookDraw{event: "check_run", action: "completed", head: testHead("acme/widgets", 7), at: time.Now(), run: 1, seq: 99}
-	if got := other.post(context.Background(), d); got != "401" {
+	if got, _ := other.post(context.Background(), d); got != "401" {
 		t.Errorf("the route answered a delivery signed with another secret %s, want 401", got)
 	}
 }
@@ -354,6 +356,115 @@ func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
 		if named[k] != named[0] {
 			t.Errorf("replica %d's heads were named %v times and replica 0's %v: an arrival's copies name other source heads", k, named[k], named[0])
 		}
+	}
+}
+
+// The sender's last_sent is the instant it sent its last delivery, not that delivery's place in
+// the schedule: a schedule of the past, sent at once, is recorded at the time it went out.
+func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	plan := webhookPlan{sent: []webhookPlanned{{"check_run", "completed", 1}}, total: 1}
+	run := webhookRun{plan: plan, replicas: [][]prHead{{testHead("acme/widgets", 1)}}, copies: 1, run: 1_700_000_000, seed: 7, inflight: 1 << 20,
+		poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: "s"},
+		sleep:  func(context.Context, time.Time) bool { return true }}
+	scheduled := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+	before := time.Now()
+	run.send(context.Background(), scheduled, scheduled.Add(time.Minute), rec)
+	after := time.Now()
+	if rec.Deliveries == 0 {
+		t.Fatal("the sender sent no delivery in a minute of one a second")
+	}
+	if rec.LastSent == nil || rec.LastSent.Before(before) || rec.LastSent.After(after) {
+		t.Errorf("the sender sent between %s and %s and records its last send at %v, want an instant between them",
+			before.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano), rec.LastSent)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now().UTC()
+		d := webhookDraw{event: "check_run", action: "completed", head: testHead("acme/widgets", 1), at: t0.Add(-time.Hour), run: 1, seq: 1}
+		postWith := func(rt apiTestTransport) (string, time.Time) {
+			p := webhookPoster{client: &http.Client{Transport: rt}, listener: "http://listener.example/webhook/github", secret: "s"}
+			return p.post(t.Context(), d)
+		}
+		rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+		ans, sent := postWith(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(2 * time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+		rec.add(d.event, d.action, ans, sent)
+		if ans != "200" || rec.LastSent == nil || !rec.LastSent.Equal(t0.Add(2*time.Second)) {
+			t.Errorf("after answered write at +2s (started at +0s), answer=%q last_sent=%v, want 200 and %s", ans, rec.LastSent, t0.Add(2*time.Second).Format(time.RFC3339Nano))
+		}
+
+		time.Sleep(3 * time.Second)
+		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(time.Second)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return nil, io.ErrUnexpectedEOF
+		})
+		rec.add(d.event, d.action, ans, sent)
+
+		time.Sleep(4 * time.Second)
+		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
+				tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")})
+			}
+			return nil, errors.New("broken pipe")
+		})
+		rec.add(d.event, d.action, ans, sent)
+		if ans != "error" || !sent.IsZero() {
+			t.Errorf("failed write returned answer=%q sent=%v, want error and zero", ans, sent)
+		}
+
+		time.Sleep(time.Second)
+		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		})
+		rec.add(d.event, d.action, ans, sent)
+		if ans != "error" || !sent.IsZero() {
+			t.Errorf("refused dial returned answer=%q sent=%v, want error and zero", ans, sent)
+		}
+
+		want := t0.Add(6 * time.Second)
+		if rec.LastSent == nil || !rec.LastSent.Equal(want) {
+			t.Errorf("after written-but-unanswered at +6s and unsent at +10s/+11s, last_sent=%v, want %s", rec.LastSent, want.Format(time.RFC3339Nano))
+		}
+
+		unsent := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		})
+		unsent.add(d.event, d.action, ans, sent)
+		if unsent.LastSent != nil {
+			t.Errorf("a sender that wrote no delivery recorded last_sent=%v, want nil", unsent.LastSent)
+		}
+	})
+
+	resetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer resetSrv.Close()
+	d := webhookDraw{event: "check_run", action: "completed", head: testHead("acme/widgets", 1), at: scheduled, run: 1, seq: 1}
+	beforeReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	ans, sent := (webhookPoster{client: resetSrv.Client(), listener: resetSrv.URL, secret: "s"}).post(t.Context(), d)
+	afterReset := time.Unix(0, time.Now().UnixNano()).UTC()
+	if ans != "error" || sent.IsZero() || sent.Before(beforeReset) || sent.After(afterReset) {
+		t.Errorf("real transport written-but-reset delivery: answer=%q sent=%v, want error and instant in [%s, %s]",
+			ans, sent, beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
 	}
 }
 
@@ -582,7 +693,7 @@ func TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery(t *testing.T) {
 		for range send.n {
 			d := webhookDraw{event: send.event, action: send.action, head: testHead("acme/widgets", 7), at: time.Now(), run: 2, seq: seq}
 			seq++
-			if got := poster.post(context.Background(), d); got != "200" {
+			if got, _ := poster.post(context.Background(), d); got != "200" {
 				t.Fatalf("the route answered %s %s", send.event, got)
 			}
 			want[[2]string{send.event, send.action}]++

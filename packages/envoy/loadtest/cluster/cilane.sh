@@ -137,7 +137,7 @@ ci_backfill_check() {
   done
   image=$(commit_image "$backfill") || {
     [ $? -eq 3 ] || exit 1
-    die "$cmd: no image $ENVOY_IMAGE_REPO:$backfill or $ENVOY_IMAGE_REPO:test-$backfill, which the backfill pod runs: publish the backfill commit's candidate image with gh workflow run image-candidate-build.yaml --ref <its branch> (An image for a commit, above); the run stops before load"
+    die "$cmd: no image $ENVOY_IMAGE_REPO:$backfill or $ENVOY_IMAGE_REPO:test-$backfill, which the backfill pod runs: publish the backfill commit's candidate image $ENVOY_IMAGE_REPO:test-$backfill (An image for a commit, above); the run stops before load"
   }
   jq -nc --arg h "$head" --arg m "$main" --arg b "$backfill" --arg i "$image" --arg at "$(utc_now)" --argjson hook "$(ci_backfill_hook_json)" \
     '{head: $h, main: $m, backfill: $b, image: $i, checked_at: $at, hook: $hook, files: $ARGS.positional}' --args "${hooked[@]}"

@@ -1,14 +1,86 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, embed_args and replay_mix_file, and its replay_mix_setup sets run and run_dir
 
-# loadtest_image_tree DIR: the files docker/Dockerfile's loadtest stage puts in the image for an
-# in-cluster run: cluster.sh and the files it sources in DIR/bin, its manifests beside them and
-# common.sh in DIR, and nothing else of the checkout.
+LOADTEST_IMAGE_DOCKERFILE=packages/envoy/docker/Dockerfile
+
 loadtest_image_tree() {
-  mkdir -p -- "$1/bin" &&
-    cp -- "$here/cluster.sh" "$here/standins.sh" "$here/prewindow.sh" "$here/cilane.sh" "$1/bin/" &&
-    cp -R -- "$here/manifests" "$1/bin/manifests" &&
-    cp -- "$here/../common.sh" "$1/common.sh"
+  local tree=$1 repo line text="" stage=false copied=0 dest src match
+  local -a words srcs
+  repo=$(cd -- "$here/../../../.." && pwd)
+  local dockerfile=$repo/$LOADTEST_IMAGE_DOCKERFILE
+  [ -f "$dockerfile" ] || {
+    echo "loadtest_image_tree: no $dockerfile" >&2
+    return 1
+  }
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ ! $line =~ ^[[:space:]]*# ]] || continue
+    text+=" $line"
+    if [[ $text == *\\ ]]; then
+      text=${text%\\}
+      continue
+    fi
+    read -ra words <<<"$text"
+    text=""
+    ((${#words[@]} > 0)) || continue
+    case ${words[0]^^} in
+      FROM)
+        ! $stage || break
+        [[ ${words[-2]^^} != AS || ${words[-1]} != loadtest ]] || stage=true
+        ;;
+      ADD)
+        ! $stage || {
+          echo "loadtest_image_tree: the loadtest stage of $dockerfile holds an ADD, which it does not lay out: ${words[*]}" >&2
+          return 1
+        }
+        ;;
+      COPY)
+        $stage || continue
+        srcs=()
+        for src in "${words[@]:1}"; do
+          case $src in
+            --from=*) continue 2 ;;
+            --*) ;;
+            \[*)
+              echo "loadtest_image_tree: a COPY of the loadtest stage in the JSON form, which it does not read: ${words[*]}" >&2
+              return 1
+              ;;
+            *) srcs+=("$src") ;;
+          esac
+        done
+        ((${#srcs[@]} >= 2)) || {
+          echo "loadtest_image_tree: a COPY of the loadtest stage names no source and destination: ${words[*]}" >&2
+          return 1
+        }
+        dest=${srcs[-1]}
+        unset 'srcs[-1]'
+        [[ $dest == /* ]] || {
+          echo "loadtest_image_tree: a COPY of the loadtest stage to $dest, not an absolute path: ${words[*]}" >&2
+          return 1
+        }
+        for src in "${srcs[@]}"; do
+          # shellcheck disable=SC2086 # a COPY source is a pattern, which docker expands
+          for match in "$repo"/$src; do
+            [ -e "$match" ] || {
+              echo "loadtest_image_tree: the checkout holds no $src, which a COPY of the loadtest stage names" >&2
+              return 1
+            }
+            if [ -d "$match" ]; then
+              mkdir -p -- "$tree$dest" && cp -R -- "$match/." "$tree$dest/"
+            elif [[ $dest == */ ]] || ((${#srcs[@]} > 1)); then
+              mkdir -p -- "$tree$dest" && cp -- "$match" "$tree${dest%/}/"
+            else
+              mkdir -p -- "$tree${dest%/*}" && cp -- "$match" "$tree$dest"
+            fi || return 1
+            copied=$((copied + 1))
+          done
+        done
+        ;;
+    esac
+  done <"$dockerfile"
+  ((copied > 0)) || {
+    echo "loadtest_image_tree: $dockerfile has no loadtest stage that copies a file of the checkout" >&2
+    return 1
+  }
 }
 
 run_cluster_at() {
@@ -93,9 +165,6 @@ run_cluster down --namespace "$ns"
 pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
 }
 
-# prewindow_setup: the run each prewindow part replays on, a split copy with the GitHub fake and
-# its merge-group cancel named in state.json, and the webhook rates, their UTC-day twin and the
-# background base, in the calling part's rates, utc_rates, bgbase and hook.
 prewindow_setup() {
 export FAKE_DRIVE_UNTIL_TERM=1
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
@@ -118,7 +187,7 @@ part_prewindow() {
 local fake_image rates utc_rates bgbase hook got want at prev steps cancels image=$tmp/loadtest-image
 prewindow_setup
 loadtest_image_tree "$image" || fail "could not lay out the loadtest image's files in $image"
-FAKE_COPY_SOURCE=seed run_cluster_at "$image/bin/cluster.sh" replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
+FAKE_COPY_SOURCE=seed run_cluster_at "$image/usr/local/bin/cluster.sh" replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
   --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
 ((RC == 0)) || fail "replay-mix --background-multiple 10, run from the loadtest image's files alone, exited $RC: $(cat "$tmp/out")"
 
@@ -229,9 +298,9 @@ done
 jq -e --slurpfile st "$run_dir/state.json" '.multiple == 10 and .duration == "5m" and .embed_pending == 1500
   and .stub_embed != null and .stub_embed == $st[0].stub_embed
   and [.pods[] | "\(.pod) \(.deployment)"] == ["dispatch-a1 dispatch", "dispatch-a2 dispatch"]
-  and all(.pods[]; (.scaled_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and .gone_at >= .scaled_at)' \
+  and all(.pods[]; ([.scaled_at, .gone_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z$"))) and .gone_at >= .scaled_at)' \
   "$run_dir/steps/pw/phase.json" >/dev/null ||
-  fail "phase.json does not keep M, T, the target, state.json's stub embedder record and each api and rooms pod's stop: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
+  fail "phase.json does not keep M, T, the target, state.json's stub embedder record and each api and rooms pod's stop, scaled and found gone to the nanosecond: $(cat "$run_dir/steps/pw/phase.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
 grep -qF 'background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" ||
   fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
@@ -311,6 +380,15 @@ at=$(awk -v b="$mark" 'NR > b && index($0, "exec drive-x7k2p -c drive -- sh -c "
 { [ -n "$at" ] && [[ $(tail -n 1 "$fake/drive-job.log") =~ ^delete\ ([0-9]+)$ ]] && ((BASH_REMATCH[1] > at)) &&
   [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ]; } ||
   fail "the run stopped at the Legion stand-in's refusal did not stop and delete the phase's drive as it exited (its stop at kubectl.log line ${at:-none}): $(cat "$fake/drive-job.log")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits)"
+}
+
+part_prewindow_copies() {
+
+local fake_image rates utc_rates bgbase hook got
+prewindow_setup
 run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "replay-mix --webhook-no-record exited $RC: $(tail -n 3 "$tmp/out")"
@@ -333,10 +411,32 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pa --mix "$replay
   fail "a run on a seed's copy with no --merges-per-day was not refused naming --merges-per-day and --github-fake: exit $RC: $(tail -n 3 "$tmp/out")"
 { [ ! -d "$run_dir/steps/pa" ] && ! grep -qE '^(background-before|replay-mix)-pa ' "$fake/runner-starts"; } ||
   fail "replay-mix started something of a run on a seed's copy it refused"
-
 run_cluster down --namespace "$ns"
-((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits); with --webhook-no-record no sender runs, a dump's copy stages and reads nothing, and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
+((RC == 0)) || fail "down after the pre-window phase's runs on the copy's kind exited $RC: $(cat "$tmp/out")"
+pass "with --webhook-no-record no sender runs, in the pre-window phase or the window; a dump's copy stages and reads nothing of the attribution pass; and a --background-multiple above the copy's multiple and a seed's run with no --merges-per-day are refused before the step is made"
+}
+
+part_prewindow_lost_drive() {
+
+local fake_image rates utc_rates bgbase hook lost
+prewindow_setup
+for lost in gone exit done; do
+  FAKE_RC_FAIL_JOB=background-start-l$lost FAKE_DRIVE_LOST=$lost FAKE_DRIVE_LOST_ON='scale deployment dispatch --replicas 0' run_cluster replay-mix --namespace "$ns" "l$lost" --mix "$replay_mix_file" \
+    --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 \
+    --webhook-no-record "the test's day holds no delivery"
+  grep -qF "open-docs l$lost: the drive holds its documents, every socket synced; the load starts" "$tmp/out" ||
+    fail "the drive lost ($lost) at step 4 never printed its full holding line: $(tail -n 5 "$tmp/out")"
+  { ((RC != 0)) && grep -qF "replay-mix l$lost: the pre-window phase stopped at step 4: the open-documents drive did not hold the copy's documents through it" "$tmp/out"; } ||
+    fail "a drive lost ($lost) after its full holding line, at step 4, did not stop the phase naming it: exit $RC: $(tail -n 5 "$tmp/out")"
+  { [ ! -e "$run_dir/steps/l$lost/phase.json" ] && [ ! -e "$fake/runner/work/steps/l$lost/phase-rooms.json" ] &&
+    ! grep -qE "^(background-start|replay-mix)-l$lost " "$fake/runner-starts"; } ||
+    fail "the run wrote the phase's records, or went on to the window, past a drive lost ($lost) at step 4"
+  [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ] ||
+    fail "the run stopped at a drive lost ($lost) left the drive's Job: $(cat "$fake/drive-job.log")"
+done
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the lost drives' runs exited $RC: $(cat "$tmp/out")"
+pass "the pre-window phase stops the run at step 4, naming why, with no phase.json, no phase-rooms.json, no count of the start and no window, and the drive's Job deleted, when the drive is lost after its full holding line: its pod gone, the drive ended with exit status 1, or ended with its report before its SIGTERM"
 }
 
 part_prewindow_refusals() {

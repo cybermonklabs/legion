@@ -237,9 +237,6 @@ func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {
 	}
 }
 
-// insertDeliveryPullRequests stores n merged pull requests of acme/app from number first, their
-// attribution inputs as state says: read, stale, unread, stale and partial, stale and unfetchable,
-// or stale and backing off after a gone pull request.
 func (c backgroundCopy) insertDeliveryPullRequests(t *testing.T, first, n int, state string) {
 	t.Helper()
 	inputs := `'{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], 'acme/app', '{}'::text[]`

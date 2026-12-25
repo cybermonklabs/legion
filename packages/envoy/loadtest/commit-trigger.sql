@@ -59,6 +59,30 @@ create trigger loadtest_event_commits
   after insert on public.events
   for each row execute function public.loadtest_record_event_commit();
 
+create or replace function public.loadtest_record_result_commit() returns trigger
+language plpgsql as $$
+declare
+  found_marker text;
+begin
+  select coalesce(substring(r.observed from 'lgm[0-9]+x'), substring(r.negative_control from 'lgm[0-9]+x')) into found_marker
+  from public.check_results r
+  where r.id::text = new.payload->>'result_id';
+  if found_marker is not null then
+    insert into public.loadtest_event_commits (event_id, type, marker) values (new.id, new.type, found_marker)
+      on conflict (event_id) do nothing;
+  end if;
+  return null;
+end
+$$;
+
+drop trigger if exists loadtest_result_commits on public.events;
+
+create constraint trigger loadtest_result_commits
+  after insert on public.events
+  deferrable initially deferred
+  for each row when (new.type = 'result.recorded')
+  execute function public.loadtest_record_result_commit();
+
 -- Commit time of each doc_updates row that holds a browser editor's durable-latency marker
 -- (lge<n>x, loadtest/editors.go), for the editors' durable probe. Dispatch rewrites a doc_updates
 -- row in place when a guarded landing moves parked bytes out of it (docs.landedGuardRewrites) or

@@ -139,9 +139,9 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 // store that holds no private project. On the issue of the public project PUBF, wrenquill holds an
 // author-only lens with one author-only finding, whose text is {"status":"ProprietaryCanary"}; no
 // other row names wrenquill or ProprietaryCanary. After the scrub no column of any table holds
-// either word, the finding's text is still an object of one status of the same length, and the
-// finding's node and each of its tuples name one made-up login of wrenquill's form, so the rows
-// that named him still name one person.
+// either word, the finding's text is prose of its length that keeps not even the key status a
+// person typed, and the finding's node and each of its tuples name one made-up login of
+// wrenquill's form, so the rows that named him still name one person.
 func TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -197,9 +197,8 @@ func TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject(t *testi
 	if err := database.Pool.QueryRow(ctx, `select to_id from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'text'`, finding).Scan(&stored); err != nil {
 		t.Fatalf("read the finding's text after the scrub: %v", err)
 	}
-	var shape map[string]string
-	if err := json.Unmarshal([]byte(stored), &shape); err != nil || len(shape) != 1 || len(shape["status"]) != len("ProprietaryCanary") {
-		t.Errorf("the finding's text is %q after the scrub (%v), want an object of one status %d bytes long", stored, err, len("ProprietaryCanary"))
+	if strings.Contains(stored, "status") || len(stored) != len(text) {
+		t.Errorf("the finding's text is %q after the scrub, want prose %d bytes long without the key status", stored, len(text))
 	}
 
 	logins := map[string]bool{}

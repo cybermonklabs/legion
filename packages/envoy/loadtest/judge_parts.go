@@ -61,7 +61,7 @@ var stepPartFiles = map[string][]string{
 	partLayout:        {layoutFileName},
 	partRollout:       {rolloutFileName},
 	partBackground:    {backgroundStartFile, backgroundEndFile},
-	partPhase:         {prewindowFile},
+	partPhase:         {prewindowFile, prewindowRoomsFile},
 	partWebhooks:      {webhooksFile},
 	partStandIns:      {standInsFileName},
 	partAttribution:   {attributionPassesFile},

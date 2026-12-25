@@ -189,6 +189,20 @@ FAKE_CI_LANE='f|2|suspend|t' FAKE_CI_LANE_MODE_BY_WINDOW=t run_cluster replay-mi
 { ((RC != 0)) && grep -qF "replay-mix lane8: the CI lane reads serving as the window would open, and the run's setup left it legacy; the run stops before load" "$tmp/out"; } ||
   fail "replay-mix went on with a lane its setup left legacy that reads serving as its window would open: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -q '^replay-mix-lane8 ' "$fake/runner-starts" || fail "replay-mix started its replay with the lane in another mode than its setup left it"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the CI lane's runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --ci-lane serve's switch lowers the fake's core limit back once a backfill that failed ends, and puts the listener back off CI copies with ENVOY_CI_VERIFY=on, as before it; a fake that refuses the limit, and streams the copy's NATS refuses, stop the run before the backfill; a window that reads another mode than the setup chose, serving or legacy, stops before load"
+}
+
+part_ci_lane_repairs() {
+
+local fimg lane_args other
+fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+export "${dsn_sentinel_env[@]}"
+pod_up "$tmp/root-ci-lane-repairs" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
+ci_lane_hooked "$commit_ok"
+export FAKE_FAST_SLEEP=$replay_fast_sleep
 
 ci_lane_clear
 base=$(wc -l <"$fake/kubectl.log")
@@ -233,7 +247,7 @@ jq -e --arg run "$run" '.switched == true and .why == "--ci-lane serve, and the 
   "$run_dir/steps/lane13/ci-lane.json" >/dev/null || fail "ci-lane.json does not say the run switched a lane a failed switch left: $(cat "$run_dir/steps/lane13/ci-lane.json" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the CI lane's runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --ci-lane serve's switch lowers the fake's core limit back once a backfill that failed ends, and puts the listener back off CI copies with ENVOY_CI_VERIFY=on, as before it; a fake that refuses the limit, and streams the copy's NATS refuses, stop the run before the backfill; a window that reads another mode than the setup chose, serving or legacy, stops before load; a Dispatch pod whose /healthz names another commit than the measured build is refused before anything of the lane changes; the listener's durable listener-ci-repairs must be bound before the activation and must have folded the backfill's answers before the serve, else the switch stops; and a later replay-mix refuses to take a copy that a failed switch left activated as legacy, and switches it again with --ci-lane serve"
+pass "a Dispatch pod whose /healthz names another commit than the measured build is refused before anything of the lane changes; the listener's durable listener-ci-repairs must be bound before the activation and must have folded the backfill's answers before the serve, else the switch stops; and a later replay-mix refuses to take a copy that a failed switch left activated as legacy, and switches it again with --ci-lane serve"
 }
 
 ci_lane_commit() {
@@ -256,29 +270,33 @@ ci_lane_untouched() {
   [ ! -s "$fake/ci-lane-calls" ] && [ ! -s "$fake/ci-backfill-pod.log" ] && [ -z "$(rline 'set env deployment/listener')" ] && ! grep -q "^replay-mix-$1 " "$fake/runner-starts"
 }
 
+ci_lane_backfill_setup() {
+  fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+  lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+  head=$(printf 'c%.0s' {1..40}) bf=$(printf 'b%.0s' {1..40}) extra=$(printf 'e%.0s' {1..40}) orphan=$(printf 'd%.0s' {1..40})
+  differ=$(printf '8%.0s' {1..40}) other=$(printf '9%.0s' {1..40}) branch=$(printf '7%.0s' {1..40}) stale=$(printf '6%.0s' {1..40}) both=$(printf '5%.0s' {1..40})
+  pod_up "$1" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
+  export FAKE_FAST_SLEEP=$replay_fast_sleep
+  for file in packages/envoy/cmd/dispatch/ci-backfill-job.jq packages/envoy/cmd/dispatch/ci_backfill.go packages/envoy/cmd/dispatch/ci_backfill_pace.go \
+    packages/envoy/cmd/dispatch/ci_backfill_spacing_test.go packages/envoy/cmd/dispatch/settings_ci_backfill.go packages/envoy/cmd/dispatch/test_hooks.go; do
+    hooked+=("$file=the head's $file, which reads DISPATCH_TEST_CI_BACKFILL_SPACING")
+  done
+  ci_lane_commit "$head" "$commit_ok" "${hooked[@]}" "packages/envoy/cmd/dispatch/main.go=the head's main.go"
+  ci_lane_commit "$bf" "$commit_ok" "${hooked[@]}"
+  ci_lane_commit "$extra" "$commit_ok" "${hooked[@]}" "packages/envoy/cmd/dispatch/main.go=another main.go"
+  ci_lane_commit "$orphan" "$head" "${hooked[@]}"
+  ci_lane_commit "$differ" "$commit_ok" "${hooked[@]}" "packages/envoy/cmd/dispatch/ci_backfill.go=not the head's ci_backfill.go"
+  printf '%s\n' "$head" >"$fake/git-head"
+  printf '%s %s\n' "$branch" "$commit_ok" >"$fake/git-parents/$head"
+  printf '%s %s\n' "$branch" "$commit_ok" >"$fake/git-parents/$both"
+  printf '%s\n' "$commit_ok" >"$fake/git-main-ref"
+  pod_image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$bf")
+}
+
 part_ci_lane_backfill_pod() {
 
-local fimg lane_args head bf extra orphan differ other branch stale both hooked=() file case parents ref commit why created deleted suspend activate serve backfill exec_at pod_image cand_image job check flags
-fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
-lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
-head=$(printf 'c%.0s' {1..40}) bf=$(printf 'b%.0s' {1..40}) extra=$(printf 'e%.0s' {1..40}) orphan=$(printf 'd%.0s' {1..40})
-differ=$(printf '8%.0s' {1..40}) other=$(printf '9%.0s' {1..40}) branch=$(printf '7%.0s' {1..40}) stale=$(printf '6%.0s' {1..40}) both=$(printf '5%.0s' {1..40})
-pod_up "$tmp/root-ci-lane-pod" --github-fake 0 --github-fake-image "$fimg" --merge-window-no-record "the test's merge window worker has no record of the day"
-export FAKE_FAST_SLEEP=$replay_fast_sleep
-for file in packages/envoy/cmd/dispatch/ci-backfill-job.jq packages/envoy/cmd/dispatch/ci_backfill.go packages/envoy/cmd/dispatch/ci_backfill_pace.go \
-  packages/envoy/cmd/dispatch/ci_backfill_spacing_test.go packages/envoy/cmd/dispatch/settings_ci_backfill.go packages/envoy/cmd/dispatch/test_hooks.go; do
-  hooked+=("$file=the head's $file, which reads DISPATCH_TEST_CI_BACKFILL_SPACING")
-done
-ci_lane_commit "$head" "$commit_ok" "${hooked[@]}" "packages/envoy/cmd/dispatch/main.go=the head's main.go"
-ci_lane_commit "$bf" "$commit_ok" "${hooked[@]}"
-ci_lane_commit "$extra" "$commit_ok" "${hooked[@]}" "packages/envoy/cmd/dispatch/main.go=another main.go"
-ci_lane_commit "$orphan" "$head" "${hooked[@]}"
-ci_lane_commit "$differ" "$commit_ok" "${hooked[@]}" "packages/envoy/cmd/dispatch/ci_backfill.go=not the head's ci_backfill.go"
-printf '%s\n' "$head" >"$fake/git-head"
-printf '%s %s\n' "$branch" "$commit_ok" >"$fake/git-parents/$head"
-printf '%s %s\n' "$branch" "$commit_ok" >"$fake/git-parents/$both"
-printf '%s\n' "$commit_ok" >"$fake/git-main-ref"
-pod_image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$bf")
+local fimg lane_args head bf extra orphan differ other branch stale both hooked=() file case parents ref commit why pod_image
+ci_lane_backfill_setup "$tmp/root-ci-lane-pod"
 
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" nohook "${lane_args[@]}" --ci-lane serve
@@ -314,6 +332,15 @@ FAKE_CI_LANE='t|3|activate|t' run_cluster replay-mix --namespace "$ns" restored 
   grep -qF "replay-mix restored: the CI lane: the copy serves the CI lane as restored" "$tmp/out"; } ||
   fail "replay-mix switched a copy that serves the lane as restored with a measured build without the spacing hook and no --ci-backfill-commit: exit $RC: $(tail -n 3 "$tmp/out")"
 ci_lane_untouched restored || fail "replay-mix switched something of a copy served as restored before its hook check refused it"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the backfill check's runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --ci-lane serve refuses, before anything, a measured build whose ci-backfill reads no spacing hook unless --ci-backfill-commit names a backfill commit; it refuses one, naming why, whose diff from the measured build holds a file beside the hook's, whose parent is not the measured build, whose hook file is not the checkout's head's, or whose measured build is not the main commit the head last merged, the parent of the head's last merge on its first-parent line that refs/remotes/origin/main holds; it refuses, naming why, a head with no merge, a last merge of more than two parents, one neither of whose parents the ref holds (a stale ref among them), one both of whose parents it holds, and a store with no ref; a copy that serves the lane as restored takes the same check, refused with no backfill commit"
+}
+
+part_ci_lane_backfill_run() {
+
+local fimg lane_args head bf extra orphan differ other branch stale both hooked=() file created deleted suspend activate serve backfill exec_at pod_image cand_image job check case flags
+ci_lane_backfill_setup "$tmp/root-ci-lane-run"
 
 ci_lane_clear
 base=$(wc -l <"$fake/kubectl.log")
@@ -356,8 +383,8 @@ jq -e --arg i "$cand_image" '.spec.containers[0].image == $i' "$fake/ci-backfill
 ci_lane_clear
 base=$(wc -l <"$fake/kubectl.log")
 FAKE_UNPUBLISHED_COMMIT="$bf test-$bf" FAKE_CI_LANE='t|3|activate|t' run_cluster replay-mix --namespace "$ns" nocand "${lane_args[@]}" --ci-backfill-commit "$bf"
-{ ((RC != 0)) && grep -qF "replay-mix: no image ghcr.io/cybermonklabs/legion/envoy:$bf or ghcr.io/cybermonklabs/legion/envoy:test-$bf, which the backfill pod runs: publish the backfill commit's candidate image with gh workflow run image-candidate-build.yaml --ref <its branch>" "$tmp/out"; } ||
-  fail "replay-mix --ci-backfill-commit of a commit with neither image went on, or did not point at image-candidate-build.yaml: exit $RC: $(tail -n 3 "$tmp/out")"
+{ ((RC != 0)) && grep -qF "replay-mix: no image ghcr.io/cybermonklabs/legion/envoy:$bf or ghcr.io/cybermonklabs/legion/envoy:test-$bf, which the backfill pod runs: publish the backfill commit's candidate image ghcr.io/cybermonklabs/legion/envoy:test-$bf (An image for a commit, above); the run stops before load" "$tmp/out"; } ||
+  fail "replay-mix --ci-backfill-commit of a commit with neither image went on, or did not name the candidate image envoy:test-<sha> to publish: exit $RC: $(tail -n 3 "$tmp/out")"
 ci_lane_untouched nocand || fail "replay-mix switched the lane, made the backfill pod or started its replay with no image of the backfill commit"
 
 run_cluster run-job --name ci-lane-job --namespace "$ns" --image "$fimg" --active-deadline-seconds 3600 -- \
@@ -401,7 +428,7 @@ for case in "--ci-lane|--ci-lane serve" "--ci-backfill-commit|--ci-backfill-comm
 done
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the backfill pod's runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --ci-lane serve refuses, before anything, a measured build whose ci-backfill reads no spacing hook unless --ci-backfill-commit names a backfill commit; it refuses one, naming why, whose diff from the measured build holds a file beside the hook's, whose parent is not the measured build, whose hook file is not the checkout's head's, or whose measured build is not the main commit the head last merged, the parent of the head's last merge on its first-parent line that refs/remotes/origin/main holds; it refuses, naming why, a head with no merge, a last merge of more than two parents, one neither of whose parents the ref holds (a stale ref among them), one both of whose parents it holds, and a store with no ref; a copy that serves the lane as restored takes the same check, refused with no backfill commit and accepted with one, whose hooked ci-backfill runs from its own image in a pod of its own made from the Dispatch pod's settings, with ci-lane activate and serve from the measured build's binary; the backfill commit's image is envoy:<sha>, else envoy:test-<sha>, by digest, and a commit with neither is refused, pointing at image-candidate-build.yaml; ci-lane.json names the head, the measured main, the backfill commit, its image, the spacing and the check; run-job runs the same check in the checkout, carries its record into the Job, keeps a value with newlines one arg, prints no Job for an image of another digest or a backfill commit the check refuses, and prints none where a lane flag appears twice, as a flag and as another flag's value"
+pass "a copy that serves the CI lane as restored takes --ci-backfill-commit, whose hooked ci-backfill runs from its own image in a pod of its own made from the Dispatch pod's settings, with ci-lane activate and serve from the measured build's binary; the backfill commit's image is envoy:<sha>, else envoy:test-<sha>, by digest, and a commit with neither is refused, naming the candidate envoy:test-<sha> to publish; ci-lane.json names the head, the measured main, the backfill commit, its image, the spacing and the check; run-job runs the same check in the checkout, carries its record into the Job, keeps a value with newlines one arg, prints no Job for an image of another digest or a backfill commit the check refuses, and prints none where a lane flag appears twice, as a flag and as another flag's value"
 }
 
 part_ci_lane_incluster_check() {

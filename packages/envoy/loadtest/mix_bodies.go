@@ -2,15 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"math/rand/v2"
 	"mime/multipart"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -76,6 +78,19 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, 
 		body["force"] = true
 	}
 	return mixActor(body, in.session), project
+}
+
+func loadMixForcedCreates(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+	_, from, to := s.uploadWindow()
+	var forced, creates int64
+	if err := conn.QueryRow(ctx, `select count(*) filter (where force), count(*) from public.near_copy_checks
+		where created_at >= $1 and created_at < $2`, from, to).Scan(&forced, &creates); err != nil {
+		return err
+	}
+	if creates > 0 {
+		p.forcedCreates = float64(forced) / float64(creates)
+	}
+	return nil
 }
 
 func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -260,14 +275,11 @@ func genPlanReview(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, s
 	return mixActor(map[string]any{"version": targetVersion(in.target)}, in.session), ""
 }
 
-func targetVersion(t *mixTarget) int {
-	if t == nil {
+func targetVersion(t *mixTarget) int64 {
+	if t == nil || t.version <= 0 {
 		return 1
 	}
-	if v, err := strconv.Atoi(t.extra); err == nil && v > 0 {
-		return v
-	}
-	return 1
+	return t.version
 }
 
 func genDeploy(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -302,8 +314,8 @@ func genInboxDismiss(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any,
 		return map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano)}, ""
 	}
 	version := int64(-1)
-	if v, err := strconv.ParseInt(in.target.extra, 10, 64); err == nil && !in.target.refused {
-		version = v
+	if !in.target.refused {
+		version = in.target.version
 	}
 	row := "reply:" + in.target.id
 	return map[string]any{"threads": []string{row}, "seen_replies": map[string]any{row: map[string]any{"version": version}}}, ""
