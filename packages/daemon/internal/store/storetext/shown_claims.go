@@ -7,7 +7,8 @@ const ShownRoots = `select i.key from issues i
 		select key, tree, project from issues where key = s.issue offset 0
 	) i where i.project = $2 and i.key = i.tree
 	union all
-	select i.key from issues i where i.project = $2 and i.key = i.tree and i.linger_until > $3
+	select i.key from issues i where i.project = $2 and i.key = i.tree and i.phase = 'done' and exists (
+		select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.key and l.cleanup_confirmed_at is null)
 	union all
 	select l.tree as key from tree_lifecycles l
 	where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null`

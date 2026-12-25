@@ -64,7 +64,6 @@ type IdleRoot struct {
 	Phase       phase.Phase
 	Status      string
 	Generation  uint64
-	LingerUntil *time.Time
 }
 
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -232,7 +231,6 @@ type IdleView struct {
 	StepStanding
 	Status               string
 	Generation           uint64
-	LingerUntil          *time.Time
 	Root                 IdleRoot
 	Claims               []IdleClaim
 	Waiting              bool
@@ -254,30 +252,25 @@ func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
 type Standing struct {
 	Phase      phase.Phase
 	Status     string
-	Lingers    bool
 	RetroHolds bool
 	CheckOpen  bool
 }
 
 func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds, CheckOpen: v.CheckOpen}
+	return Standing{Phase: v.Phase, Status: v.Status, RetroHolds: v.RetroHolds, CheckOpen: v.CheckOpen}
 }
 
 func (v IdleView) RootStanding() Standing {
-	return Standing{Phase: v.Root.Phase, Status: v.Root.Status, Lingers: v.Root.LingerUntil != nil}
+	return Standing{Phase: v.Root.Phase, Status: v.Root.Status}
 }
 
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
 }
 
-func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
+func InWorkflowUnderLiveRoot(issue, root Standing, outOfWorkflow func(status string) bool) bool {
 	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
-	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
-}
-
-func (s Standing) live(outOfWorkflow func(status string) bool) bool {
-	return s.InWorkflow(outOfWorkflow) && !s.Lingers
+	return check || issue.RetroHolds || issue.InWorkflow(outOfWorkflow) && root.InWorkflow(outOfWorkflow)
 }
 
 func (v IdleView) NewestTurnStart() time.Time {

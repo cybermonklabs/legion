@@ -50,7 +50,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if !record.InWorkflow(*issue) {
 			return intake.Result{}, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
@@ -88,7 +88,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			})
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
 	if named && record.OnNextChange(*issue) {

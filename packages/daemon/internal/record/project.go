@@ -91,7 +91,7 @@ func CarriedNow(defect Defect, issue Issue) bool {
 	return defect.CarriedBy == issue.Generation
 }
 
-func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
+func Stopped(issue Issue) bool { return !InWorkflow(issue) }
 
 func StandsAt(issue Issue) phase.Phase {
 	return StandsAtOf(issue.Phase, issue.Hold)
@@ -705,11 +705,11 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 }
 
 func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
-	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
+	return slotted && root.Phase == phase.Admitted && !root.TreeLeft() && InWorkflow(root) && AtWork(root, gate)
 }
 
 func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.TreeLeft() {
 		return false
 	}
 	if issue.Phase == phase.AwaitingPerson {
@@ -875,7 +875,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]
-	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
+	if _, live := line.Live[issue.Tree]; !recorded || root.TreeLeft() || !live {
 		return false
 	}
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
@@ -932,7 +932,7 @@ func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeG
 
 func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	switch {
-	case root.Lingers():
+	case root.TreeLeft():
 		return false
 	case root.AwaitingPerson():
 		return true
@@ -941,7 +941,7 @@ func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 }
 
 func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() {
+	if root.TreeLeft() {
 		return false, nil
 	}
 	if root.AwaitingPerson() {
@@ -955,11 +955,11 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 }
 
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
+	return lifecycle.OpenUnderWorkflow() && !root.TreeLeft() && !QueuedRoot(root, lifecycle, gate)
 }
 
 func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
+	if !claim.IsTreeRoot(root.Key, root.Tree) || root.TreeLeft() {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -1034,7 +1034,7 @@ func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struc
 		live[issue.Key] = struct{}{}
 	}
 	for _, issue := range issues {
-		if issue.Lingers() {
+		if issue.TreeLeft() {
 			delete(live, issue.Key)
 		}
 	}

@@ -375,7 +375,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		applyEntryFact(t, h, engine, "closed", intake.DispatchIssue{Key: "LEGION-208", Status: "done", Title: "LEGION-208", ResolvedRepo: "acme/widgets"})
-		if root := readIssue(t, h, "LEGION-208"); root == nil || !root.Lingers() {
+		if root := readIssue(t, h, "LEGION-208"); root == nil || !root.TreeLeft() {
 			t.Fatalf("the closed root = %+v, want its tree lingering: the case's own premise", root)
 		}
 		tester.owesNothing(t)

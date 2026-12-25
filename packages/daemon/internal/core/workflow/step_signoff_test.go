@@ -140,7 +140,7 @@ func signOffSequences() []sequence {
 		unchangedCase("with no sign-off, the acceptance's row holds no completion and nothing moves",
 			"the sign-off pass reads no completion of the acceptance's row", with(signed, func(s *State) { s.Rows = s.Rows[:1] })),
 		unchangedCase("in a tree that lingers, a signed-off task does not move",
-			"the sign-off pass reads no linger", with(signed, func(s *State) { s.Lingers = true })),
+			"the sign-off pass reads no linger", with(signed, func(s *State) { s.TreeLeft = true })),
 		unchangedCase("a task stopped at its acceptance does not move on its sign-off",
 			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskStopped })),
 		unchangedCase("a saved acceptance with an unfinished input does not move on an earlier sign-off",

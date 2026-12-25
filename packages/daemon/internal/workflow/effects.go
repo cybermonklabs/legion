@@ -107,7 +107,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if !record.AtWork(issue, gate) || root.TreeLeft() {
 		return false
 	}
 	c := run.Claim
@@ -262,8 +262,8 @@ func refused(code, message string) intake.Result {
 	return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}
 }
 
-func refusedLingering(issue record.Issue, request string) intake.Result {
-	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
+func refusedTreeLeft(issue record.Issue, request string) intake.Result {
+	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
 func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
@@ -276,5 +276,3 @@ func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Is
 	issue.SlotBinding = nil
 	return nil
 }
-
-func (e *Engine) lingerAt() time.Time { return e.now().Add(e.cfg.Linger) }

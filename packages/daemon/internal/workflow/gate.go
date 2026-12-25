@@ -36,7 +36,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if fact.Basis != nil && record.Stopped(*issue) {
 		e.logOnCommit(ctx, "workflow: a registration on a basis of a root out of the workflow takes no basis", "issue", issue.Key,
 			"step", fact.Step.OrSpec(), "ancestor", fact.Basis.Issue, "basis", fact.Basis.ArtifactID, "basis_version", fact.Basis.Version,
-			"pending", fact.Basis.Pending != nil, "phase", issue.Phase, "status", issue.Status, "lingers", issue.Lingers())
+			"pending", fact.Basis.Pending != nil, "phase", issue.Phase, "status", issue.Status, "treeLeft", issue.TreeLeft())
 		fact.Basis = nil
 	}
 	if refusal, err := e.acceptedBasis(ctx, tx, fact); err != nil || refusal.Refusal != nil {
@@ -919,7 +919,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 			return err
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, root.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, root.Tree); err != nil || treeLeft {
 		return err
 	}
 	members, err := e.store.TreeIssues(ctx, tx, root.Tree)

@@ -183,7 +183,7 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
 	r.statusEvent(pathRoot, record.DoneStatus)
-	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
+	if root := readIssue(t, r.pool, pathRoot); !root.TreeLeft() {
 		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
 	}
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)

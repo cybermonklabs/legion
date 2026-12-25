@@ -39,9 +39,9 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 			apply(t, pool, admission, "root-request", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 				Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 			root := issue(t, pool, rmRoot)
-			if root.Phase != phase.Done || root.Status != "todo" || !root.MergeReadWaits || !root.Lingers() {
+			if root.Phase != phase.Done || root.Status != "todo" || !root.MergeReadWaits || !root.TreeLeft() {
 				t.Fatalf("%s after its request = phase %s, status %s, merge read waits %t, lingers %t; want it at done with the status todo, "+
-					"its request waiting for its merge read under its linger: the fixture's premise", rmRoot, root.Phase, root.Status, root.MergeReadWaits, root.Lingers())
+					"its request waiting for its merge read under its linger: the fixture's premise", rmRoot, root.Phase, root.Status, root.MergeReadWaits, root.TreeLeft())
 			}
 			if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, rmRoot) {
 				t.Fatalf("the waiting line while %s's request waits for its merge read = %v, want it in no line", rmRoot, line)

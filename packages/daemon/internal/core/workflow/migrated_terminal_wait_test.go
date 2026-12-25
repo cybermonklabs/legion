@@ -18,7 +18,7 @@ func TestMigratedRetroKeepsItsOwedEntryThroughSettleAndDelivery(t *testing.T) {
 	s.LastEffect = 8
 
 	t.Run("linger_still_ends_the_open_run", func(t *testing.T) {
-		lingering := with(s, func(s *State) { s.Lingers = true })
+		lingering := with(s, func(s *State) { s.TreeLeft = true })
 		next, effects := Step(lingering, NewSettle(300))
 		if len(effects) != 2 || effects[0].Kind != EffectMoot || effects[0].Moot.Kind != ObligationStep ||
 			effects[0].Moot.Subject != "LEG-7/a/5/implementer/2" || effects[0].Moot.Episode != 7 || effects[0].Moot.By != core.RunEnd ||

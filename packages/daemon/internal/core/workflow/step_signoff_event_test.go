@@ -75,9 +75,9 @@ func TestStepSignOffEvent(t *testing.T) {
 		{
 			name:    "in a tree that lingers the sign-off writes the acceptance's row and moves nothing",
 			control: "the sign-off moves the task in a lingering tree, or writes no row",
-			start:   with(accepting(), func(s *State) { s.Lingers = true }),
+			start:   with(accepting(), func(s *State) { s.TreeLeft = true }),
 			steps: []step{{NewSignOff(300, ""), with(accepting(), func(s *State) {
-				s.Lingers = true
+				s.TreeLeft = true
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
 			}), nil}},
 		},

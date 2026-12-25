@@ -59,7 +59,6 @@ type Settings struct {
 	Projects                                map[string]ProjectSettings `json:"projects"`
 	Gates                                   GatesSettings              `json:"gates"`
 	GitHubApps                              *GitHubAppsSettings        `json:"github_apps,omitempty"`
-	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
 	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
 	StalledTreeNoticeHours                  float64                    `json:"stalled_tree_notice_hours"`
@@ -352,7 +351,6 @@ func SettingsOf(cfg config.Config) Settings {
 		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
-		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),

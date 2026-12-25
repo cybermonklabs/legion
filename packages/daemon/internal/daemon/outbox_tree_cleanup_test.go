@@ -233,7 +233,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 	}
 }
 
-func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
+func TestANeverOpenedTreesTreeCloseDuesFinishWithoutRetrying(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)

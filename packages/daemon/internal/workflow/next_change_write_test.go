@@ -250,8 +250,8 @@ func (r *waitRig) handOverFence(stale bool) record.Handover {
 		}
 		return r.engine.enqueue(ctx, tx, waitChild, record.HandOverStatusWrite("todo", "in_progress", waitRoot, waitGeneration))
 	})
-	if root := r.issue(waitRoot); root.LingersAt(waitGeneration) == stale {
-		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.LingersAt(waitGeneration), !stale)
+	if root := r.issue(waitRoot); root.TreeLeftAt(waitGeneration) == stale {
+		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.TreeLeftAt(waitGeneration), !stale)
 	}
 	return fence
 }

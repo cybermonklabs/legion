@@ -756,7 +756,7 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	if after == nil {
 		t.Fatalf("%s is gone from the records after the look's start", root.Key)
 	}
-	if after.Status != "done" || after.Lingers() {
+	if after.Status != "done" || after.TreeLeft() {
 		t.Fatalf("%s after the look's start = %q lingering until %v, want it left done under a tree that does not linger",
 			root.Key, after.Status, after.LingerUntil)
 	}

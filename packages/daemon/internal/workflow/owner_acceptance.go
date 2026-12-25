@@ -178,7 +178,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return ownerLeft, err
 	}
 	s, err := e.standingScope(ctx, tx, issue)
@@ -265,7 +265,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !ok {
 			continue
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			if err != nil {
 				return err
 			}

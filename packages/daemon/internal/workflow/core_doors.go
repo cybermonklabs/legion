@@ -109,7 +109,7 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 
 func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil || !root.Lingers() {
+	if err != nil || root == nil || !root.TreeLeft() {
 		return true, err
 	}
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)

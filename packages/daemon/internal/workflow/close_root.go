@@ -56,7 +56,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
 			root.Merge.Number, root.Key, root.Key)).Refusal, nil
 	}
-	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
+	leaving := root.TreeLeft() || record.OutOfWorkflow(root.Status)
 	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
 		refusal, err := e.heldCloseRefusal(ctx, tx, root, branches)

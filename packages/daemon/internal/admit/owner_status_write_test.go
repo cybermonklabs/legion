@@ -134,7 +134,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}
-		if issues[ownerRoot].Lingers() {
+		if issues[ownerRoot].TreeLeft() {
 			return
 		}
 		slot := 0

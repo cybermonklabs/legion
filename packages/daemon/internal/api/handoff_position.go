@@ -28,7 +28,7 @@ type completionPosition struct {
 	taskID          record.TaskID
 	taskState       record.TaskState
 	treeGeneration  uint64
-	lingers         bool
+	treeLeft        bool
 	task            string
 	noStep          bool
 	branch          string
@@ -139,7 +139,7 @@ func (s completionLocation) handoffPosition(ctx context.Context, key string, rol
 		if err != nil {
 			return err
 		}
-		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
+		pos.treeGeneration, pos.treeLeft = root.TreeRun(), root.TreeLeft()
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}

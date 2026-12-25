@@ -19,7 +19,7 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
+	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.TreeLeft(),
 		decision, record.Notice{}, e.cfg.Steps)
 	if err != nil {
 		return err
@@ -39,7 +39,7 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	case record.RelayNoPersonWaiting:
 		e.logOnCommit(ctx, "workflow: a session's decision on a tree waiting for its slot is not kept", args...)
 	case record.RelayNotParked:
-		e.logOnCommit(ctx, "workflow: a decision on a lingering root someone moved back into the workflow is not relayed", args...)
+		e.logOnCommit(ctx, "workflow: a decision on a root whose tree left the workflow, moved back into the workflow, is not relayed", args...)
 	}
 	return nil
 }
@@ -49,7 +49,7 @@ func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, act
 	if err != nil || root == nil {
 		return false, err
 	}
-	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor, steps)
+	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.TreeLeft(), actor, steps)
 	if err != nil {
 		return false, err
 	}
@@ -260,7 +260,7 @@ func ArchitectHears(ctx context.Context, tx pgx.Tx, store record.Store, root rec
 }
 
 func ArchitectHearsSlotted(root record.Issue) bool {
-	return claim.IsTreeRoot(root.Key, root.Tree) && !root.Lingers() && !record.OutOfWorkflow(root.Status)
+	return claim.IsTreeRoot(root.Key, root.Tree) && !root.TreeLeft() && !record.OutOfWorkflow(root.Status)
 }
 
 func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }

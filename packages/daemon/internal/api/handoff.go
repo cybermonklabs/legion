@@ -261,7 +261,7 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 	}
 	if req.MergedPullRequest != nil {
 		repeat := serving == 0 && stands == phase.Verifying
-		if grant.Role != claim.RoleMerger || role != claim.RoleMerger || (!works && !repeat) || position.lingers ||
+		if grant.Role != claim.RoleMerger || role != claim.RoleMerger || (!works && !repeat) || position.treeLeft ||
 			of != phase.Merging || (stands != phase.Merging && stands != phase.Verifying) ||
 			record.EntriesDiffer(entry, completing.Entry.Entry) {
 			s.writeFailure(w, r, http.StatusConflict, "MERGE_REPORT_NOT_CURRENT", mergeReportNotCurrent)

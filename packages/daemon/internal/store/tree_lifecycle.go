@@ -168,13 +168,13 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		var generation int64
-		var lingering, retroOpen bool
-		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
+		var left, retroOpen bool
+		if err := tx.QueryRow(ctx, `select generation, key = tree and phase = 'done',
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
-			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
+			from issues where key = $1 for update`, tree).Scan(&generation, &left, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
-		if uint64(generation) != rootGeneration || !lingering || retroOpen {
+		if uint64(generation) != rootGeneration || !left || retroOpen {
 			return nil
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
@@ -284,7 +284,7 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 			when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
 				case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
 					then i.tree else '' end
-			when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
+			when (i.status = 'todo' and i.handed_over and i.key = i.tree) or (i.key = i.tree and i.phase = 'done') then i.tree
 			else '' end
 		from issues i where i.key = $2 and lower(i.project) = $1), '')`, project, issue).Scan(&home)
 	})

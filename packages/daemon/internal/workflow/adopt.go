@@ -178,7 +178,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return err
 	}
 	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
-	member.LingerUntil, member.Ancestry = nil, nil
+	member.Ancestry = nil
 	member.SetChildrenWait(nil)
 	return e.WriteIssue(ctx, tx, member)
 }

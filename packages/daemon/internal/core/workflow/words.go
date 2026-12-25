@@ -90,8 +90,8 @@ func behindClause(recordBacked bool, commit, head string, movedBack bool) string
 	return clause
 }
 
-func lingeringWords(tree, role string, reported Phase, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
+func treeLeftWords(tree, role string, reported Phase, issue string) string {
+	return fmt.Sprintf("the tree %s left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
 }
 
 func stepWord(step LineStep) string {

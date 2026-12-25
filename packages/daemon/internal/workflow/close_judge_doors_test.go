@@ -235,10 +235,10 @@ var closeDoorSites = map[string]string{
 	"waitNamesDefects: judgeCloseNoting":                        "a: judge reached after a defect withdrawal",
 	"judgeCloseNoting: closeOnChecks":                           "a: judge found no outstanding terms",
 	"closeOnChecks: TriggerChecksPassed":                        "a: select and apply the verifying-to-done row",
-	"closeOnChecks: closeLingeringMember":                       "a: publish the checked close in a lingering tree",
+	"closeOnChecks: closeLeftTreeMember":                       "a: publish the checked close in a lingering tree",
 	`closeOnChecks: leave("done")`:                              "a: publish the checked close in a running tree",
-	"closeLingeringMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
-	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
+	"closeLeftTreeMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
+	"closeLeftTreeMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
 	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
 	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
 	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
@@ -443,7 +443,7 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "e" {
 				return fmt.Sprintf("leave(%s)", arg(n, 3))
 			}
-		case "endTaskWithLeave", "judgeCloseNoting", "closeOnChecks", "closeLingeringMember":
+		case "endTaskWithLeave", "judgeCloseNoting", "closeOnChecks", "closeLeftTreeMember":
 			return sel.Sel.Name
 		}
 	case *ast.AssignStmt:

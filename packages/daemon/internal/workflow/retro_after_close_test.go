@@ -366,7 +366,7 @@ func issueStandsIn(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phas
 
 func lingering(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	if issue := issueRecord(t, pool, key); issue == nil || issue.Phase != phase.Done || !issue.Lingers() {
+	if issue := issueRecord(t, pool, key); issue == nil || issue.Phase != phase.Done || !issue.TreeLeft() {
 		t.Fatalf("%s = %+v, want it done with its tree lingering", key, issue)
 	}
 }
@@ -1508,7 +1508,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 
 	r.at(2 * time.Hour)
 	deadline := lastOutboxID(t, r.pool)
-	if err := apply(LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
+	if err := apply(TreeCloseEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
 		t.Fatalf("the linger's end with the root's retro open = %v, want it applied at its deadline", err)
 	}
 	if fences, writes := handoverFences(t, r.pool), rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), deadline); !slices.Equal(fences, []string{"LEGION-209"}) || len(writes) != 1 {
@@ -1529,11 +1529,11 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	if !found || ended.ended == nil {
 		t.Fatalf("the root's run_retros row after its report = %+v (found %t), want it ended", ended, found)
 	}
-	deferred := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindLingerClose), reported)
+	deferred := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindTreeCloseDue), reported)
 	if len(deferred) != 1 || !deferred[0].nextAt.Equal(ended.ended.Add(pods.RetroWakeWindow)) {
 		t.Fatalf("linger_close rows at the end of the tree's last retro = %+v, want one due the hour after its end, %s", deferred, ended.ended.Add(pods.RetroWakeWindow))
 	}
-	var queued record.LingerClose
+	var queued record.TreeCloseDue
 	if err := json.Unmarshal(deferred[0].payload, &queued); err != nil || queued.RetrosEnded == nil || !queued.RetrosEnded.Equal(*ended.ended) {
 		t.Fatalf("the deferred close = %s (%v), want it to name the retro's end %s", deferred[0].payload, err, ended.ended)
 	}
@@ -1541,7 +1541,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 		t.Fatalf("close rows of the root at its retro's end = %v, want none before the hour has passed", got)
 	}
 	fact := intake.LingerExpired{Issue: "LEGION-208", Generation: 1, RetrosEnded: queued.RetrosEnded}
-	id := LingerAfterRetrosEventID("LEGION-208", 1, *queued.RetrosEnded)
+	id := TreeCloseAfterRetrosEventID("LEGION-208", 1, *queued.RetrosEnded)
 	if err := apply(id, fact); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the deferred close before its hour = %v, want a wait", err)
 	}
@@ -1634,12 +1634,12 @@ func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, ma
 		t.Fatalf("%s's run_retros row of run %d = %+v (found %t), want it ended", key, run, row, found)
 	}
 	ended := *row.ended
-	queued := rowsSince(t, pool, "LEGION-208", string(record.OutboxKindLingerClose), mark)
+	queued := rowsSince(t, pool, "LEGION-208", string(record.OutboxKindTreeCloseDue), mark)
 	if len(queued) != 1 || !queued[0].nextAt.Equal(ended.Add(pods.RetroWakeWindow)) {
 		t.Fatalf("linger_close rows of the root at the end of the tree's last retro = %+v, want one due the hour after the end, %s",
 			queued, ended.Add(pods.RetroWakeWindow))
 	}
-	var payload record.LingerClose
+	var payload record.TreeCloseDue
 	if err := json.Unmarshal(queued[0].payload, &payload); err != nil || payload.Generation != 1 || payload.RetrosEnded == nil || !payload.RetrosEnded.Equal(ended) {
 		t.Fatalf("the linger_close row = %s (%v), want generation 1 naming the retro's end %s", queued[0].payload, err, ended)
 	}
@@ -1649,7 +1649,7 @@ func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, ma
 func (h *hourAfterRetros) endedBy(t *testing.T, key string, run uint64, mark int64) {
 	t.Helper()
 	h.ended, h.stop = retrosEndedRow(t, h.pool, key, run, mark)
-	h.id = LingerAfterRetrosEventID("LEGION-208", 1, *h.stop.RetrosEnded)
+	h.id = TreeCloseAfterRetrosEventID("LEGION-208", 1, *h.stop.RetrosEnded)
 }
 
 func assertRetroIssueStops(t *testing.T, pool *pgxpool.Pool, key string, mark int64, stopped bool) {
@@ -1742,7 +1742,7 @@ func (h *hourAfterRetros) lingerEnds(t *testing.T) map[string]int {
 	}
 	h.clock.now = root.LingerUntil.Add(time.Minute)
 	mark := lastOutboxID(t, h.pool)
-	if err := h.fromOutbox(LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
+	if err := h.fromOutbox(TreeCloseEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
 		t.Fatalf("the linger's end = %v, want it applied", err)
 	}
 	return h.closesSince(t, mark)
@@ -2068,7 +2068,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			}
 			assertTreeCloses(t, h.pool, mark, nil)
 			if tc.stop == stopNone {
-				if got := rowsSince(t, h.pool, root, string(record.OutboxKindLingerClose), mark); len(got) != 0 {
+				if got := rowsSince(t, h.pool, root, string(record.OutboxKindTreeCloseDue), mark); len(got) != 0 {
 					t.Fatalf("linger_close rows of the root at the end = %+v, want none", got)
 				}
 				return

@@ -210,12 +210,12 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if refusal := intake.FinishedTask(issue.Key, w.Task, w.State, intake.StopOfTask); refusal != nil {
 		return intake.Result{Refusal: refusal}, nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
+	if treeLeft {
+		return refusedTreeLeft(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
 	if disposes {
 		target.issue.SetChildrenWait(nil)

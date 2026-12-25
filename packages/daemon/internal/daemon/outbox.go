@@ -911,8 +911,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.seedPendingBasis(ctx, row, value)
 	case record.ReparentSeed:
 		return r.seedReparent(ctx, row, value)
-	case record.LingerClose:
-		return r.linger(ctx, row, value)
+	case record.TreeCloseDue:
+		return r.treeCloseDue(ctx, row, value)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.IssueWorkspaceCheck:
@@ -2030,9 +2030,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	lingers := tree.root.Lingers()
-	stopped := stoppedWithTree(lingers, held)
-	if lingers && !stopped && held.ProjectReleased() {
+	treeLeft := tree.root.TreeLeft()
+	stopped := stoppedWithTree(treeLeft, held)
+	if treeLeft && !stopped && held.ProjectReleased() {
 		until, starts, err := r.bootStartComing(ctx, held)
 		if err != nil {
 			return err
@@ -2213,7 +2213,7 @@ func (r *outbox) issueInWorkflow(ctx context.Context, key string) (bool, error) 
 	if err != nil || root == nil {
 		return false, err
 	}
-	return pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow), nil
+	return pods.InWorkflowUnderLiveRoot(issue.Standing(), root.Standing(), record.OutOfWorkflow), nil
 }
 
 func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload record.PhaseEnded) error {
@@ -2970,8 +2970,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if waitsFor != "" {
 				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
 			}
-			if root != nil && root.Lingers() {
-				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
+			if root != nil && root.TreeLeft() {
+				r.log.Info("outbox start of a member of a tree that left the workflow; finished without acting", "row", row.ID, "issue", issue.Key,
 					"tree", issue.Tree, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
@@ -3303,7 +3303,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if !workflow.StopActs(row.ID, payload, machine.View().Claim.LastStartRow, root) {
-			r.log.Info("outbox tree close of a linger that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
+			r.log.Info("outbox tree close of a tree run that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
 		}
@@ -3554,7 +3554,7 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
 			return err
 		}
-		waits := root.Lingers()
+		waits := root.TreeLeft()
 		if !waits {
 			lifecycle, gate, err := record.RootFacts(ctx, r.records, tx, *root, r.gatedSteps)
 			if err != nil {
@@ -4000,16 +4000,16 @@ func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, 
 	return version, nil
 }
 
-func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload record.LingerClose) error {
-	id := workflow.LingerEventID(row.Issue, payload.Generation)
+func (r *outbox) treeCloseDue(ctx context.Context, row record.OutboxRow, payload record.TreeCloseDue) error {
+	id := workflow.TreeCloseEventID(row.Issue, payload.Generation)
 	if payload.RetrosEnded != nil {
-		id = workflow.LingerAfterRetrosEventID(row.Issue, payload.Generation, *payload.RetrosEnded)
+		id = workflow.TreeCloseAfterRetrosEventID(row.Issue, payload.Generation, *payload.RetrosEnded)
 	}
-	_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.LingerExpired{
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.TreeCloseDue{
 		Issue: row.Issue, Generation: payload.Generation, RetrosEnded: payload.RetrosEnded,
 	}, r.handlers...)
 	if err != nil {
-		return fmt.Errorf("apply linger expiration for %s: %w", row.Issue, err)
+		return fmt.Errorf("apply the due tree close of %s: %w", row.Issue, err)
 	}
 	return nil
 }
@@ -4486,7 +4486,7 @@ func (r *outbox) reopenTreeForRetro(ctx context.Context, row record.OutboxRow, i
 		return fmt.Errorf("reopen the lifecycle of tree %s for the retro start of row %d: %w", issue.Tree, row.ID, err)
 	}
 	if reopened {
-		r.log.Info("outbox retro start reopened the lifecycle of a tree past its linger", "row", row.ID, "issue", issue.Key,
+		r.log.Info("outbox retro start reopened the lifecycle of a closed tree", "row", row.ID, "issue", issue.Key,
 			"tree", issue.Tree, "epoch", lifecycle.Epoch)
 	}
 	return nil
@@ -4910,8 +4910,8 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return err
 	}
-	if root == nil || !root.LingersAt(payload.Linger) {
-		r.log.Info("outbox workspace removal of a linger that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
+	if root == nil || !root.TreeLeftAt(payload.Linger) {
+		r.log.Info("outbox workspace removal of a tree run that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
 			"tree", issue.Tree, "linger", payload.Linger)
 		return nil
 	}

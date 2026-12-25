@@ -59,7 +59,7 @@ type State struct {
 	Tree        string
 	Generation  int64
 	Owner       string
-	Lingers     bool
+	TreeLeft    bool
 	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool

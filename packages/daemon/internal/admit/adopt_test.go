@@ -382,7 +382,7 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
+	if got := issue(t, pool, tree); !got.TreeLeft() {
 		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
@@ -420,7 +420,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
+	if got := issue(t, pool, tree); !got.TreeLeft() {
 		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
@@ -432,7 +432,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 	}
 }
 
-func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T) {
+func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeHasLeft(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -453,7 +453,7 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
+	if got := issue(t, pool, tree); !got.TreeLeft() {
 		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {

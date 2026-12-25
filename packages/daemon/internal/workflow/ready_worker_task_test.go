@@ -324,7 +324,7 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 		{name: "an issue nobody records", claimed: true, want: ReadyNoTaskUnrecorded},
 		{name: "a claim that does not work the role's step", issue: tester, claimed: true, named: claim.RoleReviewer, want: ReadyNoTaskNotWorker},
 		{name: "a tree root nobody records", issue: orphan, claimed: true, want: ReadyNoTaskNoRoot},
-		{name: "a tree that lingers", issue: lingering, claimed: true, want: ReadyNoTaskLingers},
+		{name: "a tree that lingers", issue: lingering, claimed: true, want: ReadyNoTaskTreeLeft},
 		{name: "an issue out of the workflow", issue: other, claimed: true, want: ReadyNoTaskOutOfWorkflow},
 		{name: "a merging phase its merge finished", issue: merging, role: claim.RoleMerger, claimed: true, want: ReadyNoTaskPhaseFinished,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {

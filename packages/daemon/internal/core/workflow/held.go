@@ -24,7 +24,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	pr := p.PullRequest
 	switch {
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
-		if !s.Lingers {
+		if !s.TreeLeft {
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			if onMain(t) || pr.State == PullRequestMerged {
@@ -36,7 +36,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			}
 		}
 	case row.Commit == pr.Head:
-		if !s.Lingers && appliesImplementation(pr) {
+		if !s.TreeLeft && appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
 			st.s.MovedAt = at
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)

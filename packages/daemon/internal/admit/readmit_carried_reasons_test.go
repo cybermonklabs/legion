@@ -165,9 +165,9 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 	}
 
 	apply(t, pool, admission, "rc-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
-	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "backlog" {
+	if got := issue(t, pool, rcRoot); !got.TreeLeft() || got.Status != "backlog" {
 		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
-			got.Lingers())
+			got.TreeLeft())
 	}
 	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)
 	if got := issue(t, pool, rcRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {

@@ -58,12 +58,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
-	lingering := make(map[string]bool)
+	leftTrees := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
-		if issue.Lingers() {
-			lingering[issue.Key] = true
+		if issue.TreeLeft() {
+			leftTrees[issue.Key] = true
 		}
 	}
 	assignments, err := in.Store.Assignments(ctx, in.Tx, in.Project)
@@ -204,7 +204,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Status:        issue.Status,
 			Repo:          issue.Repo,
 			DefaultBranch: issue.DefaultBranch,
-			LingerUntil:   issue.LingerUntil,
 			Ancestry:      issue.Ancestry,
 			Priority:      &priority,
 			Workers:       map[claim.Role]api.PhaseView{},
@@ -237,7 +236,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
-			if !lingering[issue.Tree] {
+			if !leftTrees[issue.Tree] {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
 		}

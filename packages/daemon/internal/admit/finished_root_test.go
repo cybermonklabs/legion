@@ -73,7 +73,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1"}, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("merge %s = %+v, %v", finishedRoot, result.Refusal, err)
 	}
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying || got.Lingers() {
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying || got.TreeLeft() {
 		t.Fatalf("the merged root = %#v, want it in verifying, not lingering", got)
 	}
 	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting} {
@@ -117,7 +117,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
 	}
 	settleOwedPasses(t, pool, admission)
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.TreeLeft() {
 		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
 	}
 	assertSlots(t, pool, nil)
@@ -858,7 +858,7 @@ func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	confirmNeverMerged(t, pool, finishedRoot)
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
-	if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
+	if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.TreeLeft() {
 		t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering", root)
 	}
 	expireLinger(t, pool, admission, engine)

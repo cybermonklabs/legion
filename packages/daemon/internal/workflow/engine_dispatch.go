@@ -163,7 +163,7 @@ func labelRemoved(issue record.Issue, fact intake.DispatchIssue) bool {
 		return false
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.Lingers() {
+		if issue.TreeLeft() {
 			return true
 		}
 		if issue.Phase == phase.Admitted {
@@ -332,7 +332,7 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
+	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.TreeLeftAt(handover.Generation) {
 		return false, nil
 	}
 	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {

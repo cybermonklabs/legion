@@ -628,7 +628,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	}
 
 	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
-	if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() || !got.TakenBack {
+	if got := issue(t, pool, root); got.Phase != phase.Done || !got.TreeLeft() || !got.TakenBack {
 		t.Fatalf("the root out of the workflow = %#v, want it done, lingering and still marked", got)
 	}
 	assertSlots(t, pool, nil)
@@ -636,7 +636,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	seedMirror(t, pool, blocker, "in_progress")
 	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo", blocker), admission.engine)
 
-	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.Lingers() {
+	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.TreeLeft() {
 		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked, not lingering", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})

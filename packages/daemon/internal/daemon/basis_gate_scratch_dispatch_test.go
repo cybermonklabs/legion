@@ -1441,7 +1441,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	}
 	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
 		closed := r.record(admitted.Key)
-		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.Lingers()
+		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.TreeLeft()
 	})
 	if shown := r.issue(admitted.Key).Status; shown != "done" {
 		t.Fatalf("Dispatch shows %s %s after its close, want done", admitted.Key, shown)

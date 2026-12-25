@@ -188,7 +188,7 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		return nil
 	}
 	held := r.supervisedClaim(architect)
-	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.TreeLeft() {
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -342,12 +342,12 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return err
 	}
 	if held.ProjectReleased() || !holdsRole(held) || supervise.RunsNothingState(held.State) {
-		root, lingers, err := r.issueTree(ctx, issue)
+		root, treeLeft, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
-		stopped := stoppedWithTree(lingers, held)
-		if lingers && !stopped && held.ProjectReleased() {
+		stopped := stoppedWithTree(treeLeft, held)
+		if treeLeft && !stopped && held.ProjectReleased() {
 			_, starts, err := r.bootStartComing(ctx, held)
 			if err != nil {
 				return err
@@ -450,20 +450,20 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
-func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
+func (r *outbox) issueTree(ctx context.Context, issue string) (root string, treeLeft bool, err error) {
 	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
 		}
 		root = recorded.Tree
-		lingers, err = record.TreeLingers(ctx, r.records, tx, recorded.Tree)
+		treeLeft, err = record.TreeHasLeft(ctx, r.records, tx, recorded.Tree)
 		return err
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("read the tree of %s: %w", issue, err)
 	}
-	return root, lingers, nil
+	return root, treeLeft, nil
 }
 
 func catchUpSuperseded(catchUp record.CatchUp, held supervise.Claim, issue *record.Issue) bool {

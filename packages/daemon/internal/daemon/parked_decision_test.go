@@ -785,7 +785,7 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	row := mustOutboxRow(t, root.Key, record.LingerClose{Generation: root.Generation}, time.Now())
+	row := mustOutboxRow(t, root.Key, record.TreeCloseDue{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("close the tree at its linger's end: %v", err)
 	}
@@ -853,7 +853,7 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	row := mustOutboxRow(t, rootKey, record.LingerClose{Generation: root.Generation}, time.Now())
+	row := mustOutboxRow(t, rootKey, record.TreeCloseDue{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("close the tree at its linger's end: %v", err)
 	}

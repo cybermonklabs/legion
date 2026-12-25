@@ -40,7 +40,7 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 					continue
 				}
 				switch payload := effect.payload.(type) {
-				case record.SuperviseRequest, record.IssueSuspend, record.LingerClose:
+				case record.SuperviseRequest, record.IssueSuspend, record.TreeCloseDue:
 					t.Fatalf("queued %T %#v for LEGION-OPS, want nothing that acts on the operator's tree", payload, payload)
 				}
 			}

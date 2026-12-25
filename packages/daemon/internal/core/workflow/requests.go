@@ -232,8 +232,8 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNotTheRoleWords(stands, s.Issue, owners, b.Role, b.To))
 	case onMain(t):
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardMergedWords(b.Role, s.Issue, b.To))
-	case s.Lingers:
-		return backwardRefused(409, "TREE_LINGERING", backwardLingeringWords(s.Tree, b.Role, b.To, s.Issue))
+	case s.TreeLeft:
+		return backwardRefused(409, "TREE_LINGERING", backwardTreeLeftWords(s.Tree, b.Role, b.To, s.Issue))
 	case b.Entry != 0 && b.Entry < entry.Entry:
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardStaleWords(s.Issue, b.Role, stands, entry.Entry, b.Entry))
 	}
@@ -424,8 +424,8 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	switch {
 	case s.OutOfWorkflow || !works:
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
-	case s.Lingers:
-		return restartRefusal(409, "TREE_LINGERING", restartLingeringWords(s.Tree, r.Role, s.Issue))
+	case s.TreeLeft:
+		return restartRefusal(409, "TREE_LINGERING", restartTreeLeftWords(s.Tree, r.Role, s.Issue))
 	}
 	worker := stepWorker(s, t, r.Role)
 	if r.Claim != "" && isIssueKey(s.Issue) && worker != r.Claim {
@@ -496,7 +496,7 @@ func (st *stepping) keepLost(p *LostWorker) {
 }
 
 func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
-	if s.Lingers || s.OutOfWorkflow || w.Claim == "" {
+	if s.TreeLeft || s.OutOfWorkflow || w.Claim == "" {
 		return restart{kind: restartNothing}
 	}
 	run, ok := lostRun(s, w)

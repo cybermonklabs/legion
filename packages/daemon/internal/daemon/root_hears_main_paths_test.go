@@ -180,7 +180,7 @@ func (r *mainPathRig) park() {
 	r.t.Helper()
 	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
-	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
+	if got := r.issue(); got.Status != "backlog" || !got.TreeLeft() {
 		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
 	}
 }
@@ -191,7 +191,7 @@ func (r *mainPathRig) handBack() {
 	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true})
 	got := r.issue()
-	if got.Generation != before+1 || got.Status != "in_progress" || got.Lingers() {
+	if got.Generation != before+1 || got.Status != "in_progress" || got.TreeLeft() {
 		r.t.Fatalf("the re-admitted root = %+v, want generation %d running again", got, before+1)
 	}
 }

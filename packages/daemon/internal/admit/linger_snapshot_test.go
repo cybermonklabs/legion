@@ -50,13 +50,13 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 		t.Fatalf("released LEGION-756 status = %q, want backlog (the snapshot's own status, still recorded)", got.Status)
 	}
 	assertSlots(t, pool, nil)
-	var sawLingerClose bool
+	var sawTreeCloseDue bool
 	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
+		if e.kind == record.OutboxKindTreeCloseDue {
+			sawTreeCloseDue = true
 		}
 	}
-	if !sawLingerClose {
+	if !sawTreeCloseDue {
 		t.Fatal("no linger_close queued for released LEGION-756, want the tree's own linger deadline armed")
 	}
 }
@@ -87,13 +87,13 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 		t.Fatalf("reconciled LEGION-757 = %#v, want phase done with a linger armed", got)
 	}
 	assertSlots(t, pool, nil)
-	var sawLingerClose bool
+	var sawTreeCloseDue bool
 	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
+		if e.kind == record.OutboxKindTreeCloseDue {
+			sawTreeCloseDue = true
 		}
 	}
-	if !sawLingerClose {
+	if !sawTreeCloseDue {
 		t.Fatal("no linger_close queued for the reconciled LEGION-757, want the tree's own linger deadline armed")
 	}
 }

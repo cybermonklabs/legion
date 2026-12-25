@@ -132,9 +132,9 @@ func (c *RoleClaim) ProjectReleased() bool {
 	return c != nil && c.State == supervise.StateQueued && c.ProjectReleaseStopped
 }
 
-func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
+func TreeHasLeft(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
 	root, err := store.Issue(ctx, tx, tree)
-	return root != nil && root.Lingers(), err
+	return root != nil && root.TreeLeft(), err
 }
 
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {

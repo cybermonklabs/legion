@@ -43,12 +43,11 @@ const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue
 
 func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
 	var issuePhase, status, rootPhase, rootStatus string
-	var lingering, rootLingering, openCheck bool
-	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null,
+	var openCheck bool
+	err := tx.QueryRow(ctx, `select i.phase, i.status, root.phase, root.status,
 		exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)
 		from issues i join issues root on root.key = i.tree where i.key = $1 for share of i, root`, issue).Scan(
-		&issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &openCheck)
+		&issuePhase, &status, &rootPhase, &rootStatus, &openCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -58,9 +57,9 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 	if openCheck {
 		return true, nil
 	}
-	return pods.InWorkflowNotLingering(
-		pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering},
-		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
+	return pods.InWorkflowUnderLiveRoot(
+		pods.Standing{Phase: phase.Phase(issuePhase), Status: status},
+		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus},
 		outOfWorkflow), nil
 }
 
@@ -100,8 +99,8 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1 and i.key <> i.tree
-			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
+			and i.phase = 'done' and i.status = any($2)
+			and root.status <> all($2) and root.phase <> 'done'
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not `+string(retroHoldsPod)+`
 			and not (`+checkHoldsPod+`)
@@ -511,8 +510,8 @@ func (s *Store) ForgetIdleDecline(ctx context.Context, project, issue string) er
 
 var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
-	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.tree_generation, root.linger_until,
+	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation,
+		root.phase, root.status, root.tree_generation,
 		` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
@@ -522,8 +521,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	var issuePhase, rootPhase, heldFrom string
 	var running []byte
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
-		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
-		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
+		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration,
+		&rootPhase, &view.Root.Status, &rootGeneration,
 		&view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

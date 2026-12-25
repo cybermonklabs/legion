@@ -92,7 +92,7 @@ func (p *completionProblem) Error() string { return p.refusal.Code + ": " + p.re
 
 func (p *completionWork) completionEvidence(ctx context.Context, position completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, eventID string, exactHead bool) (*intake.AttestationRead, bool, *completionProblem) {
 	proof, problem := p.readAttestation(ctx, position, req, role, entry)
-	if problem != nil || role != claim.RoleImplementer || position.phase != phase.Implementing || position.lingers || req.Report == "" {
+	if problem != nil || role != claim.RoleImplementer || position.phase != phase.Implementing || position.treeLeft || req.Report == "" {
 		return proof, false, problem
 	}
 	unread, problem := p.implementationPullRequest(ctx, position, req.Commit, eventID, exactHead)

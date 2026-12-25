@@ -72,7 +72,7 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 		if live, err = record.TreeLive(context.Background(), store, tx, *root, admission.engine.GatedSteps()); err != nil {
 			t.Fatalf("read whether the tree of %s is live: %v", mnwRoot, err)
 		}
-		lingers = root.Lingers()
+		lingers = root.TreeLeft()
 	})
 	return live, lingers
 }

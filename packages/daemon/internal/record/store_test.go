@@ -1825,7 +1825,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		fencedStart = enqueue(tx, "LEGION-209", start, now.Add(-time.Minute))
 		enqueue(tx, "LEGION-210", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1}, now.Add(time.Minute))
 		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
-		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
+		enqueue(tx, "LEGION-211", TreeCloseDue{Generation: 1}, now)
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "end_session", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
 		enqueue(tx, "OTHER-7", WorkspaceRemove{Linger: 1}, now)
 		lease(tx, runningSuspend)
@@ -2118,7 +2118,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
 		removalID = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1})
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""))
-		enqueue(tx, "LEGION-209", LingerClose{Generation: 1})
+		enqueue(tx, "LEGION-209", TreeCloseDue{Generation: 1})
 		all := []string{"supervise:LEGION-208:end_session", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}
 		if got := due(tx, "", nil); !reflect.DeepEqual(got, all) {
 			t.Fatalf("due rows with nothing leased = %v, want %v", got, all)

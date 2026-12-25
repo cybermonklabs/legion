@@ -32,7 +32,7 @@ func (e *Engine) volumeNearFull(ctx context.Context, tx pgx.Tx, fact intake.Volu
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return intake.Result{}, err
 	}
 	report := fact.Report

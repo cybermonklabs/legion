@@ -147,8 +147,8 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			t.Fatalf("member's queued retro start %d was not marked before the reset", id)
 		}
 		pwApplied(t, pool, admission, "dispatch", "reset-tree", status(pathsRoot, "todo", 3))
-		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-			t.Fatalf("re-admitted tree root = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.Lingers())
+		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.TreeLeft() {
+			t.Fatalf("re-admitted tree root = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.TreeLeft())
 		}
 		assertEndedApproval(t, pool, work, "the tree reset, even though only its root was set to todo")
 		if got, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer); got != id || marked {
@@ -164,8 +164,8 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			standsIn(t, pool, work, phase.Done, "the issue left the workflow")
 			assertEndedApproval(t, pool, work, "the issue left, before the rerun clears its generation")
 			pwApplied(t, pool, admission, "dispatch", "rerun-approved-issue", status(work, "todo", 3))
-			if got := issue(t, pool, work); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-				t.Fatalf("rerun = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.Lingers())
+			if got := issue(t, pool, work); got.Generation != 2 || got.Phase != phase.Admitted || got.TreeLeft() {
+				t.Fatalf("rerun = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.TreeLeft())
 			}
 			assertEndedApproval(t, pool, work, "the rerun has not had a new review")
 			takesSlot(t, pool)

@@ -113,7 +113,6 @@ type Config struct {
 	Projects                    map[string]Project
 	Gates                       Gates
 	GitHubApps                  GitHubApps
-	Linger                      time.Duration
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
 	StalledTreeNotice           time.Duration
@@ -182,6 +181,7 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"linger_hours":               "a tree no longer lingers: a root moved to backlog or icebox keeps its tree stopped until a person moves it back, and a done root's tree closes as soon as no retro after its close and no production check holds it; remove linger_hours from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 }
 
@@ -238,7 +238,6 @@ type fileConfig struct {
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
-	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	StalledTreeNotice           *time.Duration
@@ -938,7 +937,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
 		EnvoyURL:                defaultEnvoyURL,
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
-		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
 		StalledTreeNotice:       6 * time.Hour,

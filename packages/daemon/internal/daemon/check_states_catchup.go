@@ -49,7 +49,7 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 		}
 		keys := make([]string, 0, len(recorded))
 		for _, issue := range recorded {
-			if issue.Phase == phase.Done || issue.Lingers() {
+			if issue.Phase == phase.Done || issue.TreeLeft() {
 				continue
 			}
 			keys = append(keys, issue.Key)

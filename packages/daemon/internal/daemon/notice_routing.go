@@ -336,8 +336,8 @@ func (r *outbox) liveOwnerRuns(ctx context.Context, tx pgx.Tx, project string, t
 }
 
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
-	if tree.root.Lingers() {
-		return "its tree lingers or has closed"
+	if tree.root.TreeLeft() {
+		return "its tree left the workflow or has closed"
 	}
 	if record.ClaimEnded(state) {
 		return "its claim has failed or is not supervised"
@@ -346,7 +346,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 }
 
 func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
+	if tree.root.TreeLeft() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil
 	}
 	for _, issue := range tree.issues {
@@ -371,6 +371,6 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 	return false, nil
 }
 
-func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State) && !held.ProjectReleased())
+func stoppedWithTree(treeLeft bool, held supervise.ClaimView) bool {
+	return treeLeft && (!holdsRole(held) || supervise.RunsNothingState(held.State) && !held.ProjectReleased())
 }

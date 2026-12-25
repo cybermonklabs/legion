@@ -151,8 +151,8 @@ func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issu
 			return "", err
 		}
 	}
-	if root == nil || root.Lingers() {
-		return "tree closed or lingers", nil
+	if root == nil || root.TreeLeft() {
+		return "tree closed or left the workflow", nil
 	}
 	at, known := run.Phase()
 	if !known {

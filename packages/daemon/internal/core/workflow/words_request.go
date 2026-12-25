@@ -94,8 +94,8 @@ func backwardMergedWords(role, issue string, to Phase) string {
 	return fmt.Sprintf("the %s's move of %s to %s changed nothing: its pull request has merged; a merged change never moves back", role, issue, to)
 }
 
-func backwardLingeringWords(tree, role string, to Phase, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's backward move to %s of %s changed nothing", tree, role, to, issue)
+func backwardTreeLeftWords(tree, role string, to Phase, issue string) string {
+	return fmt.Sprintf("the tree %s left the workflow, so the %s's backward move to %s of %s changed nothing", tree, role, to, issue)
 }
 
 func backwardStaleWords(issue, role string, at Phase, current, served int64) string {
@@ -163,6 +163,6 @@ func stepMovedWords(role, issue, now, asked string) string {
 	return fmt.Sprintf("the %s's step of %s is the claim %s's now, not %s's, so nothing restarted it", role, issue, now, asked)
 }
 
-func restartLingeringWords(tree, role, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the operator's restart of the %s of %s changed nothing", tree, role, issue)
+func restartTreeLeftWords(tree, role, issue string) string {
+	return fmt.Sprintf("the tree %s left the workflow, so the operator's restart of the %s of %s changed nothing", tree, role, issue)
 }

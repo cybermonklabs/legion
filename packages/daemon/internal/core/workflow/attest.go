@@ -972,7 +972,7 @@ func (st *stepping) settleAttestations() {
 }
 
 func (st *stepping) settlePass() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests || st.s.TreeLeft {
 		return
 	}
 	st.finishAttested()

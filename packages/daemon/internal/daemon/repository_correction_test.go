@@ -276,7 +276,7 @@ func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCorrectionRig(t)
 			r.move(2, "backlog", "acme/widgets")
-			if backlogged := r.issue(); !backlogged.Lingers() || backlogged.Repo != "acme/widgets" {
+			if backlogged := r.issue(); !backlogged.TreeLeft() || backlogged.Repo != "acme/widgets" {
 				t.Fatalf("the root in the backlog = %#v, want its tree lingering out of the workflow on acme/widgets", backlogged)
 			}
 			tc.readmit(r)

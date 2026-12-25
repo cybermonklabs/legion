@@ -53,7 +53,7 @@ const PassMovedSlotsLine = "admission: a pass moved slots"
 
 func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReason {
 	switch {
-	case root.Lingers():
+	case root.TreeLeft():
 		return record.TakenTreeLingers
 	case !running || !record.InWorkflow(issue):
 		return record.TakenOutOfWork

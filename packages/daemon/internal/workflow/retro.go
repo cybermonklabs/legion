@@ -24,12 +24,12 @@ func retroBoundFrom(at time.Time) time.Time {
 	return at.Add(RetroAfterCloseBound).Truncate(time.Microsecond)
 }
 
-func LingerEventID(root string, generation uint64) string {
+func TreeCloseEventID(root string, generation uint64) string {
 	return fmt.Sprintf("linger:%s:%d", root, generation)
 }
 
-func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) string {
-	return fmt.Sprintf("%s:retros-ended:%s", LingerEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
+func TreeCloseAfterRetrosEventID(root string, generation uint64, ended time.Time) string {
+	return fmt.Sprintf("%s:retros-ended:%s", TreeCloseEventID(root, generation), ended.UTC().Format(time.RFC3339Nano))
 }
 
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
@@ -580,7 +580,7 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
 		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
 	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if stops, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
+		if stops, err = record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil {
 			return err
 		}
 	}
@@ -663,13 +663,13 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 func (e *Engine) endArchitectAfterRetrosLater(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) error {
-	if !record.Lingering(root, e.now()) {
+	if !root.TreeStopped() {
 		return nil
 	}
 	due := ended.Add(pods.RetroWakeWindow)
-	e.logOnCommit(ctx, "workflow: the last open retro after a close of a lingering tree ended; the root architect is stopped once the hour Envoy keeps a finding's message has passed",
+	e.logOnCommit(ctx, "workflow: the last open retro after a close of a stopped tree ended; the root architect is stopped once the hour Envoy keeps a finding's message has passed",
 		"tree", root.Key, "generation", root.Generation, "due", due)
-	return e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, due)
+	return e.enqueueAt(ctx, tx, root.Key, record.TreeCloseDue{Generation: root.Generation, RetrosEnded: &ended}, due)
 }
 
 func (e *Engine) endArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
@@ -706,39 +706,39 @@ func (e *Engine) endArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root re
 	if err := e.suspendRootPod(ctx, tx, root); err != nil {
 		return intake.Result{}, err
 	}
-	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a lingering tree ended has passed; its root architect's session is ended",
+	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a stopped tree ended has passed; its root architect's session is ended",
 		"tree", root.Key, "generation", root.Generation, "state", run.Claim.State)
 	return intake.Result{}, nil
 }
 
 func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, open []record.RunRetro, ended time.Time) error {
-	if len(open) > 0 || root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
+	if len(open) > 0 || !root.TreeLeft() || root.TreeStopped() {
 		return nil
 	}
-	checks, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
+	checks, err := e.checksTheCloseWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(checks) > 0 {
 		return err
 	}
-	expired, err := e.store.Processed(ctx, tx, "outbox", LingerEventID(root.Key, root.Generation))
-	if err != nil || !expired {
+	closed, err := e.store.Processed(ctx, tx, "outbox", TreeCloseEventID(root.Key, root.Generation))
+	if err != nil || !closed {
 		return err
 	}
 	due := ended.Add(pods.RetroWakeWindow)
-	e.logOnCommit(ctx, "workflow: the last open retro after a close of a tree past its linger ended; the tree closes again once the hour Envoy keeps a finding's message has passed",
+	e.logOnCommit(ctx, "workflow: the last open retro after a close of a closed tree ended; the tree closes again once the hour Envoy keeps a finding's message has passed",
 		"tree", root.Key, "generation", root.Generation, "due", due)
-	return e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, due)
+	return e.enqueueAt(ctx, tx, root.Key, record.TreeCloseDue{Generation: root.Generation, RetrosEnded: &ended}, due)
 }
 
 func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
-	expired, err := e.store.Processed(ctx, tx, "outbox", LingerEventID(root.Key, root.Generation))
-	if err != nil || !expired {
+	closed, err := e.store.Processed(ctx, tx, "outbox", TreeCloseEventID(root.Key, root.Generation))
+	if err != nil || !closed {
 		return intake.Result{}, err
 	}
 	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return intake.Result{}, err
 	}
-	since, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Tree, *root.LingerUntil)
+	since, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Tree, root.MovedAt)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -774,9 +774,9 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 	if err := e.closeTreeRows(ctx, tx, root, closing); err != nil {
 		return intake.Result{}, err
 	}
-	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a tree past its linger ended has passed; the tree closes again",
+	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a closed tree ended has passed; the tree closes again",
 		"tree", root.Key, "generation", root.Generation, "issues", keys)
-	return intake.Result{}, e.closeLinger(ctx, root.Tree)
+	return intake.Result{}, e.closeTree(ctx, root.Tree)
 }
 
 func (e *Engine) rootCloseOwed(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {

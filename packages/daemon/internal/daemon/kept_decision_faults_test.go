@@ -365,7 +365,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, 0
 	}
 	held := r.runner.supervisedClaim(architect)
-	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
+	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.TreeLeft(), held) {
 		return false, 0
 	}
 	if r.runner.claimLaunchOf(architect).parked {

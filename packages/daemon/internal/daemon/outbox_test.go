@@ -2484,7 +2484,7 @@ func TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	row := mustOutboxRow(t, "LEGION-208", record.LingerClose{Generation: 7}, time.Now())
+	row := mustOutboxRow(t, "LEGION-208", record.TreeCloseDue{Generation: 7}, time.Now())
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{handler}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := runner.execute(context.Background(), row); err != nil {
@@ -2495,7 +2495,7 @@ func TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure(t *testing.T) {
 	}
 
 	runner.handlers = []intake.Handler{&outboxFactHandler{err: errors.New("record unavailable")}}
-	failingRow := mustOutboxRow(t, "LEGION-208", record.LingerClose{Generation: 8}, time.Now())
+	failingRow := mustOutboxRow(t, "LEGION-208", record.TreeCloseDue{Generation: 8}, time.Now())
 	if err := runner.execute(context.Background(), failingRow); err == nil || !strings.Contains(err.Error(), "record unavailable") {
 		t.Fatalf("linger failure = %v, want handler failure", err)
 	}

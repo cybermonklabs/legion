@@ -272,7 +272,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	}
 	if until != nil {
 		read := readIssue(t, r.pool, issue.key)
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.LingerClose{Generation: read.Generation}, *until))
+		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.TreeCloseDue{Generation: read.Generation}, *until))
 	}
 }
 

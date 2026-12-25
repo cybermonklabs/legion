@@ -75,14 +75,14 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
+		if issue.TreeLeft() || record.OutOfWorkflow(issue.Status) {
 			return intake.Result{}, nil
 		}
 	} else {
 		if !record.InWorkflow(*issue) {
 			return intake.Result{}, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 			return intake.Result{}, err
 		}
 	}
@@ -151,7 +151,7 @@ const (
 	ReadyNoTaskNoStep        = "the role has no open step"
 	ReadyNoTaskOutOfWorkflow = "the issue is out of the workflow"
 	ReadyNoTaskNoRoot        = "the tree root is not recorded"
-	ReadyNoTaskLingers       = "the tree lingers"
+	ReadyNoTaskTreeLeft      = "the tree left the workflow"
 	ReadyNoTaskPhaseFinished = "the phase's terminating fact has come"
 	ReadyNoTaskNoClaim       = "the daemon holds no claim row of the worker"
 	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
@@ -179,8 +179,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoRoot)
 		return nil
 	}
-	if root.Lingers() {
-		e.gaveNoTask(ctx, fact, at, ReadyNoTaskLingers)
+	if root.TreeLeft() {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskTreeLeft)
 		return nil
 	}
 	finished, err := phaseFinishedByRun(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)

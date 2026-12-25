@@ -27,13 +27,13 @@ func settle(s State, at core.Time) (State, []Effect) {
 }
 
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.TreeLeft && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && passMoved(s, t))
 }
 
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.TreeLeft && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		!implements(t) && (unreadable(s, t) || passMoved(s, t))
 }
@@ -53,7 +53,7 @@ func lackingWhy(s State, t, u Task) FailedInput {
 }
 
 func forwardWaits(s State, t Task) (string, bool) {
-	if !s.Attests || s.Lingers || onMain(t) {
+	if !s.Attests || s.TreeLeft || onMain(t) {
 		return "", false
 	}
 	if t.State == TaskPassed || t.State == TaskRunning && WaitsAtMergeGate(t) {
@@ -71,7 +71,7 @@ func forwardWaits(s State, t Task) (string, bool) {
 }
 
 func (st *stepping) returnLacking() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests || st.s.TreeLeft {
 		return
 	}
 	s0 := st.s
@@ -92,7 +92,7 @@ func (st *stepping) returnLacking() {
 }
 
 func (st *stepping) settleSignOffs() {
-	if st.s.Lingers || signOffHeld(st.s) {
+	if st.s.TreeLeft || signOffHeld(st.s) {
 		return
 	}
 	for ti := range st.s.Tasks {
@@ -174,7 +174,7 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	if !stands || place != r.Place {
 		return true
 	}
-	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
+	return s.TreeLeft && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
 }
 
 func stepStanding(t Task) (int64, bool) {
@@ -208,7 +208,7 @@ func reportAt(s State, t Task, place int64) Handoff {
 }
 
 func (st *stepping) resumeLegacyStarts() {
-	if st.s.Lingers {
+	if st.s.TreeLeft {
 		return
 	}
 	for ti, t := range st.s.Tasks {

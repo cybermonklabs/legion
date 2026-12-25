@@ -82,7 +82,7 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 				head, encoded(effects), got.Tasks[0].At, words)
 		}
 		lingering := held()
-		lingering.Lingers = true
+		lingering.TreeLeft = true
 		if _, effects := Step(lingering, pullRequestAt(300, closed, true)); len(effects) != 0 {
 			t.Errorf("closed at %s while the tree lingers: the close emitted\n%s\nwant nothing", head, encoded(effects))
 		}
@@ -217,7 +217,7 @@ func heldSequences() []sequence {
 	noneRecorded := atPullRequest(held(), PullRequest{})
 	mergedAtCommit := heldPullRequest("h2")
 	mergedAtCommit.State = PullRequestMerged
-	lingering := with(held(), func(s *State) { s.Lingers = true })
+	lingering := with(held(), func(s *State) { s.TreeLeft = true })
 	pastImplementing := with(atTesting(), func(s *State) {
 		s.Implementer = cImplementer
 		s.PullRequest = heldPullRequest("h1")

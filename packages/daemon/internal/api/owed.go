@@ -183,7 +183,7 @@ func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (
 	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
-	if position.lingers || !works || notTheStepsWorker {
+	if position.treeLeft || !works || notTheStepsWorker {
 		return nothing, owedNone
 	}
 	entered := position.roleEntry(role).Entry.Entry

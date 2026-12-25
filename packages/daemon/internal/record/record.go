@@ -22,7 +22,6 @@ type Issue struct {
 	Generation            uint64
 	Status                string
 	Rank                  string
-	LingerUntil           *time.Time
 	Hold                  *Hold
 	LastDispatchSeq       int64
 	OwnState              IssueState
@@ -198,42 +197,18 @@ type RepositoryChange struct {
 	Reason  string
 }
 
-func (i Issue) Lingers() bool { return i.LingerUntil != nil }
+func (i Issue) TreeLeft() bool { return claim.IsTreeRoot(i.Key, i.Tree) && i.Phase == phase.Done }
 
-func Lingering(issue Issue, now time.Time) bool {
-	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
+func (i Issue) TreeStopped() bool { return i.TreeLeft() && i.Status != DoneStatus }
+
+func (i Issue) TreeLeftAt(generation uint64) bool {
+	return i.TreeLeft() && i.Generation == generation
 }
 
-func ParkedPastLinger(root Issue, now time.Time) bool {
-	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
-}
-
-func NextLingerEnd(issues []Issue, roots map[string]Issue, now time.Time) time.Time {
-	var next time.Time
-	earlier := func(issue Issue) {
-		if Lingering(issue, now) && (next.IsZero() || issue.LingerUntil.Before(next)) {
-			next = *issue.LingerUntil
-		}
-	}
-	for _, issue := range issues {
-		earlier(issue)
-	}
-	for _, root := range roots {
-		earlier(root)
-	}
-	return next
-}
-
-func (i Issue) LingersAt(generation uint64) bool {
-	return i.Lingers() && i.Generation == generation
-}
-
-func (i Issue) Readmittable() bool {
-	return claim.IsTreeRoot(i.Key, i.Tree) && (i.Lingers() || i.Phase == phase.Done)
-}
+func (i Issue) Readmittable() bool { return i.TreeLeft() }
 
 func (i Issue) Standing() pods.Standing {
-	return pods.Standing{Phase: i.Phase, Status: i.Status, Lingers: i.Lingers()}
+	return pods.Standing{Phase: i.Phase, Status: i.Status}
 }
 
 func (i Issue) CarriesRun() bool {

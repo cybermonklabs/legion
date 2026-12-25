@@ -149,8 +149,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", words)
 	}
-	if s.Lingers {
-		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
+	if s.TreeLeft {
+		return st.refuseSpent(r, "TREE_LINGERING", treeLeftWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if r.ReturnTo > 0 {
 		site := stepOfRole(t, r.Role)

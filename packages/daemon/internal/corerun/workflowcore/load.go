@@ -48,7 +48,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	lingers, err := record.TreeLingers(ctx, c.store, tx, issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, c.store, tx, issue.Tree)
 	if err != nil {
 		return workflow.State{}, err
 	}
@@ -61,7 +61,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
-		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+		TreeLeft: treeLeft, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}

@@ -155,7 +155,7 @@ var heldSentences = map[record.HeldReason]heldSentence{
 			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
 	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
+		return "Its tree is closed: " + heldBy + " has finished, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
 			"in the last case that root's promotion ends this hold."
 	}},

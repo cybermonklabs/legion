@@ -40,7 +40,7 @@ func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, gener
 		return issue, nil, record.PlanTask{}, nil
 	}
 	root, err := r.root(ctx, issue)
-	if err != nil || root != nil && root.Lingers() {
+	if err != nil || root != nil && root.TreeLeft() {
 		return issue, nil, record.PlanTask{}, err
 	}
 	var stored *record.StoredPlan

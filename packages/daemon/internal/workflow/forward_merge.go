@@ -19,7 +19,7 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	if (!reviewing && !record.StandsIn(s.issue, phase.Merging)) || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, s.issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -148,7 +148,7 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	if !scope.reviewRoundOpen() {
 		return intake.Result{}, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, scope.issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, scope.issue.Tree); err != nil || treeLeft {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.reaskRound(ctx, tx, scope, pr, prior, "the read of the new head")
@@ -182,7 +182,7 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, TaskScope{}, err
 	}
 	if row.Carry {
-		if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeHasLeft(ctx, store, tx, issue.Tree); err != nil || treeLeft {
 			return nil, TaskScope{}, err
 		}
 	}

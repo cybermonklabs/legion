@@ -36,7 +36,7 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "done", Title: "root", Rank: "U"})
-	if !rig.issue(waitRoot).Lingers() {
+	if !rig.issue(waitRoot).TreeLeft() {
 		t.Fatalf("the parked root does not linger")
 	}
 	rig.mergeChild()

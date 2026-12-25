@@ -188,17 +188,17 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 }
 
 func OwedNews(facts NewsFacts) TreeNews {
-	tree, lingers := "", false
+	tree, treeLeft := "", false
 	for _, member := range facts.Members {
 		tree = member.Tree
 		if claim.IsTreeRoot(member.Key, member.Tree) {
-			lingers = member.Lingers()
+			treeLeft = member.TreeLeft()
 		}
 	}
 	if tree == "" {
 		return TreeNews{}
 	}
-	heldBack := lingers || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
+	heldBack := treeLeft || !(TreeGate{Steps: facts.Steps, Rows: facts.Gates}).Open()
 	architect := ToldRow(facts.Told, tree, AudienceArchitect, "")
 	steps := TreeSteps(facts.Steps, facts.Gates)
 	var news TreeNews

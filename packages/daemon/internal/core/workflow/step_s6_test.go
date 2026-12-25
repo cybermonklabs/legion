@@ -334,7 +334,7 @@ func TestStepRetryRefusals(t *testing.T) {
 	other := testerRetry()
 	other.Claim = "u"
 	lingering := s6At(3)
-	lingering.Lingers = true
+	lingering.TreeLeft = true
 	for _, c := range []struct {
 		name string
 		s    State

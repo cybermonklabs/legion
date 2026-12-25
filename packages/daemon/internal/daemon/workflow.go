@@ -116,7 +116,6 @@ type workflowRuntime struct {
 	now                                                                func() time.Time
 	entrySweep                                                         time.Duration
 	entrySweepTicks                                                    <-chan time.Time
-	lingerWake                                                         *lingerWake
 	rankWake                                                           chan struct{}
 	rankClock                                                          legionclock.Clock
 	owedPasses                                                         *owedPassTimer
@@ -340,8 +339,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	w.lingerWake = newLingerWake()
-	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()

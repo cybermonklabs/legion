@@ -136,7 +136,7 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 }
 
 func reportPositionCurrent(position completionPosition, c supervise.Claim, launch record.ReportLaunch) bool {
-	return position.issue != nil && !position.noStep && !position.lingers && position.run.Mark == record.RunOpen &&
+	return position.issue != nil && !position.noStep && !position.treeLeft && position.run.Mark == record.RunOpen &&
 		position.run.Kept.ID == launch.Run && c.Generation == launch.Launch && c.Session == launch.Session &&
 		intake.StepWorkerFence(launch.Issue, claim.Role(launch.Role), claim.Token(launch.Claim), position.stepClaim) == nil
 }

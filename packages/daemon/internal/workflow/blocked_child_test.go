@@ -405,7 +405,7 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 		root, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208")
 		return err
 	})
-	if root.Phase != phase.Done || !root.Lingers() || !root.TakenBack {
+	if root.Phase != phase.Done || !root.TreeLeft() || !root.TakenBack {
 		t.Fatalf("the root that left = %#v, want it done, lingering and still marked", *root)
 	}
 	taken := *root

@@ -88,12 +88,12 @@ type ReparentSeed struct {
 
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
-type LingerClose struct {
+type TreeCloseDue struct {
 	Generation  uint64     `json:"generation"`
 	RetrosEnded *time.Time `json:"retrosEnded,omitempty"`
 }
 
-func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
+func (TreeCloseDue) OutboxKind() OutboxKind { return OutboxKindTreeCloseDue }
 
 type IssueSuspend struct {
 	Tree           string     `json:"tree"`

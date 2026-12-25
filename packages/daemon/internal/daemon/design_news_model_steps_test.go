@@ -491,7 +491,7 @@ func (m *newsModel) readmit() {
 	m.r.statusEvent(pathRoot, record.DoneStatus)
 	confirmOutboxNeverMerged(m.t, m.r.pool, pathRoot)
 	m.r.statusEvent(pathRoot, "todo")
-	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
+	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.TreeLeft() {
 		m.fail("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
 	}
 	m.rootGen++

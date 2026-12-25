@@ -427,7 +427,7 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", LingerEventID(root.Key, root.Generation),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", TreeCloseEventID(root.Key, root.Generation),
 		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}

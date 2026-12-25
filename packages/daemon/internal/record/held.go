@@ -99,10 +99,10 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	switch {
 	case recorded && root.MergeReadWaits && root.Status == "todo":
 		return HeldRootMergeRead, []string{issue.Tree}
-	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
+	case recorded && (root.Status == DoneStatus ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && ParkedPastLinger(root, facts.Facts.Now):
+	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

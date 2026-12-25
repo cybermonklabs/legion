@@ -74,7 +74,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 			return err
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
@@ -141,7 +141,7 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 		return nil, nil, err
 	}
 	issue = &s.issue
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, records, tx, issue.Tree); err != nil || treeLeft {
 		return nil, nil, err
 	}
 	return issue, pr, nil
@@ -207,7 +207,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if len(owed) == 0 {
 			return nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, owner.Tree); err != nil || treeLeft {
 			return err
 		}
 		for at := range owed {
@@ -217,7 +217,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, owner.Tree); err != nil || treeLeft {
 		return err
 	}
 	members, err := e.store.TreeIssues(ctx, tx, owner.Tree)
@@ -305,7 +305,7 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	if !conflictNoticeOwed(s, pr) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, s.issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeHasLeft(ctx, records, tx, s.issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	return tellConflictAgain(ctx, records, tx, s, pr, token, current, now)

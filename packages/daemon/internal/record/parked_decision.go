@@ -24,7 +24,7 @@ const (
 )
 
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if root.TreeLeft() || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -41,7 +41,7 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
 }
 
-func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
+func ParkedTree(root Issue) bool { return root.TreeLeft() && OutOfWorkflow(root.Status) }
 
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
@@ -82,7 +82,7 @@ func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issu
 		if !nobodyHears {
 			return RelayNone, nil
 		}
-		if root.Lingers() && !ParkedTree(root) {
+		if root.TreeLeft() && !ParkedTree(root) {
 			return RelayNotParked, nil
 		}
 	}

@@ -165,7 +165,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		if tree == nil {
 			continue
 		}
-		if listener.audience == record.AudienceArchitect && tree.root.Lingers() {
+		if listener.audience == record.AudienceArchitect && tree.root.TreeLeft() {
 			continue
 		}
 		heard := newsListened{listener: listener, issue: *issue, tree: tree,

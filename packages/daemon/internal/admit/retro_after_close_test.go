@@ -94,13 +94,13 @@ func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark i
 
 type retrosEndedRow struct {
 	due   time.Time
-	close record.LingerClose
+	close record.TreeCloseDue
 }
 
 func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []retrosEndedRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select next_at, payload from outbox where issue = $1 and id > $2 and kind = $3 order by id`,
-		key, mark, string(record.OutboxKindLingerClose))
+		key, mark, string(record.OutboxKindTreeCloseDue))
 	if err != nil {
 		t.Fatalf("read the linger_close rows of %s: %v", key, err)
 	}
@@ -155,8 +155,8 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			startFirstPhase(t, pool, engine, admission, root)
 			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
 				Title: root, Rank: "A", HandedOver: true}, engine)
-			if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() {
-				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, got.Phase, got.Lingers())
+			if got := issue(t, pool, root); got.Phase != phase.Done || !got.TreeLeft() {
+				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, got.Phase, got.TreeLeft())
 			}
 			seedWokenArchitect(t, pool, root)
 			door.before(t, pool, root)
@@ -165,8 +165,8 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 				Title: root, Rank: "A", HandedOver: true}, engine)
-			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
+			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.TreeLeft() {
+				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.TreeLeft())
 			}
 
 			var ends, rated []record.StepRecord
@@ -213,8 +213,8 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 				Title: root, Rank: "A", HandedOver: true}, engine)
 			closed := issue(t, pool, root)
-			if closed.Phase != phase.Done || !closed.Lingers() {
-				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, closed.Phase, closed.Lingers())
+			if closed.Phase != phase.Done || !closed.TreeLeft() {
+				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, closed.Phase, closed.TreeLeft())
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "api", "retro-after-close:LEGION-1:1", intake.RetroReport{Issue: root,
 				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
@@ -222,7 +222,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				t.Fatalf("the report of the root's retro: %v", err)
 			}
 			now = closed.LingerUntil.Add(time.Minute)
-			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.LingerEventID(root, 1), intake.LingerExpired{Issue: root, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.TreeCloseEventID(root, 1), intake.LingerExpired{Issue: root, Generation: 1},
 				engine, admission); err != nil {
 				t.Fatalf("the linger's end with the child's retro open: %v", err)
 			}

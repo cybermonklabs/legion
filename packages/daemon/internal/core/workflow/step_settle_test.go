@@ -124,7 +124,7 @@ func settleSequences() []sequence {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "x1", Repo: "o/r", Number: 9, Task: "x"}}
 	})
 	boundLingering := with(leftAndStanding, func(s *State) {
-		s.Lingers = true
+		s.TreeLeft = true
 		s.Tasks = append(s.Tasks, carried.Tasks[0])
 	})
 
@@ -137,19 +137,19 @@ func settleSequences() []sequence {
 	retroRestarts := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetroAt5, ownRetro} })
 
 	lingering := with(reviewing, func(s *State) {
-		s.Lingers = true
+		s.TreeLeft = true
 		s.OpenRuns = []OpenRun{ownRetro, reviewerStands}
 	})
 	mergerRun := openRun(3, 6, Merger, cMerger, 1)
 	merging := with(reviewing, func(s *State) {
 		s.Tasks[0].At = 6
-		s.Lingers = true
+		s.TreeLeft = true
 		s.OpenRuns = []OpenRun{mergerRun}
 	})
 	mergeLost := with(merging, func(s *State) { s.MergeCannotLand = true })
-	notLingering := with(mergeLost, func(s *State) { s.Lingers = false })
+	notLingering := with(mergeLost, func(s *State) { s.TreeLeft = false })
 	owedStands := with(afterTesterPass(), func(s *State) { s.OpenRuns = []OpenRun{reviewerStands} })
-	owedLingering := with(owedStands, func(s *State) { s.Lingers = true })
+	owedLingering := with(owedStands, func(s *State) { s.TreeLeft = true })
 	owedEnded := func(start State) State {
 		return with(start, func(s *State) {
 			s.Owed, s.OpenRuns = nil, nil
@@ -271,8 +271,8 @@ func settleSequences() []sequence {
 		{
 			name:    "a settle does not start a carried task in a tree that lingers",
 			control: "the carried start reads no linger",
-			start:   with(carried, func(s *State) { s.Lingers = true }),
-			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Lingers = true }))},
+			start:   with(carried, func(s *State) { s.TreeLeft = true }),
+			steps:   []step{unchanged(300, with(carried, func(s *State) { s.TreeLeft = true }))},
 		},
 		{
 			name:    "a settle leaves the issue's wait on its children before a review and its tree's facts unchanged",

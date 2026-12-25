@@ -96,7 +96,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	runs.settled = true
 	settled := map[string]bool{}
-	lingered := map[string]bool{}
+	leftTrees := map[string]bool{}
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
@@ -104,10 +104,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(leftTrees) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
-		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
+		if err := e.settleBeside(ctx, tx, runs, own, settled, leftTrees); err != nil {
 			return err
 		}
 		for _, key := range own {
@@ -133,18 +133,18 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 }
 
-func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
+func (runs *factRuns) closedUnread(leftTrees map[string]bool) bool {
 	for tree := range runs.closed {
-		if !lingered[tree] {
+		if !leftTrees[tree] {
 			return true
 		}
 	}
 	return false
 }
 
-func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, lingered map[string]bool) error {
+func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, leftTrees map[string]bool) error {
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
-	var lingering, gone []string
+	var leftRoots, gone []string
 	for _, key := range own {
 		issue, err := e.store.Issue(ctx, tx, key)
 		if err != nil {
@@ -153,19 +153,19 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		switch {
 		case issue == nil:
 			gone = append(gone, key)
-		case issue.Key == issue.Tree && issue.Lingers() && !lingered[issue.Tree]:
-			lingering = append(lingering, issue.Tree)
+		case issue.Key == issue.Tree && issue.TreeLeft() && !leftTrees[issue.Tree]:
+			leftRoots = append(leftRoots, issue.Tree)
 		}
 	}
 	for tree := range runs.closed {
-		if !lingered[tree] && !slices.Contains(lingering, tree) {
-			lingering = append(lingering, tree)
+		if !leftTrees[tree] && !slices.Contains(leftRoots, tree) {
+			leftRoots = append(leftRoots, tree)
 		}
 	}
-	slices.Sort(lingering)
+	slices.Sort(leftRoots)
 	beside := gone
-	for _, tree := range lingering {
-		lingered[tree] = true
+	for _, tree := range leftRoots {
+		leftTrees[tree] = true
 		members, err := e.store.TreeIssues(ctx, tx, tree)
 		if err != nil {
 			return err
@@ -314,7 +314,7 @@ func (e *Engine) endNamed(ctx context.Context, issue record.Issue, step standing
 	return ok, nil
 }
 
-func (e *Engine) closeLinger(ctx context.Context, tree string) error {
+func (e *Engine) closeTree(ctx context.Context, tree string) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
@@ -511,7 +511,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 			return false, err
 		}
 	}
-	if root == nil || !root.Lingers() {
+	if root == nil || !root.TreeLeft() {
 		return false, nil
 	}
 	if !s.awaitsMerge() {
@@ -561,12 +561,8 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
-	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
+	if !runs.closed[root.Tree] {
 		return true, nil
-	}
-	toLand, err := e.mergeToLand(ctx, tx, member)
-	if err != nil || toLand {
-		return toLand, err
 	}
 	handover, err := e.store.Handover(ctx, tx, member.Key)
 	if err != nil {

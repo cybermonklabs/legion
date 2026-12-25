@@ -94,7 +94,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	}
 }
 
-func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
+func TestATreeCloseDueEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"}
 	closed := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"}

@@ -9,7 +9,6 @@ import (
 	"maps"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -70,19 +69,12 @@ type Admission struct {
 	p0Configured *int
 
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
-
-	lingerWake func(pass uint64, deadline time.Time)
-	passes     atomic.Uint64
 }
 
 type operation struct {
 	*Admission
 	fact factRun
 	last *passJudgement
-}
-
-func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
-	a.lingerWake = wake
 }
 
 func (a *Admission) ReportCapabilities(open func() []string) {
@@ -175,7 +167,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	}
 	block := op.last != nil
 	switch fact.(type) {
-	case intake.ControllerTick, intake.LingerDeadline:
+	case intake.ControllerTick:
 		block = true
 	}
 	if run := op.fact.pass; run != nil && run.paysWrite {
@@ -238,10 +230,6 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	}
 	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block); err != nil {
 		return err
-	}
-	if a.lingerWake != nil {
-		pass, deadline := a.passes.Add(1), record.NextLingerEnd(judged.issues, judged.judgedFacts.Roots, judged.judgedFacts.Now)
-		afterCommit(ctx, func() { a.lingerWake(pass, deadline) })
 	}
 	return nil
 }
@@ -338,9 +326,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	if _, ok := fact.(intake.EntrySweep); ok {
 		return nil, a.convergeEntries(ctx, tx)
-	}
-	if _, ok := fact.(intake.LingerDeadline); ok {
-		return nil, nil
 	}
 	if _, ok := fact.(intake.ControllerTick); ok {
 		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
@@ -699,7 +684,7 @@ func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts re
 		return record.Issue{}, false
 	}
 	root, rooted := byKey[issue.Tree]
-	if !rooted || root.Lingers() {
+	if !rooted || root.TreeLeft() {
 		return record.Issue{}, false
 	}
 	return root, true
@@ -796,7 +781,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 }
 
 func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWorker, bool) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.TreeLeft() {
 		return phaseWorker{}, false
 	}
 	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
@@ -1176,7 +1161,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			if err != nil {
 				return err
 			}
-			if !handover.Cancelled && root != nil && root.LingersAt(handover.Generation) {
+			if !handover.Cancelled && root != nil && root.TreeLeftAt(handover.Generation) {
 				pg.OnCommit(ctx, func() {
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
@@ -1211,7 +1196,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 		return err
 	}
 	root, err := a.store.Issue(ctx, tx, fact.Tree)
-	if err != nil || root == nil || !root.LingersAt(fact.Generation) {
+	if err != nil || root == nil || !root.TreeLeftAt(fact.Generation) {
 		return err
 	}
 	if fact.ResolvedRepo != "" && !stored.Outdates(record.ReadSeq, fact.Seq) {
@@ -1354,7 +1339,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority
 	stored.Resolved = o.Resolved
-	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	written := stored
 	if orphan {
@@ -2279,7 +2263,7 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 }
 
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.TreeLeft() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
 		return false
 	}
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
@@ -2331,7 +2315,7 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 }
 
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.TreeLeft() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
 		return "", false, nil
 	}
 	reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
@@ -3153,7 +3137,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	for _, owed := range facts.OwedRows {
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
-		runs := recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() && owed.Generation == issue.Generation
+		runs := recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.TreeLeft() && owed.Generation == issue.Generation
 		if runs && owed.Stands {
 			continue
 		}

@@ -512,7 +512,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 					if root := issue(t, pool, place.root); root.TreeRun() != treeRun {
 						t.Fatalf("the tree run of %s after the request = %d, want %d", place.root, root.TreeRun(), treeRun)
 					}
-					if got.Lingers() {
+					if got.TreeLeft() {
 						t.Fatalf("%s lingers after the request, want its linger ended", place.subject)
 					}
 					for key, before := range others {
@@ -1553,9 +1553,9 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 		if requests := mnwRequests(t, pool, mnwChild); len(requests) != 0 {
 			t.Fatalf("the requests of the handed %s = %+v, want none: a hand-over is no request", mnwChild, requests)
 		}
-		if root := issue(t, pool, mnwRoot); root.Generation != 1 || root.NextChange != 0 || !root.Lingers() {
+		if root := issue(t, pool, mnwRoot); root.Generation != 1 || root.NextChange != 0 || !root.TreeLeft() {
 			t.Fatalf("%s after the hand-over = generation %d with change %d, lingering %t; want generation 1, no change, still lingering",
-				mnwRoot, root.Generation, root.NextChange, root.Lingers())
+				mnwRoot, root.Generation, root.NextChange, root.TreeLeft())
 		}
 	})
 
@@ -1678,8 +1678,8 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	}
 
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"))
-	if again := issue(t, pool, mnwRoot); !again.Lingers() || again.TreeRun() != root.TreeRun() {
-		t.Fatalf("%s after its backlog = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.Lingers(), again.TreeRun(), root.TreeRun())
+	if again := issue(t, pool, mnwRoot); !again.TreeLeft() || again.TreeRun() != root.TreeRun() {
+		t.Fatalf("%s after its backlog = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.TreeLeft(), again.TreeRun(), root.TreeRun())
 	}
 	applyFact(t, pool, admission, "mnw-old-linger-again", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
@@ -1733,14 +1733,14 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", end, mnwSeq+2, "person"))
-			if got := issue(t, pool, mnwRoot); got.Phase != phase.Done || !got.Lingers() {
-				t.Fatalf("%s after the person's %s stands in %s, lingering %t; want done and lingering", mnwRoot, end, got.Phase, got.Lingers())
+			if got := issue(t, pool, mnwRoot); got.Phase != phase.Done || !got.TreeLeft() {
+				t.Fatalf("%s after the person's %s stands in %s, lingering %t; want done and lingering", mnwRoot, end, got.Phase, got.TreeLeft())
 			}
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
 			got := issue(t, pool, mnwRoot)
-			if got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 || got.Phase == phase.Done || got.Phase == phase.Verifying || got.Lingers() {
+			if got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 || got.Phase == phase.Done || got.Phase == phase.Verifying || got.TreeLeft() {
 				t.Fatalf("%s after the later todo stands at generation %d in %s with status %s, change %d of %d, lingering %t; want its second change 3 started and its linger ended",
-					mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, got.Lingers())
+					mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, got.TreeLeft())
 			}
 			if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 2 || requests[1].carriedBy != 3 || requests[1].role != record.RequesterPerson {
 				t.Fatalf("the requests of %s = %+v, want the later one a person's, carried by generation 3", mnwRoot, requests)

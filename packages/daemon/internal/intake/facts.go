@@ -612,10 +612,6 @@ type EntrySweep struct{}
 
 func (EntrySweep) namedIssue() (string, bool) { return "", false }
 
-type LingerDeadline struct{}
-
-func (LingerDeadline) namedIssue() (string, bool) { return "", false }
-
 type OwedPass struct {
 	Since time.Time
 }
@@ -1481,13 +1477,13 @@ type CatchUpApplied struct {
 
 func (f CatchUpApplied) namedIssue() (string, bool) { return f.Issue, true }
 
-type LingerExpired struct {
+type TreeCloseDue struct {
 	Issue       string
 	Generation  uint64
 	RetrosEnded *time.Time
 }
 
-func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
+func (f TreeCloseDue) namedIssue() (string, bool) { return f.Issue, true }
 
 type DaemonBooted struct {
 	Boot  int64

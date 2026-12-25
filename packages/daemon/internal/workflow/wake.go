@@ -76,7 +76,7 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
 	if err != nil || root == nil {
 		return false, err
 	}
-	if !record.InWorkflow(*root) || root.Lingers() {
+	if !record.InWorkflow(*root) || root.TreeLeft() {
 		return false, nil
 	}
 	own, err := stepClaim(*root, root.Key, claim.RoleArchitect)

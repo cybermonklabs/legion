@@ -822,7 +822,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 		return nil, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, s.issue.Tree)
 	if err != nil {
 		return nil, err
 	}
@@ -832,7 +832,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	if len(holds) > 0 {
 		e.logOnCommit(ctx, "workflow: a merged issue's close waits for the pull requests of its set that hold it", "issue", s.issue.Key,
-			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "holds", len(holds), "lingers", lingers)
+			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "holds", len(holds), "treeLeft", treeLeft)
 		return holds, e.tellHolds(ctx, tx, s.issue, holds)
 	}
 	waits, err := e.awaitsBoot(ctx, tx)
@@ -841,7 +841,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	if waits {
 		e.logOnCommit(ctx, "workflow: a merged issue waits in merging until the boot has taken the links of the running issues", "issue", s.issue.Key,
-			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "lingers", lingers)
+			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "treeLeft", treeLeft)
 		return nil, nil
 	}
 	merge, err := e.newestMergeOfRun(ctx, tx, s.issue, applied)
@@ -856,7 +856,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge, pr.Linked && pr.Task == ""); err != nil {
 		return nil, err
 	}
-	if !lingers {
+	if !treeLeft {
 		return nil, e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}
 	w := s.walk
@@ -892,7 +892,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", pr.Number, "status", issue.Status)
+	e.logOnCommit(ctx, "workflow: a member of a tree that left the workflow waits in verifying at its merge", "issue", issue.Key, "tree", issue.Tree, "pullRequest", pr.Number, "status", issue.Status)
 	return nil, e.waitEntered(ctx, tx, issue, view, pr)
 }
 
@@ -1294,7 +1294,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if err != nil || issue == nil {
 		return nil, nil, "", err
 	}
-	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, store, tx, issue.Tree)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -1315,17 +1315,17 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 			pr = linked
 		}
 	}
-	return issue, pr, leftMergingAt(*issue, lingers, pr, repo, number, head), nil
+	return issue, pr, leftMergingAt(*issue, treeLeft, pr, repo, number, head), nil
 }
 
-func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, repo string, number int, head string) string {
+func leftMergingAt(issue record.Issue, treeLeft bool, pr *record.PullRequest, repo string, number int, head string) string {
 	switch {
 	case issue.Phase != phase.Merging:
 		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
-	case lingers:
-		return "the issue's tree lingers or has closed"
+	case treeLeft:
+		return "the issue's tree left the workflow or has closed"
 	case pr == nil:
 		return "the record holds no pull request for the issue"
 	case pr.Number != number || !strings.EqualFold(pr.Repo, repo):

@@ -172,7 +172,7 @@ func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject strin
 				union all
 				select c.token, c.session, c.session_file, c.abandoned_session from over_tokens r
 				cross join lateral (select token, session, session_file, abandoned_session from claims where token = r.token offset 0) c
-			) shown order by token collate "C"`, project, dispatchProject, now)
+			) shown order by token collate "C"`, project, dispatchProject)
 		if err != nil {
 			return struct{}{}, err
 		}

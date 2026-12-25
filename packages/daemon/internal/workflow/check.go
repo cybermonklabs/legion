@@ -748,7 +748,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {
 			return err
 		}
-		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
+		if root.TreeLeft() && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
 			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 			if err != nil {
 				return err
@@ -764,16 +764,16 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 	}
-	if root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
+	if !root.TreeLeft() || root.TreeStopped() {
 		return nil
 	}
-	open, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
+	open, err := e.checksTheCloseWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the last open production check of a tree past its linger closed; the tree's close is re-armed", "tree", root.Key,
+	e.logOnCommit(ctx, "workflow: the last open production check of a closed tree closed; the tree's close is re-armed", "tree", root.Key,
 		"generation", root.Generation)
-	return e.enqueue(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation})
+	return e.enqueue(ctx, tx, root.Key, record.TreeCloseDue{Generation: root.Generation})
 }
 
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {

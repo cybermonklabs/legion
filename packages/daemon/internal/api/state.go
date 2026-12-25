@@ -435,7 +435,6 @@ type Issue struct {
 	RepoChangeReason      string                         `json:"repoChangeReason,omitempty"`
 	HoldReason            string                         `json:"holdReason,omitempty"`
 	HeldFrom              string                         `json:"heldFrom,omitempty"`
-	LingerUntil           *time.Time                     `json:"lingerUntil,omitempty"`
 	Ancestry              []string                       `json:"ancestry,omitempty"`
 	Architect             *ClaimView                     `json:"architect,omitempty"`
 	Priority              *PriorityView                  `json:"priority,omitempty"`

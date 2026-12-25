@@ -685,12 +685,12 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 			"issue", issue.Key, "tree", issue.Tree, "merges", len(merges))
 		return nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return err
 	}
 	for _, merge := range merges {
-		if err := e.openCheck(ctx, tx, issue, merge, lingers); err != nil {
+		if err := e.openCheck(ctx, tx, issue, merge, treeLeft); err != nil {
 			return err
 		}
 	}
@@ -1202,12 +1202,12 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return err
 	}
-	if lingers {
-		return e.closeLingeringMember(ctx, tx, s, row)
+	if treeLeft {
+		return e.closeLeftTreeMember(ctx, tx, s, row)
 	}
 	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, record.PhaseRow{}, nil, "")
 	if err != nil {
@@ -1216,7 +1216,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
 }
 
-func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
+func (e *Engine) closeLeftTreeMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
 		return err
@@ -1237,7 +1237,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
+	e.logOnCommit(ctx, "workflow: a member of a tree that left the workflow closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
@@ -1304,12 +1304,12 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 			continue
 		}
 		if len(stored.Defects) > 0 {
-			lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+			treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree)
 			if err != nil {
 				return err
 			}
-			if lingers {
-				terms = append(terms, fmt.Sprintf("The tree of %s does not run while its root lingers, so no next change starts.", issue.Key))
+			if treeLeft {
+				terms = append(terms, fmt.Sprintf("The tree of %s does not run once its root left the workflow, so no next change starts.", issue.Key))
 			}
 		}
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,

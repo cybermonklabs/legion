@@ -660,7 +660,7 @@ func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchP
 				cross join lateral (select * from claims where token = r.token offset 0) c
 				left join pending_task_deliveries d on d.claim_token = c.token)) shown
 			order by token collate "C"`
-		return queryClaims(ctx, tx, query, project, dispatchProject, now)
+		return queryClaims(ctx, tx, query, project, dispatchProject)
 	})
 }
 
@@ -678,13 +678,13 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 			), over_tokens as materialized (` + storetext.ShownOverTokens + `)
 			select * from ((` + claimColumns + ` from live_claims c
 				left join pending_task_deliveries d on d.claim_token = c.token
-				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
+				where c.token > $3 collate "C" order by c.token collate "C" limit $4)
 				union all (` + claimColumns + ` from over_tokens r
 				cross join lateral (select * from claims where token = r.token offset 0) c
 				left join pending_task_deliveries d on d.claim_token = c.token
-				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
-				order by token collate "C" limit $5`
-			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
+				where c.token > $3 collate "C" order by c.token collate "C" limit $4)) shown
+				order by token collate "C" limit $4`
+			return queryClaims(ctx, tx, query, project, dispatchProject, string(after), limit+1)
 		})
 	})
 	if err != nil {
@@ -760,11 +760,11 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatch
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
 			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.over)
-			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.over
+			union all (`+claimSelect+` where c.issue = any($3) and c.project = $1 and c.over
 				and (exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
 					or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
 						and l.authority = 'operator' and l.cleanup_confirmed_at is null)))) shown
-			order by token collate "C"`, project, dispatchProject, now, issues)
+			order by token collate "C"`, project, dispatchProject, issues)
 	})
 }
 

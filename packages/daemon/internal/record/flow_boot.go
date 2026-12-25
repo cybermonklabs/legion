@@ -34,8 +34,7 @@ func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, 
 			when i.status = any($3::text[]) or i.phase=$4 then true
 			when i.key=i.tree then false
 			when root.key is null then null
-			else not ((root.status <> all($3::text[]) and root.phase<>$4)
-				or (root.status='done' and coalesce(root.linger_until > $2, false)))
+			else not (root.status <> all($3::text[]) and root.phase<>$4)
 		end as ended
 		from issues i left join issues root on root.key=i.tree and root.project=i.project
 		where i.project=$1

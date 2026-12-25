@@ -187,7 +187,7 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 			if err != nil {
 				t.Fatalf("read the root of %s: %v", run.issue, err)
 			}
-			if root == nil || !root.Lingers() {
+			if root == nil || !root.TreeLeft() {
 				continue
 			}
 			mergeCanLand := false

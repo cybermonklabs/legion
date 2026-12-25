@@ -28,10 +28,10 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 	err := ReadScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
-		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
+		var rootLeft bool
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.key = root.tree and root.phase = 'done'
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
+			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &rootLeft)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -39,7 +39,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 			return err
 		}
 		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
-		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
+		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(rootLeft || leftDone) {
 			return nil
 		}
 		var restarted bool

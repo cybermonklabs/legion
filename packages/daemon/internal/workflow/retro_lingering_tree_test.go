@@ -39,7 +39,7 @@ func mergerSendsBack(t *testing.T, r *retroRig) {
 }
 
 func lingerEndComesDue(r *retroRig) error {
-	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", TreeCloseEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
 		r.engine, admissionStub{})
 	return err
 }
@@ -48,7 +48,7 @@ func rootParks(t *testing.T, r *retroRig) int64 {
 	t.Helper()
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-208", "backlog")
-	if root := issueRecord(t, r.pool, "LEGION-208"); root.Phase != phase.Done || !root.Lingers() || InWorkflow(*root) {
+	if root := issueRecord(t, r.pool, "LEGION-208"); root.Phase != phase.Done || !root.TreeLeft() || InWorkflow(*root) {
 		t.Fatalf("the root after a person's backlog = %+v, want it out of the workflow with its tree lingering", root)
 	}
 	return mark

@@ -1083,9 +1083,8 @@ func stripRecordFields(view ClaimView) ClaimView {
 }
 
 func withoutRecordFields(issue Issue) (Issue, bool) {
-	moved := issue.HeldFrom != "" || issue.LingerUntil != nil || len(issue.Ancestry) > 0
+	moved := issue.HeldFrom != "" || len(issue.Ancestry) > 0
 	issue.HeldFrom = ""
-	issue.LingerUntil = nil
 	issue.Ancestry = nil
 	issue, viewsMoved := withEachClaimView(issue, stripRecordFields)
 	return issue, moved || viewsMoved

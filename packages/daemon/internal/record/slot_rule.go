@@ -67,7 +67,7 @@ func (r SlotRule) KeepsSlot(issue Issue) bool {
 }
 
 func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && r.KeepsSlot(issue)
+	return live && !root.TreeLeft() && r.KeepsSlot(issue)
 }
 
 func (r SlotRule) InSlotlessPhase(issue Issue) bool {

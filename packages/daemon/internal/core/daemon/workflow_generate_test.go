@@ -265,7 +265,7 @@ func (g *wfGen) start() daemon.WorkflowState {
 func (g *wfGen) issue(key string) workflow.State {
 	r := g.r
 	s := workflow.State{Issue: key, Tree: "LEG-1", Generation: 1 + r.Int64N(2), Owner: wfOwners[r.IntN(len(wfOwners))],
-		Lingers: r.IntN(16) == 0, Attests: r.IntN(3) == 0}
+		TreeLeft: r.IntN(16) == 0, Attests: r.IntN(3) == 0}
 	switch r.IntN(8) {
 	case 0:
 	case 1:

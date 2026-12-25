@@ -19,7 +19,7 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
 		root, recorded := byKey[issue.Tree]
-		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
+		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.TreeLeft() {
 			continue
 		}
 		if !gates[issue.Tree].Open() {

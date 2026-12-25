@@ -808,19 +808,19 @@ func (r *keptRun) enabled() []func() {
 	if !r.architectHears(r.root) {
 		ops = append(ops, r.decide)
 	}
-	if !r.child.handed && r.root.issue.Lingers() {
+	if !r.child.handed && r.root.issue.TreeLeft() {
 		ops = append(ops, r.decideChild)
 	}
-	if !r.grandchild.handed && r.root.issue.Lingers() {
+	if !r.grandchild.handed && r.root.issue.TreeLeft() {
 		ops = append(ops, r.decideGrandchild)
 	}
 	if !r.queued.handed && r.waitsForItsSlot(r.queued) {
 		ops = append(ops, r.decideQueued)
 	}
-	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() && !r.spentHoldOn(r.root) {
+	if r.root.issue.Status == "in_progress" && !r.root.issue.TreeLeft() && !r.spentHoldOn(r.root) {
 		ops = append(ops, r.park)
 	}
-	if record.OutOfWorkflow(r.root.issue.Status) && !r.root.issue.Lingers() {
+	if record.OutOfWorkflow(r.root.issue.Status) && !r.root.issue.TreeLeft() {
 		ops = append(ops, r.todoWait)
 	}
 	if r.parkedOrWaiting() {
@@ -999,7 +999,7 @@ func (r *keptRun) architectHears(tree *keptTree) bool {
 }
 
 func (r *keptRun) parkedOrWaiting() bool {
-	return r.root.issue.Status != "in_progress" || r.root.issue.Lingers()
+	return r.root.issue.Status != "in_progress" || r.root.issue.TreeLeft()
 }
 
 func (r *keptRun) rootKeys() []string {
@@ -1217,14 +1217,14 @@ func keptCount(kept *record.KeptDecisions) int {
 }
 
 func (r *keptRun) handOverEnabled(member *keptTree) bool {
-	if member.handed || !r.root.issue.Lingers() || r.closed[r.root.issue.Generation] || record.OutOfWorkflow(member.issue.Status) {
+	if member.handed || !r.root.issue.TreeLeft() || r.closed[r.root.issue.Generation] || record.OutOfWorkflow(member.issue.Status) {
 		return false
 	}
 	return r.handsOverEveryMember() || (member.issue.Phase == phase.Merging && r.pullRequestOpen(member.key))
 }
 
 func (r *keptRun) handsOverEveryMember() bool {
-	return r.root.issue.Lingers() && r.root.issue.Status == "done"
+	return r.root.issue.TreeLeft() && r.root.issue.Status == "done"
 }
 
 func (r *keptRun) pullRequestOpen(key string) bool {
@@ -1319,7 +1319,7 @@ func (r *keptRun) handOvers() []keptHandOver {
 }
 
 func (r *keptRun) orphanEnabled() bool {
-	return !r.child.handed && (r.root.issue.Lingers() || record.OutOfWorkflow(r.root.issue.Status))
+	return !r.child.handed && (r.root.issue.TreeLeft() || record.OutOfWorkflow(r.root.issue.Status))
 }
 
 func (r *keptRun) orphanChild() {
@@ -1409,7 +1409,7 @@ func (r *keptRun) adoptQueued() {
 }
 
 func (r *keptRun) closeEnabled() bool {
-	return r.root.issue.Lingers() && !r.closed[r.root.issue.Generation]
+	return r.root.issue.TreeLeft() && !r.closed[r.root.issue.Generation]
 }
 
 func (r *keptRun) closeTree() {

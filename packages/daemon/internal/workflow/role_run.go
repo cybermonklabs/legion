@@ -12,7 +12,7 @@ import (
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *record.Issue) bool {
 	switch stop.Op {
 	case "tree_close":
-		return root != nil && root.LingersAt(stop.Linger)
+		return root != nil && root.TreeLeftAt(stop.Linger)
 	case "end_session", "step_stop", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:

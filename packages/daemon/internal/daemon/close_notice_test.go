@@ -322,7 +322,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		turn := r.implementingTurn(pathRoot)
 		mark := r.markFor(turn.token)
 		_, moved := r.personMoves(pathRoot, record.DoneStatus, "close-"+pathRoot)
-		if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
+		if root := readIssue(t, r.pool, pathRoot); !root.TreeLeft() {
 			t.Fatalf("%s after the done = %+v, want its tree lingering: the root's close this case is about never happened", pathRoot, root)
 		}
 		r.toldTurnStops(mark, turn.token, pathRoot, record.DoneStatus, moved, true)

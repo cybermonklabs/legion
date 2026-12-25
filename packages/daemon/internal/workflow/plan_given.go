@@ -119,9 +119,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if given.adopting {
 			judged.Tree = fact.Adopting
 		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, judged.Tree)
-		if err != nil || lingers {
-			return givenVersion{}, refusalUnless(err, refusedLingering(judged, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
+		treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, judged.Tree)
+		if err != nil || treeLeft {
+			return givenVersion{}, refusalUnless(err, refusedTreeLeft(judged, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}
 	}
 	if given.taken {

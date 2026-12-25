@@ -22,7 +22,7 @@ func (s *Store) LongClaimIssues(ctx context.Context, project, dispatchProject st
 					union all
 					select c.token, c.issue from over_tokens r
 					cross join lateral (select token, issue from claims where token = r.token offset 0) c
-				) shown where octet_length(issue) >= $4 order by token collate "C"`, project, dispatchProject, now, atLeast)
+				) shown where octet_length(issue) >= $3 order by token collate "C"`, project, dispatchProject, atLeast)
 			if err != nil {
 				return nil, err
 			}

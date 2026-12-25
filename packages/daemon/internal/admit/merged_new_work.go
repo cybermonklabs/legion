@@ -64,7 +64,6 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	stored.Parent = record.ParentOf(o.Parent)
 	stored.Rank, stored.Priority, stored.Resolved = o.Rank, o.Priority, o.Resolved
 	stored.Status, stored.DispatchStatus = "todo", "todo"
-	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	stored.Ancestry = nil
 	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {

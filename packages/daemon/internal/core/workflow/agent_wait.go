@@ -193,7 +193,7 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 			i++
 		}
 	}
-	if st.s.Lingers {
+	if st.s.TreeLeft {
 		return st.s, st.effects
 	}
 	i := 0

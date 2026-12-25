@@ -1572,9 +1572,9 @@ func sequences() []sequence {
 		{
 			name:    "a lingering tree's report is refused and spent",
 			control: "rule 11 removed",
-			start:   with(atTesting(), func(s *State) { s.Lingers = true }),
+			start:   with(atTesting(), func(s *State) { s.TreeLeft = true }),
 			steps: []step{
-				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Lingers = true }), 1, testerPass()), []Effect{refuse(1, 409, "TREE_LINGERING",
+				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.TreeLeft = true }), 1, testerPass()), []Effect{refuse(1, 409, "TREE_LINGERING",
 					"the tree LEG-1 is lingering after it left the workflow, so the tester's completion of phase testing of LEG-7 changed nothing")}},
 			},
 		},

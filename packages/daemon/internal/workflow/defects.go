@@ -21,12 +21,12 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	treeLeft, err := record.TreeHasLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(issue, "this report of a defect"), nil
+	if treeLeft {
+		return refusedTreeLeft(issue, "this report of a defect"), nil
 	}
 	if issue.Phase == phase.Done || issue.Status == record.DoneStatus {
 		return refused("DEFECT_ISSUE_CLOSED", fmt.Sprintf(

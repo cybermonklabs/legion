@@ -24,7 +24,7 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	r.statusEvent(pathRoot, record.DoneStatus)
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
-	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
+	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || root.TreeLeft() {
 		t.Fatalf("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
 	}
 	var promoted []reviewerStartRow
