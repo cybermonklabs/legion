@@ -20,7 +20,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
-`.github/workflows/release-envoy-listener.yaml` builds the Envoy image from `docker/Dockerfile`, the merge window's image from `docker/merge-window.Dockerfile`, and the archives of each `legion-envoy-v` release.
+`.github/workflows/release.yaml` builds the Envoy image and release archives. `.github/workflows/release-envoy-listener.yaml` publishes and attests them.
 Development, test and operator tools also live in these modules, but are not deployment programs.
 Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository's spec files and architecture notes.
 
@@ -99,8 +99,7 @@ The tests of `internal/linequery`, and the line tests of `cmd/listener` and `cmd
 Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
-`go run ./internal/headadds -test.v -test.timeout 75m` compares the listener, Dispatch, the intake receiver and the daemon at the head with the base commit, `LEGION_BASE_SHA` or else the merge base of `HEAD` and `origin/main`, and fails where the head serves a metric series, makes a consumer, bucket or stream, or sends a JetStream API request that the base does not.
-It runs by hand before a merge and takes a test binary's flags: `-test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^listener$'` compares the listener alone.
+`go run ./internal/headadds` compares what the head's four programs ask of NATS with the base commit's, by hand before a merge; its package doc gives the command, its flags and its pass rules.
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.

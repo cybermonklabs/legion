@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The runner consumer writes one line for each answer it sends its durable: the acknowledgement of
@@ -86,5 +88,57 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the runner durable's lines are %q, want %q", got, want)
+	}
+}
+
+// Bind reads the durable, then binds it with nats.go's PullSubscribe, which reads the consumer
+// again and returns that read's error. Bind writes the line of that answer, of family CONSUMER.INFO
+// and caller RunnerConsumer.Bind: here the first read finds the durable and writes none, and the
+// bind's own read is answered 10008.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestTheRunnerConsumerWritesTheLineOfItsBindsOwnConsumerRead(t *testing.T) {
+	r := newRunnerConsumerRig(t)
+	first := r.consumer(t)
+	if err := first.Bind(t.Context()); err != nil {
+		t.Fatalf("create the runner durable: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	const misdirected = "envoy.test.runner_bind.read"
+	if _, err := r.conn.Subscribe(misdirected, func(msg *natsgo.Msg) {
+		_ = msg.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`))
+	}); err != nil {
+		t.Fatalf("answer the misdirected read: %v", err)
+	}
+	if err := r.conn.Flush(); err != nil {
+		t.Fatalf("flush the answerer's subscription: %v", err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchMergeBotRunnerDurable)
+	js, err := testnats.Connect(t, relay.URL()).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := mergebot.NewRunnerConsumer(js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{ProjectToken: "infra", AckWait: 500 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+	relay.Misdirect(1, 1, misdirected)
+	var refusal *natsgo.APIError
+	if err := c.Bind(t.Context()); !errors.As(err, &refusal) || refusal.ErrorCode != 10008 {
+		t.Fatalf("the bind whose own read was answered 10008 = %v, want that answer", err)
+	}
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.jetstream_api_error" {
+			got = append(got, fmt.Sprintf("%v %v %v", entry["family"], entry["caller"], entry["code"]))
+		}
+	}
+	if want := []string{"CONSUMER.INFO RunnerConsumer.Bind 10008"}; !slices.Equal(got, want) {
+		t.Errorf("the bind wrote the API error lines %q, want %q", got, want)
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Errorf("reads of the runner durable sent = %d, want 2", sends)
 	}
 }

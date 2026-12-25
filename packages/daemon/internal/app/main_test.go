@@ -11,5 +11,8 @@ func TestMain(m *testing.M) {
 	if grace, ok := os.LookupEnv(testHeldLinesEnv); ok {
 		os.Exit(startWithItsLinesHeld(grace))
 	}
+	if _, ok := os.LookupEnv(testOneLineEnv); ok {
+		os.Exit(startWritingOneLine())
+	}
 	os.Exit(testwait.Run(m))
 }

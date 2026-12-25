@@ -20,12 +20,15 @@ import (
 	"strings"
 )
 
-var programs = map[string][]string{
-	"github.com/sjawhar/envoy":         {"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"},
-	"github.com/sjawhar/legion/daemon": {"./cmd/legion", "./cmd/legiond"},
+type programModule struct {
+	dir, path string
+	programs  []string
 }
 
-var programModules = []string{"packages/envoy", "packages/daemon"}
+var programModules = []programModule{
+	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}},
+	{"packages/daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
+}
 
 var jsapiSeeds = []seed{
 	{natsModule, "js", "apiRequestWithContext"},
@@ -72,6 +75,7 @@ type branch struct{ statement, arm token.Pos }
 type lineCall struct {
 	site
 	pos                           token.Pos
+	arms                          []branch
 	pkg, function, helper, caller string
 	constant, inner               bool
 }
@@ -94,7 +98,24 @@ type moduleCalls struct {
 	kept, files         int
 }
 
-func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
+type jsapiLines struct {
+	sites, excepted, inner, untraced, missing, stray []site
+}
+
+func (l jsapiLines) write(w io.Writer) {
+	for _, group := range [][]site{l.sites, l.excepted, l.inner, l.untraced, l.missing, l.stray} {
+		writeSites(w, group)
+	}
+}
+
+func (l jsapiLines) code() int {
+	if len(l.missing)+len(l.stray) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func (c *census) jsapi(o options, stderr io.Writer) jsapiLines {
 	kept := c.matching(o.patterns)
 	var requests, jsRequests map[string]string
 	if calls := c.natsCalls(); calls != nil {
@@ -126,7 +147,7 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case kept != nil && m.kept == 0:
-		c.unknownf("%s: the patterns name no package that %s build", strings.Join(o.patterns, " "), strings.Join(programs[c.module], ", "))
+		c.unknownf("%s: the patterns name no package that %s build", strings.Join(o.patterns, " "), strings.Join(c.programs, ", "))
 	case m.files == 0:
 		c.unknownf("scanned no non-test file")
 	}
@@ -155,8 +176,8 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 			untraced[function{call.pkg, call.function}] = true
 		}
 	}
-	lineAt := map[function][]token.Pos{}
-	var inner, unread, stray []site
+	lineAt := map[function][]lineCall{}
+	var found jsapiLines
 	for _, l := range m.lines {
 		caller := "nonconstant"
 		if l.constant {
@@ -166,55 +187,54 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 		named, f := l.constant && l.caller == l.function, function{l.pkg, l.function}
 		switch {
 		case named && l.inner:
-			inner = append(inner, site{file: l.file, line: l.line, text: "INNER " + at})
+			found.inner = append(found.inner, site{file: l.file, line: l.line, text: "INNER " + at})
 		case named && len(siteAt[f]) > 0:
-			lineAt[f] = append(lineAt[f], l.pos)
+			lineAt[f] = append(lineAt[f], l)
 		case named && untraced[f]:
-			unread = append(unread, site{file: l.file, line: l.line, text: "UNTRACED " + at})
+			found.untraced = append(found.untraced, site{file: l.file, line: l.line, text: "UNTRACED " + at})
 		default:
-			stray = append(stray, site{file: l.file, line: l.line, text: "STRAY " + at})
+			found.stray = append(found.stray, site{file: l.file, line: l.line, text: "STRAY " + at})
 		}
 	}
 	written := map[token.Pos]bool{}
 	for f, at := range siteAt {
 		followed(at, lineAt[f], written)
 	}
-	var lines, excepted, missing []site
 	for _, s := range sites {
 		at := fmt.Sprintf("%s:%d %s %s", s.file, s.line, s.function, s.name)
-		lines = append(lines, site{file: s.file, line: s.line, text: "SITE " + at})
+		found.sites = append(found.sites, site{file: s.file, line: s.line, text: "SITE " + at})
 		if written[s.pos] {
 			continue
 		}
 		if reason, ok := m.exceptions[exception{s.pkg, s.function, s.name}]; ok {
-			excepted = append(excepted, site{file: s.file, line: s.line, text: "EXCEPTED " + at + " " + reason})
+			found.excepted = append(found.excepted, site{file: s.file, line: s.line, text: "EXCEPTED " + at + " " + reason})
 			continue
 		}
-		missing = append(missing, site{file: s.file, line: s.line, text: "MISSING " + at})
-	}
-	for _, group := range [][]site{lines, excepted, inner, unread, missing, stray} {
-		writeSites(stdout, group)
+		found.missing = append(found.missing, site{file: s.file, line: s.line, text: "MISSING " + at})
 	}
 	_, _ = fmt.Fprintf(stderr, "census: %d SITE, %d EXCEPTED, %d INNER, %d UNTRACED, %d MISSING and %d STRAY lines in %d non-test files of %d packages of %s that %s build\n",
-		len(lines), len(excepted), len(inner), len(unread), len(missing), len(stray), m.files, m.kept, c.module, strings.Join(programs[c.module], ", "))
-	if len(missing)+len(stray) > 0 {
-		return 1
-	}
-	return 0
+		len(found.sites), len(found.excepted), len(found.inner), len(found.untraced), len(found.missing), len(found.stray), m.files, m.kept, c.module, strings.Join(c.programs, ", "))
+	return found
 }
 
-func followed(sites []candidate, lines []token.Pos, written map[token.Pos]bool) {
+func followed(sites []candidate, lines []lineCall, written map[token.Pos]bool) {
 	var open []candidate
 	for _, line := range lines {
-		for len(sites) > 0 && sites[0].pos < line {
+		for len(sites) > 0 && sites[0].pos < line.pos {
 			open, sites = append(open, sites[0]), sites[1:]
 		}
-		end := len(open)
-		for end > 0 && !slices.ContainsFunc(open[end:], func(s candidate) bool { return !exclusive(s.arms, open[end-1].arms) }) {
-			end--
-			written[open[end].pos] = true
+		var covered []candidate
+		for _, s := range slices.Backward(open) {
+			if exclusive(s.arms, line.arms) {
+				continue
+			}
+			if slices.ContainsFunc(covered, func(c candidate) bool { return !exclusive(s.arms, c.arms) }) {
+				break
+			}
+			covered = append(covered, s)
+			written[s.pos] = true
 		}
-		open = open[:end]
+		open = slices.DeleteFunc(open, func(s candidate) bool { return written[s.pos] })
 	}
 }
 
@@ -247,23 +267,24 @@ func armsOf(path []ast.Node) []branch {
 	return arms
 }
 
-func (c *census) loadPrograms() {
-	module, err := modulePath(c.root)
+func (c *census) loadPrograms(modules []programModule) {
+	path, err := modulePath(c.root)
 	if err != nil {
 		c.unknownf("%s: %v", c.root, err)
 		return
 	}
-	c.module = module
-	commands, ok := programs[module]
-	if !ok {
-		c.unknownf("%s: the module builds none of the programs -jsapi reads", module)
+	c.module = path
+	i := slices.IndexFunc(modules, func(m programModule) bool { return m.path == path })
+	if i < 0 {
+		c.unknownf("%s: the module builds none of the programs -jsapi reads", path)
 		return
 	}
+	c.programs = modules[i].programs
 	c.dependencies = true
 	if c.overlayFile != "" && !c.readOverlay() {
 		return
 	}
-	c.list(slices.Concat([]string{"list", "-e", "-deps", "-export", "-json=" + listFields}, c.overlayFlags(), commands), nil)
+	c.list(slices.Concat([]string{"list", "-e", "-deps", "-export", "-json=" + listFields}, c.overlayFlags(), c.programs), nil)
 }
 
 func (c *census) readOverlay() bool {
@@ -468,7 +489,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 						if !helperBody && len(node.Args) > 0 {
 							caller, constant := constantString(checked.info, node.Args[0])
 							file, line := c.position(checked.fset, name.Pos())
-							m.lines = append(m.lines, lineCall{site: site{file: file, line: line}, pos: node.End(), pkg: path, function: function, helper: calleeName(callee), caller: caller, constant: constant, inner: own})
+							m.lines = append(m.lines, lineCall{site: site{file: file, line: line}, pos: node.End(), arms: armsOf(ancestors), pkg: path, function: function, helper: calleeName(callee), caller: caller, constant: constant, inner: own})
 						}
 					case slices.ContainsFunc(node.Args, subject):
 						raw[name] = true

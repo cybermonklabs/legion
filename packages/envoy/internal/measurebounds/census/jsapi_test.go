@@ -10,11 +10,16 @@ import (
 	"testing"
 )
 
+var (
+	envoyFixture  = programModule{"envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}}
+	daemonFixture = programModule{"daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}}
+)
+
 // TestTheJSAPIModeNamesEachSiteAndEachHelperCall runs -jsapi over the two modules under
 // testdata/jsapi, whose nats.go is the stub module beside them, so go list builds them with no
-// network and no module cache. daemon has the daemon's module path, its two programs, and takes
-// eventline from the stub of envoy's module; envoy has Envoy's, with a stand-in of the bus, its
-// request helpers and a wrapper.
+// network and no module cache, and hands run a module table that names their paths and programs.
+// daemon has the daemon's module path, its two programs, and takes eventline from the stub of
+// envoy's module; envoy has Envoy's, with a stand-in of the bus, its request helpers and a wrapper.
 // Each case's comment says what it prints: in daemon, cmd/legiond holds a site of its own,
 // internal/intake holds the cases (reach.go those that reach a request only in ways no caller
 // waits on), internal/kv implements intake's leaderReader, and internal/unbuilt, which no program
@@ -40,12 +45,15 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		"SITE internal/intake/intake.go:149 streamOrConsumer nats.JetStreamManager.StreamInfo",
 		"SITE internal/intake/intake.go:151 streamOrConsumer nats.JetStreamManager.ConsumerInfo",
 		"SITE internal/intake/intake.go:159 stopInItsLine nats.KeyWatcher.Stop",
+		"SITE internal/intake/intake.go:169 createOrUpdate nats.JetStreamManager.AddConsumer",
+		"SITE internal/intake/intake.go:171 createOrUpdate nats.JetStreamManager.UpdateConsumer",
 		"SITE internal/intake/reach.go:32 reconnects.reconnect nats.JetStreamManager.StreamInfo",
 		"SITE internal/kv/kv.go:17 Bucket.GetFromLeader nats.JetStreamManager.StreamInfo",
 		"EXCEPTED internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe the bind's own consumer read, whose answer nats.go handles inside Subscribe",
 		"MISSING internal/intake/intake.go:36 streamExists jetstream.JetStream.Stream",
 		"MISSING internal/intake/intake.go:130 stopKeyWatch jetstream.KeyWatcher.Stop",
 		"MISSING internal/intake/intake.go:136 streamThenConsumer nats.JetStreamManager.StreamInfo",
+		"MISSING internal/intake/intake.go:169 createOrUpdate nats.JetStreamManager.AddConsumer",
 		`STRAY internal/intake/intake.go:112 lookupLine eventline.APIError "lookupLine"`,
 		"STRAY internal/intake/intake.go:117 namedByItsCaller eventline.APIError nonconstant",
 	}
@@ -84,7 +92,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			code := run(append([]string{"-jsapi", "-exceptions", exceptions, root}, c.patterns...), &stdout, &stderr)
+			code := run(append([]string{"-jsapi", "-exceptions", exceptions, root}, c.patterns...), []programModule{envoyFixture, daemonFixture}, &stdout, &stderr)
 			if got, want := stdout.String(), strings.Join(c.want, "\n")+"\n"; got != want {
 				t.Errorf("census -jsapi printed\n%s\nwant\n%s\nstderr:\n%s", got, want, stderr.String())
 			}
@@ -94,16 +102,14 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		})
 	}
 	t.Run("a program the module does not hold", func(t *testing.T) {
-		const module = "github.com/sjawhar/legion/daemon"
-		held := programs[module]
-		programs[module] = append(slices.Clone(held), "./cmd/absent")
-		t.Cleanup(func() { programs[module] = held })
+		daemon := daemonFixture
+		daemon.programs = append(slices.Clone(daemon.programs), "./cmd/absent")
 		root, err := filepath.Abs(filepath.Join("testdata", "jsapi", "daemon"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"-jsapi", "-exceptions", exceptions, root}, &stdout, &stderr)
+		code := run([]string{"-jsapi", "-exceptions", exceptions, root}, []programModule{envoyFixture, daemon}, &stdout, &stderr)
 		var unknown []string
 		for line := range strings.Lines(stdout.String()) {
 			if strings.HasPrefix(line, "UNKNOWN: ") {
@@ -144,7 +150,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"-jsapi", "-exceptions", exceptions, "-overlay", overlay, root}, &stdout, &stderr)
+		code := run([]string{"-jsapi", "-exceptions", exceptions, "-overlay", overlay, root}, []programModule{envoyFixture, daemonFixture}, &stdout, &stderr)
 		got := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
 		var added []string
 		for _, line := range got {
@@ -166,8 +172,8 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 	})
 }
 
-// TestTheProgramsModePrintsTheLinesThatFailEachModule runs -programs over testdata/jsapi, with
-// programModules naming its modules and jsapi-exceptions.txt, which excepts no site of them: it
+// TestTheProgramsModePrintsTheLinesThatFailEachModule runs -programs over testdata/jsapi, with a
+// module table that names its modules and jsapi-exceptions.txt, which excepts no site of them: it
 // prints each MISSING, STRAY and UNKNOWN line of each module after the module's directory, and no
 // other line, and exits 1 for MISSING and STRAY lines and 2 for an UNKNOWN line.
 func TestTheProgramsModePrintsTheLinesThatFailEachModule(t *testing.T) {
@@ -187,25 +193,23 @@ func TestTheProgramsModePrintsTheLinesThatFailEachModule(t *testing.T) {
 		"daemon: MISSING internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe",
 		"daemon: MISSING internal/intake/intake.go:130 stopKeyWatch jetstream.KeyWatcher.Stop",
 		"daemon: MISSING internal/intake/intake.go:136 streamThenConsumer nats.JetStreamManager.StreamInfo",
+		"daemon: MISSING internal/intake/intake.go:169 createOrUpdate nats.JetStreamManager.AddConsumer",
 		`daemon: STRAY internal/intake/intake.go:112 lookupLine eventline.APIError "lookupLine"`,
 		"daemon: STRAY internal/intake/intake.go:117 namedByItsCaller eventline.APIError nonconstant",
 	}
 	for _, c := range []struct {
 		name    string
-		modules []string
+		modules []programModule
 		want    []string
 		unknown string
 		code    int
 	}{
-		{"two modules", []string{"envoy", "daemon"}, slices.Concat(envoy, daemon), "", 1},
-		{"a module the repository does not hold", []string{"envoy", "absent"}, envoy, "absent: UNKNOWN: ", 2},
+		{"two modules", []programModule{envoyFixture, daemonFixture}, slices.Concat(envoy, daemon), "", 1},
+		{"a module the repository does not hold", []programModule{envoyFixture, {dir: "absent"}}, envoy, "absent: UNKNOWN: ", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			held := programModules
-			programModules = c.modules
-			t.Cleanup(func() { programModules = held })
 			var stdout, stderr bytes.Buffer
-			code := run([]string{"-programs", root}, &stdout, &stderr)
+			code := run([]string{"-programs", root}, c.modules, &stdout, &stderr)
 			var got, unknown []string
 			for line := range strings.Lines(stdout.String()) {
 				if line = strings.TrimSuffix(line, "\n"); c.unknown != "" && strings.HasPrefix(line, c.unknown) {

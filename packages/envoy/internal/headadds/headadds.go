@@ -1,17 +1,51 @@
-// Command headadds runs TestTheHeadAddsNoSeriesStateOrRequests, which compares what this pull
-// request's head adds to the listener, Dispatch, the intake receiver and the daemon with its base:
-// three runs of each program, each on a NATS server of its own, one at the base with the absence
-// census on, one at the base with it off and one at the head with the setting that turned it on.
-// Each run drives the same traffic, and the test holds the head to the first two runs: no metric
-// series, no consumer, bucket or stream and no JetStream API request the base did not have.
+// Command headadds runs TestTheHeadAddsNoSeriesStateOrRequests, the check l-v-no-counters, which
+// compares what this pull request's head adds to the listener, Dispatch, the intake receiver and
+// the daemon with its base. It runs by hand before a merge. The base is the commit LEGION_BASE_SHA
+// names, or else the merge base of HEAD and refs/remotes/origin/main.
 //
-// The base is the commit LEGION_BASE_SHA names, or else the merge base of HEAD and origin/main.
-// The command runs the test through testing.MainStart, so it takes a test binary's flags, among
-// them -test.run, -test.v and -test.timeout, and fails as a test binary does when the test fails.
-// From the repository's root, all four programs, and the listener alone:
+// The command runs the test through testing.MainStart with testDeps, its own copy of the
+// dependencies go test passes there, and testing.MainStart is outside the Go 1 compatibility
+// promise: a Go release can change its signature or what testDeps must implement. The command
+// takes a test binary's flags and fails as a test binary does when the test fails. From the
+// repository's root, all four programs, and the listener alone:
 //
 //	go -C packages/envoy run ./internal/headadds -test.v -test.timeout 75m
 //	go -C packages/envoy run ./internal/headadds -test.v -test.timeout 40m -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^listener$'
+//
+// -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^<program>$' compares one program, where
+// <program> is listener, dispatch, intake-receiver or daemon.
+//
+// For each program the test makes three runs, each on a NATS server of its own and each driving
+// the same traffic, among it the listener's and Dispatch's send to a role that no session holds:
+// one at the base with ENVOY_ABSENCE_CENSUS=gke,envoy-hub, the setting that turns the absence
+// census on there, one at the base with it unset, and one at the head with it set. The intake
+// receiver refuses to start with a setting it does not read, so none of its runs is given it. The
+// kept-lane sweep passes at a fixed phase of the wall clock's five-minute interval, so each
+// listener run lasts 5m20s, which holds a pass however the run's start falls, and then until the
+// listener has counted a pass on envoy_role_kept_sweep_passes_total.
+//
+// Each run's process stops as a clean stop does, or the run fails: at the run's end the test sends
+// it SIGTERM, and it exits within 30 seconds with status 0, the listener with status 1, or by that
+// SIGTERM.
+//
+// The head passes when:
+//   - it serves /metrics where the first run does, with the first run's series names less every
+//     envoy_absence_census_ name, and with none added;
+//   - it makes no consumer, bucket or stream and sends no JetStream API request that the first run
+//     does not, each made-up name replaced by its kind;
+//   - its server holds no envoy-stream-census consumer and no envoy_census bucket;
+//   - it sends no direct get of the notification stream, and as many stored-message gets of it
+//     that ask by sequence alone as the second run;
+//   - its standard error holds an envoy.mark line with its program's stamp;
+//   - for the listener, it writes no key under census. in envoy_known_sessions, the absence
+//     producer's records, where the first run writes one and serves an envoy_absence_census_
+//     series, so the comparison can tell a producer that writes from one that does not.
+//
+// The count of stored-message gets leaves out those that ask by subject (next_by_subj,
+// last_by_subj), since the kept-lane sweep asks by subject and runs at fixed times of the wall
+// clock. So a new reader that asks by subject passes that count, a get whose next_by_subj is the
+// wildcard that matches every subject among them, which in effect reads by sequence, as
+// Dispatch's reads of role expiry notices do.
 //
 // Its go build of each program at the head inherits the environment, so GOFLAGS=-overlay=<file>
 // builds the head with the files that overlay replaces.
@@ -44,6 +78,7 @@ type program struct {
 	sessions    []string
 	setup       func(t *testing.T, root string)
 	closed      bool
+	stopStatus  int
 	provision   func(t *testing.T, r *run)
 	drive       func(t *testing.T, r *run, binary string) (*process, string)
 	check       func(t *testing.T, first, second, head observation)
@@ -53,16 +88,7 @@ func programs() []program {
 	return []program{listenerProgram(), dispatchProgram(), receiverProgram(), daemonProgram()}
 }
 
-// The check l-v-no-counters: for each program, three runs, each on a NATS server of its own (one
-// at the base with ENVOY_ABSENCE_CENSUS=gke,envoy-hub, one at the base with it unset, one at the
-// head with it set), each driving the same traffic, a kept role send among it. The head passes
-// when it serves the first run's series names, less every envoy_absence_census_ name and with none
-// added; makes no consumer, bucket or stream and sends no JetStream API request the first run did
-// not, each made-up name replaced by its kind; holds no envoy-stream-census consumer and no census
-// bucket; sends no direct get of the notification stream and as many stored-message gets of it
-// that ask by sequence alone as the second run; and writes one envoy.mark line with its program's
-// stamp. The listener's subtest also holds the head, which starts with the setting, to no record
-// of the absence producer.
+// The check l-v-no-counters, whose runs and rules the package doc states.
 func TestTheHeadAddsNoSeriesStateOrRequests(t *testing.T) {
 	root := checkoutRoot(t)
 	base := baseCommit(t, root)
@@ -107,7 +133,7 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	p.provision(t, r)
 	before := r.state(t)
 	process, metrics := p.drive(t, r, binary)
-	o := r.observe(t, p.name, process, metrics, before, started)
+	o := r.observe(t, p.name, p.stopStatus, process, metrics, before, started)
 	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks",
 		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks))
 	t.Logf("%s, %s: the requests it sent:\n%s", p.name, kind.label, counted(o.requests))

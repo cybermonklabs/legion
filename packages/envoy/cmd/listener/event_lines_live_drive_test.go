@@ -28,10 +28,11 @@ import (
 
 func (r *linesRun) drive(t *testing.T) {
 	t.Helper()
-	r.gap(t)
+	var kept linesKept
+	r.gap(t, func() { kept = r.keptWithNoHolder(t) })
 	r.sessionOutcomes(t)
+	r.keptCopies(t, kept)
 	r.roleRecipients(t)
-	r.keptCopies(t)
 	r.limited(t)
 	r.releasedClaim(t)
 	r.webhooks(t)
@@ -40,7 +41,7 @@ func (r *linesRun) drive(t *testing.T) {
 	r.settle(t)
 }
 
-func (r *linesRun) gap(t *testing.T) {
+func (r *linesRun) gap(t *testing.T, meanwhile func()) {
 	t.Helper()
 	const id = "ses_lines_gap"
 	var answer atomic.Bool
@@ -79,6 +80,7 @@ func (r *linesRun) gap(t *testing.T) {
 			t.Fatalf("delete sequence %d: %v", seq, err)
 		}
 	}
+	meanwhile()
 	control.AwaitReached(t, 0, hold)
 	answer.Store(true)
 	control.Release(t, hold.ID)
@@ -193,7 +195,7 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 		}
 		return listenertest.Done(f)
 	})
-	r.claim(t, holder, linesRole, 1)
+	r.claim(t, holder, linesRole, 3)
 	forward := func(text string) {
 		frame := nextOf(t, stand, text)
 		seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
@@ -233,7 +235,7 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	awaitConsumerFloor(t, r.publisher, holder, marker)
 
 	silentStand := r.standIn(t, silent, roleRecipient(linesSilentRole), listenertest.Nothing)
-	r.claim(t, silent, linesSilentRole, 2)
+	r.claim(t, silent, linesSilentRole, 4)
 	r.storeRoleMarked(t, silent, linesSilentRole, "role silent", 0)
 	nextOf(t, silentStand, "role silent")
 	nextOf(t, silentStand, "role silent")
@@ -242,12 +244,16 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	awaitLinesConsumerGone(t, r.publisher, silent)
 }
 
-func (r *linesRun) keptCopies(t *testing.T) {
+type linesKept struct {
+	sender string
+	stand  *listenertest.StandIn
+	until  time.Time
+}
+
+func (r *linesRun) keptWithNoHolder(t *testing.T) linesKept {
 	t.Helper()
-	const sender, keptSender, lateHolder, keptHolder = "ses_lines_kept_sender", "ses_lines_kept_forward_sender", "ses_lines_late_holder", "ses_lines_kept_holder"
-	senderStand := r.standIn(t, sender, sessionRecipient(sender), listenertest.Done)
-	lateStand := r.standIn(t, lateHolder, roleRecipient(linesUnheldRole), listenertest.Done)
-	keptStand := r.standIn(t, keptHolder, roleRecipient(linesKeptRole), listenertest.Done)
+	const sender = "ses_lines_kept_sender"
+	stand := r.standIn(t, sender, sessionRecipient(sender), listenertest.Done)
 	var kept struct {
 		Kept      bool  `json:"kept"`
 		KeptUntil int64 `json:"kept_until"`
@@ -257,26 +263,33 @@ func (r *linesRun) keptCopies(t *testing.T) {
 	if err := json.Unmarshal([]byte(answer), &kept); err != nil || !kept.Kept {
 		t.Fatalf("the publish to a role with no holder was not kept: %s (%v)", answer, err)
 	}
+	return linesKept{sender: sender, stand: stand, until: time.UnixMilli(kept.KeptUntil)}
+}
+
+func (r *linesRun) keptCopies(t *testing.T, kept linesKept) {
+	t.Helper()
+	const keptSender, lateHolder, keptHolder = "ses_lines_kept_forward_sender", "ses_lines_late_holder", "ses_lines_kept_holder"
+	lateStand := r.standIn(t, lateHolder, roleRecipient(linesUnheldRole), listenertest.Done)
+	keptStand := r.standIn(t, keptHolder, roleRecipient(linesKeptRole), listenertest.Done)
 	r.publish(t, sharedToken(), contracts.RoleTopicPrefix+linesKeptRole, "agent", keptSender, "kept then forwarded", http.StatusAccepted,
 		&linesRoleSend{"publish", linesKeptRole, "shared_token", keptSender})
-	r.claim(t, keptHolder, linesKeptRole, 3)
+	r.claim(t, keptHolder, linesKeptRole, 1)
 	frame := nextOf(t, keptStand, "kept then forwarded")
 	seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, roleRecipient(linesKeptRole))
 	awaitConsumerFloor(t, r.publisher, keptHolder, seq)
-	deadline := time.UnixMilli(kept.KeptUntil)
-	timer := time.NewTimer(time.Until(deadline.Add(time.Second)))
+	timer := time.NewTimer(time.Until(kept.until.Add(time.Second)))
 	defer timer.Stop()
 	select {
 	case <-timer.C:
 	case <-testwait.Context(t).Done():
 		t.Fatal("the kept copy's window outlasted the test")
 	}
-	r.claim(t, lateHolder, linesUnheldRole, 4)
-	dead := nextOf(t, senderStand, "")
+	r.claim(t, lateHolder, linesUnheldRole, 2)
+	dead := nextOf(t, kept.stand, "")
 	deadSeq, _ := strconv.ParseUint(dead.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
-	r.ledger.caused(deadSeq, sessionRecipient(sender))
-	awaitConsumerFloor(t, r.publisher, sender, deadSeq)
+	r.ledger.caused(deadSeq, sessionRecipient(kept.sender))
+	awaitConsumerFloor(t, r.publisher, kept.sender, deadSeq)
 	copySeq := keptCopySeq(t, r.publisher, linesUnheldRole)
 	r.ledger.caused(copySeq, roleRecipient(linesUnheldRole))
 	r.ledger.mu.Lock()
@@ -455,11 +468,9 @@ func (r *linesRun) settle(t *testing.T) {
 		return fmt.Sprintf("pending %d, pending acks %d, delivered %d", info.NumPending, info.NumAckPending, info.Delivered.Stream),
 			info.NumPending == 0 && info.NumAckPending == 0
 	})
-	timer := time.NewTimer(2*linesMarkEvery + time.Second)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-testwait.Context(t).Done():
-		t.Fatal("the run's last marks outlasted the test")
-	}
+	from := r.listener.Output.Len()
+	testwait.Until(t, "the listener to write two marks after its durable acknowledged every message", func() (int, bool) {
+		marks := strings.Count(r.listener.Output.String()[from:], `"event":"envoy.mark"`)
+		return marks, marks >= 2
+	})
 }

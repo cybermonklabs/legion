@@ -158,3 +158,18 @@ func streamOrConsumer(js nats.JetStreamContext, stream bool) error {
 func stopInItsLine(w nats.KeyWatcher) {
 	eventline.APIError("stopInItsLine", "CONSUMER.DELETE", w.Stop())
 }
+
+// createOrUpdate creates the durable in one branch of an if and updates it in the other, and writes
+// a line only in the update's branch: a line follows no site of another branch, so the create
+// writes none.
+func createOrUpdate(js nats.JetStreamContext, found bool) error {
+	config := &nats.ConsumerConfig{Durable: "durable"}
+	var err error
+	if !found {
+		_, err = js.AddConsumer("STREAM", config)
+	} else {
+		_, err = js.UpdateConsumer("STREAM", config)
+		eventline.APIError("createOrUpdate", "CONSUMER.CREATE", err)
+	}
+	return err
+}
