@@ -51,6 +51,7 @@ const VIEWPORT = { height: 900, width: 1440 };
 const FIRST_CALL = { chunkMs: 50, delayMs: 7_000 };
 const REFINE_CALL = { chunkMs: 50, delayMs: 7_000 };
 const SIDE_ANSWER_AFTER_MS = 20_000;
+const CONTROL_AFTER_MS = 15_000;
 
 const SIDE_ANSWER =
   "A giver is the program that hands an agent its rights: the launcher at sign-in, or the parent agent.";
@@ -154,6 +155,8 @@ function pressZeroed(log: FeelLog): Record<string, unknown> {
     loafs: zeroed(log.loafs, ["t", "renderStart", "styleAndLayoutStart"]),
     longFrames: zeroed(log.longFrames, ["t"]),
     marks: zeroed(log.marks, ["t"]),
+    paints: zeroed(log.paints, ["t", "render", "load", "taggedAt"]),
+    controls: zeroed(log.controls, ["at"]),
     shifts: zeroed(log.shifts, ["t"]),
     streams: log.streams.map((stream) => ({
       ...zeroed([stream], ["startedAt", "headersAt", "endedAt"])[0],
@@ -202,15 +205,15 @@ for (const surface of SURFACES) {
       const hand = await openSurface(page, surface, seeded);
       const region = surface === "reading pane" ? inboxPane(page) : hand.frame;
       await expect(region).toContainText(originalShown);
+      const option = hand.card.locator("[data-ask-option]").first();
+      await option.focus();
+      await expect(option).toBeFocused();
       await page.evaluate(
         (card) => window.__feel?.start(card),
         `[data-ask-card="${seeded.askId}"]`
       );
       await page.waitForTimeout(1_000);
 
-      const option = hand.card.locator("[data-ask-option]").first();
-      await option.focus();
-      await expect(option).toBeFocused();
       const posted = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
@@ -226,6 +229,10 @@ for (const surface of SURFACES) {
       await expect.poll(sideQuestions, { timeout: 20_000 }).toHaveLength(1);
       const [question] = await sideQuestions();
       wall.sideQuestionSeen = Date.now();
+      // A square drawn while nothing else changes shows whether the page still paints then.
+      await page.waitForTimeout(Math.max(0, wall.rewrittenSeen + CONTROL_AFTER_MS - Date.now()));
+      wall.controlMarked = Date.now();
+      await page.evaluate(() => window.__feel?.mark("control"));
       await page.waitForTimeout(
         Math.max(0, wall.rewrittenSeen + SIDE_ANSWER_AFTER_MS - Date.now())
       );
@@ -261,6 +268,7 @@ for (const surface of SURFACES) {
               sideAnswerAfterMs: SIDE_ANSWER_AFTER_MS,
             },
             commit: process.env.DISPATCH_E2E_REWRITE_FEEL_COMMIT ?? null,
+            controls: zeroed.controls,
             flash: zeroed.flash,
             loafs: zeroed.loafs,
             longFrames: zeroed.longFrames,
@@ -275,6 +283,7 @@ for (const surface of SURFACES) {
             node: Object.fromEntries(
               Object.entries(wall).map(([key, value]) => [key, fromPress(log, value)])
             ),
+            paints: zeroed.paints,
             press: log.press,
             scroller: log.scroller,
             shifts: zeroed.shifts,

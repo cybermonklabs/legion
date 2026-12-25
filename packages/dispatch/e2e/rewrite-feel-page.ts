@@ -14,10 +14,13 @@ export interface FeelLog {
   readonly longFrames: readonly Json[];
   readonly loafs: readonly Json[];
   readonly marks: readonly Json[];
+  readonly paints: readonly Json[];
+  readonly controls: readonly Json[];
 }
 
 export interface FeelRecorder {
   readonly start: (card: string) => Promise<void>;
+  readonly mark: (label: string) => void;
   readonly read: () => FeelLog;
 }
 
@@ -75,6 +78,26 @@ export function recordFeel(): void {
   const shifts: Json[] = [];
   const longFrames: Json[] = [];
   const loafs: Json[] = [];
+  const paints: Json[] = [];
+  const controls: Json[] = [];
+  // Element Timing reports when the browser presented an element's text, which the frame log,
+  // read from the DOM, cannot show; each element that the card's region gains is tagged for it.
+  const tagged = new Map<string, Json>();
+  const tag = (element: Element, where: string) => {
+    if (element.hasAttribute("elementtiming") || tagged.size > 20_000) return;
+    const own = [...element.childNodes].some(
+      (child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim() !== ""
+    );
+    if (!own && element.tagName !== "IMG") return;
+    const id = `rf${tagged.size}`;
+    element.setAttribute("elementtiming", id);
+    tagged.set(id, {
+      tag: element.tagName.toLowerCase(),
+      taggedAt: performance.now(),
+      text: (element.textContent ?? "").slice(0, 48),
+      where,
+    });
+  };
 
   window.addEventListener(
     "keydown",
@@ -171,6 +194,27 @@ export function recordFeel(): void {
       }
     }).observe({ buffered: true, type: "long-animation-frame" });
   } catch {}
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as (PerformanceEntry & {
+        identifier: string;
+        loadTime: number;
+        renderTime: number;
+      })[]) {
+        paints.push({
+          id: entry.identifier,
+          load: entry.loadTime,
+          render: entry.renderTime,
+          t: entry.renderTime || entry.startTime,
+          ...(tagged.get(entry.identifier) ?? {}),
+        });
+      }
+    }).observe({ buffered: true, type: "element" });
+  } catch {}
+
+  const mainCard = (selector: string) =>
+    document.querySelector(`[data-proof-block-type="ask"] ${selector}`) ??
+    document.querySelector(selector);
 
   const parts = (card: Element) => {
     const frame = card.closest('[data-proof-block-type="ask"]');
@@ -181,7 +225,7 @@ export function recordFeel(): void {
 
   new MutationObserver((records) => {
     if (cardSelector === null) return;
-    const card = document.querySelector(cardSelector);
+    const card = mainCard(cardSelector);
     if (card === null) return;
     const { doc, frame, question } = parts(card);
     const region = frame ?? card;
@@ -194,6 +238,16 @@ export function recordFeel(): void {
         counts.questionRemoved += record.removedNodes.length;
       }
       if (doc?.contains(record.target)) counts.doc += 1;
+      for (const added of record.addedNodes) {
+        if (!(added instanceof Element)) continue;
+        const where = question?.contains(added)
+          ? "question"
+          : doc?.contains(added)
+            ? "doc"
+            : "card";
+        tag(added, where);
+        for (const inner of added.querySelectorAll("*")) tag(inner, where);
+      }
     }
   }).observe(document, { childList: true, subtree: true });
 
@@ -243,6 +297,7 @@ export function recordFeel(): void {
             },
       answer: answer === null ? null : round(answer.getBoundingClientRect().top),
       badge: badge?.textContent ?? null,
+      copies: cardSelector === null ? 0 : document.querySelectorAll(cardSelector).length,
       bottom: round(box.bottom),
       doc:
         doc === null ? null : { ...measured(doc), shown: (doc as HTMLElement).checkVisibility() },
@@ -284,7 +339,7 @@ export function recordFeel(): void {
   };
 
   const tick = (now: number) => {
-    const card = cardSelector === null ? null : document.querySelector(cardSelector);
+    const card = cardSelector === null ? null : mainCard(cardSelector);
     const values = card === null ? { card: null } : readCard(card);
     const signature = JSON.stringify(values);
     const mutated = counts.card + counts.question + counts.doc > 0;
@@ -304,8 +359,29 @@ export function recordFeel(): void {
     requestAnimationFrame(tick);
   };
 
+  const square = (label: string, background: string, top: number) => {
+    const element = document.createElement("div");
+    element.textContent = label;
+    element.setAttribute("elementtiming", `rf-${label}`);
+    tagged.set(`rf-${label}`, {
+      tag: "div",
+      taggedAt: performance.now(),
+      text: label,
+      where: label,
+    });
+    element.style.cssText = `position:fixed;left:0;top:${top}px;width:64px;height:32px;background:${background};color:${background};font:12px sans-serif;z-index:2147483647;pointer-events:none`;
+    document.body.append(element);
+    return element;
+  };
+
   window.__feel = {
+    mark: (label: string) => {
+      const element = square(label, "#00ffff", 40);
+      controls.push({ at: performance.now(), label });
+      setTimeout(() => element.remove(), 600);
+    },
     read: () => ({
+      controls,
       flash,
       frames,
       loafs,
@@ -315,6 +391,7 @@ export function recordFeel(): void {
         name: mark.name,
         t: mark.startTime,
       })),
+      paints,
       press,
       scroller: describe(scroller),
       shifts,
@@ -326,14 +403,11 @@ export function recordFeel(): void {
       const { promise, resolve } = Promise.withResolvers<void>();
       // The square gives the video one frame whose page time is known, which maps each logged
       // frame to its place in the video.
-      const square = document.createElement("div");
-      square.style.cssText =
-        "position:fixed;left:0;top:0;width:32px;height:32px;background:#ff00ff;z-index:2147483647;pointer-events:none";
-      document.body.append(square);
+      const flashSquare = square("flash", "#ff00ff", 0);
       requestAnimationFrame((on) => {
         flash = { on };
         setTimeout(() => {
-          square.remove();
+          flashSquare.remove();
           requestAnimationFrame((off) => {
             if (flash !== null) flash.off = off;
             armed = true;
