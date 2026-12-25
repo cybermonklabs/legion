@@ -214,12 +214,16 @@ type copyTableMeta struct {
 func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyTableMeta, error) {
 	out := map[string]*copyTableMeta{}
 	rows, err := pool.Query(ctx, `
-		select c.table_name, c.column_name, c.udt_name, coalesce(c.column_default, ''), c.is_generated = 'ALWAYS',
-		       c.data_type = 'timestamp with time zone', c.is_identity = 'YES'
-		from information_schema.columns c
-		join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
-		where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
-		order by c.table_name, c.ordinal_position`)
+		select c.relname::text, a.attname::text, coalesce(bt.typname, t.typname)::text,
+		       coalesce(case when a.attgenerated = '' then pg_get_expr(d.adbin, d.adrelid) end, ''), a.attgenerated = 's',
+		       coalesce(bt.oid, t.oid) = 'timestamptz'::regtype, a.attidentity <> ''
+		from pg_attribute a
+		join pg_class c on c.oid = a.attrelid
+		join pg_type t on t.oid = a.atttypid
+		left join pg_type bt on t.typtype = 'd' and bt.oid = t.typbasetype
+		left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
+		order by c.relname, a.attnum`)
 	if err != nil {
 		return nil, fmt.Errorf("read columns: %w", err)
 	}

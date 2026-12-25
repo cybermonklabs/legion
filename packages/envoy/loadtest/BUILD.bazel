@@ -540,6 +540,7 @@ go_test(
         ]),
     },
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -580,6 +581,7 @@ go_test(
         ]),
     },
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -825,6 +827,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/access",
@@ -863,6 +866,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/cmdtest",
