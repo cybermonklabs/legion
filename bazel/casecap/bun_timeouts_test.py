@@ -156,9 +156,11 @@ class BunTimeoutTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
         scanned = parse_sources({"p": [paths[0], source]}, compiler)
-        self.assertEqual(inherited_default(["--parallel=4"], 5_000, paths, {paths[0]: "p"}, scanned), 60_000)
-        self.assertEqual(inherited_default([], 5_000, paths, {paths[0]: "p"}, scanned), 5_000)
-        self.assertEqual(inherited_default(["--parallel=4"], 5_000, (), {paths[0]: "p"}, scanned), 5_000)
+        problems = []
+        self.assertEqual(inherited_default(["--parallel=4"], 5_000, paths, {paths[0]: "p"}, scanned, problems), 60_000)
+        self.assertEqual(inherited_default([], 5_000, paths, {paths[0]: "p"}, scanned, problems), 5_000)
+        self.assertEqual(inherited_default(["--parallel=4"], 5_000, (), {paths[0]: "p"}, scanned, problems), 5_000)
+        self.assertEqual(problems, [])
         self.assertIn("rose", self.compare(source, source.replace("60000", "60001"))[0])
 
     def test_candidate_keeps_only_selected_unchanged_legacy_preload_defaults(self):
@@ -179,13 +181,16 @@ class BunTimeoutTest(TestCase):
             with self.subTest(candidate=candidate, previously_selected=previously_selected):
                 inputs, before, after = syntax_inputs({path}, {path: prior}, {path: candidate})
                 scanned = parse_sources(inputs, compiler)
-                self.assertEqual(inherited_default(words, 5_000, preloads, before, scanned, historical=True), 300_000)
+                problems = []
+                self.assertEqual(inherited_default(words, 5_000, preloads, before, scanned, problems, historical=True), 300_000)
                 self.assertEqual(
                     inherited_default(
-                        words, 5_000, preloads, after, scanned, base_preload_ids=before if previously_selected else {},
+                        words, 5_000, preloads, after, scanned, problems, base_preload_ids=before if previously_selected else {},
                     ),
                     expected,
                 )
+                expected_problem = f"{path}:1: Bun preload timeout must be a positive integer literal, got bound"
+                self.assertEqual(problems, [expected_problem] if expected == 5_000 else [])
 
     def test_new_or_changed_computed_defaults_still_require_literals(self):
         imports = 'import {setDefaultTimeout} from "bun:test";'
@@ -224,7 +229,7 @@ class BunTimeoutTest(TestCase):
                 "bazel/test-case-exceptions.tsv": "",
                 "test/BUILD.bazel": (
                     'bun_test(name="control", script="", bun_args=["--parallel=4"] + '
-                    '(["--preload=./worker-clock.ts"] if glob(["enable-clock.ts"], allow_empty=True) else []))\n'
+                    '(["--preload=./worker-clock.ts"] if glob(["enable-clock.txt"], allow_empty=True) else []))\n'
                 ),
                 "test/bunfig.toml": '[test]\npreload = ["./setup.ts"]\n',
                 "test/worker-clock.ts": 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);',
@@ -242,11 +247,20 @@ class BunTimeoutTest(TestCase):
                 "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
             ]
             subprocess.run(commit, check=True)
-            Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
-            enable = "test/enable-clock.ts"
-            Path(enable).write_text("export {};\n")
+            enable = "test/enable-clock.txt"
+            Path(enable).touch()
             subprocess.run(["git", "add", "--", enable], check=True)
 
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as refused:
+                check(graph, Path(directory), "HEAD", base_graph=old_graph)
+            self.assertEqual(refused.exception.code, 1)
+            self.assertIn(
+                "test/worker-clock.ts:1: Bun preload timeout must be a positive integer literal, got bound",
+                errors.getvalue(),
+            )
+
+            Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as refused:
                 check(graph, Path(directory), "HEAD", base_graph=old_graph)
