@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   boundedRecords,
@@ -108,7 +109,12 @@ function renamed(time?: string): string {
   })
 }
 
-const makeDirectory = temporaryDirectories("codex-daemon-records")
+// Every row writes a SQLite database and a trace; on a busy shared disk those writes, not the code
+// under test, set the row's time. One run holds at most about 3.4 MB here at once (the two homes
+// of "stay within their bound"), and the need leaves room for four runs.
+const makeDirectory = temporaryDirectories("codex-daemon-records", {
+  root: memoryRoot({ need: 16 * 1024 * 1024 }),
+})
 
 function fixtureLine(number: number): string {
   const line = trace[number - 1]

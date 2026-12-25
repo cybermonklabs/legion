@@ -149,13 +149,19 @@ _ARTIFACT_TESTS = [
     "tests/packed-skills.test.ts",
 ]
 
+_CODEX_NO_PROC_TESTS = [
+    "tests/codex-no-proc-start-record.test.ts",
+    "tests/codex-no-proc-start-summary.test.ts",
+    "tests/codex-no-proc.test.ts",
+]
+
 _CODEX_SHARED_TESTS = [
     "tests/codex-shared-faults.test.ts",
     "tests/codex-shared-server.test.ts",
     "tests/codex-shared.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_NO_PROC_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
@@ -234,6 +240,16 @@ bun_test(
     name = "bun_test_codex",
     size = "small",
     srcs = _CODEX_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex_no_proc",
+    size = "small",
+    srcs = _CODEX_NO_PROC_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],
