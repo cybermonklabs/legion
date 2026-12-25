@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-usage='usage: expect-failure.sh <text> -- <command>...'
-text=${1:?$usage}
-[ "${2:-}" = -- ] && [ "$#" -gt 2 ] || {
+usage='usage: LEGION_EXPECT_FAILURE=<text> expect-failure.sh <command>...'
+text=${LEGION_EXPECT_FAILURE:?$usage}
+[ "$#" -gt 0 ] || {
   echo "expect-failure.sh: $usage" >&2
   exit 2
 }
-shift 2
 out=$(mktemp "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/expect-failure.XXXXXX")
 "$@" >"$out" 2>&1
 status=$?

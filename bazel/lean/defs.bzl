@@ -372,10 +372,11 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
     runs = [(leg, leg, [], None) for leg in legs] + [(suffix, c["leg"], c["lean_faults"], c["expect"]) for suffix, c in controls.items()]
     for suffix, leg, extra, expect in runs:
         command = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)", "%s/%s" % (model, leg), "ci"]
-        run_data = []
+        run_data, run_env = [], {}
         if expect:
-            command = ["bash", "bazel/lean/expect-failure.sh", expect, "--"] + command
+            command = ["bash", "bazel/lean/expect-failure.sh"] + command
             run_data.append("//bazel/lean:expect-failure.sh")
+            run_env["LEGION_EXPECT_FAILURE"] = expect
         this = dict(declared, lean_verdicts = declared["lean_verdicts"] + [_rlocation(fault) for fault in extra])
         with_tools_test(
             name = "%s_%s" % (name, suffix),
@@ -386,7 +387,7 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
                 "//tests/models:matrix-leg.sh",
                 "//tools/models/cmd/models",
             ]),
-            env = dict(env, MODELS_DECLARED = json.encode(this)),
+            env = dict(env, MODELS_DECLARED = json.encode(this), **run_env),
             tags = ["block-network"] + [tag for tag in tags if tag != "block-network"],
             test = "//bazel/sh:checkout.sh",
             tools = ["git", "go_sdk", "jq", "source_tree"],
