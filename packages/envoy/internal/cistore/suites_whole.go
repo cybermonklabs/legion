@@ -78,7 +78,7 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 		}
 		n := newestAttemptOf(st, id, runs[id])
 		switch {
-		case suite.RepairAttempt > 0 && suite.RepairAttempt != n,
+		case suite.RepairAttempt > 0 && (suite.RepairAttempt != n || !repairCoversChecks(st, suite, n, runs[id])),
 			n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
 		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
@@ -229,6 +229,19 @@ func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
 		}
 	}
 	return len(counted)
+}
+
+func repairCoversChecks(st State, suite Suite, attempt int, runs []Check) bool {
+	updated, readUpdated := readTime(suite.ObservedAt)
+	for _, run := range runs {
+		if run.Status != "completed" || cmp.Or(placedAttempt(st, run), 1) != attempt {
+			continue
+		}
+		if completed, read := readTime(run.CompletedAt); read && (!readUpdated || completed.After(updated)) {
+			return false
+		}
+	}
+	return true
 }
 
 func completionCurrent(st State, suite Suite, n int, runs []Check) bool {

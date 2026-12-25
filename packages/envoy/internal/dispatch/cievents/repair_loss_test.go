@@ -398,6 +398,10 @@ func (r *suiteProducerRig) requireReads(n int) {
 }
 
 func (r *suiteProducerRig) completedAnswers() (raws []Raw, reads []contracts.CIRepair) {
+	return r.suiteAnswers(statusCompleted)
+}
+
+func (r *suiteProducerRig) suiteAnswers(status string) (raws []Raw, reads []contracts.CIRepair) {
 	t := r.t
 	t.Helper()
 	info, err := r.js.StreamInfo(bus.Stream)
@@ -430,7 +434,7 @@ func (r *suiteProducerRig) completedAnswers() (raws []Raw, reads []contracts.CIR
 				t.Fatal(err)
 			}
 		}
-		if body.Status == statusCompleted {
+		if body.Status == status {
 			raws = append(raws, Raw{Stream: bus.Stream, Subject: msg.Subject, Data: msg.Data,
 				StreamEpoch: r.repairEpoch, StreamSeq: seq, PublishedAt: msg.Time})
 			reads = append(reads, answer)
@@ -667,6 +671,339 @@ func TestATargetedSuiteReadCannotCompleteBeforeAnAttemptOneCheck(t *testing.T) {
 			}
 			rig.requireCurrentAnswer(suite, 1)
 		})
+	}
+}
+
+func TestALateCheckInvalidatesATargetedSuiteCompletion(t *testing.T) {
+	t.Parallel()
+	const suiteID, firstID, lateID = 9060, 9061, 9062
+	rig := newSuiteProducerRig(t, suiteID)
+	listener := rig.openListener()
+	first := runDelivery(t, firstID, suiteID, readerSHA, "build", stamp(15), stamp(30), 100)
+	late := runDelivery(t, lateID, suiteID, readerSHA, "lint", stamp(20), stamp(60), 101)
+	early := newTestSuite(suiteID, readerSHA, 2, stamp(45))
+
+	listener.recordCheck(first)
+	rig.answer(early)
+	rig.publishCopy(first)
+	copy := rig.fetchCopy()
+	if copy.run(t) {
+		t.Fatal("the first completed suite reply handed back the check")
+	}
+	rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+	rig.requireReads(1)
+	listener.foldSuite(rig.applySuiteReply(early, 1))
+	held := mustSuite(t, readHead(t, rig.pool, testRepo, readerSHA), suiteID)
+	if !held.Short || !held.Current || held.Workflow != nil || cistore.SettlementReady(listener.state()) {
+		t.Fatalf("the initial repair must be current and short with no workflow row, and the listener must be held: Dispatch suite=%+v", held)
+	}
+
+	rig.publishCopy(late)
+	copy = rig.fetchCopy()
+	listener.recordCheck(late)
+	held = mustSuite(t, readHead(t, rig.pool, testRepo, readerSHA), suiteID)
+	if held.Current {
+		t.Errorf("Dispatch still treats the suite as current at %s after check %d completed at %s", held.UpdatedAt, lateID, stamp(60))
+	}
+	listener.startSummary()
+	listener.requireUnsettled("after the late check completed")
+	rig.requireReads(1)
+	if copy.outcome != Hold {
+		t.Errorf("late check %d took outcome %d, want one fresh suite GET", lateID, copy.outcome)
+		return
+	}
+
+	fresh := newTestSuite(suiteID, readerSHA, 2, stamp(60))
+	rig.answer(fresh)
+	if copy.run(t) {
+		t.Fatal("the suite reply at the late check's completion time handed back the check")
+	}
+	rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+	rig.requireReads(2)
+	listener.foldSuite(rig.applySuiteReply(fresh, 2))
+	held = mustSuite(t, readHead(t, rig.pool, testRepo, readerSHA), suiteID)
+	if !held.Current || held.Short || held.Workflow != nil {
+		t.Errorf("Dispatch should have a current, complete suite without a workflow row after the fresh read: %+v", held)
+	}
+	listener.requireSettlement(firstID, lateID)
+}
+
+func TestANewCheckAfterAnInProgressSuiteReadEarnsOneRead(t *testing.T) {
+	t.Parallel()
+	const suiteID, workflowID, firstID, coveredID, lateID = 9070, 9071, 9072, 9073, 9074
+	rig := newSuiteProducerRig(t, suiteID)
+	listener := rig.openListener()
+	attempt := newTestAttempt(workflowID, 1, suiteID, readerSHA, stamp(10))
+	first := runDelivery(t, firstID, suiteID, readerSHA, "build", stamp(15), stamp(40), 100)
+	covered := runDelivery(t, coveredID, suiteID, readerSHA, "lint", stamp(15), stamp(40), 102)
+	late := runDelivery(t, lateID, suiteID, readerSHA, "test", stamp(15), stamp(40), 103)
+	complete := newTestSuite(suiteID, readerSHA, 3, stamp(72))
+	pending := complete
+	pending.status, pending.conclusion, pending.updated = "in_progress", nil, stamp(70)
+
+	applyEach(t, rig.pool, first)
+	listener.recordCheck(first)
+	listener.recordWorkflow(attempt)
+	rig.answer(pending)
+	rig.publishCopy(attempt.delivery(t, 101))
+	workflowCopy := rig.fetchCopy()
+	rig.publishCopy(covered)
+	coveredCopy := rig.fetchCopy()
+	listener.recordCheck(covered)
+	if workflowCopy.run(t) {
+		t.Fatal("the in-progress reply handed back the completed workflow copy")
+	}
+	if coveredCopy.outcome == Hold && coveredCopy.run(t) {
+		t.Fatal("a check already stored before the GET was handed back")
+	}
+	rig.requireAcknowledgedThrough(coveredCopy.message.StreamSeq)
+	rig.requireReads(1)
+	rig.applySuiteReply(pending, 1)
+
+	rig.answer(complete)
+	listener.startSummary()
+	listener.requireUnsettled("while GitHub has a completed reply and no new copy has arrived")
+	rig.requireAcknowledgedThrough(coveredCopy.message.StreamSeq)
+	rig.requireReads(1)
+	if head := readHead(t, rig.pool, testRepo, readerSHA); head.Whole() {
+		t.Error("Dispatch treats the head as whole after only an in-progress reply")
+	}
+	if _, answers := rig.completedAnswers(); len(answers) != 0 {
+		t.Fatalf("a completed suite was published before a fresh copy: %+v", answers)
+	}
+
+	for _, duplicate := range []Message{
+		attempt.delivery(t, 201),
+		runDelivery(t, firstID, suiteID, readerSHA, "build", stamp(15), stamp(40), 202),
+		runDelivery(t, coveredID, suiteID, readerSHA, "lint", stamp(15), stamp(40), 203),
+	} {
+		rig.publishCopy(duplicate)
+		copy := rig.fetchCopy()
+		if copy.outcome == Hold && copy.run(t) {
+			t.Fatal("a new delivery of the same evidence was handed back")
+		}
+		rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+		rig.requireReads(1)
+	}
+	rig.publishCopy(late)
+	copy := rig.fetchCopy()
+	listener.recordCheck(late)
+	if copy.outcome != Hold {
+		t.Fatalf("new check %d at the same completion timestamp took outcome %d, want one fresh suite GET", lateID, copy.outcome)
+	}
+	if copy.run(t) {
+		t.Fatal("the completed reply handed back the late check")
+	}
+	rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+	rig.requireReads(2)
+	listener.foldSuite(rig.applySuiteReply(complete, 1))
+	if head := readHead(t, rig.pool, testRepo, readerSHA); !head.Whole() {
+		t.Errorf("Dispatch held the head after the completed reply: %+v", head.Missing)
+	}
+	listener.requireSettlement(firstID, coveredID, lateID)
+
+	rig.publishCopy(runDelivery(t, lateID, suiteID, readerSHA, "test", stamp(15), stamp(40), 204))
+	copy = rig.fetchCopy()
+	if copy.outcome == Hold && copy.run(t) {
+		t.Fatal("a duplicate of the late check was handed back")
+	}
+	rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+	rig.requireReads(2)
+	if got := listener.count(); got != 1 {
+		t.Errorf("listener published %d settlements after the duplicate late check, want one", got)
+	}
+}
+
+func (r *suiteProducerRig) applySuiteReply(suite testSuite, wantReplies int) contracts.CIRepair {
+	t := r.t
+	t.Helper()
+	raws, replies := r.suiteAnswers(suite.status)
+	if len(replies) != wantReplies {
+		t.Fatalf("published %d suite replies with status %q, want %d", len(replies), suite.status, wantReplies)
+	}
+	reply := replies[wantReplies-1]
+	var body struct {
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+	if err := json.Unmarshal(reply.Body, &body); err != nil || !body.UpdatedAt.Equal(suite.updated) ||
+		reply.ObjectID != suite.id || reply.HeadSHA != suite.sha || reply.Attempt != 1 || reply.Status != http.StatusOK {
+		t.Fatalf("unexpected reply for suite %d at %s: %+v, err=%v", suite.id, suite.updated, reply, err)
+	}
+	result := applyCommitted(t, r.pool, NewRegistry(CheckSuiteHandler()), raws[wantReplies-1])[0]
+	if result.Refused != "" || result.Parked != "" || result.Err != nil {
+		t.Fatalf("apply the published suite reply: %+v", result)
+	}
+	return reply
+}
+
+const suiteListenerPR = "42"
+
+type suiteRepairListener struct {
+	rig                  *suiteProducerRig
+	store                *cistore.Store
+	reader               *cistore.Reader
+	logger               *logging.Logger
+	owner, repo, subject string
+	passes               chan struct{}
+}
+
+func (r *suiteProducerRig) openListener() *suiteRepairListener {
+	t := r.t
+	t.Helper()
+	owner, repo, _ := strings.Cut(testRepo, "/")
+	l := &suiteRepairListener{
+		rig: r, logger: logging.New("repair-fixture"), owner: owner, repo: repo,
+		subject: contracts.GithubSubject(owner, repo, "pr."+suiteListenerPR+".checks"),
+		passes:  make(chan struct{}, 1),
+	}
+	var err error
+	l.store, err = cistore.Open(t.Context(), bustest.Fixture(r.client.Connection()), l.logger,
+		cistore.WithReplicas(1), cistore.WithVerify(false), cistore.WithSummaryObserver(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.store.StopWatch)
+	if err := l.store.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	l.reader, err = cistore.OpenReader(r.client.Connection(), r.js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func (*suiteRepairListener) SummaryScheduled(string, uint64, string) {}
+
+func (l *suiteRepairListener) SummaryPassEnded() {
+	select {
+	case l.passes <- struct{}{}:
+	default:
+	}
+}
+
+func (l *suiteRepairListener) startSummary() {
+	t := l.rig.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := cistore.StartSummaryLoop(ctx, l.store, l.rig.client, 0, 10*time.Millisecond, nil, l.logger)
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the listener summary loop to stop", done)
+	})
+	testwait.Receive(t, "the listener to complete a settlement pass", l.passes)
+}
+
+func (l *suiteRepairListener) recordCheck(copy Message) {
+	t := l.rig.t
+	t.Helper()
+	var delivery struct {
+		CheckRun map[string]any `json:"check_run"`
+	}
+	if err := json.Unmarshal([]byte(copy.Envelope.Payload), &delivery); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := contracts.GithubCIObservation(contracts.GithubCheckRun, delivery.CheckRun, l.owner, l.repo, suiteListenerPR)
+	if !ok {
+		t.Fatal("the check delivery did not describe a listener check run")
+	}
+	if err := l.store.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (l *suiteRepairListener) recordWorkflow(attempt testAttempt) {
+	t := l.rig.t
+	t.Helper()
+	workflow, ok := contracts.GithubWorkflowRunObservation(l.owner, l.repo, attempt.object(t))
+	if !ok {
+		t.Fatal("the workflow delivery did not describe a listener workflow run")
+	}
+	workflow.Number = suiteListenerPR
+	if err := l.store.RecordSuiteEvent(t.Context(), workflow); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (l *suiteRepairListener) foldSuite(reply contracts.CIRepair) {
+	t := l.rig.t
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(reply.Body, &object); err != nil {
+		t.Fatal(err)
+	}
+	suite, ok := contracts.GithubCIObservation(reply.Kind, object, l.owner, l.repo, "")
+	if !ok || suite.Status != statusCompleted {
+		t.Fatalf("the reply did not describe a completed listener suite: %+v", reply)
+	}
+	suite.RunAttempt = reply.Attempt
+	testwait.Until(t, "the listener to fold the targeted suite reply into its held head", func() ([]contracts.CIHead, bool) {
+		heads, err := l.store.RecordHeld(t.Context(), suite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return heads, len(heads) == 1 && heads[0].Number == suiteListenerPR && heads[0].SHA == reply.HeadSHA
+	})
+}
+
+func (l *suiteRepairListener) state() cistore.State {
+	t := l.rig.t
+	t.Helper()
+	state, found, err := l.reader.Head(t.Context(), l.owner, l.repo, suiteListenerPR, readerSHA)
+	if err != nil || !found {
+		t.Fatalf("read the listener's head: found=%t err=%v", found, err)
+	}
+	return state
+}
+
+func (l *suiteRepairListener) count() uint64 {
+	t := l.rig.t
+	t.Helper()
+	info, err := l.rig.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: l.subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.State.Subjects[l.subject]
+}
+
+func (l *suiteRepairListener) requireUnsettled(stage string) {
+	t := l.rig.t
+	t.Helper()
+	state := l.state()
+	if ready, count := cistore.SettlementReady(state), l.count(); ready || count != 0 || state.EmittedCount != 0 || state.Claim != nil {
+		t.Errorf("listener %s: ready=%t, published=%d, emitted=%d, claim=%v, want a held head", stage, ready, count, state.EmittedCount, state.Claim)
+	}
+}
+
+func (l *suiteRepairListener) requireSettlement(ids ...uint64) {
+	t := l.rig.t
+	t.Helper()
+	testwait.Until(t, "the fresh suite reply to settle the listener head", func() (cistore.State, bool) {
+		state := l.state()
+		return state, state.SettledEmitted
+	})
+	if got := l.count(); got != 1 {
+		t.Fatalf("listener published %d settlements on %s, want one", got, l.subject)
+	}
+	msg, err := l.rig.js.GetLastMsg(bus.Stream, l.subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var summary cistore.Summary
+	if err := json.Unmarshal([]byte(envelope.Payload), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Repo != testRepo || summary.SHA != readerSHA || summary.Number != suiteListenerPR || len(summary.CheckRuns) != len(ids) {
+		t.Fatalf("unexpected settlement for the held head: %+v", summary)
+	}
+	for i, run := range summary.CheckRuns {
+		if run.ID != ids[i] || run.Conclusion != "success" {
+			t.Errorf("settlement run %d = %+v, want successful check %d", i, run, ids[i])
+		}
 	}
 }
 

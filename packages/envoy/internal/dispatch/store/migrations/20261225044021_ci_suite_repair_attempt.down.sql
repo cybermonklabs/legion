@@ -29,4 +29,6 @@ returns boolean language sql stable as $$
     ) n
 $$;
 
+drop function ci_suite_completion_bound(bigint, text, text, integer);
+
 alter table ci_check_suites drop column repair_attempt;

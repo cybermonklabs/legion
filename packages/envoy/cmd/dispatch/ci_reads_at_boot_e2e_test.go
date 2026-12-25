@@ -217,12 +217,23 @@ func missingActionsSuite(t *testing.T, tc missingSuiteScenario) {
 		"DISPATCH_APP_PEM_B64":     pem,
 		"DISPATCH_GITHUB_API_BASE": s.github.counter.URL(),
 	}
+	if tc.finishesLater && !tc.overlapsWorkflow {
+		s.env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "2s"
+	}
 	s.binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	s.start(t.Name())
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "missing-suite")
 	cieventstest.ServeForTest(t, s.database.Pool)
 	s.listener = startRulesListenerFrom(t, s.natsURL, "", "missing-suite")
+	// The repair consumer starts at the next message when created. It must already exist when the first answer arrives.
+	bootReadsAwaitFor(t, bound, "the listener to create its repair consumer before the first check", func() (string, bool) {
+		info, err := s.lane.js.ConsumerInfo(bus.Stream, bus.ListenerCIRepairsDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return info.Name, info.Name == bus.ListenerCIRepairsDurable
+	})
 	bucket := ciStateBucket(t, s.natsURL)
 	number := strconv.Itoa(pull.number)
 	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
@@ -365,6 +376,35 @@ func missingActionsSuite(t *testing.T, tc missingSuiteScenario) {
 		}
 		close(completedReply)
 		if !tc.overlapsWorkflow {
+			var lastRunSeq uint64
+			if err := s.database.Pool.QueryRow(ctx, `select max(stream_seq) from ci_check_runs
+				where repo = $1 and head_sha = $2 and check_suite_id = $3`, bootReadsRepo, pull.head, suiteID).Scan(&lastRunSeq); err != nil || lastRunSeq == 0 {
+				t.Fatalf("read the last check copy for the no-event control: sequence %d, error %v", lastRunSeq, err)
+			}
+			bootReadsAwaitFor(t, bound, "Dispatch to acknowledge the last check copy and drain its held reads", func() (string, bool) {
+				info, err := s.lane.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+				if err != nil {
+					return err.Error(), false
+				}
+				var held int
+				err = s.database.Pool.QueryRow(ctx, `select count(*) from ci_event_held
+					where effect = 'ci_read_check_suite'`).Scan(&held)
+				return fmt.Sprintf("acknowledged through %d, last check %d, held reads %d, error %v", info.AckFloor.Stream, lastRunSeq, held, err),
+					err == nil && info.AckFloor.Stream >= lastRunSeq && held == 0
+			})
+			s.awaitDeliveryPass()
+			if checks := missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"check_run.*"); checks != runReceipts {
+				t.Fatalf("the no-event control admitted %d check receipts, want the original %d", checks, runReceipts)
+			}
+			if workflows := missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"workflow_run.*"); workflows != 0 {
+				t.Fatalf("the no-event control admitted %d workflow receipts before any was sent", workflows)
+			}
+			gets, repairGETs := readCounts()
+			if gets != 1 || repairGETs != 1 {
+				t.Fatalf("Dispatch made %d targeted suite GETs (%d repairs) without further evidence, want only the initial GET", gets, repairGETs)
+			}
+			noSettlement("through delivery reconciliation with no new check or workflow evidence")
+			t.Logf("suite %d: GitHub now offers completion, but after delivery reconciliation there are no new receipts, reads, or settlements", suiteID)
 			sendWorkflow()
 		}
 	}

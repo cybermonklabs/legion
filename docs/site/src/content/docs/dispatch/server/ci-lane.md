@@ -188,14 +188,15 @@ Keep the lane suspended and use legacy serving while the images move.
 
 ## A planned shutdown of the copies
 
-Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
+Follow these steps before turning the copies off or starting an older listener:
 
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
 
-2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+2. Run `ci-lane suspend --generation <N> --id <id>` with the next control generation, and wait for it to exit 0.
 
-3. Only then turn the copies off, or roll the listener back.
+3. Wait for held suite reads and both JetStream repair consumers to drain as described in step 2 of [Rolling the targeted check suite repair](#rolling-the-targeted-check-suite-repair).
+   Then turn the copies off or start the older listener.
 
 ## Recovery
 
