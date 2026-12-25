@@ -135,6 +135,7 @@ async function modelList(env: Env, label: string, args: string[]) {
 }
 
 type OfferedTool = { type: string; name?: string; tools?: OfferedTool[] };
+type ResponseInput = { type: string; role?: string; content?: unknown; tools?: OfferedTool[] };
 type ModelRequest = { number: number; route?: string; model: string; title: boolean; session: string | null; offered: string[] };
 const requests: ModelRequest[] = [];
 const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -143,16 +144,19 @@ const fixture = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request)
   }
   const body = await request.json();
   const title = body.text?.format?.type === "json_schema";
-  const latest = JSON.stringify(body.input?.findLast((entry: { role: string }) => entry.role === "user")?.content) ?? "";
+  const input: ResponseInput[] = body.input ?? [];
+  const latest = JSON.stringify(input.findLast((entry) => entry.role === "user")?.content) ?? "";
   const route = title ? undefined : /\bCatalog probe ([a-z-]+)\b/.exec(latest)?.[1];
-  const tools: OfferedTool[] = body.tools ?? [];
+  const topLevelTools: OfferedTool[] = body.tools ?? [];
+  const additionalTools = input.filter((entry) => entry.type === "additional_tools");
+  const tools = [...topLevelTools, ...additionalTools.flatMap((entry) => entry.tools ?? [])];
   const offered = tools.flatMap((tool) => tool.tools
     ? tool.tools.map((entry) => `${tool.name}/${entry.name ?? entry.type}`)
     : [tool.name ?? tool.type]);
   const number = requests.length + 1;
   const record = { number, route, model: body.model, title, session: request.headers.get("session_id"), offered };
   requests.push(record);
-  appendFileSync(join(output, "model-requests.jsonl"), `${JSON.stringify({ ...record, tools })}\n`);
+  appendFileSync(join(output, "model-requests.jsonl"), `${JSON.stringify({ ...record, topLevelTools, additionalTools })}\n`);
   const id = `resp_${number}`;
   const item = {
     type: "message", role: "assistant", id: `msg_${number}`, status: "completed", phase: "final_answer",
