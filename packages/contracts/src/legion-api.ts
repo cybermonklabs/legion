@@ -810,23 +810,33 @@ const legionFlowLimit = z
   .regex(/^[1-9][0-9]*$/)
   .nullable();
 
-const legionFlowEntry = z.object({
-  id: z.number().int().positive(),
-  at: timestamp,
-  kind: z.enum(["start", "hold"]),
-  issue: issueKey,
-  runId: z.number().int().positive().nullable(),
-  repo: nonEmptyString,
-  inFlight: z.number().int().nonnegative(),
-  delivered: z.number().int().nonnegative(),
-  targetHours: nonEmptyString.nullable(),
-  limit: legionFlowLimit,
-  holdsOn: z.boolean(),
-  known: z.boolean(),
-  reasons: z.array(nonEmptyString),
-  force: z.boolean(),
-  resume: z.boolean(),
-});
+const legionFlowEntry = z
+  .object({
+    id: z.number().int().positive(),
+    at: timestamp,
+    kind: z.enum(["start", "hold"]),
+    issue: issueKey,
+    runId: z.number().int().positive().nullable(),
+    repo: nonEmptyString,
+    inFlight: z.number().int().nonnegative(),
+    delivered: z.number().int().nonnegative(),
+    targetHours: nonEmptyString.nullable(),
+    limit: legionFlowLimit,
+    holdsOn: z.boolean(),
+    known: z.boolean(),
+    reasons: z.array(nonEmptyString),
+    force: z.boolean(),
+    resume: z.boolean(),
+  })
+  .refine((entry) => (entry.kind === "start") === (entry.runId !== null), {
+    message: "runId names the run of a start entry and stands on no hold entry",
+  })
+  .refine((entry) => entry.kind === "start" || (!entry.force && !entry.resume), {
+    message: "force and resume mark only a start entry",
+  })
+  .refine((entry) => !(entry.force && entry.resume), {
+    message: "a start entry is a force start or a verification resume's start, never both",
+  });
 
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
