@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -26,24 +27,23 @@ import (
 // again each expiry while it runs.
 const deposedPullBound = 30 * time.Second
 
-// deposedPull holds the end reader of a partition before each of its pulls, once armed, until the
+// deposedPull holds every pull of a partition's end reader on fanout-a, once armed, until the
 // partition's end durable shows a delivery at or past the end put after the takeover, so the pull a
-// deposed owner left pending, not the new owner's, takes that end.
+// deposed owner left pending, not the new owner's, takes that end. It holds each pull, not only the
+// first after it is armed, since fanout-a's earlier owner of the partition may still be pulling.
 type deposedPull struct {
 	r         *Rig
 	partition uint32
 	armed     atomic.Bool
 	end       atomic.Uint64
 	took      atomic.Bool
-	over      atomic.Bool
 }
 
 // beforePull is the hold, store.EndReaderHooks.BeforePull.
 func (d *deposedPull) beforePull(partition uint32) {
-	if partition != d.partition || !d.armed.Load() || d.over.Load() {
+	if partition != d.partition || !d.armed.Load() || d.took.Load() {
 		return
 	}
-	defer d.over.Store(true)
 	for until := time.Now().Add(deposedPullBound); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
 		if end := d.end.Load(); end != 0 && d.delivered() >= end {
 			d.took.Store(true)
@@ -145,8 +145,12 @@ func TestMarksVMail4(t *testing.T) {
 	deposedA.Drop()
 	pull.armed.Store(true)
 	b.Proxy.Withhold(livenessSubject(taken), "")
-	// The deposed owner's pull takes the end but cannot apply or answer it, so the end takes effect only
-	// once the new owner's end reader reads it again.
+	// The deposed owner's state batches, which end on its checkpoint key, and its read of its owner key
+	// get no answer, so it never learns of the takeover and its end reader keeps a pull pending. Its
+	// mark writes and lane answers are dropped, so it cannot apply or answer the end that pull takes,
+	// and the end takes effect only once the new owner's end reader reads it again.
+	b.Proxy.Withhold("$KV."+native.FanoutBucket+"."+listenerwire.CheckpointKey(taken), "")
+	b.Proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+store.OwnerKey(taken)+`"`)
 	b.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
 	b.Proxy.DropPublishes(native.OwnerWakePrefix + nativeaccounts.RigOwner)
 	r.AwaitRuns(t, a, taken)
