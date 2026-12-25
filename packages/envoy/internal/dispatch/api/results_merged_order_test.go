@@ -324,6 +324,18 @@ func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
 		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
 }
 
+func TestAfterMergeResultsKeepAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A merge into main before promotion", mergeOrderBranchChecks)
+	const repo = "acme/widgets"
+	writeKnownMergeOnBase(t, rig.database, repo, 5, mergeOrderF5, issue, "main", mergeOrderM5)
+	writeHeadOnBase(t, rig.database, repo, 6, mergeOrderM5, "open", "", "release/1")
+
+	wantBases(t, "a release pull request uses the default-branch merge as its head",
+		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+}
+
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)

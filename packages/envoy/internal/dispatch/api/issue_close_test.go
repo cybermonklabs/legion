@@ -557,6 +557,18 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 	})
 }
 
+func TestAVerifiedCloseCountsAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLR")
+	plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true})}}
+	wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.seedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+	rig.protectedMerge(t, 70)
+	writeHeadOnBase(t, rig.database, closeRepo, 71, mergeCommit, "open", "", "release/1")
+
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+}
+
 func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
