@@ -372,7 +372,6 @@
 ["TestAParallelRetroWaitsOnItsOwnRun"]	120
 ["TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus"]	120
 ["TestAPassStartsAfterTheKeyTheLastPassStoppedOn"]	120
-["TestAPauseIsRefusedWhileAReleaseRuns"]	120
 ["TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits"]	120
 ["TestAPauseStopEndsTheStopOfTheClaimItsRowNames"]	120
 ["TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus"]	120

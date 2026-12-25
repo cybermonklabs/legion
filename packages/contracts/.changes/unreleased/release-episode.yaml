@@ -4,6 +4,6 @@ body: |-
   `fixtures/daemon-api/contracts/20261225104239_release-episode.json`) changes no answer's shape.
   A stopped claim's `bootStarts` in `LegionProjectReleaseResponse` and the state's
   `projectRelease` now says that the claim is eligible to start again when the release ends,
-  without a daemon boot, unless a project pause holds it. `POST /legion/v1/operator/project/release`
-  no longer answers `PROJECT_PAUSED`; `project-release-paused.json` keeps the body that daemons
-  below this entry served.
+  without a daemon boot, unless a project pause holds it. The release route no longer returns
+  `PROJECT_PAUSED`, and the two pause routes no longer return `PROJECT_RELEASING`.
+  The historical refusal fixtures still describe older daemons.

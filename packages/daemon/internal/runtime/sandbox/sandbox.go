@@ -986,6 +986,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located = append(located, *k.Locator)
 	}
 	r.adopt(located, len(errs) == 0)
+	if r.projectReleaseHolds != nil && r.projectReleaseHolds() {
+		return errors.Join(errs...)
+	}
 	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)

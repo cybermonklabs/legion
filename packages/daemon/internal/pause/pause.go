@@ -25,7 +25,6 @@ const (
 	CodeUnavailable    = "PAUSE_UNAVAILABLE"
 	CodeAlreadyPaused  = "PROJECT_ALREADY_PAUSED"
 	CodeNotPaused      = "PROJECT_NOT_PAUSED"
-	CodeReleasing      = "PROJECT_RELEASING"
 )
 
 var ErrReasonRequired = errors.New("a pause needs a reason")
@@ -158,22 +157,28 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	if err != nil {
 		return store.Pause{}, err
 	}
-	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
+	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, StopRow: StopRow}
+	noticeQueued := false
 	if tell {
-		req.Notice = pausedNotice
+		req.Notice = func(p store.Pause) (store.PauseRow, error) {
+			noticeQueued = true
+			return pausedNotice(p)
+		}
 	}
 	var (
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
 	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		noticeQueued = false
+		req.At = s.now()
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
 		}
-		made, stops := pause, asked
+		made, stops, told := pause, asked, noticeQueued
 		pg.OnCommit(ctx, func() {
-			s.logPaused(made, stops, tell)
+			s.logPaused(made, stops, told)
 			s.owed.pauseCommitted(made, stops)
 		})
 		return nil

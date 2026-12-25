@@ -450,7 +450,19 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {
-		s.relaunchUnfinished(unfinished, deaths, reconciled)
+		release := s.plan.release
+		release.publishMu.Lock()
+		if release.held() {
+			sent := sync.OnceFunc(func() { s.relaunchUnfinished(unfinished, deaths, reconciled) })
+			previous := release.unmarked
+			release.unmarked = func() {
+				previous()
+				sent()
+			}
+		} else {
+			s.relaunchUnfinished(unfinished, deaths, reconciled)
+		}
+		release.publishMu.Unlock()
 	}
 	return nil
 }

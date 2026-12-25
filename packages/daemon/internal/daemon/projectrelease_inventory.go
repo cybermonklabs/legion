@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -14,7 +15,14 @@ func (r *projectReleaser) inventory(run *releaseRun, sandboxes []runtime.Project
 	pods, others := r.listSandboxes(run, sandboxes)
 	run.mu.Lock()
 	defer run.mu.Unlock()
+	listed := make(map[claim.Token]bool, len(run.result.Claims))
+	for _, c := range run.result.Claims {
+		listed[c.Token] = true
+	}
 	for _, c := range run.stop {
+		if listed[c.Token] {
+			continue
+		}
 		run.result.Claims = append(run.result.Claims, api.ReleasedClaim{Token: c.Token, Issue: c.Issue, Role: c.Role, Session: c.Session})
 	}
 	return pods, others
@@ -29,11 +37,20 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 	defer run.mu.Unlock()
 	var pods []*releasePod
 	var others []int
+	previous := make(map[string]int, len(run.result.Sandboxes))
+	for i, line := range run.result.Sandboxes {
+		previous[line.Name] = i
+	}
 	for _, s := range sandboxes {
-		i := len(run.result.Sandboxes)
+		i, exists := previous[s.Name]
 		line := api.ReleasedSandbox{Name: s.Name, Kind: s.Kind, Issue: s.Issue, Outcome: api.ReleaseWaiting,
 			OtherImage: s.Kind == runtime.ProjectSandboxIssue && s.PodUID != "" && !s.ConfiguredImage}
-		run.result.Sandboxes = append(run.result.Sandboxes, line)
+		if exists {
+			run.result.Sandboxes[i] = line
+		} else {
+			i = len(run.result.Sandboxes)
+			run.result.Sandboxes = append(run.result.Sandboxes, line)
+		}
 		if s.Kind != runtime.ProjectSandboxIssue {
 			others = append(others, i)
 			continue
@@ -42,6 +59,17 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 		pods = append(pods, pod)
 	}
 	return pods, others
+}
+
+func (r *projectReleaser) recordAbsentSandboxes(run *releaseRun, present map[string]bool) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	for i := range run.result.Sandboxes {
+		line := &run.result.Sandboxes[i]
+		if line.Outcome == api.ReleaseWaiting && !present[line.Name] {
+			line.Outcome, line.Reason = api.ReleaseDeleted, ""
+		}
+	}
 }
 
 func inTurn(claims []supervise.ClaimView) bool {

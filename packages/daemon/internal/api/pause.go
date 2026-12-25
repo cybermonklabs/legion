@@ -151,10 +151,7 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 		return
 	}
 	began, err := s.pause.Pause(r.Context(), by, reason)
-	var (
-		standing  *store.AlreadyPausedError
-		releasing *store.ProjectReleasingError
-	)
+	var standing *store.AlreadyPausedError
 	switch {
 	case err == nil:
 		s.writeAnswer(w, r, answer, http.StatusOK, ProjectPauseResponse{Pause: pauseViewOf(began)})
@@ -168,12 +165,6 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 				"the project is already paused (%s); this pause changed nothing", describePause(standing.Standing))},
 			Pause: &view,
 		})
-	case errors.As(err, &releasing):
-		release := releasing.Release
-		s.log.Info("api: refused a pause: a project release runs", "release", release.ID, "by", string(by.Kind), "by_session", by.Session)
-		s.writeFailure(w, r, http.StatusConflict, pause.CodeReleasing, fmt.Sprintf(
-			"project release %d runs (started %s, bound %s): it stops each pod's roles and deletes the pod, and a pause and a project release refuse each other; nothing was paused and no role was stopped. Pause once the release has finished (legion project release reads it)",
-			release.ID, release.StartedAt.UTC().Format(time.RFC3339), release.BoundAt.UTC().Format(time.RFC3339)))
 	default:
 		s.logRequestFailure(r, err, "api: the project's pause failed", "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusInternalServerError, "PAUSE_FAILED", "the project's pause failed: "+err.Error())

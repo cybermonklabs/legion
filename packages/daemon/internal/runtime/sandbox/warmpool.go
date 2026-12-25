@@ -297,7 +297,7 @@ func (r *Runtime) storedGuests() []*sandbox {
 // issue that finds none ready gets a pod of its own. Passes never overlap (keepWarmPoolEvery), so
 // no pass sees another's make half done.
 func (r *Runtime) keepWarmPool(ctx context.Context) {
-	if !r.synced() {
+	if !r.synced() || r.projectPaused() || r.projectReleaseHolds != nil && r.projectReleaseHolds() {
 		return
 	}
 	type pool struct {
@@ -412,6 +412,12 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 	}
 	creating, cancel := call(ctx)
 	defer cancel()
+	if err := r.releaseHolds("create a warm Sandbox"); err != nil {
+		return err
+	}
+	if r.projectPaused() {
+		return nil
+	}
 	created, err := r.sandboxClient().Create(creating, object, metav1.CreateOptions{})
 	if err != nil {
 		return fmt.Errorf("create warm pod %s: %w", name, err)
@@ -433,6 +439,12 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 		Data: map[string][]byte{LauncherTokenFile: []byte(token)},
 	}); err != nil {
 		return fmt.Errorf("write warm pod %s's pool Secret: %w", name, err)
+	}
+	if r.projectPaused() {
+		return nil
+	}
+	if err := r.releaseHolds("start a warm pod"); err != nil {
+		return err
 	}
 	// No annotation is named: a merge patch's null annotations would remove the repository's.
 	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}); err != nil {

@@ -33,7 +33,7 @@ func (l *servingLatch) reach() { l.served.Store(true) }
 
 func (l *servingLatch) serving() bool { return l.served.Load() }
 
-func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, quota *gitHubQuotaListener) error {
+func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, quota *gitHubQuotaListener, releaseAtBoot store.ProjectRelease) error {
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
 	var handlers []intake.Handler
 	var client dispatch.Client
@@ -91,8 +91,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 		p.release.publishMu.Lock()
+		unmarked := p.release.unmarked
 		p.release.unmarked = func() {
-			s.supervisor.sendHeldTasks()
+			unmarked()
 			nudge(keeper.releaseEnded)
 		}
 		p.release.publishMu.Unlock()
@@ -103,6 +104,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
+	}
+	releaser := newProjectReleaser(s, st, workflow)
+	if p.release.held() {
+		if err := releaser.continueRelease(ctx, releaseAtBoot); err != nil {
+			listener.Close()
+			return err
+		}
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                   state,
@@ -162,7 +170,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged:      roleHoldersChanged,
 		ClaimActivity:           st,
 		ProjectReleaseHolds:     p.release.held,
-		ProjectRelease:          newProjectReleaser(s, st, workflow),
+		ProjectRelease:          releaser,
 		GateRegistrationRead:    p.gateRegistrationRead,
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,

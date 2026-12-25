@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -298,14 +297,13 @@ func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {
 	})
 
 	rig.restart()
-	t.Run("a later GET after a restart says a boot ended it", func(t *testing.T) {
-		ended, _ := rig.readRelease()
-		if ended.ID != release.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot || ended.EndedAt == nil || ended.FinishedAt == nil {
-			t.Fatalf("the release after the restart reads %+v, want release %d ended by a boot", ended, release.ID)
+	t.Run("a restart preserves the committed completion", func(t *testing.T) {
+		got, _ := rig.readRelease()
+		if got.ID != release.ID || got.FinishedAt == nil || !got.FinishedAt.Equal(*release.FinishedAt) || got.EndedAt != nil || got.EndedBy != "" {
+			t.Fatalf("the release after restart reads %+v, want the original completion of episode %d", got, release.ID)
 		}
-		served, ok := rig.stateRelease().(map[string]any)
-		if !ok || served["endedBy"] != string(store.ProjectReleaseEndedByBoot) {
-			t.Fatalf("the state after the restart carries %v, want the release ended by a boot", served)
+		if served, ok := rig.stateRelease().(map[string]any); !ok || served["endedBy"] != nil {
+			t.Fatalf("the state after restart carries %v, want no endedBy on the completed release", served)
 		}
 	})
 }

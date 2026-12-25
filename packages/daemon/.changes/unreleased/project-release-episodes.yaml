@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   A project release holds only that project's starts and only while the release is active.
-  Eligible work can resume when the episode ends, including after a missed completion notice.
+  Eligible work can resume when the episode ends, including after a missed completion notice. A restart continues an active release at its original bound instead of ending it.
   An operator can release a paused project's pods without ending the pause. To move clusters, pause the project, release its pods, check that the source is empty, then resume on the destination.
-  A new pause is still refused while a release is active.
+  A pause can start during a release without asking roles to stop. It holds starts after the release completes until the operator resumes.
   Issue completion deletes the pod through its own event without a periodic idle pass.

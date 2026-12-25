@@ -251,14 +251,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
-	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
+	releaseAtBoot, foundRelease, err := st.ReadProjectRelease(boot, plan.project)
 	if err != nil {
 		st.Close()
 		return err
 	}
-	if ended > 0 {
-		log.Info("legion daemon: boot suspended the previous process's active project release",
-			"project", cfg.Project, "releases", ended)
+	recoveringRelease := foundRelease && releaseAtBoot.Runs()
+	if recoveringRelease {
+		plan.release.mark()
 	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
@@ -423,7 +423,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}
-	if plan.probe != nil {
+	if plan.probe != nil && !recoveringRelease {
 		report, err := plan.probe(ctx, s.runtime)
 		if err != nil {
 			s.stop()
@@ -593,7 +593,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota, releaseAtBoot)
 			if err != nil {
 				s.halt(err)
 			}

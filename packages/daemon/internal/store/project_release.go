@@ -166,20 +166,6 @@ func (s *Store) FinishProjectRelease(ctx context.Context, id int64, result json.
 	return nil
 }
 
-func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at time.Time) (int64, error) {
-	var ended int64
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update project_releases set ended_at = $2, ended_by = $3
-			where project = $1 and finished_at is null and ended_at is null`, project, at, ProjectReleaseEndedByBoot)
-		ended = tag.RowsAffected()
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("end the project releases of %s at the boot: %w", project, err)
-	}
-	return ended, nil
-}
-
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {
 	var (
 		release ProjectRelease

@@ -144,15 +144,17 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		if open {
 			return &AlreadyPausedError{Standing: standing}
 		}
-		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
+		_, releasing, err := runningProjectReleaseTx(ctx, tx, token)
+		if err != nil {
 			return err
-		} else if runs {
-			return &ProjectReleasingError{Release: running}
 		}
 		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
 			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
+		}
+		if releasing {
+			return nil
 		}
 		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
 		if err != nil {
@@ -198,6 +200,10 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 		if err != nil {
 			return err
 		}
+		overlap, err := pauseBeganDuringRelease(ctx, tx, held)
+		if err != nil || overlap {
+			return err
+		}
 		asked, err = askPauseStopsTx(ctx, tx, held, claims, at, stopRow)
 		return err
 	})
@@ -215,6 +221,10 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 		if err != nil {
 			return err
 		}
+		overlap, err := pauseBeganDuringRelease(ctx, tx, held)
+		if err != nil || overlap {
+			return err
+		}
 		token, err := claim.ProjectToken(held.Project)
 		if err != nil {
 			return err
@@ -230,6 +240,19 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 		return nil, fmt.Errorf("ask pause %d's stops of the live claims: %w", pause, err)
 	}
 	return asked, nil
+}
+
+func pauseBeganDuringRelease(ctx context.Context, tx pgx.Tx, paused Pause) (bool, error) {
+	project, err := claim.ProjectToken(paused.Project)
+	if err != nil {
+		return false, err
+	}
+	var overlap bool
+	err = tx.QueryRow(ctx, `select exists (select 1 from project_releases
+		where project = $1 and started_at <= $2
+		and (coalesce(finished_at, ended_at) is null or coalesce(finished_at, ended_at) >= $2))`,
+		project, paused.Since).Scan(&overlap)
+	return overlap, err
 }
 
 func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,

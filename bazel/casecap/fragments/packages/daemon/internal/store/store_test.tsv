@@ -110,7 +110,6 @@
 ["TestAPanicInTheBodyGivesItsConnectionBack"]	300
 ["TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey"]	300
 ["TestAPauseClaimKeepsACompletionCommittedWhileItWaits"]	300
-["TestAPauseIsRefusedWhileAProjectReleaseRuns"]	300
 ["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]	300
 ["TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows"]	300
 ["TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved"]	300
@@ -118,7 +117,6 @@
 ["TestAProjectIsFreeOnceItsHolderLetsGo"]	300
 ["TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted"]	300
 ["TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted"]	300
-["TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot"]	300
 ["TestAProviderErrorsLadderAndItsRunRoundTrip"]	300
 ["TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157"]	300
 ["TestAPullRequestRecordedBefore0060NamesNoStartOfItsMoves"]	300

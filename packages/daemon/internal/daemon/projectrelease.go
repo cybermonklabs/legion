@@ -212,6 +212,23 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	return view, true, err
 }
 
+func (r *projectReleaser) continueRelease(ctx context.Context, release store.ProjectRelease) error {
+	if r.pods == nil || r.noWorkflow {
+		return fmt.Errorf("cannot continue project release %d without its pod runtime and workflow", release.ID)
+	}
+	view, err := api.ProjectReleaseResponseOf(release)
+	if err != nil {
+		return err
+	}
+	stop, err := r.store.ProjectReleaseStopSet(ctx, r.project)
+	if err != nil {
+		return err
+	}
+	r.run = &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals()}
+	go r.release(r.run)
+	return nil
+}
+
 func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse, bool, error) {
 	release, found, err := r.store.ReadProjectRelease(ctx, r.project)
 	if err != nil || !found {
@@ -296,7 +313,9 @@ func (r *projectReleaser) takeUnlisted(ctx context.Context, run *releaseRun, lis
 			unlisted = append(unlisted, s)
 			names = append(names, s.Name)
 		}
+		seen[s.Name] = true
 	}
+	r.recordAbsentSandboxes(run, seen)
 	if len(unlisted) == 0 {
 		return nil, nil
 	}

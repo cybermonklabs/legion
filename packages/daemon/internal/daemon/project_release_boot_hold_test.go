@@ -66,13 +66,17 @@ func TestASecondDaemonDuringAReleaseLeavesItUnended(t *testing.T) {
 			read, found, err, release.ID)
 	}
 
+	finished := time.Now().UTC().Truncate(time.Microsecond)
+	if err := st.FinishProjectRelease(ctx, release.ID, []byte(`{}`), finished); err != nil {
+		t.Fatalf("commit the live daemon's release completion before it stops: %v", err)
+	}
 	live.stop()
 	if answer := testwait.Receive(t, "the second daemon's start once the live daemon stopped", waiting.answers); !errors.Is(answer, errServed) {
 		t.Fatalf("the second daemon = %v once the live daemon stopped, want it to serve", answer)
 	}
-	if read, found, err := st.ReadProjectRelease(ctx, project); err != nil || !found || read.ID != release.ID || read.EndedAt.IsZero() ||
-		read.EndedBy != store.ProjectReleaseEndedByBoot {
-		t.Fatalf("the release once the second daemon served = %+v (found %t, %v), want release %d ended by its boot", read, found, err, release.ID)
+	if read, found, err := st.ReadProjectRelease(ctx, project); err != nil || !found || read.ID != release.ID ||
+		!read.FinishedAt.Equal(finished) || !read.EndedAt.IsZero() {
+		t.Fatalf("release after the second daemon started = %+v (found %t, %v), want episode %d's original completion", read, found, err, release.ID)
 	}
 	if err := waiting.stop(t); err != nil {
 		t.Errorf("the second daemon = %v at its stop, want a clean stop", err)

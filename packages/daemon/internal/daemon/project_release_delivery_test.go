@@ -96,11 +96,8 @@ func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time,
 	if err != nil {
 		t.Fatalf("encode the release's result: %v", err)
 	}
-	if err := r.st.FinishProjectRelease(ctx, release.ID, encoded, startedAt.Add(10*time.Minute)); err != nil {
+	if err := r.st.FinishProjectRelease(ctx, release.ID, encoded, endedAt); err != nil {
 		t.Fatalf("finish the project release: %v", err)
-	}
-	if _, err := r.st.EndProjectReleasesAtBoot(ctx, "legion", endedAt); err != nil {
-		t.Fatalf("end the project release at the boot: %v", err)
 	}
 }
 
