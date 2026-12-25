@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -59,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -1592,7 +1594,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // unwrapped included, so refuseLimitedToken, which wraps every route, and the state gates and the
 // session check, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
-	handler := s.routeLayers(route)
+	handler := s.withCookieReads(route, s.routeLayers(route))
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
@@ -2157,7 +2159,118 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
 	}
-	return s.deps.Identity.Login(r)
+	reads, _ := r.Context().Value(cookieRequestReadsKey{}).(*cookieRequestReads)
+	if reads == nil || reads.prefetched.Load() != nil {
+		return s.deps.Identity.Login(r)
+	}
+	signIn, cookie := s.deps.Identity.(identity.CookieIdentity)
+	pgSessions, postgres := signIn.Sessions.(*peoplestore.PgSessionStore)
+	if !cookie || !postgres {
+		return s.deps.Identity.Login(r)
+	}
+	sessions := &cookieSessionReads{PgSessionStore: pgSessions, key: reads.key, lease: s.keyLease()}
+	signIn.Sessions = sessions
+	login, err := signIn.Login(r)
+	if err != nil {
+		return login, err
+	}
+	result := sessions.prefetched.Load()
+	if result == nil && reads.key != "" && !sessions.readGeneration.Load() {
+		batch, queued := queueCookieReads(login, reads.key, sessions.lease)
+		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err == nil {
+			result = queued
+		}
+	}
+	if result != nil && result.viewer.Person == model.CanonicalLogin(login) {
+		reads.prefetched.CompareAndSwap(nil, result)
+	}
+	return login, nil
+}
+
+type cookieRequestReadsKey struct{}
+
+type cookieRequestReads struct {
+	key        string
+	prefetched atomic.Pointer[cookieReadResult]
+}
+
+type cookieReadResult struct {
+	viewer   model.Viewer
+	key      string
+	inFlight bool
+}
+
+func prefetchedCookieReads(ctx context.Context) *cookieReadResult {
+	if reads, _ := ctx.Value(cookieRequestReadsKey{}).(*cookieRequestReads); reads != nil {
+		return reads.prefetched.Load()
+	}
+	return nil
+}
+
+func (s *server) withCookieReads(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	signIn, cookie := s.deps.Identity.(identity.CookieIdentity)
+	if _, postgres := signIn.Sessions.(*peoplestore.PgSessionStore); !cookie || !postgres || s.deps.Store == nil {
+		return next
+	}
+	keyed, bodyLimit := keyedMethod(route), route.BodyLimit.Bytes
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !auth.HasSessionCookie(r) {
+			next(w, r)
+			return
+		}
+		reads := &cookieRequestReads{}
+		if keyed && r.ContentLength <= bodyLimit {
+			if key, _, err := requestKeyHeader(r); err == nil {
+				reads.key = key
+			}
+		}
+		ctx := context.WithValue(r.Context(), cookieRequestReadsKey{}, reads)
+		ctx = access.WithPrefetchedBrowserViewer(ctx, s.deps.Store.Pool, personCredential, func() *model.Viewer {
+			if result := reads.prefetched.Load(); result != nil {
+				return &result.viewer
+			}
+			return nil
+		})
+		next(w, r.WithContext(ctx))
+	}
+}
+
+type cookieSessionReads struct {
+	*peoplestore.PgSessionStore
+	key            string
+	lease          time.Duration
+	readGeneration atomic.Bool
+	prefetched     atomic.Pointer[cookieReadResult]
+}
+
+// CurrentSessionGeneration batches request reads on a session cache miss.
+// If a batched statement fails, let each layer report its own lookup error.
+func (s *cookieSessionReads) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	s.readGeneration.Store(true)
+	batch, result := queueCookieReads(login, s.key, s.lease)
+	generation, found, err := s.PgSessionStore.CurrentSessionGenerationWithReads(ctx, login, batch)
+	if err != nil {
+		return s.PgSessionStore.CurrentSessionGeneration(ctx, login)
+	}
+	if found {
+		s.prefetched.Store(result)
+	}
+	return generation, found, nil
+}
+
+func queueCookieReads(login, key string, lease time.Duration) (*pgx.Batch, *cookieReadResult) {
+	result := &cookieReadResult{key: key}
+	batch := &pgx.Batch{}
+	access.QueueBrowserViewer(batch, login, &result.viewer)
+	if key != "" {
+		batch.Queue(requestKeyInFlightSQL, requestKeyInFlightArgs(model.CanonicalLogin(login), key, lease)...).
+			QueryRow(func(row pgx.Row) error {
+				var err error
+				result.inFlight, err = scanRequestKeyInFlight(row)
+				return err
+			})
+	}
+	return batch, result
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
@@ -2293,10 +2406,10 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // the one the page's admission signs in (pageCallerOf), from the two credentials a page presents:
 // the person at a browser, or the owner of a personal token, which an agent's page sends as its
 // bearer. A broker token is no page's credential, since each of its requests needs a fresh proof
-// (ciphertoken.Presented), so it names nobody who pressed a write. A request whose caller is another
-// person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
-// its Idempotency-Key is read, so its key is untouched. A caller that resolves to nobody (a lapsed
-// cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
+// (ciphertoken.Presented), so it names nobody who pressed a write. A request authenticated as
+// another person or under a credential that names no person is answered 409 LOGIN_CHANGED
+// before its handler runs or its Idempotency-Key is claimed. A caller that resolves to nobody
+// (a lapsed cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
 // keyed write, the handler's for any other - so a write a session lapsed under waits for the
 // sign-in that follows. A request without the header - the dispatch command, an agent, a script -
 // is not checked. Logins are compared as model.CanonicalLogin compares them.

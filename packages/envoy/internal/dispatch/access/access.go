@@ -29,6 +29,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -621,8 +623,36 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 	return credential, nil
 }
 
-// Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
-// caller as optionalActor resolved it, with its credential: one that carries none is refused with
+type prefetchedBrowserViewerKey struct{}
+
+type prefetchedBrowserViewer struct {
+	pool       *store.Pool
+	credential *model.Credential
+	load       func() *model.Viewer
+}
+
+// WithPrefetchedBrowserViewer shares a browser's request-level access read.
+// Transactional readers still need the view from their own snapshot and writes.
+func WithPrefetchedBrowserViewer(ctx context.Context, pool *store.Pool, credential *model.Credential, load func() *model.Viewer) context.Context {
+	return context.WithValue(ctx, prefetchedBrowserViewerKey{}, prefetchedBrowserViewer{pool, credential, load})
+}
+
+// QueueBrowserViewer queues the same access rule Resolve uses for a browser
+// so it can run beside that person's session check.
+func QueueBrowserViewer(batch *pgx.Batch, login string, viewer *model.Viewer) {
+	login = model.CanonicalLogin(login)
+	credential := visibilityCredential{Person: &login}
+	batch.Queue(VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
+		QueryRow(func(row pgx.Row) error {
+			var err error
+			*viewer, err = scanViewer(row, credential)
+			return err
+		})
+}
+
+// Resolve answers what actor may see from VisibleProjectsSQL, reusing a
+// prefetched browser viewer only for the same pool, person and credential.
+// actor is the request's caller as optionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser only when it is a person acting with no
@@ -647,6 +677,17 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
+	if prefetched, ok := ctx.Value(prefetchedBrowserViewerKey{}).(prefetchedBrowserViewer); ok &&
+		q == prefetched.pool && actor.Credential == prefetched.credential &&
+		credential.Person != nil && !credential.Agent && !credential.Broker && len(credential.Listed) == 0 {
+		if viewer := prefetched.load(); viewer != nil && viewer.Person == *credential.Person {
+			return *viewer, nil
+		}
+	}
+	return scanViewer(q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed), credential)
+}
+
+func scanViewer(row pgx.Row, credential visibilityCredential) (model.Viewer, error) {
 	var viewer model.Viewer
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
@@ -655,8 +696,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	if err := row.Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {

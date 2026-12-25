@@ -262,7 +262,13 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		login := requestKeyLogin(actor, human)
-		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
+		var inFlight bool
+		if prefetched := prefetchedCookieReads(r.Context()); prefetched != nil && human &&
+			actor.Credential == personCredential && prefetched.viewer.Person == login && prefetched.key == key {
+			inFlight = prefetched.inFlight
+		} else {
+			inFlight, err = s.requestKeyInFlight(r.Context(), login, key)
+		}
 		if err != nil {
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
@@ -719,13 +725,23 @@ func (held heldRequestKey) storedSuccess() []byte {
 	return held.response
 }
 
+const requestKeyInFlightSQL = `
+	select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
+	from request_keys
+	where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
+`
+
+func requestKeyInFlightArgs(login, key string, lease time.Duration) []any {
+	return []any{login, key, lease.Seconds(), contracts.IdempotencyKeyTTL.Seconds()}
+}
+
 func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (bool, error) {
+	return scanRequestKeyInFlight(s.deps.Store.Pool.QueryRow(ctx, requestKeyInFlightSQL, requestKeyInFlightArgs(login, key, s.keyLease())...))
+}
+
+func scanRequestKeyInFlight(row pgx.Row) (bool, error) {
 	var inFlight bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select status is null and coalesce(leased_at >= now() - make_interval(secs => $3), false)
-		from request_keys
-		where login = $1 and idempotency_key = $2 and created_at >= now() - make_interval(secs => $4)
-	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(&inFlight)
+	err := row.Scan(&inFlight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

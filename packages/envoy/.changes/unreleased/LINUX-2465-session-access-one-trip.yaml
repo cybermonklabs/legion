@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch batches browser session generation and project access reads. A keyed write includes its key's in-flight lookup in the same batch.
+time: 2026-12-25T14:47:48Z
+custom:
+  Issue: LINUX-2465

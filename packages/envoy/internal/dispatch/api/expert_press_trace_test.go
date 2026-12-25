@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -32,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestExpertPressStatementCounts(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
@@ -68,20 +68,20 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCountsNoTrees:   4,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
+		"cookie-get-ask":             10,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
-		"cookie-post-answer":         12,
-		"cookie-post-comment":        11,
-		expertPressSendName:          12,
-		expertPressBlockAnswer:       17,
-		expertPressBlockAnswerChange: 21,
-		expertPressAskReply:          12,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
-		meInboxCookieCounts:          4,
-		meInboxCookieCountsNoTrees:   4,
+		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
+		"cookie-post-answer":         10,
+		"cookie-post-comment":        9,
+		expertPressSendName:          10,
+		expertPressBlockAnswer:       15,
+		expertPressBlockAnswerChange: 19,
+		expertPressAskReply:          10,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
+		meInboxCookieCounts:          3,
+		meInboxCookieCountsNoTrees:   3,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -99,16 +99,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				_, trace := rig.traced(t, tc)
-				trace.mu.Lock()
-				defer trace.mu.Unlock()
-				viewerReads := 0
-				for _, event := range trace.events {
-					if event.kind == expertPressQuery && event.sql == access.VisibleProjectsSQL && !event.failed {
-						viewerReads++
-					}
-				}
-				if viewerReads != 1 {
-					t.Errorf("standalone viewer gate queries = %d, want 1", viewerReads)
+				if got := trace.statementKinds(func(sql string) bool { return sql == access.VisibleProjectsSQL }); len(got) != 1 {
+					t.Errorf("standalone viewer gate queries = %d, want 1", len(got))
 				}
 			})
 		}
@@ -298,6 +290,7 @@ func (rig *expertPressRig) settle(t *testing.T, artifactID string) {
 }
 
 type expertPressRig struct {
+	server    *server
 	database  *store.Store
 	handler   http.Handler
 	documents *docs.Service
@@ -310,6 +303,11 @@ type expertPressRig struct {
 }
 
 func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string) *expertPressRig {
+	t.Helper()
+	return newExpertPressRigWithCache(t, database, sessionsJSON, nil)
+}
+
+func newExpertPressRigWithCache(t *testing.T, database *store.Store, sessionsJSON string, cache *identity.Cache) *expertPressRig {
 	t.Helper()
 	rig := &expertPressRig{database: database}
 	listener, sends := newBroadcastListener(t, sessionsJSON, rig.sendTrace.listenerRequestReceived)
@@ -330,11 +328,12 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
-		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
 		relay:    true,
 	})
+	rig.server = served
 	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
 		if write.PostKind != model.IntentPostMessage {
 			return
@@ -481,6 +480,7 @@ type expertPressSpanKind string
 const (
 	expertPressQuery             expertPressSpanKind = "db_query"
 	expertPressBatch             expertPressSpanKind = "db_batch"
+	expertPressBatchStatement    expertPressSpanKind = "db_batch_statement_cumulative"
 	expertPressAcquire           expertPressSpanKind = "db_pool_acquire"
 	expertPressListenerFirstByte expertPressSpanKind = "fake_listener_client_to_first_byte"
 )
@@ -546,7 +546,7 @@ func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 func (expertPressTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
 		span.trace.statementCounter.TraceBatchQuery(ctx, conn, data)
-		span.record("db_batch_statement_cumulative", data.SQL, conn, data.Err)
+		span.record(expertPressBatchStatement, data.SQL, conn, data.Err)
 	}
 }
 
@@ -683,4 +683,140 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 		}
 	}
 	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
+}
+
+func TestCookiePrefetchKeepsViewerCredential(t *testing.T) {
+	t.Parallel()
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	_, err := rig.database.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee, visibility)
+		values ('HIDDEN', 'Private project', $1, 'private')
+	`, signedInLogin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('HIDDEN', 'person', $1, jsonb_build_object('kind', 'user', 'id', $1::text))
+	`, signedInLogin); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/_test/cookie-viewer"
+	route := apiRoute{Version: apiV1, routeRow: routeRow{
+		Method: http.MethodGet, Pattern: path, Auth: authBrowser,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			actor, _, err := rig.server.optionalActor(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			browser, err := rig.server.viewerOf(r.Context(), actor)
+			if err != nil || !viewerReads(browser, "HIDDEN") {
+				t.Fatalf("the browser's viewer = %+v, err = %v", browser, err)
+			}
+			agent := actor
+			agent.Act = &model.ActorAct{}
+			agent.Credential = &model.Credential{}
+			limited, err := rig.server.viewerOf(r.Context(), agent)
+			if err != nil || limited.Person != signedInLogin || viewerReads(limited, "HIDDEN") {
+				t.Fatalf("the same person's agent viewer = %+v, err = %v; want no HIDDEN", limited, err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		},
+	}}
+	rig.handler = rig.server.routeHandler(route)
+	_, trace := rig.traced(t, expertPressCase{method: http.MethodGet, path: path, status: http.StatusNoContent})
+	if got := trace.statementKinds(func(sql string) bool { return sql == access.VisibleProjectsSQL }); !slices.Equal(got, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}) {
+		t.Errorf("viewer lookups = %v, want one batched browser query and one separate agent query", got)
+	}
+}
+
+func TestCookiePrefetchKeepsRequestKeyLoginAndKey(t *testing.T) {
+	t.Parallel()
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	const path, held = "/api/v1/_test/cookie-key", "held"
+	holdKeyInFlight(t, rig.database, signedInLogin, held, path, "original digest")
+	for _, tc := range []struct {
+		name, login, key string
+		status           int
+		lookups          []expertPressSpanKind
+	}{
+		{"matching", signedInLogin, held, http.StatusConflict, []expertPressSpanKind{expertPressBatchStatement}},
+		{"different key", signedInLogin, "fresh", http.StatusCreated, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
+		{"different login", "other@example.com", held, http.StatusCreated, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := v1Route(rig.server, routeDecl{Method: http.MethodPost, Pattern: path, Auth: authBrowser}, nil)
+			route.Handler = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) }
+			route.KeyedFor = func(r *http.Request) (keyedRoute, bool) {
+				r.Header.Set(contracts.IdempotencyKeyHeader, tc.key)
+				caller := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+				caller.actor.ID = tc.login
+				*r = *r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, caller))
+				return keyedRoute{}, false
+			}
+			trace := &expertPressRequestTrace{}
+			const payload = `{"test":true}`
+			body := strings.NewReader(payload)
+			request := httptest.NewRequest(http.MethodPost, path, body)
+			request = request.WithContext(context.WithValue(t.Context(), expertPressTraceKey{}, trace))
+			request.AddCookie(rig.cookie)
+			request.Header.Set(contracts.IdempotencyKeyHeader, `"held"`)
+			request.Header.Set("Expect", "100-continue")
+			response := httptest.NewRecorder()
+			rig.server.routeHandler(route).ServeHTTP(response, request)
+			if response.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", response.Code, tc.status, response.Body.String())
+			}
+			if tc.status == http.StatusConflict {
+				if body.Len() != len(payload) {
+					t.Errorf("the in-flight repeat read %d bytes before refusing a client waiting to continue", len(payload)-body.Len())
+				}
+				if code, _ := refusalOf(t, response); code != contracts.IdempotencyKeyInFlight {
+					t.Fatalf("refusal = %s, want %s", code, contracts.IdempotencyKeyInFlight)
+				}
+			}
+			got := trace.statementKinds(func(sql string) bool {
+				return strings.HasPrefix(strings.TrimSpace(sql), "select status is null and coalesce(leased_at")
+			})
+			if !slices.Equal(got, tc.lookups) {
+				t.Errorf("in-flight lookups = %v, want %v", got, tc.lookups)
+			}
+		})
+	}
+}
+
+func TestCachedCookieBatchesViewerAndRequestKey(t *testing.T) {
+	t.Parallel()
+	cache := identity.NewCache(clocktest.New(time.Now()))
+	rig := newExpertPressRigWithCache(t, storetest.Open(t), agentSessions, cache)
+	issueKey, _ := seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
+	if _, held := cache.Session(signedInLogin); !held {
+		t.Fatal("the fixture did not cache the cookie's session generation")
+	}
+
+	const comment, push = "cached-cookie-post-comment", "cached-cookie-get-push"
+	rig.wantStatements = map[string]int{comment: 46, push: 0}
+	rig.wantRoundTrips = map[string]int{comment: 9, push: 0}
+	_, trace := rig.traced(t, expertPressCase{
+		name: comment, method: http.MethodPost, path: "/api/v1/issues/" + issueKey + "/comments",
+		body: map[string]string{"body": expertPressNewComment}, status: http.StatusCreated,
+	})
+	if got := trace.statementKinds(func(sql string) bool {
+		return sql == access.VisibleProjectsSQL || strings.Contains(sql, "select status is null and coalesce(leased_at")
+	}); !slices.Equal(got, []expertPressSpanKind{expertPressBatchStatement, expertPressBatchStatement}) {
+		t.Errorf("cached cookie viewer and key lookups = %v, want both in a batch", got)
+	}
+	rig.request(t, expertPressCase{name: push, method: http.MethodGet, path: "/api/v2/me/push", status: http.StatusOK})
+}
+
+func (trace *expertPressRequestTrace) statementKinds(include func(string) bool) []expertPressSpanKind {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	var kinds []expertPressSpanKind
+	for _, event := range trace.events {
+		if (event.kind == expertPressQuery || event.kind == expertPressBatchStatement) && !event.failed && include(event.sql) {
+			kinds = append(kinds, event.kind)
+		}
+	}
+	return kinds
 }
