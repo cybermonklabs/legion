@@ -6,8 +6,10 @@ import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
+import { refreshQueries } from "../../api/query-refresh";
+import type { DispatchEvent, IssueSummary } from "../../api/types";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { IssuesAcrossPage } from "./IssuesAcrossPage";
 
@@ -39,7 +41,7 @@ afterEach(() => {
   else Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
 });
 
-function issue(key: string): IssueSummary {
+function issue(key: string) {
   return {
     key,
     advances: [],
@@ -56,7 +58,13 @@ function issue(key: string): IssueSummary {
     needs: [],
     assignee: null,
     claim: null,
-    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    components: {
+      mode: "inherit" as const,
+      ids: [],
+      unknown: [],
+      reason: null,
+      inherited_from: null,
+    },
     route: null,
     repo: null,
     resolved_repo: null,
@@ -68,15 +76,15 @@ function issue(key: string): IssueSummary {
     open_asks: 0,
     progress: { tasks: null, children: null },
     primary_artifact_id: "spec",
-    created_by: { kind: "user", id: "alice" },
+    created_by: { kind: "user" as const, id: "alice" },
     created_at: "2026-09-10T00:00:00Z",
     updated_at: "2026-09-10T00:00:00Z",
     closed_at: null,
-  };
+  } satisfies IssueSummary;
 }
 
 function renderPage(
-  items = [issue("BB-1"), issue("AA-2")],
+  items: IssueSummary[] = [issue("BB-1"), issue("AA-2")],
   rankReply: (keys: string[]) => Response | Promise<Response> = (keys) =>
     Response.json({
       order: keys.map((key) => ({
@@ -217,4 +225,68 @@ test("loading a second offset page sends a separate rank request for its sorted 
     "?limit=100&offset=100&open=true&sort=rank",
   ]);
   expect(await screen.findByText("102 open issues in board order.")).toBeVisible();
+});
+
+test("a live issue write rereads the List and removes a former blocker’s inherited rank", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const lender = { ...issue("AA-2"), blocked_by: ["BB-1"], needs: ["BB-1"] };
+  const items = [lender, issue("BB-1")];
+  let lends = true;
+  const { client, reads, rankReads } = renderPage(items, (keys) =>
+    Response.json({
+      order: keys.map((key) => {
+        const inherits = lends && key === "BB-1";
+        return {
+          done_boundary: [],
+          inherits,
+          issue: key,
+          rank_chain: inherits ? [{ issue: "AA-2", blocked_by: "BB-1" }] : [],
+          rank_inputs: inherits ? ["AA-2"] : [],
+          ...(inherits ? { rank_source: "AA-2" } : {}),
+        };
+      }),
+      read_at: lender.updated_at,
+      stack_lending: [],
+    })
+  );
+  const blocker = within(await screen.findByRole("row", { name: "BB-1 Work BB-1" }));
+  expect(await blocker.findByText(/^Ranked by/)).toBeVisible();
+  expect(rankReads).toEqual([["AA-2", "BB-1"]]);
+  lends = false;
+  const changed = { ...lender, blocked_by: [], needs: [], title: "Renamed lender", last_seq: 3 };
+  items[0] = changed;
+  const incoming: DispatchEvent = {
+    actor: { kind: "user", id: "alice" },
+    created_at: lender.updated_at,
+    id: 3,
+    issue_key: lender.key,
+    notify: false,
+    payload: {
+      ...changed,
+      ancestors: [],
+      changed: ["title", "blocked_by"],
+      external_links: [],
+      number: 2,
+      project: "AA",
+    },
+    project: "AA",
+    seq: 3,
+    type: "issue.updated",
+  };
+  await act(async () => {
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  });
+  await waitFor(
+    () => {
+      expect(reads).toHaveLength(2);
+      expect(rankReads).toEqual([
+        ["AA-2", "BB-1"],
+        ["AA-2", "BB-1"],
+      ]);
+    },
+    { timeout: 1500 }
+  );
+  expect(await screen.findByRole("row", { name: "AA-2 Renamed lender" })).toBeVisible();
+  expect(await blocker.findByText("Own delivery rank")).toBeVisible();
+  expect(blocker.queryByText(/^Ranked by/)).toBeNull();
 });
