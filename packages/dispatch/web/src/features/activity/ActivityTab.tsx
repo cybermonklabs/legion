@@ -24,7 +24,7 @@ import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
 import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
 
-const EVENT_ROW_PX = 24;
+const EVENT_ROW_PX = 44;
 
 const DIVIDER_ROW_PX = 32;
 
