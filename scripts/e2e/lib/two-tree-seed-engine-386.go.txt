@@ -1,0 +1,28 @@
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func newEngine(records *record.Postgres, project string) *workflow.Engine {
+	return workflow.New(records, workflow.Config{
+		Project: project,
+		ReadTotals: func(context.Context, []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
+			return nil, nil
+		},
+	}, nil, workflowtest.Core)
+}
+
+func transactSeed(ctx context.Context, st *store.Store, project string, write func(context.Context, pgx.Tx) error) error {
+	st.Pool().UseProject(project)
+	return store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), st.Pool(), "seed the released workflow", treelock.Exclusive(), write)
+}

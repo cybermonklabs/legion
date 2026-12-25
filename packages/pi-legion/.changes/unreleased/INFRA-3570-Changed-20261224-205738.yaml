@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The `legion` tool sends a completion with the current task's report identity to Dispatch,
+  even when the Legion daemon is unavailable. A task without that identity still reports to the daemon.
+time: 2026-12-24T20:57:38Z
+custom:
+  Issue: INFRA-3570
