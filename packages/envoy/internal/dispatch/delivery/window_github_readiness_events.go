@@ -450,7 +450,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence, c.settlement,
+	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
 			case when proof.bootstrap then w.required_checks end,
 			case when proof.bootstrap then w.required_check_apps end
@@ -459,7 +459,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			select f.github_readiness->>'head' as head,
 				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
 		) as seen
-		left join pull_request_window_checks c on c.repo = f.repo and c.number = f.number and c.head_sha = coalesce(seen.head, f.head_sha)
 		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
@@ -487,18 +486,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return err
 	}
 	type held struct {
-		number     int
-		head       string
-		o          *mergewindow.GitHubReadiness
-		f          *windowReadinessFence
-		settlement []byte
-		verified   bool
-		required   []string
-		apps       map[string][]int64
+		number   int
+		head     string
+		o        *mergewindow.GitHubReadiness
+		f        *windowReadinessFence
+		verified bool
+		required []string
+		apps     map[string][]int64
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.settlement, &h.verified, &h.required, &h.apps)
+		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps)
 		return h, err
 	})
 	if err != nil {
@@ -538,7 +536,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.Rules = nil
 			}
 		case "checks":
-			if h.o == nil || readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, h.settlement) {
+			if h.o == nil {
+				continue
+			}
+			var settlement []byte
+			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
+				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+				return err
+			}
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {
 				continue
 			}
 			h.o.HeadChecks = nil
