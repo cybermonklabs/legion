@@ -10,14 +10,27 @@
 
 These steps follow the steps above.
 
-6. **REQUIRED: read the required checks of the head, in every round.** A red required check blocks an `approve`. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check is queued or running, decide nothing. Declare a wait that names the check and the head. A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure; the run that the hold's end starts replaces it. A `ci-ok` from a draft's run tested nothing either.
-7. **REQUIRED: the checks before an `approve`.** Do each yourself. A part that fails blocks an `approve`, except the gaps of 7.1 and a `ci_check` that names `ci-ok` or a test job (7.1), which counts as no result. Your review body names the result of each part.
+6. **REQUIRED: read the head's required checks in every round.**
+   Read the logs: a run that judged no test gives you no test result.
+   Use a passing build-service run of the affected checks at that exact head when the only red required check is `ci` and "Build and test" stopped solely at its 20-minute limit without judging a test.
+   Apart from the holds in "Wakes, not polls", a red required check without that evidence blocks `approve`.
+   A test, build or lint failure still blocks `approve`.
+   Wait to decide while a required check is queued or running.
+   Declare a wait that names that check and the head.
+7. **REQUIRED: the checks before an `approve`.**
+   Do each yourself.
+   A failure blocks `approve`.
+   Step 7.1 distinguishes a failure from a gap.
+   Name the result of each part in your review.
    1. **The checks of this delivery,** at the head you review. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
       With no preceding tester, run each applicable non-CI `before_merge` check yourself at your first head, with its control and no `--role`.
       Use qualifying tester evidence or your own qualifying result at this head.
       Where neither exists, carry only passes from the tester or yourself that nothing since the pass affects, a changed check included, with their original controls.
       Run each remaining applicable check yourself with its control.
-      Read CI at this head, and record no CI result yourself. An approval starts no test. A `ci_check` that names `ci-ok` or a test job is wrong wording: it blocks no `approve`, and you send it to the architect.
+      Read the named CI checks at this head.
+      Record no CI result yourself.
+      An approval starts no test.
+      A `ci_check` that names `ci-ok` or a test job gives no result: send it to the architect instead of blocking `approve`.
       Wrong check wording is the architect's to correct, not a request for behaviour changes.
       Send whole-suite wording to the architect instead of running a suite.
       Name any missing applicable check in your body and a comment for the architect.
