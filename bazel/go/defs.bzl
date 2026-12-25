@@ -817,7 +817,6 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibili
         label = pending.pop()
         library = _local_rule(name, label)
         libraries[library["name"]] = library
-        pending += [e for e in (library.get("embed") or []) if native.package_relative_label(e).name not in libraries]
     files = list(root["srcs"]) + list(root.get("embedsrcs") or [])
     for library in libraries.values():
         files += list(library["srcs"]) + list(library.get("embedsrcs") or [])
@@ -830,7 +829,7 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibili
                 name = "%s_%s_%s" % (name, fault, library["name"]),
                 srcs = _patched_pick(name, fault, library["name"] + "_srcs", tree, library["srcs"]),
                 embedsrcs = _patched_pick(name, fault, library["name"] + "_embedsrcs", tree, library.get("embedsrcs")),
-                embed = [_fault_target(name, fault, e) for e in (library.get("embed") or [])],
+                embed = [],
                 testonly = True,
                 visibility = ["//visibility:private"],
                 **_copied(library, _FAULT_LIBRARY_ATTRS)
