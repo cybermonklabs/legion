@@ -164,7 +164,7 @@ not serve is refused at once, naming the broker it asked:
 
 ```console
 $ agent-secrets NO_SUCH_SECRET -- true
-agent-secrets: no agent secret has this name (UNKNOWN_SECRET); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
+agent-secrets: NO_SUCH_SECRET: no agent secret has this name (UNKNOWN_SECRET); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 ```
 
 [Troubleshooting](/legion/broker/guides/troubleshooting/) lists every refusal and what to do about

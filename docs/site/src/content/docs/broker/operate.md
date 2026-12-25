@@ -3802,7 +3802,7 @@ thing to quote to whoever runs the broker:
 
 ```console
 $ agent-secrets NO_SUCH_SECRET -- true
-agent-secrets: no agent secret has this name (UNKNOWN_SECRET) (answer ed22ee417e5933b629d7182fc52ce9e6); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
+agent-secrets: NO_SUCH_SECRET: no agent secret has this name (UNKNOWN_SECRET) (answer ed22ee417e5933b629d7182fc52ce9e6); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 ```
 
 For a refusal, the broker writes its line, `broker: answer refused`, before it sends the answer,
