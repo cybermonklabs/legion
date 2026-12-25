@@ -452,7 +452,7 @@ func deadLetterRow() refusalRow {
 			own: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				return storeOn(ctx, r, bus.Stream, subject, "", own, expected, "")
 			},
-			act: func(t *testing.T) { answer = c.deadLetter(refusal(seq)) },
+			act: func(t *testing.T) { answer = c.deadLetter(c.refusal(seq)) },
 			check: func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
 				if run.shape == refusedAtZero || run.unready {
 					requireUnavailable(t, "the dead letter whose record was refused", answer.Refusal)
@@ -484,7 +484,7 @@ func deadLetterAgainRow() refusalRow {
 		start()
 		c := r.contextOf(1, rigSession, 0)
 		earlier, _ := r.letterCopy(c.ctx, "", "an earlier refused message")
-		c.deadLettered(refusal(earlier))
+		c.deadLettered(c.refusal(earlier))
 		seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 		racer := deadLetterRacer(t, r, c, seq, digest)
 		var answer listenerwire.CatchupDeadLetterAnswer
@@ -492,7 +492,7 @@ func deadLetterAgainRow() refusalRow {
 			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				return storeOn(ctx, r, bus.Stream, subject, "", racer, expected, "")
 			},
-			act: func(t *testing.T) { answer = c.deadLetter(refusal(seq)) },
+			act: func(t *testing.T) { answer = c.deadLetter(c.refusal(seq)) },
 			check: func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
 				letter := requireOneLetter(t, c, "the dead letter whose record was refused", answer, digest)
 				if run.changed {
@@ -551,7 +551,7 @@ func noticeRow() refusalRow {
 			},
 			act: func(t *testing.T) {
 				before, _ := unreadableSeries(t, a.service, bus.Stream)
-				pending = askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+				pending = askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 				testwait.Eventually(t, "the dead letter's answer, or its notice's subject read as unreadable", func() bool {
 					select {
 					case answer := <-pending:
@@ -599,7 +599,7 @@ func noticeAgainRow() refusalRow {
 			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				return storeOn(ctx, r, bus.Stream, subject, "", []byte(`{"raced":"another message on the lane"}`), expected, "")
 			},
-			act: func(t *testing.T) { answer = c.deadLetter(refusal(seq)) },
+			act: func(t *testing.T) { answer = c.deadLetter(c.refusal(seq)) },
 			check: func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
 				requireOneLetter(t, c, "the dead letter whose notice was refused", answer, digest)
 				requireSentAgain(t, seam, refused, "notice-again", againAt(seam, refused))

@@ -515,14 +515,14 @@ var guardRows = []guardRow{
 			NoticeNonce:        id.New(),
 		})
 		return guardCase{subject: c.deadLetterSubject(), racer: racer, act: func(t *testing.T) guardOutcome {
-			return catchupOutcome(c.deadLetter(refusal(seq)).Refusal)
+			return catchupOutcome(c.deadLetter(c.refusal(seq)).Refusal)
 		}}
 	}},
 	{kind: "notice", stream: bus.Stream, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
 		c := r.contextOf(1, rigSession, 0)
 		seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 		send := func(t *testing.T) <-chan asked[listenerwire.CatchupDeadLetterAnswer] {
-			return askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+			return askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 		}
 		// The notice answers no caller, but its dead letter's request waits for it: a request
 		// answered with no refusal leaves the sender's subject holding the notice once, under the

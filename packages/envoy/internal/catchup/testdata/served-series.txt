@@ -9,6 +9,7 @@
 # TYPE envoy_catchup_context_holds_total counter
 # TYPE envoy_catchup_copies_refused_total counter
 # TYPE envoy_catchup_dead_letter_notice_nonce_taken_total counter
+# TYPE envoy_catchup_dead_letter_refusals_total counter
 # TYPE envoy_catchup_follows_refusals_total counter
 # TYPE envoy_catchup_github_withheld_total counter
 # TYPE envoy_catchup_lease_events_total counter
@@ -65,6 +66,8 @@ envoy_catchup_context_holds_total{outcome="failed"} 0
 envoy_catchup_context_holds_total{outcome="hold_lost"} 0
 envoy_catchup_context_holds_total{outcome="landed"} 0
 envoy_catchup_context_holds_total{outcome="timed_out"} 0
+envoy_catchup_dead_letter_refusals_total{code="bad_request"} 0
+envoy_catchup_dead_letter_refusals_total{code="copy_not_found"} 0
 envoy_catchup_follows_refusals_total{reason="bad_value"} 0
 envoy_catchup_follows_refusals_total{reason="in_flight"} 0
 envoy_catchup_follows_refusals_total{reason="rate"} 0

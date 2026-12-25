@@ -31,6 +31,7 @@ var catchupAlertNames = []string{
 	"EnvoyCatchupContextHoldOverdue",
 	"EnvoyCatchupBudgetOvercharge",
 	"EnvoyCatchupRetirementRecordFault",
+	"EnvoyCatchupDeadLetterBadRequest",
 	"envoy_catchup_lease_store_refused",
 	"envoy_catchup_iat_offset",
 	"envoy_catchup_peer_inactive",

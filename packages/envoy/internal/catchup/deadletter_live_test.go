@@ -94,9 +94,11 @@ func envelopeFrom(t *testing.T, sender, payload string) []byte {
 	return body
 }
 
-// refusal is a permanent refusal of the copy at mailboxSeq, under a fresh request id.
-func refusal(mailboxSeq uint64) listenerwire.CatchupDeadLetterRequest {
-	return listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: mailboxSeq, Reason: letterReason, Detail: "the test refuses it"}
+// refusal is a permanent refusal of the copy at mailboxSeq of ENVOY_MAILBOXES as the stream names
+// itself now, under a fresh request id.
+func (c *contextClient) refusal(mailboxSeq uint64) listenerwire.CatchupDeadLetterRequest {
+	c.t.Helper()
+	return listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: c.r.writer.MailboxIdentity(), MailboxSeq: mailboxSeq, Reason: letterReason, Detail: "the test refuses it"}
 }
 
 // deadLetter sends request as the context's dead letter and returns its answer, which must name
@@ -284,7 +286,7 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	for _, taken := range []string{key, digest, rigSession + "." + c.ctx + "." + digest, letterNotice + "." + digest, "notice.catchup." + digest} {
 		r.writer.NotificationUnderID(letterNotice, taken, []byte(`{"taken":"`+taken+`"}`))
 	}
-	request := refusal(seq)
+	request := c.refusal(seq)
 	var body map[string]any
 	if err := json.Unmarshal(encode(t, request), &body); err != nil {
 		t.Fatalf("read the dead letter as an object: %v", err)
@@ -355,7 +357,7 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	// body's envelope names.
 	underOrigin := must(native.NoticeSubject(otherProject, letterSender))
 	seq, digest = r.letterCopy(c.ctx, contracts.AgentSubject(otherProject, rigSession), payload)
-	c.deadLettered(refusal(seq))
+	c.deadLettered(c.refusal(seq))
 	ofCopy := lettersOf(c.deadLetters(), digest)
 	if len(ofCopy) != 1 || ofCopy[0].record.OriginProject != otherProject || ofCopy[0].record.NoticeSubject != underOrigin {
 		t.Fatalf("the dead letters of the copy from %s are %+v, want one of origin project %s whose notice goes to %s", otherProject, ofCopy, otherProject, underOrigin)
@@ -365,7 +367,7 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	// A copy of a message to the session's project-less direct subject.
 	projectless := must(native.NoticeSubject(contracts.NoProject, letterSender))
 	seq, digest = r.letterCopy(c.ctx, contracts.AgentSubject(contracts.NoProject, rigSession), payload)
-	c.deadLettered(refusal(seq))
+	c.deadLettered(c.refusal(seq))
 	ofCopy = lettersOf(c.deadLetters(), digest)
 	if len(ofCopy) != 1 || ofCopy[0].record.OriginProject != "" || ofCopy[0].record.NoticeSubject != projectless {
 		t.Fatalf("the project-less copy's dead letters are %+v, want one of no origin project whose notice goes to %s", ofCopy, projectless)
@@ -374,7 +376,7 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 
 	// A sender field in a body that is no envelope does not name a sender for its digest.
 	unsent := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, Data: []byte(`{"no":"envelope","sender":{"session_id":"ses_deadletter_sender"}}`)})
-	noSender := c.deadLettered(refusal(unsent))
+	noSender := c.deadLettered(c.refusal(unsent))
 	letters = c.deadLetters()
 	if last := letters[len(letters)-1]; last.seq != noSender || last.record.MailboxSeq != unsent || last.record.NoticeSubject != "" || last.record.NoticeNonce != "" {
 		t.Errorf("the dead letter of a copy that names no sender is %+v at %d, want one at %d with no notice subject or nonce", last.record, last.seq, noSender)
@@ -384,11 +386,11 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 // A dead letter whose mailbox sequence holds no data copy of the session is refused copy_not_found
 // and stores nothing: a copy the stream no longer holds, its first sequence above it, a sequence
 // that holds a marker of the context's mailbox, and one that holds a copy of another session's
-// mailbox.
+// mailbox. The replica counts each.
 func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) {
 	const otherSession = "ses_deadletter_other"
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	for _, row := range []struct {
 		what string
@@ -398,11 +400,14 @@ func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) 
 		{"a marker", r.writer.Marker(rigSession, c.ctx, native.MarkerRegistration, "", "")},
 		{"another session's copy", r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: c.ctx, Data: envelopeFrom(t, letterSender, "for another session")})},
 	} {
-		answer := c.deadLetter(refusal(row.seq))
+		answer := c.deadLetter(c.refusal(row.seq))
 		refusedAs(t, "the dead letter of "+row.what, listenerwire.CatchupRefusalCopyNotFound, answer.Result, answer.Refusal)
 	}
 	if letters := c.deadLetters(); len(letters) != 0 {
 		t.Errorf("the refused dead letters left %+v on the dead-letter subject, want nothing", letters)
+	}
+	if notFound, bad := refusalCounts(t, a); notFound != 3 || bad != 0 {
+		t.Errorf("the replica counts %d dead letters copy_not_found and %d bad_request, want 3 and 0", notFound, bad)
 	}
 }
 
@@ -447,7 +452,7 @@ func TestADeadLetterWhoseCopyAnswersNoMessageIsUnavailable(t *testing.T) {
 		{"the copy whose read answers no message", seq},
 		{"a sequence past the tail", r.writer.MailboxTail() + 10},
 	} {
-		answer := c.deadLetter(refusal(row.seq))
+		answer := c.deadLetter(c.refusal(row.seq))
 		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != 1000 {
 			raw, _ := json.Marshal(answer)
 			t.Errorf("the dead letter of %s was answered %s, want unavailable with a 1000 ms retry", row.what, raw)
@@ -460,7 +465,7 @@ func TestADeadLetterWhoseCopyAnswersNoMessageIsUnavailable(t *testing.T) {
 		t.Errorf("the unavailable dead letters left %+v on the dead-letter subject, want nothing", letters)
 	}
 	restore()
-	c.deadLettered(refusal(seq))
+	c.deadLettered(c.refusal(seq))
 }
 
 // heldWrite holds the first write of a dead letter on the subject it is armed with, at the
@@ -543,7 +548,7 @@ func TestADeadLetterWriteThatRacesAnotherWriteOnItsSubjectRetriesOnTheNewerRecor
 	race := func(seq uint64, newer listenerwire.CatchupDeadLetterRecord) (uint64, uint64) {
 		t.Helper()
 		arrived, proceed := held.arm(subject)
-		answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+		answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 		testwait.Receive(t, "the dead letter to reach its write", arrived)
 		newerSeq := r.writer.DeadLetterRecord(newer)
 		close(proceed)
@@ -587,8 +592,8 @@ func TestARetriedRefusalStoresOneRecord(t *testing.T) {
 	first := r.contextOf(0, rigSession, 0)
 	again := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(first.ctx, "", "a refused message")
-	firstSeq := first.deadLettered(refusal(seq))
-	againSeq := again.deadLettered(refusal(seq))
+	firstSeq := first.deadLettered(first.refusal(seq))
+	againSeq := again.deadLettered(again.refusal(seq))
 	letters := first.deadLetters()
 	if len(letters) != 1 || firstSeq != againSeq || letters[0].seq != firstSeq || letters[0].record.PublicationDigest != digest {
 		t.Fatalf("the refusal and its retry were answered %d and %d, and the subject holds %+v; want one record answered to both", firstSeq, againSeq, letters)
@@ -629,7 +634,7 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 			a := r.start("a", 0, replicaConfig{hooks: row.hooks(hold)})
 			c := r.contextOf(0, rigSession, i)
 			seq, digest := r.letterCopy(c.ctx, "", "a refused message")
-			answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+			answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 			testwait.Receive(t, "the dead letter to reach the point the replica is killed at", arrived)
 			testwait.Quiet(t, "the held dead letter's answer", answers, time.Second,
 				"the replica is held inside the dead letter, and only an answer it sent before reaching the hold arrives here")
@@ -643,7 +648,7 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 			}
 			r.start("b", 1, replicaConfig{})
 			retry := r.contextOf(1, rigSession, i)
-			recordSeq := retry.deadLettered(refusal(seq))
+			recordSeq := retry.deadLettered(retry.refusal(seq))
 			letters = c.deadLetters()
 			if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
 				t.Fatalf("after the refusal was sent again the dead-letter subject holds %+v, want one record of %s at the answered %d", letters, digest, recordSeq)
@@ -671,7 +676,7 @@ func TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart(t *testi
 		t.Helper()
 		dropped := a.pinned.WithholdPublishAck(bus.Stream, noticeSeq)
 		t.Cleanup(dropped.Release)
-		answer := c.deadLetter(refusal(seq))
+		answer := c.deadLetter(c.refusal(seq))
 		select {
 		case <-dropped.Held():
 		default:
@@ -697,7 +702,7 @@ func TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart(t *testi
 	if got := c.oneNotice("after the dropped acknowledgement", letterNotice, letter); got.seq != noticeSeq {
 		t.Errorf("the notice is at %d, want %d", got.seq, noticeSeq)
 	}
-	if recordSeq := c.deadLettered(refusal(seq)); recordSeq != letter.seq {
+	if recordSeq := c.deadLettered(c.refusal(seq)); recordSeq != letter.seq {
 		t.Errorf("the refusal sent again was answered %d, want the stored record's %d", recordSeq, letter.seq)
 	}
 	c.oneNotice("after the refusal was sent again", letterNotice, oneLetter("after the refusal was sent again"))
@@ -710,7 +715,7 @@ func TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart(t *testi
 	}
 	r.start("b", 1, replicaConfig{})
 	restarted := r.contextOf(1, rigSession, 0)
-	if recordSeq := restarted.deadLettered(refusal(seq)); recordSeq != letter.seq {
+	if recordSeq := restarted.deadLettered(restarted.refusal(seq)); recordSeq != letter.seq {
 		t.Errorf("the refusal sent to the restarted service was answered %d, want the stored record's %d", recordSeq, letter.seq)
 	}
 	c.oneNotice("after the restart", letterNotice, oneLetter("after the restart"))
@@ -728,7 +733,7 @@ func TestANoticeStoredAgainAfterARestoreCarriesItsRecordsNonceAsItsEventID(t *te
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
 	archive := notificationsArchive(t, r)
 	close(held.proceeds)
@@ -750,7 +755,7 @@ func TestANoticeStoredAgainAfterARestoreCarriesItsRecordsNonceAsItsEventID(t *te
 		t.Fatalf("the restore from the archive taken before the notice was sent left %d notices on %s, want none", len(kept), letterNotice)
 	}
 	r.start("b", 1, replicaConfig{})
-	if again := c.deadLettered(refusal(seq)); again != letter.seq {
+	if again := c.deadLettered(c.refusal(seq)); again != letter.seq {
 		t.Errorf("the refusal sent again after the restore was answered %d, want the restored record's %d", again, letter.seq)
 	}
 	c.oneNotice("the notice stored again after the restore", letterNotice, letter)
@@ -781,7 +786,7 @@ func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing
 	}}})
 	c := r.contextOf(0, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 	testwait.Receive(t, "the dead letter's notice to reach its first publish", arrived)
 	letters := c.deadLetters()
 	if len(letters) != 1 {
@@ -823,7 +828,7 @@ func TestNoMessageOnANoticesDuplicateCheckIsUnavailable(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(0, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
-	recordSeq := c.deadLettered(refusal(seq))
+	recordSeq := c.deadLettered(c.refusal(seq))
 	letters := c.deadLetters()
 	if len(letters) != 1 || letters[0].seq != recordSeq {
 		t.Fatalf("the dead-letter subject holds %+v, want the record answered at %d", letters, recordSeq)
@@ -838,7 +843,7 @@ func TestNoMessageOnANoticesDuplicateCheckIsUnavailable(t *testing.T) {
 		return leader()
 	})
 	t.Cleanup(restore)
-	answer := c.deadLetter(refusal(seq))
+	answer := c.deadLetter(c.refusal(seq))
 	restore()
 	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
 		raw, _ := json.Marshal(answer)
@@ -854,7 +859,7 @@ func TestNoMessageOnANoticesDuplicateCheckIsUnavailable(t *testing.T) {
 	if n := counter(t, a.service, "envoy_catchup_dead_letter_notice_nonce_taken_total"); n != 0 {
 		t.Errorf("the service counted %d notices whose nonce was taken, want none", n)
 	}
-	if again := c.deadLettered(refusal(seq)); again != recordSeq {
+	if again := c.deadLettered(c.refusal(seq)); again != recordSeq {
 		t.Errorf("the refusal sent once the read answers again was answered %d, want the record at %d", again, recordSeq)
 	}
 	c.oneNotice("after the refusal was sent again", letterNotice, letters[0])
@@ -876,7 +881,7 @@ func TestDeadLettersAndNoticesGoOnThePinnedConnection(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	seq, _ := r.letterCopy(c.ctx, "", "a refused message")
-	c.deadLettered(refusal(seq))
+	c.deadLettered(c.refusal(seq))
 	pinned, reconnecting := a.pinnedSubjects(t), a.subjects(t)
 	for _, subject := range []string{c.deadLetterSubject(), letterNotice} {
 		if !slices.Contains(pinned, subject) {
@@ -924,7 +929,7 @@ func TestANoticeLandsConditionalOnItsSubjectsLastSequence(t *testing.T) {
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
 	before := r.writer.Notification(letterNotice, []byte(`{"stored":"before the notice"}`))
 	close(held.proceeds)
@@ -1001,7 +1006,7 @@ func TestAFullStoreAnswersTheDeadLetterUnavailableAndItsRetryStoresItOnce(t *tes
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 	r.fillNotifications()
 	sent := time.Now()
-	answer := c.deadLetter(refusal(seq))
+	answer := c.deadLetter(c.refusal(seq))
 	waited := time.Since(sent)
 	unavailableWithRetry(t, "the dead letter at the full store", answer)
 	if waited >= catchup.DeadLetterOperationWait {
@@ -1011,7 +1016,7 @@ func TestAFullStoreAnswersTheDeadLetterUnavailableAndItsRetryStoresItOnce(t *tes
 		t.Fatalf("the refused dead letter left %v on the dead-letter subject, want nothing", letterSeqs(letters))
 	}
 	r.freeNotifications()
-	recordSeq := c.deadLettered(refusal(seq))
+	recordSeq := c.deadLettered(c.refusal(seq))
 	letters := c.deadLetters()
 	if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
 		t.Fatalf("after room freed the dead-letter subject holds %v, want one record of %s at the answered %d", letterSeqs(letters), digest, recordSeq)
@@ -1030,7 +1035,7 @@ func TestANoticeHeldByAFullStoreLandsUnderItsRecordsNonce(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: held.hook}})
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
 	r.fillNotifications()
 	before := a.count(t, letterNotice)
@@ -1065,7 +1070,7 @@ func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 	sent := time.Now()
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
 	r.fillNotifications()
 	close(held.proceeds)
@@ -1113,7 +1118,7 @@ func TestANoticeIsNotSentWhileItsReplicasHubCheckRefuses(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 	before := a.count(t, letterNotice)
-	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, c.refusal(seq)))
 	testwait.Receive(t, "the dead letter's notice to come due", held.arrived)
 	original, err := catchup.PinnedForTest(a.service)
 	if err != nil {
@@ -1171,7 +1176,7 @@ func TestANoticeWhoseSubjectStaysUnreadablePastTheOperationWaitLandsOnce(t *test
 	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 	seam.hold(letterNotice)
 	sent := time.Now()
-	answer := c.deadLetter(refusal(seq))
+	answer := c.deadLetter(c.refusal(seq))
 	waited := time.Since(sent)
 	if n := a.count(t, letterNotice); n != 0 {
 		t.Fatalf("the replica published on %s %d times while its guard read the subject as unreadable, want none", letterNotice, n)
@@ -1217,7 +1222,7 @@ func TestANoticeRefusedWhileItsGuardReadsItsSubjectAsEmptyIsSentAgain(t *testing
 	seam.arm(letterNotice, guardStep{answer: notListedAnswer.answer, before: func() {
 		landed, landErr = createOn(r, bus.Stream, letterNotice, []byte(`{"stored":"as the guard lists the subject"}`))
 	}}, notListedAnswer)
-	recordSeq := c.deadLettered(refusal(seq))
+	recordSeq := c.deadLettered(c.refusal(seq))
 	if landErr != nil || landed == 0 {
 		t.Fatalf("no message was stored on %s as the guard listed it: %v", letterNotice, landErr)
 	}
@@ -1351,7 +1356,7 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 		body := `{` + copied.before + `"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
 			`","dedupe_key":"d","issued_at":1,"payload_summary":"a refused message","trace_id":"t","sender":{"session_id":"` + letterSender + `"}` + copied.after + `}`
 		seq, digest := r.letterCopyOf(c.ctx, "", []byte(body))
-		c.deadLettered(refusal(seq))
+		c.deadLettered(c.refusal(seq))
 		letters := lettersOf(c.deadLetters(), digest)
 		if len(letters) != 1 {
 			t.Fatalf("the copy whose event_id is %s has %d dead letters, want one", copied.what, len(letters))

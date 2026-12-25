@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -351,7 +352,8 @@ func TestASelectedInheritedCopyExcludedAtSendDoesNotRaiseItsBound(t *testing.T) 
 
 // unsentCase is N's public context, which lists closingListed, with one gone predecessor whose
 // copies of closingP, private until a test says otherwise, N inherits only while closingP is
-// public.
+// public, and whose copies of closingQ, which no pass record names, N never inherits. logs holds
+// what the replica logged.
 type unsentCase struct {
 	t        *testing.T
 	r        *rig
@@ -359,6 +361,8 @@ type unsentCase struct {
 	n        *client
 	pred, x  string
 	revision uint64
+	logs     *predecessorLog
+	chains   *catchuptest.Chains
 }
 
 func newUnsentCase(t *testing.T, pred string, hooks catchup.Hooks) *unsentCase {
@@ -366,8 +370,8 @@ func newUnsentCase(t *testing.T, pred string, hooks catchup.Hooks) *unsentCase {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
-	c := &unsentCase{t: t, r: r, pred: pred, x: newContext(), revision: 9}
-	c.a = r.start("a", 0, replicaConfig{chain: chains, hooks: hooks})
+	c := &unsentCase{t: t, r: r, pred: pred, x: newContext(), revision: 9, logs: &predecessorLog{}, chains: chains}
+	c.a = r.start("a", 0, replicaConfig{chain: chains, hooks: hooks, logger: slog.New(c.logs)})
 	c.n = r.client(1, r.publicContext(rigSession, closingListed))
 	c.visibility(native.ProjectVisibilityPrivate)
 	return c
@@ -466,7 +470,7 @@ func TestARefusalOfAPredecessorCopyAGapItemStoodInForIsCopyNotFound(t *testing.T
 	if frames[0].frame.Item.Type == native.ItemTypeCopy {
 		t.Fatalf("the frame of %d carries the copy, want a gap item in its place: %+v", stoodIn, frames[0].frame)
 	}
-	c.requireProgress(0, after, one(stoodIn))
+	c.requireProgress(0, after, listenerwire.CatchupUnsentRange{First: missing, Last: stoodIn})
 	c.visibility(native.ProjectVisibilityPublic)
 	c.requireRefused(stoodIn, listenerwire.CatchupRefusalCopyNotFound)
 	c.requireRefused(after, "")
@@ -488,11 +492,11 @@ func TestARefusalIsRecordedOnceALaterReadSendsThePassedOverCopy(t *testing.T) {
 	c.requireProgress(0, sent)
 }
 
-// Nine copies of private closingP, each between two copies N inherits, would need nine unsent
-// ranges once the tenth inherited copy is sent: the read ends its page before it. N's progress
-// through the ninth sent copy frees the eight ranges, and the next read sends the tenth.
-func TestAnInheritedReadEndsItsPageBeforeANinthUnsentRange(t *testing.T) {
-	c := newUnsentCase(t, "ses_unsent_ninth", catchup.Hooks{})
+// UnsentMax + 1 copies of private closingP, each between two copies N inherits, would need a range
+// past the bound once the last inherited copy is sent: the read ends its page before it. N's
+// progress through the last sent copy frees the ranges, and the next read sends the rest.
+func TestAnInheritedReadEndsItsPageBeforeASeventeenthUnsentRange(t *testing.T) {
+	c := newUnsentCase(t, "ses_unsent_seventeenth", catchup.Hooks{})
 	var sent, skipped []uint64
 	for range listenerwire.CatchupPredecessorProgressUnsentMax + 1 {
 		sent = append(sent, c.copyOf(closingListed))

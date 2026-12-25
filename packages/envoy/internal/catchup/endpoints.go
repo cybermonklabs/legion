@@ -27,12 +27,14 @@ type endpoint struct {
 
 // answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
 // the request's member that holds it where that is not request_id (idField), and the answer to a
-// request id that carries refusal in place of a result. admit, where set, admits each request
+// request id that carries refusal in place of a result. undecoded, where set, is told of each request
+// whose body does not decode, before it is refused. admit, where set, admits each request
 // before it is served and answers the release that the handler runs once the answer is published.
 type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	requestID  func(Req) string
 	idField    string
 	decode     func(raw []byte) (Req, error)
+	undecoded  func(req *bus.ServiceRequest, err error)
 	refused    func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
 	send       func(context.Context, bus.SubjectWrite) error
 	admit      func(req *bus.ServiceRequest, request Req) (release func(), refusal *listenerwire.CatchupRefusal)
@@ -64,6 +66,7 @@ func (s *Service) endpoints() []endpoint {
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDeadLetterAnswer {
 			return listenerwire.CatchupDeadLetterAnswer{RequestID: id, Refusal: refusal}
 		},
+		undecoded: s.badDeadLetter,
 	}
 	charge := answering[listenerwire.CatchupChargeRequest, listenerwire.CatchupChargeAnswer]{
 		requestID: func(r listenerwire.CatchupChargeRequest) string { return r.RequestID },
@@ -164,6 +167,9 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
 		request, err := a.decodeRequest(req.Data())
 		if err != nil {
+			if a.undecoded != nil {
+				a.undecoded(req, err)
+			}
 			return refuseBody(ctx, req, a)
 		}
 		if a.admit != nil {

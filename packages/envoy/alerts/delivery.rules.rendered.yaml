@@ -68,6 +68,12 @@ groups:
         annotations:
           owner: catchup
           summary: A store fault removed a retirement's record from ENVOY_NOTIFICATIONS before its age.
+      - alert: EnvoyCatchupDeadLetterBadRequest
+        expr: sum(increase(envoy_catchup_dead_letter_refusals_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",code="bad_request"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: Catch-up refused a dead letter it could not read, so a refused message has no dead letter and its sender no notice.
       - alert: envoy_catchup_lease_store_refused
         expr: sum(increase(envoy_catchup_lease_events_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",event="store_refused"}[5m])) > 0
         for: 0s

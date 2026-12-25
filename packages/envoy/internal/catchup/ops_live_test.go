@@ -300,15 +300,15 @@ func TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	expect("before any refusal", 0, 0)
 	first, _ := r.letterCopy(c.ctx, "", "a refused message")
-	c.deadLettered(refusal(first))
+	c.deadLettered(c.refusal(first))
 	expect("after a refusal", 1, 1)
 	plain := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx})
-	c.deadLettered(refusal(plain))
+	c.deadLettered(c.refusal(plain))
 	expect("after a refusal of a copy whose body names no sender", 2, 2)
-	c.deadLettered(refusal(first))
+	c.deadLettered(c.refusal(first))
 	expect("after the first refusal sent again", 3, 2)
 	marker := r.writer.Marker(rigSession, c.ctx, native.MarkerRebuildComplete, "", "")
-	if answer := c.deadLetter(refusal(marker)); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+	if answer := c.deadLetter(c.refusal(marker)); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
 		t.Fatalf("the refusal of the marker at %d was answered %+v, want copy_not_found", marker, answer)
 	}
 	expect("after a refusal of a sequence that holds no data copy", 3, 2)
@@ -316,7 +316,7 @@ func TestTheRefusedAndDeadLetteredSeriesMatchTheScriptedEvents(t *testing.T) {
 	next := r.streamInfo(bus.Stream).State.LastSeq + 1
 	withheld := a.pinned.WithholdPublishAck(bus.Stream, next)
 	t.Cleanup(withheld.Release)
-	c.deadLettered(refusal(dropped))
+	c.deadLettered(c.refusal(dropped))
 	select {
 	case <-withheld.Held():
 	default:

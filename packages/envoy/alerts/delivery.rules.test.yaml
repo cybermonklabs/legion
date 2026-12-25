@@ -1114,6 +1114,28 @@ tests:
     alert_rule_test:
       - {eval_time: 1m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
 
+  - name: dead_letter_bad_request
+    interval: 30s
+    input_series:
+      - series: &letter_bad_request 'envoy_catchup_dead_letter_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",code="bad_request"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &letter_bad_requests 'sum(increase(envoy_catchup_dead_letter_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",code="bad_request"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: [{exp_annotations: {owner: catchup, summary: "Catch-up refused a dead letter it could not read, so a refused message has no dead letter and its sender no notice."}}]}
+
+  - name: dead_letter_bad_request_threshold_and_other_code
+    interval: 30s
+    input_series:
+      - {series: *letter_bad_request, values: '0x2'}
+      - {series: 'envoy_catchup_dead_letter_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",code="copy_not_found"}', values: '0 0 10'}
+    promql_expr_test:
+      - {expr: *letter_bad_requests, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
+
   - name: lease_store_refused
     interval: 30s
     input_series:
@@ -1479,6 +1501,7 @@ tests:
       - {eval_time: 2m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
       - {eval_time: 2m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
       - {eval_time: 2m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}

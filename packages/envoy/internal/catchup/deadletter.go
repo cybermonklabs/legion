@@ -44,6 +44,11 @@ const (
 	noticeAttemptWait = 3 * time.Second
 )
 
+// DeadLetterRefusalsSeries counts each dead letter the replica refused for good, by code:
+// copy_not_found, and bad_request for one it could not read. The library that sent it stores no dead
+// letter of the copy, and the copy's sender gets no notice.
+const DeadLetterRefusalsSeries = "envoy_catchup_dead_letter_refusals_total"
+
 // serveDeadLetter is the deadletter endpoint, envoy.catchup.v1.deadletter.session.<sid>.<ctx>:
 // the request subject's context refuses for good the copy at the request's mailbox sequence, and
 // is answered the sequence of the copy's dead-letter record once that record is durable and its
@@ -51,25 +56,41 @@ const (
 // and counts once on the refused series (RefusedSeries), a refusal sent again among them. A
 // sequence below the stream's first, one that holds no data copy of the session, and a
 // predecessor's copy the service did not send the session (refusedCopy) are refused
-// copy_not_found; a sequence that reads as holding nothing at or above the first is answered
-// unavailable, and so is a dead letter whose reads or writes fail or do not end within
-// deadLetterOperationWait; none counts.
+// copy_not_found, counted on DeadLetterRefusalsSeries; a sequence that reads as holding nothing at or
+// above the first is answered unavailable, and so is a dead letter whose reads or writes fail or do
+// not end within deadLetterOperationWait; no unavailable answer counts.
 func (s *Service) serveDeadLetter(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDeadLetterRequest) (listenerwire.CatchupDeadLetterAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDeadLetterAnswer, bool) {
 		return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbDeadLetter)
 	if !ok {
+		s.badDeadLetter(req, errors.New("its subject names no session and context of the native path"))
 		return refuse(badRequest())
 	}
 	ctx, cancel := context.WithTimeout(ctx, deadLetterOperationWait)
 	defer cancel()
 	seq, err := s.deadLetter(ctx, sid, cid, request)
 	if err != nil {
-		return refuse(s.operationRefusal(err, req.Subject(), request.RequestID))
+		refusal := s.operationRefusal(err, req.Subject(), request.RequestID)
+		if refusal.Code == listenerwire.CatchupRefusalCopyNotFound {
+			s.deadLetterRefusals.Inc(deadLetterRefusalLabel(refusal.Code))
+		}
+		return refuse(refusal)
 	}
 	s.refused.Inc()
 	return listenerwire.CatchupDeadLetterAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: seq}}, true
+}
+
+// badDeadLetter counts and logs a dead letter that is refused bad_request for reason.
+func (s *Service) badDeadLetter(req *bus.ServiceRequest, reason error) {
+	sid, cid, _ := sessionContext(req.Subject(), listenerwire.CatchupVerbDeadLetter)
+	s.deadLetterRefusals.Inc(deadLetterRefusalLabel(listenerwire.CatchupRefusalBadRequest))
+	s.logger.Error("catch-up refused a dead letter bad_request, so the refused copy has no dead letter and its sender no notice", "session", sid, "context", cid, "reason", reason)
+}
+
+func deadLetterRefusalLabel(code listenerwire.CatchupRefusalCode) [2]string {
+	return [2]string{"code", string(code)}
 }
 
 // deadLetter records that context cid of session sid refused the copy request names, with the
@@ -205,11 +226,11 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		if err != nil {
 			return refusedCopy{}, err
 		}
-		eligible, err := s.inheritable(ctx, in, frame.MailboxSession, p.floors, frame, msg.Data)
+		inherit, err := s.inheritable(ctx, in, p, msg, frame, nil)
 		if err != nil {
 			return refusedCopy{}, err
 		}
-		if !eligible {
+		if inherit != inheritNow {
 			return refusedCopy{}, notFound
 		}
 		if seq > p.progress.value.SentThrough {

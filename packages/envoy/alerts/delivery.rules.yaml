@@ -128,6 +128,16 @@ rules:
         value: 0
         reason: Records leave ENVOY_NOTIFICATIONS by age alone, oldest first, so one retirement whose record is gone before its age is stream damage at its first count.
 
+  - name: EnvoyCatchupDeadLetterBadRequest
+    owner: catchup
+    summary: Catch-up refused a dead letter it could not read, so a refused message has no dead letter and its sender no notice.
+    expr: 'sum(increase(envoy_catchup_dead_letter_refusals_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",code="bad_request"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: A library builds each dead letter from the contracts, and gives up on one that is refused bad_request, so each is a defect that lost one message's dead letter.
+
   - name: envoy_catchup_lease_store_refused
     owner: catchup
     summary: A sending lease store was refused.

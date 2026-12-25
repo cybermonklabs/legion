@@ -111,10 +111,15 @@ func (c *client) tailProgress(report native.ProgressReport) listenerwire.Catchup
 	return answer
 }
 
+// refuseCopy refuses the copy at seq of ENVOY_MAILBOXES as the stream names itself now.
 func (c *client) refuseCopy(seq uint64) listenerwire.CatchupDeadLetterAnswer {
 	c.t.Helper()
+	mailboxes, err := c.js.Stream(testnats.Context(c.t), native.MailboxStream)
+	if err != nil {
+		c.t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
 	subject, _ := native.SessionServiceSubject("deadletter", c.sid, c.ctx)
-	request := listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: seq, Reason: "host_refused"}
+	request := listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey], MailboxSeq: seq, Reason: "host_refused"}
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
 		c.t.Fatal(err)
@@ -365,7 +370,7 @@ func TestPredecessorMailSurvivesActivationRestartAndChangedChains(t *testing.T) 
 	requireMailboxes(t, frames, mailboxes)
 	r.idle(n)
 	refusalSubject, _ := native.SessionServiceSubject("deadletter", c.sid, c.ctx)
-	dropped, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: between, Reason: "host_refused"})
+	dropped, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: identity, MailboxSeq: between, Reason: "host_refused"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -69,7 +69,7 @@ func startRequests(t *testing.T, r *rig, c *contextClient) []startRequest {
 			return encode(t, listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource})
 		}),
 		session(listenerwire.CatchupVerbDeadLetter, wireRefusal[listenerwire.CatchupDeadLetterAnswer], func() []byte {
-			return encode(t, listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: copied, Reason: "host_refused"})
+			return encode(t, listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: r.writer.MailboxIdentity(), MailboxSeq: copied, Reason: "host_refused"})
 		}),
 		session(listenerwire.CatchupVerbRead, wireRefusal[listenerwire.CatchupStoredReadAnswer], func() []byte {
 			return encode(t, readAfter(betaTopic, r.writer.NotificationsIdentity(), 0, 1))

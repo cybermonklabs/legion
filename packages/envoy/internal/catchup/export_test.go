@@ -624,6 +624,14 @@ func (a AppliedCopy) NewestRead() (identity string, tip uint64) {
 	return a.view.read.identity, a.view.read.tip
 }
 
+// InheritedRunForTest runs the queued inherited read queued on s beside any other run of it, as the
+// queue's durable has a request run again whose in-progress acknowledgement it missed, and publishes
+// no answer.
+func InheritedRunForTest(ctx context.Context, s *Service, queued listenerwire.CatchupQueuedRequest) error {
+	_, err := s.inherited(ctx, time.Now().Add(s.settings.ReadBound), queued)
+	return err
+}
+
 // DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and
 // its notice before it answers unavailable (deadLetterOperationWait).
 const DeadLetterOperationWait = deadLetterOperationWait
