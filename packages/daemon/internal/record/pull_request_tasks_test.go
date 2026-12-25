@@ -567,7 +567,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 		pr.Base, pr.MergeSHA, pr.State, pr.MergedAt = "main", strings.Repeat(pr.Task, 40), PullRequestMerged, at.Add(time.Duration(i)*time.Hour)
 	}
 	clearIssue := func(tx pgx.Tx, issue Issue) error {
-		_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+		err := records.ClearGeneration(ctx, tx, issue)
 		return err
 	}
 	for _, tc := range []struct {
@@ -583,7 +583,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 			if err := recordtest.WriteIssue(ctx, tx, records, readmitted); err != nil {
 				return err
 			}
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 		{name: "the issue's clear with no plan rows", clear: clearIssue, want: a},

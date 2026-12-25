@@ -22,7 +22,6 @@ var (
 	readIssue           = record.ReadIssue
 	written             = record.Written
 	writtenAll          = record.WrittenAll
-	forgetNothing       = record.ForgetNothing
 	sameInstant         = record.SameInstant
 	sameProductionCheck = record.SameProductionCheck
 	closedIssueFixture  = record.ClosedIssueFixture

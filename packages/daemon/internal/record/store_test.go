@@ -469,11 +469,11 @@ func TestAForwardReadRoundTripsWithoutReadingOrWritingTheLegacyAsk(t *testing.T)
 		clear func(pgx.Tx) error
 	}{
 		{name: "ClearGeneration", clear: func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 	} {
@@ -512,11 +512,11 @@ func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 		clear func(pgx.Tx, Issue) error
 	}{
 		{name: "ClearGeneration", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 	} {
@@ -571,7 +571,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	issue.NextChanges = 13
 	issue.MergerCompletionOwed = true
 	issue.StandingToldAt = &standingTold
-	approved := 7
 	pushes := []ClassifiedPush{
 		{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true},
 		{SHA: "c2d3e4", Before: "b1c2d3"},
@@ -638,14 +637,12 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
 		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Verdict: "pass",
 		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, StepTask: "a", StepPlace: 2}
-	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
 
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, phase))
 		must(t, records.PutPullRequest(ctx, tx, pr))
-		must(t, records.PutGate(ctx, tx, gate))
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
@@ -690,13 +687,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, err)
 		if !samePullRequest(*byNumber, pr) {
 			t.Fatalf("pull request by number = %#v, want %#v", byNumber, pr)
-		}
-		gotGate, err := records.GatesOf(ctx, tx, issue.Key)
-		must(t, err)
-		wantGate := gate
-		wantGate.Step, wantGate.EverOpened = DesignStepSpec, true
-		if !reflect.DeepEqual(gotGate, map[DesignStep]DesignGate{DesignStepSpec: wantGate}) {
-			t.Fatalf("gates = %#v, want %#v", gotGate, wantGate)
 		}
 
 		slots, err := records.Slots(ctx, tx)
@@ -876,64 +866,6 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 		must(t, err)
 		if !reflect.DeepEqual(writtenAll(t, issues), []Issue{left}) {
 			t.Fatalf("tree issues = %#v, want %#v", issues, []Issue{left})
-		}
-	})
-}
-
-func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	at := time.Date(2026, 10, 23, 17, 0, 0, 123456000, time.UTC)
-	issue := Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-209", Project: "LEGION", Title: "gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
-	told := 4
-	closed := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 4, ToldChangesVersion: &told, ToldChangesReason: "name the rollback path",
-		ToldChangesMark: EventMark{Seq: 12, At: at}}
-	timeOnly := closed
-	timeOnly.ToldChangesMark = EventMark{At: at}
-	approved := 4
-	opened := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 4, ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 14, At: at.Add(time.Minute)}}
-	stray := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, ApprovedMark: EventMark{Seq: 15}, ToldChangesReason: "no version", ToldChangesMark: EventMark{Seq: 16}}
-
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-		read := func() *DesignGate {
-			t.Helper()
-			got, err := records.GatesOf(ctx, tx, issue.Key)
-			must(t, err)
-			return SpecGate(got)
-		}
-		must(t, records.PutGate(ctx, tx, closed))
-		if got := read(); !reflect.DeepEqual(got, &closed) {
-			t.Fatalf("gate = %#v, want %#v", got, closed)
-		}
-		forArtifact, err := records.GatesForArtifact(ctx, tx, closed.ArtifactID)
-		must(t, err)
-		if !reflect.DeepEqual(forArtifact, []DesignGate{closed}) {
-			t.Fatalf("gates for artifact = %#v, want %#v", forArtifact, []DesignGate{closed})
-		}
-		must(t, records.PutGate(ctx, tx, timeOnly))
-		if got := read(); !reflect.DeepEqual(got, &timeOnly) {
-			t.Fatalf("gate told of a review with no sequence = %#v, want %#v", got, timeOnly)
-		}
-		must(t, records.PutGate(ctx, tx, opened))
-		openedBack := opened
-		openedBack.EverOpened = true
-		if got := read(); !reflect.DeepEqual(got, &openedBack) {
-			t.Fatalf("gate after an approval = %#v, want %#v with the changes request cleared", got, openedBack)
-		}
-		must(t, records.PutGate(ctx, tx, stray))
-		if got, want := read(), (DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, EverOpened: true}); !reflect.DeepEqual(got, &want) {
-			t.Fatalf("gate written with marks and a reason but no versions = %#v, want %#v", got, want)
-		}
-		must(t, records.PutGate(ctx, tx, opened))
-		if _, err := tx.Exec(ctx, `update design_gates set approved_version = null where issue = $1`, issue.Key); err != nil {
-			t.Fatalf("clear the approval as an older daemon does: %v", err)
-		}
-		if got, want := read(), (DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 4, EverOpened: true}); !reflect.DeepEqual(got, &want) {
-			t.Fatalf("gate whose approval an older daemon cleared = %#v, want %#v with no mark", got, want)
 		}
 	})
 }
@@ -1302,11 +1234,11 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 		clear func(tx pgx.Tx, issue Issue) error
 	}{
 		{"a new generation of the issue", "LEGION-293", func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := NewStore().ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{"a new generation of the tree", "LEGION-294", func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 	} {
@@ -1472,11 +1404,11 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		clear func(tx pgx.Tx, issue Issue) error
 	}{
 		{name: "a new generation of the issue clears it", key: "LEGION-290", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := NewStore().ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{name: "a new generation of the tree clears it", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 		{name: "a next change clears it", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
@@ -2428,7 +2360,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	txAdopt, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txAdopt.Rollback(ctx) }()
-	if _, _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
+	if _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("lock the decisions owed to LEGION-1: %v", err)
 	}
 	finished := make(chan error, 1)
@@ -3251,15 +3183,14 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	st := migratedStore(t)
 	records := NewStore()
 	t0 := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	spec, ask := "dispatch://LEGION-210/spec", "dispatch://LEGION-210/ask/a"
+	other, ask := "dispatch://LEGION-210/ask/b", "dispatch://LEGION-210/ask/a"
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issueFixture("LEGION-210"), phase.Implementing)
 	})
 	for _, decision := range []ParkedDecision{
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignChangesRequested, Actor: "user:alice", At: t0},
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
-			Artifact: "artifact-210", Version: 3},
+		{Issue: "LEGION-210", Ref: other, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0},
+		{Issue: "LEGION-210", Ref: other, Decision: DecisionAskResolved, Actor: "user:alice", At: t0.Add(2 * time.Second)},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(-time.Second)},
 	} {
@@ -3274,8 +3205,7 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 		must(t, err)
 	})
 	want := []ParkedDecision{
-		{Issue: "LEGION-210", Ref: spec, Decision: DecisionDesignApproved, Actor: "user:alice", At: t0.Add(2 * time.Second), Seq: 12,
-			Artifact: "artifact-210", Version: 3},
+		{Issue: "LEGION-210", Ref: other, Decision: DecisionAskResolved, Actor: "user:alice", At: t0.Add(2 * time.Second)},
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskResolved, Actor: "user:bob", At: t0.Add(time.Second)},
 	}
 	if len(named) != len(want) {
@@ -3284,9 +3214,7 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	for i := range want {
 		got := named[i]
 		if got.Issue != want[i].Issue || got.Ref != want[i].Ref ||
-			got.Decision != want[i].Decision || got.Actor != want[i].Actor ||
-			!got.At.Equal(want[i].At) || got.Seq != want[i].Seq || got.Artifact != want[i].Artifact ||
-			got.Version != want[i].Version {
+			got.Decision != want[i].Decision || got.Actor != want[i].Actor || !got.At.Equal(want[i].At) {
 			t.Fatalf("read[%d] = %#v, want %#v: each ref keeps its newest decision", i, got, want[i])
 		}
 	}
@@ -3298,60 +3226,16 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-210", Ref: spec,
-			Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: t0.Add(time.Hour)}))
+		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-210", Ref: other,
+			Decision: DecisionAskAnswered, Actor: "user:carol", At: t0.Add(time.Hour)}))
 		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-210", KeptDecisions{Decisions: []DecisionMark{
-			{Ref: spec, At: t0.Add(2 * time.Second)}, {Ref: ask, At: t0.Add(time.Second)}}}, 0))
+			{Ref: other, At: t0.Add(2 * time.Second)}, {Ref: ask, At: t0.Add(time.Second)}}}, 0))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		left, err := records.ParkedDecisions(ctx, tx, "LEGION-210")
 		must(t, err)
-		if len(left) != 1 || left[0].Ref != spec || left[0].Decision != DecisionDesignChangesRequested || left[0].Actor != "user:carol" ||
-			left[0].Artifact != "" || left[0].Version != 0 {
-			t.Fatalf("after the forget %#v, want only the decision kept since it was named, with no document and no version, "+
-				"as it was kept", left)
-		}
-	})
-}
-
-func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issueFixture("LEGION-211"), phase.Implementing)
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 0 || latest != 0 {
-			t.Fatalf("a read with nothing kept = %d, %d, want zeros", approved, latest)
-		}
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 2, Latest: 3}))
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 3, Latest: 4}))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 3 || latest != 4 {
-			t.Fatalf("read = %d, %d, want the newest kept, 3 and 4", approved, latest)
-		}
-		again, _, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if again != 3 {
-			t.Fatalf("a second read = %d, want 3: only a delivery forgets it", again)
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5}))
-		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: KeptApproval{Approved: 3, Latest: 4}}, 0))
-		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
-		must(t, err)
-		if approved != 4 || latest != 5 {
-			t.Fatalf("after the forget = %d, %d, want the pair kept since, 4 and 5", approved, latest)
-		}
-		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: KeptApproval{Approved: 4, Latest: 5}}, 0))
-		if approved, _, err := records.ReadmittedApproval(ctx, tx, "LEGION-211"); err != nil || approved != 0 {
-			t.Fatalf("after the forget of the pair it named = %d, %v, want zero", approved, err)
+		if len(left) != 1 || left[0].Ref != other || left[0].Decision != DecisionAskAnswered || left[0].Actor != "user:carol" {
+			t.Fatalf("after the forget %#v, want only the decision kept since it was named, as it was kept", left)
 		}
 	})
 }
@@ -3437,11 +3321,11 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 		write func(tx pgx.Tx) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx) error { return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation) }},
@@ -3808,11 +3692,11 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 		kept  bool
 	}{
 		{name: "ClearGeneration", write: func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"))
 			return err
 		}},
 		{name: "ClearTreeGeneration", write: func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation)
 			return err
 		}},
 		{name: "ClearChangeGeneration", write: func(tx pgx.Tx) error {
@@ -3856,7 +3740,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 	t.Run("a cleared row that did not merge", func(t *testing.T) {
 		st := seed(t, PullRequestClosed, time.Time{})
 		inTx(t, st, func(tx pgx.Tx) {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"))
 			must(t, err)
 		})
 		merge, history := read(t, st)
@@ -3914,11 +3798,11 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 			return err
 		}},
 		{name: "ClearGeneration", write: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{name: "ClearTreeGeneration", write: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 		{name: "ClearChangeGeneration", write: func(tx pgx.Tx, issue Issue) error {
@@ -3970,14 +3854,10 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
 			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + "."}))
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
-			LatestVersion: 3, ApprovedVersion: new(3)}))
-		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
 	}
-	must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
 }
 
-func TestAChangeGenerationKeepsTheGate(t *testing.T) {
+func TestAChangeGenerationClearsThePullRequestAndTheRunsHandoffs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
@@ -3990,8 +3870,6 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
 			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, verdict, summary, entry, entry_task)::text as row_text from phases
-			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
-			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
 		where issue = $1 order by 1`
 	for _, tc := range []struct {
@@ -4032,14 +3910,14 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 					}
 				}
 				if got := rowsText(t, tx, kept, tc.cleared.Key); !reflect.DeepEqual(got, want) {
-					t.Fatalf("%s's rows after its next change = %v, want %v: the pull request and the run's handoffs gone, the gate and the told rows kept", tc.cleared.Key, got, want)
+					t.Fatalf("%s's rows after its next change = %v, want %v: the pull request and the run's handoffs gone", tc.cleared.Key, got, want)
 				}
 				if got := rowsText(t, tx, `select issue || ' ' || number::text || ' ' || head_updated_at::text from cleared_pull_requests order by number`); len(got) != 1 ||
 					!strings.HasPrefix(got[0], tc.cleared.Key+" ") {
 					t.Fatalf("the cleared pull requests after %s's next change = %v, want its merged pull request's clock alone", tc.cleared.Key, got)
 				}
 				if got := rowsText(t, tx, `select kind from outbox`); len(got) != 0 {
-					t.Fatalf("the outbox after %s's next change = %v, want nothing queued: the gate stays, so Dispatch's set does too", tc.cleared.Key, got)
+					t.Fatalf("the outbox after %s's next change = %v, want nothing queued", tc.cleared.Key, got)
 				}
 			})
 		})
@@ -4166,11 +4044,11 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 		clear func(tx pgx.Tx, issue string) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx, issue string) error {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture(issue), forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issueFixture(issue))
 			return err
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx, issue string) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue, issueFixture(issue).Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue, issueFixture(issue).Generation)
 			return err
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, issue string) error {

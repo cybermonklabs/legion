@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -23,7 +22,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		pair      string
 		delivered func(t *testing.T, pair capturedPair) []byte
 		stored    func(t *testing.T, pair capturedPair) []byte
-		actor     *dispatch.Actor
 	}{
 		{name: "an issue.updated stored with another status and sequence", pair: "issue-updated", stored: storedBacklog},
 		{name: "an artifact.approved whose id Dispatch stores as an issue.updated of the same issue", pair: "artifact-approved-person",
@@ -34,17 +32,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 					object(t, event, "payload")["key"] = pair.key
 				})
 			}},
-		{name: "an approval delivered as a session's and stored as a person's", pair: "artifact-approved-person",
-			delivered: func(t *testing.T, pair capturedPair) []byte {
-				return editedEnvelope(t, pair.envelope, func(event map[string]any) { event["actor"] = sessionActor(otherSession) })
-			},
-			stored: func(_ *testing.T, pair capturedPair) []byte { return pair.event },
-			actor:  &dispatch.Actor{Kind: "user", ID: "smoke"}},
-		{name: "an approval delivered as a person's and stored as a session's", pair: "artifact-approved-person",
-			stored: func(t *testing.T, pair capturedPair) []byte {
-				return editedJSON(t, pair.event, func(event map[string]any) { event["actor"] = sessionActor(otherSession) })
-			},
-			actor: &dispatch.Actor{Kind: "session", ID: otherSession}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -75,11 +62,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 				applied = issue
 			}
 			r.requireApplied(t, applied)
-			if row.actor != nil {
-				if _, appliedFacts := r.facts.handed(); len(appliedFacts) != 1 || factField(t, appliedFacts[0], "Actor") != *row.actor {
-					t.Errorf("the handler applied %+v, want the stored event's actor %+v", appliedFacts, *row.actor)
-				}
-			}
 			r.requireProcessedOnce(t, pair.eventID())
 			requireAsked(t, d, 1, 0, 0)
 		})
@@ -138,8 +120,6 @@ func preparerOf(t *testing.T, fact Fact) string {
 	switch fact.(type) {
 	case DispatchIssue:
 		return "PrepareRepository"
-	case DispatchArtifact:
-		return "PrepareArtifact"
 	}
 	t.Fatalf("%T has no preparer", fact)
 	return ""

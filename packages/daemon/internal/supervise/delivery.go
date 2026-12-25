@@ -5,11 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -113,11 +111,7 @@ type Delivery struct {
 	LastSendError           string
 	Kept                    []byte
 	Resume                  []byte
-	News                    []byte
-	Carried                 []byte
 	Ran                     bool
-	ShimRecord              ShimRecord
-	NewsOnly                bool
 	ProviderErrorRetries    int
 	ProviderErrorNote       string
 	RoundNamed              bool
@@ -184,7 +178,7 @@ func (d *Delivery) BranchOf(issue string) string {
 }
 
 func (d Delivery) StillWorked(generation uint64, p phase.Phase, state ClaimState) bool {
-	return !d.NewsOnly && d.Generation == generation && d.Phase == p && (d.ConfirmedAt.IsZero() || state == StateWorking)
+	return d.Generation == generation && d.Phase == p && (d.ConfirmedAt.IsZero() || state == StateWorking)
 }
 
 func (d Delivery) SupersededBy(generation uint64, entry int64) bool {
@@ -309,8 +303,6 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	if pending := m.claim.Pending; pending != nil {
 		switch {
-		case request.NewsOnly && HoldsTask(pending):
-			return m.refuseBehindPending(ctx)
 		case pending.ConfirmedAt.IsZero():
 			owed, attempt := pending.ID, pending.ProviderErrorRetries
 			replaced, err := m.replaceOwedTask(ctx)
@@ -326,10 +318,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 					"owed", owed, "attempt", attempt, "delivery", id)
 			case m.supersedes(*pending, request):
 				why := "supervise: the root architect's unconfirmed task of an earlier run or entry is superseded by the newer entry's task, which takes its place"
-				switch {
-				case pending.NewsOnly:
-					why = "supervise: the untaken task of news alone gives way to the newer entry's task, which carries that news itself"
-				case pending.SupersededByPlanTask(request):
+				if pending.SupersededByPlanTask(request) {
 					why = "supervise: the untaken task of a plan task whose step the claim runs no more gives way to the newer entry's start of another plan task, which takes its place"
 				}
 				m.log.Info(why,
@@ -365,7 +354,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	role := m.claim.otherRole(request.Role)
 	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, MinPluginContract: request.MinPluginContract, OwnerStep: request.OwnerStep,
 		Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
-		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
+		Resume: request.Resume, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
@@ -431,7 +420,7 @@ func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
 	if request.Entry <= 0 || m.given(request) {
 		return false
 	}
-	if p.NewsOnly || p.SupersededByPlanTask(request) {
+	if p.SupersededByPlanTask(request) {
 		return true
 	}
 	if !m.claim.treeRoot() || request.ResendEntry || request.Generation == 0 || p.Role != m.claim.otherRole(request.Role) {
@@ -517,17 +506,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if err != nil {
 		return err
 	}
-	says := true
-	if drop == keepsTask {
-		next, err := m.currentTaskText(ctx)
-		if err != nil {
-			return err
-		}
-		if says, err = m.currentNews(ctx, next); err != nil {
-			return err
-		}
-	}
-	if drop != keepsTask || !says {
+	if drop != keepsTask {
 		switch drop {
 		case dropWaitReplaced:
 			m.log.Info("supervise: the wait-time task's declaration, session or run changed; dropped without delivery", "delivery", p.ID, "wait", p.WaitID)
@@ -550,9 +529,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		case dropPhaseLeft:
 			m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase, "entry", p.Entry)
-		default:
-			m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue)
 		}
 		if err := m.retirePending(ctx); err != nil {
 			return err
@@ -561,6 +537,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			return err
 		}
 		return m.relaunchAfterDrop(ctx)
+	}
+	if err := m.currentTaskText(ctx); err != nil {
+		return err
 	}
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		var refusal claim.Refusal
@@ -601,8 +580,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			m.claim.State = StateWorking
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
-			news, _ := m.turnAnswers(ctx)
-			return m.confirmByQuestion(ctx, news)
+			return m.confirmByQuestion(ctx)
 		}
 	}
 	if len(p.Resume) > 0 {
@@ -705,8 +683,6 @@ func (m *Machine) asksRoot(d Delivery) bool {
 	return m.deps.RootHears != nil && d.Phase == "" && d.Generation != 0 && m.claim.treeRoot()
 }
 
-func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0 }
-
 func unsentStart(d Delivery, role claim.Role) bool {
 	return d.HasBranchStart(role) && d.DeliveredAt.IsZero()
 }
@@ -714,7 +690,7 @@ func unsentStart(d Delivery, role claim.Role) bool {
 func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
 
 func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) {
+	if m.asksRoot(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) {
 		return true
 	}
 	if d.Phase == "" || !d.DeliveredAt.IsZero() {
@@ -745,11 +721,11 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	if m.deps.RootTask == nil {
 		return true, nil
 	}
-	task, kept, news, err := m.deps.RootTask(ctx, m.claim, *p)
+	task, kept, err := m.deps.RootTask(ctx, m.claim, *p)
 	if err != nil {
 		return false, fmt.Errorf("read what the task held for %s says now: %w", m.claim.Token, err)
 	}
-	if task == p.Task && bytes.Equal(kept, p.Kept) && bytes.Equal(news, p.News) {
+	if task == p.Task && bytes.Equal(kept, p.Kept) {
 		return true, nil
 	}
 	if task == "" {
@@ -757,7 +733,7 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 			"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
 		return false, m.retirePending(ctx)
 	}
-	if err := m.rewritePending(ctx, task, kept, news); err != nil {
+	if err := m.rewritePending(ctx, task, kept); err != nil {
 		return false, err
 	}
 	if len(p.Resume) > 0 {
@@ -770,9 +746,9 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []byte) error {
+func (m *Machine) rewritePending(ctx context.Context, task string, kept []byte) error {
 	next := *m.claim.Pending
-	next.Task, next.Kept, next.News = task, kept, news
+	next.Task, next.Kept = task, kept
 	err := m.putDelivery(ctx, next)
 	if m.saved(m.writeFailed("PutDelivery", err)) != nil {
 		return err
@@ -781,52 +757,21 @@ func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []
 	return nil
 }
 
-func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
+func (m *Machine) currentTaskText(ctx context.Context) error {
 	p := m.claim.Pending
 	if m.deps.TaskText == nil || (p.RetroRun == 0 && (p.Phase == "" || p.Generation == 0)) {
-		return *p, nil
+		return nil
 	}
-	task, news, err := m.deps.TaskText(ctx, m.claim, *p)
+	task, err := m.deps.TaskText(ctx, m.claim, *p)
 	if err != nil {
-		return Delivery{}, fmt.Errorf("read the text of the task of %s's held task now: %w", m.claim.Token, err)
+		return fmt.Errorf("read the text of the task of %s's held task now: %w", m.claim.Token, err)
 	}
-	if task == p.Task && bytes.Equal(news, p.News) {
-		return *p, nil
+	if task == p.Task {
+		return nil
 	}
 	m.log.Info("supervise: a later version of the plan changed the text of this held task's task; the task is sent with it",
 		"delivery", p.ID, "issue", m.claim.Issue, "phase", p.Phase, "run", p.Generation, "retroRun", p.RetroRun)
-	if len(p.News) > 0 {
-		next := *p
-		next.Task, next.News = task, news
-		return next, nil
-	}
-	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
-		return Delivery{}, err
-	}
-	return *m.claim.Pending, nil
-}
-
-func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
-	p := m.claim.Pending
-	if m.deps.DesignNews == nil || len(d.News) == 0 || len(d.Resume) > 0 {
-		return true, nil
-	}
-	task, news, err := m.deps.DesignNews(ctx, m.claim, d)
-	if err != nil {
-		return false, fmt.Errorf("read what the news task held for %s says now: %w", m.claim.Token, err)
-	}
-	if task == "" {
-		return false, nil
-	}
-	if task == p.Task && bytes.Equal(news, p.News) {
-		return true, nil
-	}
-	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
-		return false, err
-	}
-	m.log.Info("supervise: the news this task carries was read again from the record; the task is sent as it reads now",
-		"delivery", p.ID, "issue", m.claim.Issue)
-	return true, nil
+	return m.rewritePending(ctx, task, p.Kept)
 }
 
 func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
@@ -1176,7 +1121,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	send := &sending{id: d.ID, request: prompted.ID, generation: generation}
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced, m.refusedEarly = send, send, false, "", "", nil
-	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
 	}
@@ -1247,17 +1191,17 @@ func (m *Machine) answeredBeforePrompt(send *sending) bool {
 
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
-	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
+	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) {
 		return nil
 	}
-	task, news, err := m.deps.WorkingCopy(ctx, m.claim, *p)
+	task, err := m.deps.WorkingCopy(ctx, m.claim, *p)
 	if err != nil {
 		return fmt.Errorf("write again the working copy line of the task held for %s: %w", m.claim.Token, err)
 	}
-	if task == p.Task && bytes.Equal(news, p.News) {
+	if task == p.Task {
 		return nil
 	}
-	if err := m.rewritePending(ctx, task, p.Kept, news); err != nil {
+	if err := m.rewritePending(ctx, task, p.Kept); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy this task names was written again for the process it goes to; the task is sent naming the workspace that process works",
@@ -1302,10 +1246,9 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 	return plan.ReviewWorker(m.claim.Role, commits), nil
 }
 
-func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
+func (m *Machine) confirmCarrying(ctx context.Context) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
-	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
 	m.disarm(TimerTurn)
 	m.askFirst = false
@@ -1344,44 +1287,34 @@ const (
 	turnByAsk
 )
 
-func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis) {
+func (m *Machine) turnAnswers(ctx context.Context) turnBasis {
 	p := m.claim.Pending
 	switch {
 	case p != nil && m.asked.delivery == p.ID:
-		return bytes.Clone(m.asked.news), turnByAsk
+		return turnByAsk
 	case m.awaitsResult():
-		return m.turnNews(), turnByPrompt
-	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
-		return m.creditNews(p), turnBySend
+		return turnByPrompt
 	case m.sendUnanswered():
-		return nil, turnBySend
+		return turnBySend
 	}
-	news = m.acknowledgedNews(p)
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
-		return news, turnByTurnTimer
+		return turnByTurnTimer
 	}
 	if p != nil && m.unansweredPrompt.delivery == p.ID {
-		return news, turnByUnansweredPrompt
+		return turnByUnansweredPrompt
 	}
 	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
-		return news, turnByQuestion
+		return turnByQuestion
 	}
-	return news, turnNone
+	return turnNone
 }
 
-func (m *Machine) acknowledgedNews(p *Delivery) []byte {
-	if p == nil || len(p.Carried) == 0 {
-		return nil
-	}
-	return m.creditNews(p)
+func (m *Machine) confirmByQuestion(ctx context.Context) error {
+	return m.confirmInDoubt(ctx, doubtEventQuestion)
 }
 
-func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
-	return m.confirmInDoubt(ctx, news, doubtEventQuestion)
-}
-
-func (m *Machine) confirmInDoubt(ctx context.Context, news []byte, event string) error {
-	err := m.confirmCarrying(ctx, news)
+func (m *Machine) confirmInDoubt(ctx context.Context, event string) error {
+	err := m.confirmCarrying(ctx)
 	if m.refusal == nil {
 		m.doubtConfirmation(m.claim.Pending.ID, event)
 	}
@@ -1531,8 +1464,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	}
 	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
 	next := *p
-	next.ConfirmedAt, next.Interrupted, next.OutOfMemory = time.Time{}, true, outOfMemory
-	next.credit(nil)
+	next.ConfirmedAt, next.Interrupted, next.OutOfMemory, next.Ran = time.Time{}, true, outOfMemory, false
 	doubt := m.confirmationInDoubt()
 	untold := m.untellInFlight()
 	stored := m.stored()
@@ -1594,7 +1526,6 @@ func (m *Machine) markRead(p *Delivery) {
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
 	m.markedThrough = 0
-	m.copyTurnNews(p)
 }
 
 func (m *Machine) markUnread(ctx context.Context) error {
@@ -1607,95 +1538,11 @@ func (m *Machine) markUnread(ctx context.Context) error {
 	return m.putPending(ctx)
 }
 
-func (m *Machine) copyTurnNews(p *Delivery) bool {
-	if !p.ConfirmedAt.IsZero() {
-		return false
-	}
-	news := m.turnNews()
-	changed := !bytes.Equal(p.Carried, news)
-	p.credit(news)
-	return changed
-}
-
-func (d *Delivery) credit(news []byte) {
-	d.Carried, d.Ran = news, false
-}
-
 func (m *Machine) awaitResult(id string) {
 	if m.outstandingPrompt(id) {
 		return
 	}
 	m.outstanding = &awaitedPrompt{id: id}
-}
-
-type shimCopy struct {
-	id         string
-	generation uint64
-	news       []byte
-	known      bool
-}
-
-type ShimRecord struct {
-	Generation uint64
-	News       []byte
-	Known      bool
-}
-
-func (c *shimCopy) wrote(id string, generation uint64, news []byte) {
-	if c.id != id || c.generation != generation {
-		*c = shimCopy{id: id, generation: generation, news: news, known: true}
-		return
-	}
-	if !sameNews(c.news, news) {
-		c.known = false
-	}
-}
-
-func (m *Machine) creditNews(p *Delivery) []byte {
-	c := m.shimCopy
-	if c.id != p.ID || c.generation != m.claim.Generation {
-		return p.News
-	}
-	if !c.known {
-		return nil
-	}
-	return c.news
-}
-
-func (m *Machine) shimRecord(d Delivery) ShimRecord {
-	c := m.shimCopy
-	if c.id != d.ID || c.generation == 0 || c.generation != m.claim.Generation {
-		return ShimRecord{}
-	}
-	if c.known && sameNews(c.news, d.News) {
-		return ShimRecord{Generation: c.generation, News: c.news, Known: true}
-	}
-	return ShimRecord{Generation: c.generation}
-}
-
-func sameNews(a, b []byte) bool {
-	if bytes.Equal(a, b) {
-		return true
-	}
-	if len(a) == 0 || len(b) == 0 {
-		return false
-	}
-	var x, y any
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
-		return false
-	}
-	return reflect.DeepEqual(x, y)
-}
-
-func restoredShimCopy(c Claim) shimCopy {
-	p := c.Pending
-	if p == nil {
-		return shimCopy{}
-	}
-	if r := p.ShimRecord; r.Generation != 0 && r.Generation == c.Generation {
-		return shimCopy{id: p.ID, generation: r.Generation, news: r.News, known: r.Known}
-	}
-	return shimCopy{id: p.ID, generation: c.Generation, news: p.News, known: true}
 }
 
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
@@ -1768,26 +1615,12 @@ func (m *Machine) answered(id string) {
 	}
 }
 
-func (m *Machine) promptNews(id string) ([]byte, bool) {
-	if o := m.outstanding; o != nil && o.id == id && m.claim.Pending != nil {
-		return m.creditNews(m.claim.Pending), true
-	}
-	return nil, false
-}
-
 func (m *Machine) outstandingPrompt(id string) bool {
 	o := m.outstanding
 	return o != nil && o.id == id
 }
 
 func (m *Machine) awaitsResult() bool { return m.outstanding != nil }
-
-func (m *Machine) turnNews() []byte {
-	if !m.awaitsResult() || m.claim.Pending == nil {
-		return nil
-	}
-	return m.creditNews(m.claim.Pending)
-}
 
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	m.disarm(TimerTurn)
@@ -1820,9 +1653,8 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
-	p.ConfirmedAt = time.Time{}
+	p.ConfirmedAt, p.Ran = time.Time{}, false
 	m.clearRestoredDoubt()
-	m.copyTurnNews(p)
 	if handshakeMoved {
 		m.claim.Handshake = handshake
 	}

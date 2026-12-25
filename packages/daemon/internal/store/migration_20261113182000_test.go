@@ -65,9 +65,7 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the architect upgrade: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	var entry int64
 	var entryTask string
@@ -100,13 +98,13 @@ func TestTheArchitectUpgradeSettlesEveryRootArchitectWith20261113182000(t *testi
 	}
 
 	if arms := architectUpgradeMarks(t, store, "LEGION-208", 3); !slices.Equal(arms,
-		[]record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}) {
+		[]record.ArchitectStallArm{record.ArchitectStallArm("slow-before-gate"), record.ArchitectTookNothing}) {
 		t.Fatalf("the arms LEGION-208 is marked told for = %v, want the first and the third: the second reports a claim that is failed "+
 			"or retired with no start queued to relaunch it, which no send of the sweep cures", arms)
 	}
 
 	if arms := architectUpgradeMarks(t, store, "LEGION-212", 5); !slices.Equal(arms,
-		[]record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}) {
+		[]record.ArchitectStallArm{record.ArchitectStallArm("slow-before-gate"), record.ArchitectTookNothing}) {
 		t.Fatalf("the arms the promoted LEGION-212 is marked told for = %v, want the first and the third: its run started under "+
 			"the older release, as every root the fill marks did", arms)
 	}

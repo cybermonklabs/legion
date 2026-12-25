@@ -273,11 +273,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readHooks, func(f *fileConfig, v *[]Hook) { f.Hooks = v }),
 		},
 		{
-			Name: "gates", Default: "`design: [spec]`, the root issue's primary document", RequiredBy: "no",
-			Description: "The design gate: the documents of a tree's root a person approves before any phase of the tree starts, any released child starts or a merger of the tree starts.",
-			Read:        reads(readGates, func(f *fileConfig, v *Gates) { f.Gates = v }),
-		},
-		{
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
 			Description: "The implement App and the review App, each with its id and a private key or token_command. Each role's token holds its App's permissions over every repository the installation reaches.",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
@@ -516,10 +511,6 @@ func codeWords[W ~string](words []W) string {
 }
 
 var nestedKeys = []memberGroup{
-	{Path: "gates", Members: []member{
-		{Name: "design", Default: "`[spec]`, the root issue's primary document, which the word `root-issues` also means", RequiredBy: "no",
-			Description: "The design gate's steps, in the order a person approves them: `criteria` (the root issue's Verification document) and `spec` (its primary document); the empty list skips the approval, which the word `off` also means, and any other word, or a step named twice, is refused. `decisions` is refused by name: the step is gone, and decisions are nodes of the spec, which `spec` gates."},
-	}},
 	{Path: repositoryRenamesKey + "[]", Members: []member{
 		{Name: "from", Default: "none: a pair that names no `from` is refused", RequiredBy: "yes",
 			Description: "The repository as it was, which every record Legion already holds names; compared without case."},

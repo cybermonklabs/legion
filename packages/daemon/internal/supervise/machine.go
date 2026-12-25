@@ -497,14 +497,13 @@ type Deps struct {
 	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
 	RetroAfterCloseHolds    func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
-	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept []byte, err error)
+	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, err error)
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
-	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
 	PluginContract          int
@@ -661,7 +660,6 @@ type Machine struct {
 	outstanding           *awaitedPrompt
 	answeredBusy          string
 	waitedOut             waitedOut
-	shimCopy              shimCopy
 	sends                 []recordedSend
 	owedEvents            []owedEvent
 	ranTask               string
@@ -813,7 +811,6 @@ func (m *Machine) build(c Claim, event string) {
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
 	m.prompts = restoredPrompts(c.Pending)
-	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
@@ -2120,7 +2117,7 @@ func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func
 
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
-	if !HoldsWork(p) || !p.ConfirmedAt.IsZero() {
+	if !HoldsTask(p) || !p.ConfirmedAt.IsZero() {
 		return false, nil
 	}
 	drop, err := m.pendingDrop(ctx, *p)
@@ -3317,9 +3314,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.forgetSend()
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()
-	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
-		m.unsaved = true
-	}
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
@@ -3752,7 +3746,6 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 }
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
-	d.ShimRecord = m.shimRecord(d)
 	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
@@ -3769,7 +3762,6 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 }
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
-	d.ShimRecord = m.shimRecord(d)
 	if err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) })); err != nil {
 		return err
 	}

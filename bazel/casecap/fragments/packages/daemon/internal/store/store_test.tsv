@@ -76,23 +76,16 @@
 ["TestACommitWhoseReplyComesAfterTheCancelRunsItsHooks"]	300
 ["TestACommitWithNoCancelWaitsForItsReply"]	300
 ["TestACommittedReleaseIsNeverCancelled"]	300
-["TestAConfirmationClearsOnlyTheOpeningItsPromptCarried"]	300
 ["TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn"]	300
-["TestAConfirmationNeverLowersAToldVersion"]	300
 ["TestAConfirmationOfAPodAPauseStopCoversRecordsConsentWithWarningMetadata"]	300
-["TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent"]	300
-["TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction"]	300
-["TestAConfirmationRaisesWhatItsPromptCarriedAndNotWhatTheTaskSaysNow"]	300
 ["TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder"]	300
 ["TestAContextEndedBeforeTheCommitCommitsNothing"]	300
 ["TestAControllerClaimWithoutTheFactLockKeepsTheCallersClass"]	300
-["TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn"]	300
 ["TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations"]	300
 ["TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"]	300
 ["TestADatabaseMainMigratedUpgradesWithEveryRowItHolds"]	300
 ["TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades"]	300
 ["TestADatabaseTodaysMainMigratedTakesTheClaimSessionsMigrationBelowItsNewest"]	300
-["TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion"]	300
 ["TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody"]	300
 ["TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork"]	300
 ["TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel"]	300
@@ -103,7 +96,6 @@
 ["TestADeliveryIsPutConfirmedAndRetired"]	300
 ["TestADeliveryKeepsItsBranch"]	300
 ["TestADeliveryKeepsItsStartAtBranchThroughARestart"]	300
-["TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID"]	300
 ["TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds"]	300
 ["TestADeliveryRoundTripsThePlanTaskItsStartNamed"]	300
 ["TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller"]	300
@@ -122,8 +114,6 @@
 ["TestAFailedClaimCarriesItsCause"]	300
 ["TestAFailedReadInAnotherPodKeepsNoWork"]	300
 ["TestAFinishThatTakesAHeldPodWaitsForAWakeThatReadTheHold"]	300
-["TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits"]	300
-["TestAGateOfOneDocumentSurvivesTheUpgrade"]	300
 ["TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers"]	300
 ["TestAGoneSchemaReadsAsNoLegacyClaims"]	300
 ["TestAGrantReadsNoClaimOfAnotherIssue"]	300
@@ -153,7 +143,6 @@
 ["TestALaterNoReaderReadOfAnObservedPodIsItsLastRead"]	300
 ["TestALaunchRowOfTheReleaseBeforeNamesNoProfile"]	300
 ["TestALaunchRowTakesTheProfileOfItsOwnLaunch"]	300
-["TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow"]	300
 ["TestALeakCheckRefusedClaimCarriesItsCause"]	300
 ["TestALeftPodCloseDeclineRecordsWithNoMark"]	300
 ["TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision"]	300
@@ -206,7 +195,6 @@
 ["TestAQuestionMovesOnlyFromTheStateItIsIn"]	300
 ["TestAQuestionsGHCallsReadBackInOrder"]	300
 ["TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337"]	300
-["TestARanMarkOnADeliveryWithNoCopy"]	300
 ["TestARePutDeliveryCarriesItsInterruption"]	300
 ["TestARePutDeliveryKeepsThePhaseItWasQueuedFor"]	300
 ["TestAReRoledClaimStillReachesTheResumeItsWakeTook"]	300
@@ -247,8 +235,6 @@
 ["TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith"]	300
 ["TestARetellRewritesNoEntryStartAndNoCheckLook"]	300
 ["TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt"]	300
-["TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal"]	300
-["TestARetirementRaisesNothing"]	300
 ["TestARetryRunsAgainOnlyAfterAFailureThatPasses"]	300
 ["TestARetryWhoseOutcomeIsUnknownEndsWhenThePoolCloses"]	300
 ["TestAReviewersLaunchHeadRoundTrips"]	300
@@ -261,8 +247,6 @@
 ["TestARuntimeReadThatDoesNotActCommitsNothing"]	300
 ["TestAScanNeverRewritesARowAndARegistrationOutranksAScan"]	300
 ["TestASecondCapabilityReportReplacesTheClaimsFirst"]	300
-["TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsOwnCopy"]	300
-["TestASecondConfirmedWriteRaisesNothingAgain"]	300
 ["TestASecondPooledConnectionUnderAHeldOneIsRefused"]	300
 ["TestASecondTakeOfAProjectIsRefusedNamingItsHolder"]	300
 ["TestASignOffKeepsItsMomentFromTheMigrationOn"]	300
@@ -277,7 +261,6 @@
 ["TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask"]	300
 ["TestAStartFailureTimeBeforeTheReadyIsReadAsNone"]	300
 ["TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease"]	300
-["TestAStartQueuedIsNoArchitectsStartOfNewsAlone"]	300
 ["TestAStartQueuedIsNoProductionChecksLook"]	300
 ["TestAStartThatNamesNoClaimIsReadByTheRolesOwnClaimAlone"]	300
 ["TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes"]	300
@@ -294,9 +277,6 @@
 ["TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne"]	300
 ["TestATakeHeldUnderAnotherProjectsNameIsNamedACollision"]	300
 ["TestATakeOfAnotherProjectOnTheSameDatabaseIsNotRefused"]	300
-["TestATakenBackConfirmationKeepsAVersionRaisedPastWhatItTold"]	300
-["TestATakenBackConfirmationPutsBackWhatItRaised"]	300
-["TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask"]	300
 ["TestATeardownReadsAnEntryStartOrACheckLookBesideAWakeAsWorkThePodWasGiven"]	300
 ["TestATransactionOnAClosedScopeIsItsOwn"]	300
 ["TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused"]	300
@@ -330,7 +310,6 @@
 ["TestAnActivityReportOfALaunchThatIsGoneIsRefused"]	300
 ["TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader"]	300
 ["TestAnActivityReportOfAnUnknownClaimIsNotRecorded"]	300
-["TestAnArchitectsNewsOfItsRootStandsWhileTheRootsGenerationRises"]	300
 ["TestAnArmedBackstopWithNoArmTimeIsRefused"]	300
 ["TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementationStep"]	300
 ["TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause"]	300
@@ -402,7 +381,6 @@
 ["TestExpediteDueIndexReadsStayFlatAsProjectGrows"]	300
 ["TestFirstLaunchInsertKeepsItsProfile"]	300
 ["TestFleetAlertLinesAreKeptOpenAcrossARestartUntilDeleted"]	300
-["TestHashGateMigrationAndWayBack"]	300
 ["TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime"]	300
 ["TestIdlePodsListsOnlyIssuesWithALiveClaim"]	300
 ["TestInFlightRegistriesKeepOperationsIndependent"]	300
@@ -419,7 +397,6 @@
 ["TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds"]	300
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
 ["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300
-["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300
 ["TestMergeReadSlotMarksItsCallerAndReturnsItsConnection"]	300
 ["TestMergeReadSlotReleasesTwiceWithoutPanic"]	300
 ["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300
@@ -545,7 +522,6 @@
 ["TestTheCapPromptMigrationAddsItsKindAndItsWayBackTakesItOut"]	300
 ["TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain"]	300
 ["TestTheCatchUpCursorIsNullForIssuesRecordedBeforeIt"]	300
-["TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry"]	300
 ["TestTheCauseDigestIsTheFNV1a64OfTheCausesBytes"]	300
 ["TestTheCheckOfTheReleaseBeforeReadsWithGenerationZeroAndNoTask"]	300
 ["TestTheCheckStatesCursorMigrationAndItsWayBack"]	300
@@ -586,8 +562,6 @@
 ["TestTheDeliveryGenerationBackfillsFromTheIssuesRun"]	300
 ["TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheDesignGateStatesWayBackLeavesWhatTheReleaseBeforeReads"]	300
-["TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent"]	300
-["TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed"]	300
 ["TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047"]	300
 ["TestTheDisksOfAnIssuesPodsArriveWith20261124182040"]	300
 ["TestTheDisksOfAnIssuesPodsStayRecordedUntilTheIssuesWorkIsOver"]	300
@@ -650,7 +624,6 @@
 ["TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration"]	300
 ["TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead"]	300
 ["TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses"]	300
-["TestTheMarkOfARecordsOpeningOrdersItsLastWrite"]	300
 ["TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun"]	300
 ["TestTheMemoryColumnsArriveEmptyWith20261104073148"]	300
 ["TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636"]	300

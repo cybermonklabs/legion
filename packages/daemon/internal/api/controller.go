@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,7 +36,6 @@ type ControllerSecretRequest struct {
 
 type ControllerSecretResponse struct {
 	Secret           string                `json:"secret"`
-	DesignGateSteps  []record.DesignStep   `json:"designGateSteps"`
 	WatchedWorkflows []WatchedWorkflow     `json:"watchedWorkflows"`
 	RoleProfile      string                `json:"roleProfile,omitempty"`
 	RepositoryRole   string                `json:"repositoryRole,omitempty"`
@@ -144,7 +142,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: []WatchedWorkflow{},
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 

@@ -23,15 +23,8 @@ const (
 	RelayNotParked
 )
 
-func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
-		return false, nil
-	}
-	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
-	if err != nil {
-		return false, err
-	}
-	if !QueuedRoot(root, lifecycle, gate) {
+func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue) (bool, error) {
+	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) || !QueuedRoot(root) {
 		return false, nil
 	}
 	slots, err := store.Slots(ctx, tx)
@@ -46,8 +39,8 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
-	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
+	decision ParkedDecision, spec Notice) (RelayOutcome, error) {
+	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor)
 	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
 		return outcome, err
 	}
@@ -61,7 +54,7 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 	}
 	row, err := NewOutboxRow(issue, ControllerNotice{Kind: ParkedDecisionNotice,
 		Decision: decision.Decision, Root: root.Key, Ref: decision.Ref, Actor: decision.Actor,
-		Version: spec.Version, Reason: spec.Reason, Review: spec.Review, Artifact: spec.Artifact},
+		Version: spec.Version, Reason: spec.Reason},
 		decision.At)
 	if err != nil {
 		return RelayNone, err
@@ -72,9 +65,8 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 	return RelaySent, nil
 }
 
-func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
-	steps []DesignStep) (RelayOutcome, error) {
-	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
+func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string) (RelayOutcome, error) {
+	waiting, err := WaitsForSlot(ctx, tx, store, root)
 	if err != nil {
 		return RelayNone, err
 	}
@@ -104,36 +96,13 @@ type DecisionMark struct {
 	Issue    string       `json:"issue,omitempty"`
 	Decision DecisionKind `json:"decision,omitempty"`
 	Actor    string       `json:"actor,omitempty"`
-	Seq      int64        `json:"seq,omitempty"`
-	Artifact string       `json:"artifact,omitempty"`
-	Version  int          `json:"version,omitempty"`
-}
-
-type KeptForget func(ctx context.Context, tx pgx.Tx, tree string, owed KeptDecisions,
-	queued []QueuedChanges) error
-
-type QueuedChanges struct {
-	Row    int64
-	Kind   OutboxKind
-	Issue  string
-	Notice Notice
-}
-
-type KeptApproval struct {
-	Step     DesignStep `json:"step,omitempty"`
-	Artifact string     `json:"artifact,omitempty"`
-	Approved int        `json:"approved,omitempty"`
-	Latest   int        `json:"latest,omitempty"`
 }
 
 type KeptDecisions struct {
 	Decisions []DecisionMark `json:"decisions,omitempty"`
-	KeptApproval
 }
 
 const KeptToldSource = "kept-told"
-
-const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {
 	for _, decision := range k.Decisions {
@@ -141,10 +110,7 @@ func (k KeptDecisions) validate() error {
 			return fmt.Errorf("a kept decision names its Dispatch reference and the time it was kept at")
 		}
 	}
-	if (k.Approved != 0 || k.Latest != 0) && (k.Approved <= 0 || k.Latest <= k.Approved) {
-		return fmt.Errorf("a kept approval names a version a person approved below the spec's latest version")
-	}
-	if len(k.Decisions) == 0 && k.Approved == 0 {
+	if len(k.Decisions) == 0 {
 		return fmt.Errorf("a kept-decisions record names nothing")
 	}
 	return nil
@@ -153,31 +119,12 @@ func (k KeptDecisions) validate() error {
 type DecisionKind string
 
 const (
-	DecisionDesignApproved         DecisionKind = "design-approved"
-	DecisionDesignChangesRequested DecisionKind = "design-changes-requested"
-	DecisionCarriedGateOpened      DecisionKind = "carried-gate-opened"
-	DecisionAskAnswered            DecisionKind = "ask-answered"
-	DecisionAskResolved            DecisionKind = "ask-resolved"
-	DecisionAskReply               DecisionKind = "ask-reply"
+	DecisionAskAnswered DecisionKind = "ask-answered"
+	DecisionAskResolved DecisionKind = "ask-resolved"
+	DecisionAskReply    DecisionKind = "ask-reply"
 )
 
-func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
-	switch kind {
-	case "design-approved":
-		return DecisionDesignApproved, true
-	case "design-changes-requested":
-		return DecisionDesignChangesRequested, true
-	case "carried-gate-opened":
-		return DecisionCarriedGateOpened, true
-	default:
-		return "", false
-	}
-}
-
-var validDecisionKinds = []DecisionKind{
-	DecisionDesignApproved, DecisionDesignChangesRequested, DecisionCarriedGateOpened,
-	DecisionAskAnswered, DecisionAskResolved, DecisionAskReply,
-}
+var validDecisionKinds = []DecisionKind{DecisionAskAnswered, DecisionAskResolved, DecisionAskReply}
 
 func validDecisionKind(kind DecisionKind) bool {
 	return slices.Contains(validDecisionKinds, kind)

@@ -57,7 +57,6 @@ type Options struct {
 	OperatorToken           string
 	StateToken              string
 	Controller              ControllerStore
-	Steps                   []record.DesignStep
 	Deployment              plan.Deployment
 	ProductionCheckRole     *string
 	RepositoryRoles         func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
@@ -105,7 +104,6 @@ type Options struct {
 	RoleHoldersChanged      func(ctx context.Context, c supervise.Claim) error
 	ReleaseRecords          ReleaseRecordStore
 	ClaimActivity           ClaimActivityStore
-	GateRegistrationRead    func(ctx context.Context, issue string)
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
 	AcceptanceRetryWait     time.Duration
 	Acceptance              AcceptanceJudge
@@ -159,7 +157,6 @@ type server struct {
 	stateTokenSet             bool
 	stateTokenHash            [sha256.Size]byte
 	controller                ControllerStore
-	steps                     []record.DesignStep
 	deployment                plan.Deployment
 	productionCheckRole       *string
 	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
@@ -200,7 +197,6 @@ type server struct {
 	roleHoldersChanged        func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore        ReleaseRecordStore
 	claimActivity             ClaimActivityStore
-	gateRead                  func(ctx context.Context, issue string)
 	signOffWritten            func(ctx context.Context, issue string)
 	statusWriteRead           func(ctx context.Context, route, issue string)
 	acceptanceRetryWait       time.Duration
@@ -265,7 +261,6 @@ func newServer(opts Options) *server {
 		project:                  opts.Project,
 		dispatchProject:          opts.DispatchProject,
 		controller:               opts.Controller,
-		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
 		productionCheckRole:      opts.ProductionCheckRole,
 		repositoryRoles:          opts.RepositoryRoles,
@@ -305,7 +300,6 @@ func newServer(opts Options) *server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
-		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
@@ -401,8 +395,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.suspendAgent},
 		{"POST /legion/v1/agents/resume", s.resumeAgent},
-		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
+		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},

@@ -162,9 +162,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published))
 		}
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
@@ -304,7 +301,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return err
 	}
 	if held.ProjectReleased() || !holdsRole(held) {
-		root, lingers, err := r.issueTree(ctx, issue)
+		lingers, err := r.issueTreeLingers(ctx, issue)
 		if err != nil {
 			return err
 		}
@@ -317,9 +314,6 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			stopped = !starts
 		}
 		if stopped {
-			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
-				return err
-			}
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
@@ -412,20 +406,19 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
-func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
+func (r *outbox) issueTreeLingers(ctx context.Context, issue string) (lingers bool, err error) {
 	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
 		}
-		root = recorded.Tree
 		lingers, err = record.TreeLingers(ctx, r.records, tx, recorded.Tree)
 		return err
 	})
 	if err != nil {
-		return "", false, fmt.Errorf("read the tree of %s: %w", issue, err)
+		return false, fmt.Errorf("read the tree of %s: %w", issue, err)
 	}
-	return root, lingers, nil
+	return lingers, nil
 }
 
 func catchUpSuperseded(catchUp record.CatchUp, held supervise.Claim, issue *record.Issue) bool {

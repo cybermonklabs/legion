@@ -48,8 +48,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
-		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		PrepareRepository: w.prepareRepository,
+		WakeOutbox:        w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		GitHubGap: func(ctx context.Context) error {
 			return store.TransactScoped(ctx, w.pool, "record owed reads after a GitHub consumer gap", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				return w.records.MarkProjectPullRequestMergeStatesUnread(ctx, tx, cfg.Project)

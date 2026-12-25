@@ -78,13 +78,12 @@ A **merger** acts when a planned merge has its required evidence, and Dispatch r
 
 Two decisions stay with people:
 
-- **The design gate.** Before implementation starts, a person approves the root issue's spec at a
-  specific version in Dispatch. A later version of the spec closes the gate again until someone
-  approves it, unless every change since the approved version is one that Dispatch carries an
-  approval over, such as an answer to an ask block
-  ([Documents](/legion/dispatch/documents/#approvals) lists them): then Dispatch records the
-  approval at the new version and the gate reopens. The gate is on by default; a deployment can
-  turn it off.
+- **Approval.** Where the project's gated steps, a setting of the project in Dispatch, require it,
+  implementation waits for a person's approval in Dispatch of the requirements and checks it
+  cites. Approval belongs to a version; Dispatch carries it to a later version when every change
+  since the approved one is one that Dispatch carries an approval over, such as an answer to an
+  ask block ([Documents](/legion/dispatch/documents/#approvals) lists them). There is no tree-wide
+  gate: Dispatch reports design readiness to the pull request check.
 - **The merge.** The merger reads the pull request and merges it itself, at the head it read and
   under a message it writes. The repository's own rules decide
   whether and when it lands, so a check it requires, or a review a person must give, stays
@@ -140,8 +139,8 @@ business.
 1. Someone files an issue in a Dispatch project. It starts in Triage.
 2. When it is ready, a person moves it to Todo with the `legion` label, or asks the controller to.
 3. The coordinator admits it and starts its architect, which writes the spec.
-4. The architect requests approval. The request reaches the approver's Inbox, they approve that
-   version, and Dispatch publishes the approval on Envoy. The coordinator opens the design gate.
+4. The architect requests approval. The request reaches the approver's Inbox, and they approve
+   that version in Dispatch.
 5. The steps of the architect's plan take the change in the order it names them: in the default
    steps, the planner, implementer, tester and reviewer. A review that requests changes sends it
    back to the implementer, and through the steps after it again.

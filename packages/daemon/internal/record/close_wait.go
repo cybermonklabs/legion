@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +33,6 @@ type CloseFacts struct {
 	OpenChange            bool
 	NextChangeFollows     int
 	NextChangeFollowsRepo string
-	Told                  []string
 	Unmerged              []UnmergedHead
 }
 
@@ -100,14 +98,11 @@ type CloseWait struct {
 	Beneath, OpenChildren []string
 	PullRequests          []HeldPullRequest
 	Checks                []CheckWait
-	Unlisted              []string
-	Unapproved            bool
 	Unread                bool
 	Production            string
 	Defects               []string
 	Requests              []string
 	OpenChange            bool
-	Tell, Told            []string
 	Unmerged              []UnmergedHead
 }
 
@@ -161,7 +156,6 @@ type CheckReadAnswer struct {
 	Results          dispatch.IssueResults  `json:"results"`
 	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
 	Children         []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval         *CheckApproval         `json:"approval,omitempty"`
 	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
 	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
 	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
@@ -174,22 +168,11 @@ type MergeAncestry struct {
 	BasisMerge    string `json:"basis_merge"`
 }
 
-type CheckApproval struct {
-	Version  int                      `json:"version"`
-	Approved []dispatch.DocumentBlock `json:"approved,omitempty"`
-	Current  []dispatch.DocumentBlock `json:"current,omitempty"`
-}
-
 const CheckBlockType = "check"
-
-const (
-	checkSubjectAttribute = "subject"
-	checkProgramAttribute = "program"
-)
 
 func CloseWaitOf(f CloseFacts) CloseWait {
 	production := productionTerm(f)
-	wait := CloseWait{Production: production, OpenChange: f.OpenChange, Told: f.Told}
+	wait := CloseWait{Production: production, OpenChange: f.OpenChange}
 	if len(f.Beneath) > 0 {
 		wait.Beneath = f.Beneath
 	}
@@ -208,7 +191,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		case !defect.Open():
 		case defect.Kind == DefectKindRequest:
 			wait.Requests = append(wait.Requests, strconv.FormatInt(defect.ID, 10))
-		case defect.Kind == DefectKindCheck && counts && (f.passesAll(answer, defect.Check) || approvedCheckRemoved(answer.Approval, defect.Check)),
+		case defect.Kind == DefectKindCheck && counts && f.passesAll(answer, defect.Check),
 			defect.Kind == DefectKindProduction && f.ProductionOn && production == "":
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
@@ -227,20 +210,12 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 			wait.Checks = append(wait.Checks, state)
 		}
 	}
-	wait.Unlisted = unlistedChecks(answer)
-	wait.Tell, wait.Told = nil, wait.Unlisted
-	for _, id := range wait.Unlisted {
-		if !slices.Contains(f.Told, id) {
-			wait.Tell = append(wait.Tell, id)
-		}
-	}
-	wait.Unapproved = unapprovedSince(answer.Approval)
 	return wait
 }
 
 func (w CloseWait) Done() bool {
-	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && len(w.Unlisted) == 0 &&
-		!w.Unapproved && !w.Unread && w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange &&
+	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 &&
+		!w.Unread && w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange &&
 		len(w.Unmerged) == 0
 }
 
@@ -257,34 +232,6 @@ func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
 		listed = true
 	}
 	return listed
-}
-
-func approvedCheckRemoved(approval *CheckApproval, id string) bool {
-	return approval != nil && approval.Version > 0 && !slices.ContainsFunc(approval.Approved, func(block dispatch.DocumentBlock) bool {
-		return block.Type == CheckBlockType && block.ID == id
-	})
-}
-
-func unlistedChecks(answer CheckReadAnswer) []string {
-	approval := answer.Approval
-	if approval == nil || approval.Version == 0 {
-		return nil
-	}
-	current := map[string]bool{}
-	for _, block := range approval.Current {
-		if block.Type == CheckBlockType {
-			current[block.ID] = true
-		}
-	}
-	var unlisted []string
-	for _, approved := range approval.Approved {
-		if approved.Type != CheckBlockType || !current[approved.ID] ||
-			slices.ContainsFunc(answer.Results.Checks, func(check dispatch.CheckBlock) bool { return check.BlockID == approved.ID }) {
-			continue
-		}
-		unlisted = append(unlisted, approved.ID)
-	}
-	return unlisted
 }
 
 func CloseCheckOf(check dispatch.CheckBlock) CheckWait {
@@ -533,47 +480,6 @@ func ProductionCheckState(check ProductionCheck) string {
 		return ProductionDefect
 	}
 	return ProductionNotRun
-}
-
-func unapprovedSince(approval *CheckApproval) bool { return len(UnapprovedChecks(approval)) > 0 }
-
-func UnapprovedChecks(approval *CheckApproval) []string {
-	if approval == nil || approval.Version == 0 {
-		return nil
-	}
-	current := make(map[string]dispatch.DocumentBlock, len(approval.Current))
-	for _, block := range approval.Current {
-		if block.Type == CheckBlockType {
-			current[block.ID] = block
-		}
-	}
-	var unapproved []string
-	for _, approved := range approval.Approved {
-		if approved.Type != CheckBlockType {
-			continue
-		}
-		if now, kept := current[approved.ID]; !kept || !sameCheckBlock(approved, now) {
-			unapproved = append(unapproved, approved.ID)
-		}
-	}
-	return unapproved
-}
-
-func sameCheckBlock(approved, now dispatch.DocumentBlock) bool {
-	if approved.Text != now.Text {
-		return false
-	}
-	for name, value := range approved.Attributes {
-		if got, held := now.Attributes[name]; !held || got != value {
-			return false
-		}
-	}
-	for name := range now.Attributes {
-		if _, held := approved.Attributes[name]; !held && name != checkSubjectAttribute && name != checkProgramAttribute {
-			return false
-		}
-	}
-	return true
 }
 
 func sameCommit(a, b string) bool { return a != "" && strings.EqualFold(a, b) }

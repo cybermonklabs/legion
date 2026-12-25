@@ -99,7 +99,7 @@ func joinRows(rows []Row, line []phase.Phase, first, last int) []Row {
 }
 
 func stepTrigger(trigger TriggerKind) bool {
-	return trigger != TriggerGateOpened && trigger != TriggerPullRequestMerged && trigger != TriggerBackward
+	return trigger != TriggerFirstPhase && trigger != TriggerPullRequestMerged && trigger != TriggerBackward
 }
 
 func (s TaskScope) stepView(place int) TaskScope {

@@ -318,16 +318,6 @@ func versionQueries(t *testing.T) (*HTTPClient, *[]string) {
 	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)), &queries
 }
 
-func TestTheGatesVersionReadAsksForNoTaskIdentities(t *testing.T) {
-	client, queries := versionQueries(t)
-	if _, err := client.VersionBlocks(context.Background(), "plan-1", 1); err != nil {
-		t.Fatalf("the gate's read of version 1: %v", err)
-	}
-	if want := []string{"blocks=true"}; !reflect.DeepEqual(*queries, want) {
-		t.Fatalf("the gate's version read asked %q, want %q", *queries, want)
-	}
-}
-
 func TestThePlanReadAsksForTaskIdentities(t *testing.T) {
 	client, queries := versionQueries(t)
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 1); err != nil {

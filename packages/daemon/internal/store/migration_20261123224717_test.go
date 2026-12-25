@@ -48,7 +48,6 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	}
 	parent := "LEGION-1"
 	lingers := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
-	approved := 3
 	seed := []record.Issue{
 		root("LEGION-1", "todo", 2, phase.Admitted, nil),
 		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),
@@ -99,12 +98,22 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	}); err != nil {
 		t.Fatalf("seed the release before's records: %v", err)
 	}
-	for _, key := range []string{"LEGION-3", "LEGION-31", "LEGION-4"} {
-		writeAsTheReleaseBefore(t, store, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key, LatestVersion: 3,
-			ApprovedVersion: &approved, EverOpened: true})
+	for _, row := range []struct {
+		issue, step, artifact string
+		latest                int
+		approved              *int
+		opened                bool
+	}{
+		{"LEGION-3", "spec", "artifact-LEGION-3", 3, new(3), true},
+		{"LEGION-31", "spec", "artifact-LEGION-31", 3, new(3), true},
+		{"LEGION-4", "spec", "artifact-LEGION-4", 3, new(3), true},
+		{"LEGION-31", "criteria", "criteria-LEGION-31", 1, nil, false},
+	} {
+		if _, err := store.Pool().Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
+			values ($1, $2, $3, $4, $5, $6)`, row.issue, row.step, row.artifact, row.latest, row.approved, row.opened); err != nil {
+			t.Fatalf("write the %s gate of %s as the release before writes it: %v", row.step, row.issue, err)
+		}
 	}
-	writeAsTheReleaseBefore(t, store, record.DesignGate{Issue: "LEGION-31", Step: record.DesignStepCriteria, ArtifactID: "criteria-LEGION-31",
-		LatestVersion: 1})
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the members' mark: %v", err)

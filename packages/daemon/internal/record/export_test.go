@@ -11,7 +11,6 @@ var (
 	ReadIssue           = readIssue
 	Written             = written
 	WrittenAll          = writtenAll
-	ForgetNothing       = forgetNothing
 	SameInstant         = sameInstant
 	SameProductionCheck = sameProductionCheck
 	ClosedIssueFixture  = closedIssueFixture

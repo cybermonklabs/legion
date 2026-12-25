@@ -130,7 +130,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:           p.operatorToken,
 		StateToken:              p.stateToken,
 		Controller:              st,
-		Steps:                   cfg.Gates.Steps(),
 		Deployment:              cfg.Deployment(),
 		ProductionCheckRole:     new(string(cfg.Projects[cfg.Project].ProductionCheck)),
 		RepositoryRoles:         repositoryRoles,
@@ -175,7 +174,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimActivity:           st,
 		ProjectReleaseHolds:     p.release.held,
 		ProjectRelease:          newProjectReleaser(s, st, workflow),
-		GateRegistrationRead:    p.gateRegistrationRead,
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
@@ -241,7 +239,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if p.strandedReportContext != nil {
 			report = p.strandedReportContext(report)
 		}
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
+		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, p.clock.Now, s.log)
 		if p.strandedReported != nil {
 			p.strandedReported()
 		}

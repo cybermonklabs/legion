@@ -73,9 +73,6 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 			return
 		case at := <-ticks:
 			w.applyEntrySweep(ctx, at)
-			if err := w.queueOwedDesignNews(ctx); err != nil {
-				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
-			}
 		}
 	}
 }

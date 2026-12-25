@@ -25,7 +25,7 @@ func StartRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, 
 }
 
 func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time, stored *record.StoredPlan) (record.OutboxRow, error) {
-	if start.Op != "start" || (start.Task == "" && !start.News) {
+	if start.Op != "start" || start.Task == "" {
 		return record.NewOutboxRow(issue, start, at)
 	}
 	if start.Phase != "" && start.Role != claim.RoleArchitect && start.RetroRun == 0 {

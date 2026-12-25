@@ -14,12 +14,11 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
-	const issue = "LEGION-301"
-	queue := func(artifact string) {
+	const project = "LEGION"
+	queue := func() {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue,
-				Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: artifact}}}, now))
+			must(t, records.EnqueueProjectController(ctx, tx, project, now))
 		})
 	}
 	var id int64
@@ -51,11 +50,11 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 		return row
 	}
 
-	queue("artifact-spec-1")
-	must(t, st.Pool().QueryRow(ctx, `select id from outbox where issue = $1`, issue).Scan(&id))
-	first := FirstPublish{Message: "design gates of LEGION-301 <spec> é", Payload: `{"reason":"a \u003cb\u003e, é and \u2028"}`,
+	queue()
+	must(t, st.Pool().QueryRow(ctx, `select id from outbox where issue = $1`, project).Scan(&id))
+	first := FirstPublish{Message: "project controller of LEGION <a> é", Payload: `{"reason":"a \u003cb\u003e, é and \u2028"}`,
 		DedupeKey: OutboxKey(id)}
-	later := FirstPublish{Message: "design gates of LEGION-301, read again", Payload: `{"reason":"another text"}`, DedupeKey: OutboxKey(id)}
+	later := FirstPublish{Message: "project controller of LEGION, read again", Payload: `{"reason":"another text"}`, DedupeKey: OutboxKey(id)}
 
 	run := claim(now)
 	if run.FirstPublish != nil {
@@ -79,7 +78,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 		t.Fatalf("the claim after the retry reads the first publish %+v, want %+v byte for byte", again.FirstPublish, first)
 	}
 
-	queue("artifact-spec-2")
+	queue()
 	inTx(t, st, func(tx pgx.Tx) { must(t, records.FinishOutbox(ctx, tx, id, again.LeaseToken)) })
 	if freed := read(); freed.LeaseToken != "" || freed.FirstPublish != nil {
 		t.Fatalf("the row queued again during its run, after the run's finish, is leased %q and keeps %+v, want it free with no first publish",

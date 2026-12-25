@@ -173,3 +173,26 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 		}
 	})
 }
+
+func changedCapture(t *testing.T, body []byte, at func(capture any) (map[string]any, bool), key string, value json.RawMessage) []byte {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var capture any
+	if err := decoder.Decode(&capture); err != nil {
+		t.Fatalf("read the capture %s: %v", body, err)
+	}
+	object, ok := at(capture)
+	if !ok {
+		t.Fatalf("the capture %s holds no object to change", body)
+	}
+	if _, ok := object[key]; !ok {
+		t.Fatalf("the capture's object %v holds no %s to change", object, key)
+	}
+	object[key] = value
+	changed, err := json.Marshal(capture)
+	if err != nil {
+		t.Fatalf("write the changed capture: %v", err)
+	}
+	return changed
+}

@@ -22,26 +22,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
-	moved []record.GatesMoved) error {
+func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64) error {
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("encode the settings of the boot event of %s: %w", w.dispatchProject, err)
 	}
-	payloads := make([]record.OutboxPayload, 0, 1+len(moved))
-	payloads = append(payloads, record.StateBoot{Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion})
-	for _, gates := range moved {
-		payloads = append(payloads, record.StateChange{Project: w.dispatchProject, Run: run, Issue: gates.Issue, Changes: gates.Changes})
+	payload := record.StateBoot{Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion}
+	row, err := record.NewOutboxRow(w.dispatchProject, payload, time.Now().UTC())
+	if err == nil {
+		err = w.records.Enqueue(ctx, tx, row)
 	}
-	now := time.Now().UTC()
-	for _, payload := range payloads {
-		row, err := record.NewOutboxRow(w.dispatchProject, payload, now)
-		if err == nil {
-			err = w.records.Enqueue(ctx, tx, row)
-		}
-		if err != nil {
-			return fmt.Errorf("queue the %s row of %s's boot: %w", payload.OutboxKind(), w.dispatchProject, err)
-		}
+	if err != nil {
+		return fmt.Errorf("queue the %s row of %s's boot: %w", payload.OutboxKind(), w.dispatchProject, err)
 	}
 	return nil
 }
@@ -109,7 +101,6 @@ type source struct {
 	catchUps        *catchUpPacing
 	repositories    *repositories
 	caches          func() []sandbox.CacheStatus
-	gatedSteps      []record.DesignStep
 	experiments     []config.Experiment
 	settings        api.Settings
 	noPluginInstall func(c supervise.Claim) bool
@@ -145,7 +136,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		catchUps:        catchUps,
 		repositories:    p.repositories,
 		caches:          s.cacheStatuses,
-		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
 		noPluginInstall: noPluginInstall(cfg),
@@ -182,7 +172,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims, resumes, now)
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, claims, resumes, now)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -199,7 +189,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 	})
@@ -329,7 +319,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims, resumes, now)
+	stranded, err := workflow.Stranded(ctx, tx, records, s.project, issueClaims, resumes, now)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -346,7 +336,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
@@ -454,7 +444,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
-		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+		Cap: s.admissionCap, Claims: claims, Now: now,
 	})
 	if err != nil {
 		return api.State{}, nil, err

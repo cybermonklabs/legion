@@ -358,9 +358,6 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.start(ctx, tx, s, role, begun, pull); err != nil {
 		return err
 	}
-	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
-		return err
-	}
 	return e.pullRequestOnEntry(ctx, tx, s)
 }
 

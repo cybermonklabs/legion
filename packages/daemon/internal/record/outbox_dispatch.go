@@ -11,34 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
-type GatedStepsPublish struct {
-	Project string       `json:"project"`
-	Steps   []DesignStep `json:"steps"`
-}
-
-func (GatedStepsPublish) OutboxKind() OutboxKind { return OutboxKindGatedStepsPublish }
-
 type ProjectControllerPublish struct{}
 
 func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProjectControllerPublish }
-
-type DesignGatesPublish struct {
-	Issue string               `json:"issue"`
-	Gates []DesignGateDocument `json:"gates"`
-	Open  *bool                `json:"open"`
-}
-
-type DesignGateDocument struct {
-	Step       DesignStep `json:"step"`
-	ArtifactID string     `json:"artifactId"`
-	Holds      *bool      `json:"holds"`
-}
-
-func (DesignGatesPublish) OutboxKind() OutboxKind { return OutboxKindDesignGatesPublish }
-
-type DesignNewsReconcile struct{}
-
-func (DesignNewsReconcile) OutboxKind() OutboxKind { return OutboxKindDesignChanges }
 
 type RoleHoldersPublish struct {
 	Issue string `json:"issue"`
@@ -53,13 +28,12 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 type StateField = stateevent.Field
 
 const (
-	StateFieldPhase      = stateevent.FieldPhase
-	StateFieldTree       = stateevent.FieldTree
-	StateFieldSlot       = stateevent.FieldSlot
-	StateFieldWaitingOn  = stateevent.FieldWaitingOn
-	StateFieldClaim      = stateevent.FieldClaim
-	StateFieldStepRole   = stateevent.FieldStepRole
-	StateFieldDesignGate = stateevent.FieldDesignGate
+	StateFieldPhase     = stateevent.FieldPhase
+	StateFieldTree      = stateevent.FieldTree
+	StateFieldSlot      = stateevent.FieldSlot
+	StateFieldWaitingOn = stateevent.FieldWaitingOn
+	StateFieldClaim     = stateevent.FieldClaim
+	StateFieldStepRole  = stateevent.FieldStepRole
 )
 
 type StateFieldChange = stateevent.FieldChange

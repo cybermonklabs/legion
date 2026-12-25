@@ -120,7 +120,7 @@ A release is three acts, in this order, and the daemon gives it an id (`issue_re
   That source keeps the claim's phase, its place in that phase and the task it holds, which every other source but the two that hold (the operator's and the controller's) and the project release's retires (`SuspendSource.RetiresPhaseTask`), and the boot's resume by rule passes it over (`booted`, `internal/workflow/resume.go`).
   A wake starts a released claim again, and two other steps do too, both below: admission's pass, for a claim that stands behind the entry its phases row names, and the first boot of this release, for each merger that the `awaiting_merge` cutover left stopped (`cutoverMergerRepair`).
   Once the runtime's stop of a claim's process has returned, the daemon deletes that session's Envoy registration with the clean stop ([Liveness rules](liveness-rules.md#liveness-rules)), so the listener reads the session `gone` at once, and a message to the session or to its role raises the wake.
-  The exception is the daemon's own informational role message to a released role (`outbox.roleMessage`: the copy of a head's settled checks it sends to a role that settlement did not wake, a design gate's move, an approved round stuck on its merge state): the daemon does not publish it, so it raises no wake.
+  The exception is the daemon's own informational role message to a released role (`outbox.roleMessage`: the copy of a head's settled checks it sends to a role that settlement did not wake, an approved round stuck on its merge state): the daemon does not publish it, so it raises no wake.
   A release that lands between the daemon's read of the claim and that publish is refused `holder_lapsed`, and the refusal wakes the role all the same.
   A role message that a project's pause held for a role that a pause stopped is not such an exception: the daemon publishes it after the resume, and that publish wakes the role ([Pausing a project](pausing-a-project.md#pausing-a-project)).
   An Envoy direct message to the session raises the wake, and the listener stores it for the stopped session, which its known-session store holds for 30 days: the answer says `state: stopped`, and the woken session reads the message.
@@ -250,24 +250,17 @@ The wakes are these:
   Nor does a worker that owes its phase nothing: its completion is recorded, its pull request has merged in `merging`, or it serves an earlier entry or run (`record.PhaseOwed`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
   Any work such a worker gets later comes as a task or a message of the daemon's, which wakes the pod once it is sent: admission's owed-entry repair sends the entry's task to a worker behind its entry that holds no task of the issue's run and phase that no turn has confirmed.
-  The exception is a task of news alone (`NewsOnly`), the second kind below.
-  Two kinds of worker that owe their phase nothing still get the backstop (`getsBackstop`):
-
-  - The first holds an unconfirmed task for the current run and phase while it serves an earlier entry or run, unless its completion is recorded or its pull request has merged in `merging` (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
-    A send can fail before any turn and then waits for the claim to come back.
-    A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
-    An untaken delivery of another plan task of the run gives way to a higher entry's start.
-    `StartedBy` stores it under the claim lock (`Delivery.SupersededByPlanTask`) before a fast ready.
-    Given work, an in-flight send, an outstanding prompt and another run's task keep their delivery.
-    A task of no entry is a resume task (`Engine.ResumeTask`) or a task of news alone (`NewsOnly`), which names the issue's run and phase too but is no task of the phase, so the first kind does not count it (`Delivery.StillWorked`) and the second does.
-    The daemon sends the resume task with no entry to a ready worker that holds its issue's phase with no work pending (`HoldsWork`, `internal/supervise/relaunch.go`; `readyWorkerTask`, `internal/workflow/catch_up.go`) and to a suspended owner that the boot resumes (`startSuspendedOwner`, `internal/workflow/resume.go`).
-    Each of these two functions sends the resume task only to a claim level with the entry its phases row names.
-    A claim behind that entry gets that entry's task instead (`sendOwedEntry`, `internal/workflow/effects_resumes.go`).
-    Admission's owed-entry repair passes over every claim that holds an undelivered task of the issue's run and phase that it still works, of whatever entry (`Delivery.StillWorked`), so the backstop is then the one wake that brings the pod back for that delivery.
-
-  - The second is one that holds a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a confirmed news task, or one of another run or another phase, gets none (`holdsUndeliveredNewsTask`).
-    The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`NewsClaimTakes`, `internal/record/news_holders.go`).
-    Once a send of it fails before any turn, no news reconcile or repair sends it again, and no plugin runs in a released pod to ask for it, so for such a worker the backstop is the one wake that delivers it.
+  One kind of worker that owes its phase nothing still gets the backstop (`getsBackstop`): one that holds an unconfirmed task for the current run and phase while it serves an earlier entry or run, unless its completion is recorded or its pull request has merged in `merging` (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
+  A send can fail before any turn and then waits for the claim to come back.
+  A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
+  An untaken delivery of another plan task of the run gives way to a higher entry's start.
+  `StartedBy` stores it under the claim lock (`Delivery.SupersededByPlanTask`) before a fast ready.
+  Given work, an in-flight send, an outstanding prompt and another run's task keep their delivery.
+  A task of no entry is a resume task (`Engine.ResumeTask`), which names the issue's run and phase too but is no task of the phase, so this kind does not count it (`Delivery.StillWorked`).
+  The daemon sends the resume task with no entry to a ready worker that holds its issue's phase with no work pending (`HoldsWork`, `internal/supervise/relaunch.go`; `readyWorkerTask`, `internal/workflow/catch_up.go`) and to a suspended owner that the boot resumes (`startSuspendedOwner`, `internal/workflow/resume.go`).
+  Each of these two functions sends the resume task only to a claim level with the entry its phases row names.
+  A claim behind that entry gets that entry's task instead (`sendOwedEntry`, `internal/workflow/effects_resumes.go`).
+  Admission's owed-entry repair passes over every claim that holds an undelivered task of the issue's run and phase that it still works, of whatever entry (`Delivery.StillWorked`), so the backstop is then the one wake that brings the pod back for that delivery.
 
   A worker also gets no backstop when a wake of it came while the release ran, since that wake already brings the worker back in the new pod.
 
@@ -288,11 +281,7 @@ The suspension of an operator, of the controller and of the daemon still holds.
 The stranded report still names such an architect, as every suspended tree architect, once no admission start of it is queued, because no later message, notice or task is certain to come for it.
 
 The merge-queue removal message tells a merger that GitHub took its pull request out of the merge queue at the head the record holds, and that the daemon's read of the pull request found no merge, or that no read of it succeeded.
-While the root's design gate is closed, that message wakes no released merger, and it waits for the gate to open.
-It also waits while the merger is owed news of an approved new version whose change the daemon has not recorded yet.
-It wakes the merger only once the gate is open and that change is recorded (`mergerWaitsForTheDesignGate` in `internal/daemon/outbox.go` reads `mergerNewsUnrecorded` in `internal/daemon/design_news.go`).
-That wait has a bound: after the reconcile's bounded attempts, the daemon records a change that Dispatch cannot read as unavailable, and a review history that it cannot read as unread.
-The message can also wait for a merger that has no claim yet, because the merger's start is still owed.
+The message can wait for a merger that has no claim yet, because the merger's start is still owed.
 The message wakes no merger that the operator or the controller suspended, since a wake starts only an agent whose claim is still `released` (`wakeForDelivery`, `internal/daemon/delivery_wake.go`).
 It waits for that merger too, and it reaches the merger when a resume lifts that suspension.
 While it waits, the message holds the issue's pod, as any row of the role-message lane does.
@@ -309,7 +298,7 @@ The boot's resume by rule passes over a released claim (`booted`), and a wake or
 Two other boot steps can start a released claim.
 Admission's pass at a boot does what each of its passes does: when a released claim stands behind the entry that its phases row names, the pass sends that entry's task to the claim (`owedEntryRoles`, `internal/admit/admit.go`).
 The first boot of this release also queues, once, a start for each merger that the cutover from `awaiting_merge`, the phase of the builds before `legion-v20.5.0`, left stopped (`cutoverMergerRepair`, `internal/workflow/cutover_merger_repair.go`).
-That merger starts when its tree's design gate allows it, as at any start of the `merging` phase, which holds no admission slot.
+That merger starts as at any start of the `merging` phase, which holds no admission slot.
 A wake that arrives while the release runs cancels it, up to the moment the first role process of the pod is stopped, and the roles go on in the same pod.
 After that moment, the release's record of a role's claim as `released` is its point of no return for that role: a wake of that role no longer cancels the release.
 The release's teardown runs to its end, and the wake's start waits for it, because no start of a role of the issue runs while the issue's teardown row is in the outbox.

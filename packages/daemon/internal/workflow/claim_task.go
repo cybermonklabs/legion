@@ -24,7 +24,7 @@ func (e *Engine) owedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key string,
 		return nil, err
 	}
 	issue := read.scope.issue
-	if !unpromptedPhaseWorker(issue, read.root, read.gate, role, read.scope.workPhase(), read.run) {
+	if !unpromptedPhaseWorker(issue, read.root, role, read.scope.workPhase(), read.run) {
 		return nil, nil
 	}
 	if OwedEntry(read.run, read.root, role, read.entry.Entry.Entry) {

@@ -15,13 +15,11 @@ import (
 
 type projectRecords struct {
 	record.Store
-	project      string
-	wake         func(issue string, kind record.OutboxKind)
-	live         func()
-	catchUps     *catchUpPacing
-	gateSteps    []record.DesignStep
-	publishGates bool
-	log          *slog.Logger
+	project  string
+	wake     func(issue string, kind record.OutboxKind)
+	live     func()
+	catchUps *catchUpPacing
+	log      *slog.Logger
 }
 
 func ProjectRecords(project string) record.Store {
@@ -34,38 +32,12 @@ func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record
 }
 
 func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
-	var before *record.Issue
-	if s.publishGates {
-		var err error
-		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
-			return "", err
-		}
-	}
 	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
 	if err != nil {
 		return "", err
 	}
 	if gatewayKey != "" {
 		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
-	}
-	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
-		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
-		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
-			return "", err
-		}
-	}
-	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
-		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
-		if err != nil {
-			return "", err
-		}
-		for _, member := range members {
-			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
-				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
-					return "", err
-				}
-			}
-		}
 	}
 	s.liveOnCommit(ctx)
 	return gatewayKey, nil
@@ -258,24 +230,6 @@ func (s projectRecords) DropOutboxRow(ctx context.Context, tx pgx.Tx, row record
 	return dropped, nil
 }
 
-func (s projectRecords) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish record.DesignGatesPublish, nextAt time.Time) error {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, publish.Issue) {
-		return nil
-	}
-	if err := s.Store.EnqueueDesignGates(ctx, tx, publish, nextAt); err != nil {
-		return err
-	}
-	s.wakeOnCommit(ctx, record.OutboxRow{Issue: publish.Issue, Kind: record.OutboxKindDesignGatesPublish})
-	return nil
-}
-
-func (s projectRecords) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish record.GatedStepsPublish, nextAt time.Time) error {
-	if !s.ownsKey(record.OutboxKindGatedStepsPublish, publish.Project) {
-		return nil
-	}
-	return s.Store.EnqueueGatedSteps(ctx, tx, publish, nextAt)
-}
-
 func (s projectRecords) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
 	if !s.ownsKey(record.OutboxKindProjectControllerPublish, project) {
 		return nil
@@ -319,18 +273,18 @@ func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, 
 	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
 }
 
-func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
-		return nil, nil
+func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if !claim.KeyOfProject(s.project, issue.Key) {
+		return nil
 	}
-	return s.Store.ClearGeneration(ctx, tx, issue, forget)
+	return s.Store.ClearGeneration(ctx, tx, issue)
 }
 
-func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) ([]string, error) {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, tree) {
-		return nil, nil
+func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error {
+	if !claim.KeyOfProject(s.project, tree) {
+		return nil
 	}
-	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation, forget)
+	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation)
 }
 
 func (s projectRecords) PutSlot(ctx context.Context, tx pgx.Tx, slot record.Slot) error {

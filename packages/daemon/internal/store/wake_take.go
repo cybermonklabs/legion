@@ -113,7 +113,7 @@ func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, t
 func StartQueuedTx(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+resumeStartRow+`
-		and coalesce(outbox.payload->>'checkLook', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
+		and coalesce(outbox.payload->>'checkLook', '') = ''
 		and payload @> jsonb_build_object('generation', $3::bigint) and `+startNamesClaim("$2")+`)`,
 		issue, string(token), int64(generation)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether a start of %s's claim %s is queued: %w", issue, token, err)

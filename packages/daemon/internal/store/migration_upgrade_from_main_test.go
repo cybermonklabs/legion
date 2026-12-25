@@ -168,7 +168,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Fatalf("queue the %s row the baseline's daemon writes: %v", kind, err)
 		}
 	}
-	if _, err := store.Migrate(ctx); err != nil {
+	if _, err := store.migrate(ctx, migrationsThrough(t, gateRemovedVersion-1)); err != nil {
 		t.Fatalf("upgrade the baseline database with a row of each of %v pending: %v", kinds, err)
 	}
 	for _, kind := range kinds {

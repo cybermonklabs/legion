@@ -141,8 +141,6 @@ func closedIssueFixture(key string, generation uint64) Issue {
 	return issue
 }
 
-var forgetNothing KeptForget = func(context.Context, pgx.Tx, string, KeptDecisions, []QueuedChanges) error { return nil }
-
 func outboxKeys(rows []OutboxRow) []string {
 	keys := []string{}
 	for _, row := range rows {

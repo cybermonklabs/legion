@@ -243,7 +243,7 @@ func (m *Machine) RaisePluginFloor(ctx context.Context, floor int, delivery stri
 		return err
 	}
 	p := m.claim.Pending
-	if p == nil || p.ID != delivery || !p.ConfirmedAt.IsZero() || p.Phase == "" || p.NewsOnly ||
+	if p == nil || p.ID != delivery || !p.ConfirmedAt.IsZero() || p.Phase == "" ||
 		p.MinPluginContract >= floor || !m.claim.NeedsPluginContract(floor) {
 		return nil
 	}

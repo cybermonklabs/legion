@@ -181,7 +181,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		if got := entry(tx); got.Entry != 2 || got.Task != "Review it." {
 			t.Fatalf("the reviewer's entry before the new generation = %+v, want entry 2 carrying its task as it was raised", got)
 		}
-		_, err = NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+		err = NewStore().ClearGeneration(ctx, tx, issue)
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -913,7 +913,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			var before, after string
 			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&before))
 
-			_, err = records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
+			err = records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1)
 			must(t, err)
 
 			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&after))
@@ -942,7 +942,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 		run  func(pgx.Tx, Issue) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, issue Issue) error {
@@ -993,7 +993,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 					root := issueFixture(issue.Tree)
 					root.Parent, root.Generation = nil, issue.Generation+1
 					seedAt(t, tx, root, phase.Admitted)
-					_, err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+					err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 					must(t, err)
 					got, err = records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
 					if err != nil || !reflect.DeepEqual(got, counts) {

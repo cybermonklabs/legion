@@ -23,7 +23,6 @@ const (
 	OutboxKindNotice                   OutboxKind = "notice"
 	OutboxKindControllerNotice         OutboxKind = "controller_notice"
 	OutboxKindSupervise                OutboxKind = "supervise"
-	OutboxKindGateSeed                 OutboxKind = "gate_seed"
 	OutboxKindLingerClose              OutboxKind = "linger_close"
 	OutboxKindIssueSuspend             OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove          OutboxKind = "workspace_remove"
@@ -40,15 +39,10 @@ const (
 	OutboxKindUpdateAsk                OutboxKind = "update_ask"
 	OutboxKindIssueBundle              OutboxKind = "issue_bundle"
 	OutboxKindIssueRelease             OutboxKind = "issue_release"
-	OutboxKindGatedStepsPublish        OutboxKind = "gated_steps_publish"
 	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
 	OutboxKindClaimRelease             OutboxKind = "claim_release"
-	OutboxKindDesignGatesPublish       OutboxKind = "design_gates_publish"
 	OutboxKindMergeQueueRead           OutboxKind = "merge_queue_read"
 	OutboxKindMergeQueueRemoval        OutboxKind = "merge_queue_removal"
-	OutboxKindPendingBasisSeed         OutboxKind = "pending_basis_seed"
-	OutboxKindReparentSeed             OutboxKind = "reparent_seed"
-	OutboxKindDesignChanges            OutboxKind = "design_changes"
 	OutboxKindRoleHoldersPublish       OutboxKind = "role_holders_publish"
 	OutboxKindStateChange              OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission           OutboxKind = stateevent.KindAdmission
@@ -88,11 +82,11 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindProjectControllerPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindReportRead},
+	LaneDocuments:    {OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindReportRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
@@ -148,12 +142,6 @@ func (k OutboxKind) WaitsForRole() bool {
 type LaneKey struct {
 	Issue string
 	Lane  OutboxLane
-}
-
-type SeedStep struct {
-	Issue string
-	Kind  OutboxKind
-	Step  DesignStep
 }
 
 type HeldRow struct {
@@ -215,8 +203,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
-	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	AgentDecisionNotice,
@@ -226,17 +212,13 @@ var validNoticeKinds = []NoticeKind{
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved",
+	CloseWaitStandingNotice,
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
 	OwnerStepNotice,
 }
-
-const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
-
-var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:                   ClassWake,
@@ -358,24 +340,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindGateSeed:
-		value := GateSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindPendingBasisSeed:
-		value := PendingBasisSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindReparentSeed:
-		value := ReparentSeed{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindLingerClose:
 		value := LingerClose{}
 		if err := decoder.Decode(&value); err != nil {
@@ -412,26 +376,11 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindGatedStepsPublish:
-		value := GatedStepsPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindProjectControllerPublish:
 		value := ProjectControllerPublish{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		payload = value
-	case OutboxKindDesignGatesPublish:
-		value := DesignGatesPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool {
-			return !gate.Step.Valid() // kept for one release: design-gate-rows
-		})
 		payload = value
 	case OutboxKindRoleHoldersPublish:
 		value := RoleHoldersPublish{}
@@ -606,12 +555,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindForwardMergeRead:
 		value := ForwardMergeRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindDesignChanges:
-		value := DesignNewsReconcile{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

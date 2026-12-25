@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const minimalFile = `project: DEMO
@@ -30,8 +29,6 @@ dispatch_url: http://127.0.0.1:8080
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   DEMO: {}
-gates:
-  design: root-issues
 github_apps:
   implement:
     app_id: "1"
@@ -40,104 +37,6 @@ github_apps:
     app_id: "2"
     private_key: review-test-key
 nats_urls: [nats://127.0.0.1:4222]
-`
-
-const gatesListFile = `project: DEMO
-state_dir: ./state
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-dispatch_url: http://127.0.0.1:8080
-dispatch_token_file: ./dispatch-token
-operator_token_file: ./operator-token
-projects:
-  DEMO: {}
-github_apps:
-  implement:
-    app_id: "1"
-    private_key: implement-test-key
-  review:
-    app_id: "2"
-    private_key: review-test-key
-nats_urls: [nats://127.0.0.1:4222]
-gates:
-  design: [criteria, spec]
-`
-
-const gatesEmptyListFile = `project: DEMO
-state_dir: ./state
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-dispatch_url: http://127.0.0.1:8080
-dispatch_token_file: ./dispatch-token
-operator_token_file: ./operator-token
-projects:
-  DEMO: {}
-github_apps:
-  implement:
-    app_id: "1"
-    private_key: implement-test-key
-  review:
-    app_id: "2"
-    private_key: review-test-key
-nats_urls: [nats://127.0.0.1:4222]
-gates:
-  design: []
-`
-
-const gatesAbsentFile = `project: DEMO
-state_dir: ./state
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-dispatch_url: http://127.0.0.1:8080
-dispatch_token_file: ./dispatch-token
-operator_token_file: ./operator-token
-projects:
-  DEMO: {}
-github_apps:
-  implement:
-    app_id: "1"
-    private_key: implement-test-key
-  review:
-    app_id: "2"
-    private_key: review-test-key
-nats_urls: [nats://127.0.0.1:4222]
-`
-
-const gatesUnknownWordFile = `project: DEMO
-state_dir: ./state
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-dispatch_url: http://127.0.0.1:8080
-dispatch_token_file: ./dispatch-token
-operator_token_file: ./operator-token
-projects:
-  DEMO: {}
-github_apps:
-  implement:
-    app_id: "1"
-    private_key: implement-test-key
-  review:
-    app_id: "2"
-    private_key: review-test-key
-nats_urls: [nats://127.0.0.1:4222]
-gates:
-  design: sometimes
-`
-
-const gatesRepeatedStepFile = `project: DEMO
-state_dir: ./state
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-dispatch_url: http://127.0.0.1:8080
-dispatch_token_file: ./dispatch-token
-operator_token_file: ./operator-token
-projects:
-  DEMO: {}
-github_apps:
-  implement:
-    app_id: "1"
-    private_key: implement-test-key
-  review:
-    app_id: "2"
-    private_key: review-test-key
-nats_urls: [nats://127.0.0.1:4222]
-gates:
-  design: [spec, criteria, spec]
 `
 
 const (
@@ -147,7 +46,6 @@ const (
 	wantReposMessage           = "repos was replaced by projects"
 	wantWorkerBudgetMessage    = "worker_budget was replaced by worker_cap"
 	wantAppLoginsMessage       = "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
-	wantGatesMergeMessage      = "gates.merge is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
 )
 
 func writeConfigFile(t *testing.T, body string) string {
@@ -236,7 +134,6 @@ func defaultsFor(port int) Config {
 		DispatchURL:                             "http://127.0.0.1:8080",
 		DispatchTokenFile:                       "/var/run/legion/DISPATCH_TOKEN",
 		Projects:                                map[string]Project{"DEMO": {ProductionCheck: claim.RoleTester}},
-		Gates:                                   Gates{Design: DesignGateRootIssues.Steps()},
 		GitHubApps: GitHubApps{
 			Implement: GitHubApp{AppID: "1", PrivateKey: "implement-test-key", Installations: map[string]string{}},
 			Review:    GitHubApp{AppID: "2", PrivateKey: "review-test-key", Installations: map[string]string{}},
@@ -381,7 +278,6 @@ func TestLoadReadsEveryStage3Key(t *testing.T) {
 	path := writeConfigFile(t, strings.ReplaceAll(minimalFile, "dispatch_url: http://127.0.0.1:8080\n"+
 		"dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n"+
 		"projects:\n  DEMO: {}\n"+
-		"gates:\n  design: root-issues\n"+
 		"github_apps:\n  implement:\n    app_id: \"1\"\n    private_key: implement-test-key\n"+
 		"  review:\n    app_id: \"2\"\n    private_key: review-test-key\n", `dispatch_url: https://dispatch.example
 dispatch_token_file: tokens/DISPATCH_TOKEN
@@ -389,8 +285,6 @@ projects:
   DEMO: {}
   OTHER: {}
   EMPTY: {}
-gates:
-  design: off
 github_apps:
   implement:
     app_id: "11"
@@ -427,9 +321,6 @@ hooks:
 		"EMPTY": {ProductionCheck: claim.RoleTester},
 	}) {
 		t.Errorf("Projects = %#v", cfg.Projects)
-	}
-	if len(cfg.Gates.Design) != 0 {
-		t.Errorf("Gates.Design = %v, want no step for 'off'", cfg.Gates.Design)
 	}
 	if got := cfg.GitHubApps.Implement; got.AppID != "11" || got.PrivateKey != "implement-key" || got.Installations["sjawhar"] != "101" {
 		t.Errorf("implement app = %#v", got)
@@ -545,64 +436,6 @@ func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	}
 	if want := filepath.Join(filepath.Dir(path), "tokens", "DISPATCH_TOKEN"); !cfg.DispatchTokenBroker || cfg.DispatchTokenTransitionFile != want {
 		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenTransitionFile = %q; want the setting on and %q", cfg.DispatchTokenBroker, cfg.DispatchTokenTransitionFile, want)
-	}
-}
-
-func TestLoadReadsTheDesignGateSteps(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		body    string
-		want    []record.DesignStep
-		refusal string
-	}{
-		{name: "a list", body: gatesListFile, want: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
-		{name: "the empty list", body: gatesEmptyListFile, want: []record.DesignStep{}},
-		{name: "no gates key", body: gatesAbsentFile, want: []record.DesignStep{record.DesignStepSpec}},
-		{name: "the word root-issues", body: minimalFile, want: []record.DesignStep{record.DesignStepSpec}},
-		{name: "the word off", body: strings.Replace(minimalFile, "design: root-issues", "design: off", 1), want: []record.DesignStep{}},
-		{name: "a key that names nothing", body: strings.Replace(minimalFile, "design: root-issues", "design:", 1), want: []record.DesignStep{record.DesignStepSpec}},
-		{name: "the empty word", body: strings.Replace(minimalFile, "design: root-issues", `design: ""`, 1), want: []record.DesignStep{record.DesignStepSpec}},
-		{
-			name:    "a word the key does not take",
-			body:    gatesUnknownWordFile,
-			refusal: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
-		},
-		{name: "a step named twice", body: gatesRepeatedStepFile, refusal: "gates.design names 'spec' twice"},
-		{name: "a step the key does not take", body: strings.Replace(minimalFile, "design: root-issues", "design: [spec, later]", 1),
-			refusal: "gates.design[1] must be 'criteria' or 'spec'"},
-		{name: "the decisions step, which is gone", body: strings.Replace(minimalFile, "design: root-issues", "design: [decisions]", 1),
-			refusal: "gates.design[0] names the 'decisions' step, which is gone: decisions are nodes of the spec, " +
-				"so gate 'spec' to have a person approve them; gates.design[0] must be 'criteria' or 'spec'"},
-		{name: "a value that is neither a string nor a list", body: strings.Replace(minimalFile, "design: root-issues", "design: {step: spec}", 1),
-			refusal: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
-			if tc.refusal != "" {
-				if err == nil || err.Error() != tc.refusal {
-					t.Fatalf("Load = %v, want the refusal %q", err, tc.refusal)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if !reflect.DeepEqual(cfg.Gates.Steps(), tc.want) {
-				t.Fatalf("Gates.Steps() = %v, want %v", cfg.Gates.Steps(), tc.want)
-			}
-		})
-	}
-}
-
-func TestTheZeroValueOfGatesGatesTheSpec(t *testing.T) {
-	var cfg Config
-	if want := []record.DesignStep{record.DesignStepSpec}; !reflect.DeepEqual(cfg.Gates.Steps(), want) {
-		t.Fatalf("the zero Config's Gates.Steps() = %v, want %v: an unset field is the gate the daemon held before a deployment could name a list",
-			cfg.Gates.Steps(), want)
-	}
-	off := Config{Gates: Gates{Design: DesignGateOff.Steps()}}
-	if steps := off.Gates.Steps(); len(steps) != 0 || steps == nil {
-		t.Fatalf("Gates.Steps() under 'off' = %#v, want the non-nil empty list: 'off' gates no step and is not the unset field", steps)
 	}
 }
 
@@ -1250,7 +1083,7 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 		{
 			name: "projects key is eleven characters",
 			body: minimalFile + "projects: {INFRASTRUCT: {}}\n",
-			want: "unknown key at line 18 under projects, whose name has no key's shape (" + keyShapeWords + "): a project's key must match ^[A-Z][A-Z0-9]{1,9}$",
+			want: "unknown key at line 16 under projects, whose name has no key's shape (" + keyShapeWords + "): a project's key must match ^[A-Z][A-Z0-9]{1,9}$",
 		},
 		{
 			name: "a project names its repository",
@@ -1266,16 +1099,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "review_workflows is no longer a key, even empty",
 			body: strings.Replace(minimalFile, "DEMO: {}", "DEMO: { review_workflows: [] }", 1),
 			want: `Unknown key "projects.DEMO.review_workflows"`,
-		},
-		{
-			name: "gates design is invalid",
-			body: minimalFile + "gates: {design: later}\n",
-			want: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
-		},
-		{
-			name: "gates has an unknown setting",
-			body: minimalFile + "gates: {unknown: true}\n",
-			want: "unknown key gates.unknown",
 		},
 		{
 			name: "github_apps is not a mapping",
@@ -2090,21 +1913,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: wantWorkerBudgetMessage,
 		},
 		{
-			name: "gates.merge",
-			body: minimalFile + "gates:\n  design: root-issues\n  merge: code-owners\n",
-			want: wantGatesMergeMessage,
-		},
-		{
-			name: "unknown member of gates",
-			body: minimalFile + "gates: {frobnicate: 1}\n",
-			want: "unknown key gates.frobnicate",
-		},
-		{
-			name: "gates is not a mapping",
-			body: minimalFile + "gates: root-issues\n",
-			want: "gates must be a mapping",
-		},
-		{
 			name: "a typo",
 			body: minimalFile + "prot: 1\n",
 			want: "unknown key prot",
@@ -2552,7 +2360,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: modelled},
 		{key: "dispatch_token_transition_file", line: "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION", class: kubernetesOnly, want: "dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file"},
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
-		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},

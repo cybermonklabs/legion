@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
+func ChildrenFirstCandidates(issues []Issue) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
@@ -20,9 +20,6 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 	for _, issue := range issues {
 		root, recorded := byKey[issue.Tree]
 		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
-			continue
-		}
-		if !gates[issue.Tree].Open() {
 			continue
 		}
 		keys = append(keys, issue.Key)
@@ -58,7 +55,7 @@ func OpenChildHolds(p phase.Phase) bool {
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts LineFacts,
 	pass *passChain,
 ) (childrenFirst, started map[string]ChildWait, err error) {
-	candidates := ChildrenFirstCandidates(pass.issues, facts.Gates)
+	candidates := ChildrenFirstCandidates(pass.issues)
 	parents := StartedParents(pass.issues, facts.Owed)
 	all := slices.Concat(candidates, parents)
 	slices.Sort(all)

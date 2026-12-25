@@ -148,8 +148,8 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.pullRequest.mergeState", Values: mergeStates},
 	{Answer: AnswerState, KeyPath: "issues.*.mergeWait.mergeState", Values: mergeWaitStates},
 	{Answer: AnswerState, KeyPath: "issues.*.mergeWait.toldState", Values: mergeWaitStates},
-	{Answer: AnswerState, KeyPath: "issues.*.gatedSteps.*.step", Values: designSteps},
-	{Answer: AnswerState, KeyPath: "issues.*.gatedSteps.*.status", Values: gatedStepStatuses},
+	{Answer: AnswerState, KeyPath: "issues.*.gatedSteps.*.step", Values: valuesFrom(55, "decisions", "criteria", "spec")},
+	{Answer: AnswerState, KeyPath: "issues.*.gatedSteps.*.status", Values: valuesFrom(55, "approved", "changes_requested", "unregistered", "waiting")},
 	{Answer: AnswerState, KeyPath: "issues.*.waitingOn.answeredBy", Values: waitAnswers},
 	{Answer: AnswerState, KeyPath: "issues.*.memoryGroup", Values: memoryGroups},
 	{Answer: AnswerState, KeyPath: "issues.*.memoryDrawMode", Values: memoryDrawModes},
@@ -173,7 +173,7 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.part", Values: lineParts},
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.kind", Values: lineKinds},
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
-	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
+	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, string(record.ArchitectTookNothing), string(record.ArchitectClaimUnreachable), "slow-before-gate")},
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	{Answer: AnswerState, KeyPath: "issues.*.holdReason", Values: holdReasons},
 	{Answer: AnswerState, KeyPath: "intakeGiveUps.newest.*.reason", Values: intakeGiveUpReasons},
@@ -189,15 +189,15 @@ func valuesFrom[V ~string](since int, values ...V) []EnumeratedValue {
 }
 
 var waitAnswers = []EnumeratedValue{
-	{Value: string(record.AnsweredByApproval), Since: ServingFloor},
+	{Value: "approved", Since: ServingFloor},
 	{Value: string(record.AnsweredByAsk), Since: ServingFloor},
-	{Value: string(record.AnsweredByChanges), Since: ServingFloor},
+	{Value: "changes_requested", Since: ServingFloor},
 	{Value: string(record.AnsweredByClosed), Since: ServingFloor},
 	{Value: string(record.AnsweredByDecline), Since: 68},
 	{Value: string(record.AnsweredByReply), Since: ServingFloor},
 	{Value: string(record.AnsweredByRetraction), Since: ServingFloor},
 	{Value: string(record.AnsweredByTurn), Since: ServingFloor},
-	{Value: string(record.AnsweredByVersion), Since: ServingFloor},
+	{Value: "version", Since: ServingFloor},
 }
 
 var strandedStates = []EnumeratedValue{
@@ -261,7 +261,7 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(heldChildrenBeforeRetro), Since: OwnerPlanContract},
 	{Value: string(record.HeldChildrenFirst), Since: heldContract},
-	{Value: string(record.HeldDesignGate), Since: heldContract},
+	{Value: "design_gate", Since: heldContract},
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
 	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},
@@ -311,15 +311,6 @@ var pullRequestStates = valuesFrom(ServingFloor, pullRequestStateWords...)
 var mergeStates = valuesFrom(stateMachineContract, mergeStateWords...)
 
 var mergeWaitStates = valuesFrom(mergeWaitContract, mergeStateWords...)
-
-var designSteps = valuesFrom(gatedStepsContract,
-	record.DesignStep("decisions"), record.DesignStepCriteria, record.DesignStepSpec)
-var gatedStepStatuses = []EnumeratedValue{
-	{Value: string(GatedStepApproved), Since: gatedStepsContract},
-	{Value: string(GatedStepChangesRequested), Since: gatedStepsContract},
-	{Value: string(GatedStepUnregistered), Since: gatedStepsContract},
-	{Value: string(GatedStepWaiting), Since: gatedStepsContract},
-}
 
 var memoryGroups = valuesFrom(memoryContract, config.MemoryVariantMemory, config.MemoryVariantNone)
 var memoryDrawModes = valuesFrom(memoryContract, config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom)

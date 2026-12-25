@@ -395,7 +395,7 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 		stale.Draft, stale.DraftAt, stale.HeadSHA = false, time.Time{}, "new-head"
 		must(t, records.PutPullRequest(ctx, tx, stale))
 		read(true, at.Add(2*time.Minute))
-		_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+		err := records.ClearGeneration(ctx, tx, issue)
 		must(t, err)
 		read(true, at.Add(2*time.Minute))
 		changed, err := records.SetPullRequestDraft(ctx, tx, "acme/widgets", 9999, true, at, at)

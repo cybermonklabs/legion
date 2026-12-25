@@ -63,7 +63,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if len(ready) == 0 {
 		return nil
 	}
-	opening := trigger == TriggerGateOpened
+	opening := trigger == TriggerFirstPhase
 	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			begun.StartReason = withChangeReasons(withCarried(begun.StartReason, carriedForTask(open, s.issue, id)), carried)
 			begun.StartFirst = true
 		}
-		if trigger != TriggerGateOpened {
+		if trigger != TriggerFirstPhase {
 			holding, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
 			if err != nil {
 				return err
@@ -151,11 +151,8 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.startWaited(ctx, tx, s, role, begun, startMarks{}); err != nil {
 			return err
 		}
-		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
-			return err
-		}
 		if opening {
-			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
+			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerFirstPhase, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
 				return err
 			}
 			opening = false

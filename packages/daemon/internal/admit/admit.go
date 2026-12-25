@@ -634,7 +634,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
-	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.facts)
+	silent, err := a.silentWorkers(ctx, tx, judged.issues)
 	if err != nil {
 		return tickReading{}, err
 	}
@@ -699,7 +699,7 @@ func (a *Admission) strandedClaims(ctx context.Context, tx pgx.Tx, project strin
 			return nil, err
 		}
 	}
-	return workflow.Stranded(ctx, tx, a.store, a.project, a.engine.GatedSteps(), stopped, wakes, a.now())
+	return workflow.Stranded(ctx, tx, a.store, a.project, stopped, wakes, a.now())
 }
 
 func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Issue) {
@@ -738,8 +738,8 @@ type phaseWorker struct {
 	step  record.RunningStep
 }
 
-func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
-	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
+func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue) (record.Issue, bool) {
+	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue) {
 		return record.Issue{}, false
 	}
 	root, rooted := byKey[issue.Tree]
@@ -775,7 +775,7 @@ func stepRow(rows []record.PhaseRow, step record.RunningStep) record.PhaseRow {
 }
 
 func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
-	byKey map[string]record.Issue, facts record.LineFacts,
+	byKey map[string]record.Issue,
 ) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -785,7 +785,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 	var chosen []selected
 	var issues []string
 	for _, issue := range candidates {
-		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
+		if root, ok := phaseWorkerRoot(issue, byKey); ok {
 			chosen = append(chosen, selected{issue: issue, root: root})
 			issues = append(issues, issue.Key)
 		}
@@ -823,12 +823,12 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 	return phaseWorker{issue: issue, root: issue, role: claim.RoleArchitect, token: token}, true
 }
 
-func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) ([]record.SilentIssue, error) {
+func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue) ([]record.SilentIssue, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey)
 	if err != nil {
 		return nil, err
 	}
@@ -837,9 +837,8 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	rowsOf := map[string][]record.PhaseRow{}
 	for _, held := range workers {
 		run := runs[held.token]
-		gate := facts.Gates[held.issue.Tree]
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
-		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
+		stepped := workflow.SilentPhaseWorker(held.issue, held.root, held.role, held.step.Phase, run, a.workerSilence, now)
+		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, held.role, held.step.Phase, run, a.workerBackground, now)
 		if !stepped && !background {
 			continue
 		}
@@ -1265,7 +1264,7 @@ func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, 
 	if root == nil {
 		return true, nil
 	}
-	live, err := record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps())
+	live, err := record.TreeLive(ctx, a.store, tx, *root)
 	if err != nil {
 		return false, fmt.Errorf("read whether %s's tree is live: %w", stored.Key, err)
 	}
@@ -1314,7 +1313,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
-	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
 	var err error
 	if orphan {
@@ -1323,7 +1321,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		}
 	}
 	if oldTree != stored.Key {
-		if gates, err = a.leaveTree(ctx, tx, &stored, orphan); err != nil {
+		if err := a.leaveTree(ctx, tx, &stored); err != nil {
 			return err
 		}
 	}
@@ -1427,7 +1425,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.engine.WritePlan(ctx, tx, stored); err != nil {
 			return fmt.Errorf("write the plan of re-admitted orphan %s: %w", stored.Key, err)
 		}
-		if err := a.carryGateTo(ctx, tx, stored, gates); err != nil {
+		if err := a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: stored.Key, Generation: stored.Generation}); err != nil {
 			return err
 		}
 		if carriedWait != nil {
@@ -1464,45 +1462,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return err
 		}
 	}
-	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
-		return err
-	}
-	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
-}
-
-func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate record.DesignGate) (*record.DesignGate, error) {
-	gate.Issue, gate.Carried = key, true
-	standing := ""
-	if gate.OnBasis() {
-		standing = gate.Basis.Issue
-		accepted, _, err := record.BasisAcceptance(ctx, a.store, tx, standing)
-		if err != nil {
-			return nil, err
-		}
-		if accepted != "" {
-			a.log.Info("admission carry: no row for a step whose basis is on an accepted ancestor", "issue", key,
-				"step", gate.Step.OrSpec(), "ancestor", standing, "accepted", accepted)
-			return nil, nil
-		}
-	}
-	gate = record.EndPendingBasis(gate)
-	var rests []string
-	for _, ancestor := range gate.RestsOn {
-		if ancestor != standing {
-			accepted, _, err := record.BasisAcceptance(ctx, a.store, tx, ancestor)
-			if err != nil {
-				return nil, err
-			}
-			if accepted != "" {
-				a.log.Info("admission carry: no rest on an accepted ancestor", "issue", key, "step", gate.Step.OrSpec(),
-					"ancestor", ancestor, "accepted", accepted)
-				continue
-			}
-		}
-		rests = append(rests, ancestor)
-	}
-	gate.RestsOn = rests
-	return &gate, nil
+	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration)
 }
 
 func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) error {
@@ -1522,34 +1482,6 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 	}
 	a.logPassMoves(ctx, &moves)
 	return nil
-}
-
-func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string) error {
-	steps := a.engine.GatedSteps()
-	if len(steps) == 0 {
-		return a.store.DropReadmittedApproval(ctx, tx, key)
-	}
-	gates, err := a.store.GatesOf(ctx, tx, key)
-	if err != nil {
-		return fmt.Errorf("read the gate of re-admitted %s: %w", key, err)
-	}
-	unregistered := false
-	for _, step := range record.TreeSteps(steps, gates) {
-		gate, ok := gates[step]
-		if !ok {
-			unregistered = true
-			continue
-		}
-		if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
-			!record.GateOpen(record.CloseBasis(gate)) {
-			return a.store.KeepReadmittedApproval(ctx, tx, key, record.KeptApproval{
-				Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
-		}
-	}
-	if unregistered {
-		return nil
-	}
-	return a.store.DropReadmittedApproval(ctx, tx, key)
 }
 
 func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, moves *passMoves) ([]string, error) {
@@ -1970,7 +1902,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	for {
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
-		stopped, opened, resumed := false, false, false
+		stopped, started, resumed := false, false, false
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
@@ -2081,7 +2013,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				started = true
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 				issue.Status = "in_progress"
@@ -2107,7 +2039,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
 					return admitted, released, err
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				started = true
 			case record.LineFirstPhase:
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
@@ -2118,7 +2050,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 		}
-		if stopped || (!opened && !resumed) {
+		if stopped || (!started && !resumed) {
 			break
 		}
 		if err := refreshLine(); err != nil {
@@ -2135,7 +2067,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 	}
 	a.logWaits(ctx, waits)
-	if err := a.resumeSlottedArchitects(ctx, tx, issues, slots, facts, floor); err != nil {
+	if err := a.resumeSlottedArchitects(ctx, tx, issues, slots, facts); err != nil {
 		return admitted, released, err
 	}
 	return admitted, released, nil
@@ -2155,7 +2087,7 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 }
 
 func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
-	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
+	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.SlotRule())
 }
 
 func slotFor(entry record.LineEntry, facts record.LineFacts) bool {
@@ -2512,7 +2444,7 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 }
 
 func returnsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool) bool {
-	return record.MembersReturnOwed(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) && !held(root.Key)
+	return record.MembersReturnOwed(root, facts.Lifecycles[root.Key]) && !held(root.Key)
 }
 
 func startsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool, slotted map[string]struct{}) bool {
@@ -2606,7 +2538,7 @@ type owedArchitectEntry struct {
 }
 
 func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) {
-	floor, paused, err := a.readStallFloor(ctx, tx)
+	_, paused, err := a.readStallFloor(ctx, tx)
 	if err != nil || paused {
 		return false, err
 	}
@@ -2614,38 +2546,25 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	owed, read, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
+	owed, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
 	if err != nil {
 		return false, err
 	}
-	if len(owed) > 0 {
-		return true, nil
-	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
-	if err != nil || len(stalls) == 0 {
-		return false, err
-	}
-	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
+	return len(owed) > 0, nil
 }
 
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
-) ([]owedArchitectEntry, slotReading, error) {
+) ([]owedArchitectEntry, error) {
 	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
 	if err != nil {
-		return nil, slotReading{}, err
+		return nil, err
 	}
-	owed, err := a.owedOf(ctx, tx, read)
-	return owed, read, err
-}
-
-type slotHolder struct {
-	phaseWorker
-	admittedAt time.Time
+	return a.owedOf(ctx, tx, read)
 }
 
 type slotReading struct {
-	holders    []slotHolder
+	holders    []phaseWorker
 	runs       map[claim.Token]record.RoleRun
 	architects map[string]record.PhaseEntry
 }
@@ -2664,21 +2583,20 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	var read slotReading
 	type candidate struct {
 		issue         record.Issue
-		admittedAt    time.Time
 		architectOnly bool
 	}
 	var candidates []candidate
 	seen := make(map[string]struct{}, len(slots))
-	take := func(issue record.Issue, admittedAt time.Time) {
+	take := func(issue record.Issue) {
 		if _, already := seen[issue.Key]; already {
 			return
 		}
 		seen[issue.Key] = struct{}{}
-		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt})
+		candidates = append(candidates, candidate{issue: issue})
 	}
 	for _, slot := range slots {
 		if issue, recorded := byKey[slot.Issue]; recorded {
-			take(issue, slot.AdmittedAt)
+			take(issue)
 		}
 	}
 	for _, issue := range issues {
@@ -2686,10 +2604,10 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 			continue
 		}
 		root, rooted := byKey[issue.Tree]
-		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
+		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key]) {
 			continue
 		}
-		take(issue, time.Time{})
+		take(issue)
 	}
 	for _, issue := range issues {
 		if issue.ReleasedForWaitAt == nil || !record.InWorkflow(issue) {
@@ -2698,7 +2616,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		if _, already := seen[issue.Key]; already {
 			continue
 		}
-		if _, selected := a.rootArchitectOf(project, issue); !selected || !record.TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if _, selected := a.rootArchitectOf(project, issue); !selected || !record.TreeRuns(issue, facts.Lifecycles[issue.Key]) {
 			continue
 		}
 		seen[issue.Key] = struct{}{}
@@ -2721,21 +2639,21 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		}
 	}
 	var keys []record.RoleRunKey
-	hold := func(held phaseWorker, admittedAt time.Time) {
-		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
+	hold := func(held phaseWorker) {
+		read.holders = append(read.holders, held)
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
 		if !c.architectOnly && architectOf == "" {
-			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok &&
-				record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
+			if root, ok := phaseWorkerRoot(c.issue, byKey); ok &&
+				record.TreeRuns(root, facts.Lifecycles[root.Key]) {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
-					hold(worker, c.admittedAt)
+					hold(worker)
 				}
 			}
 		}
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
-			hold(architect, c.admittedAt)
+			hold(architect)
 		}
 	}
 	if len(keys) == 0 {
@@ -2809,9 +2727,9 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 }
 
 func (a *Admission) resumeSlottedArchitects(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
-	facts record.LineFacts, floor stallFloor,
+	facts record.LineFacts,
 ) error {
-	owed, read, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
+	owed, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
 	if err != nil {
 		return err
 	}
@@ -2834,15 +2752,11 @@ func (a *Admission) resumeSlottedArchitects(ctx context.Context, tx pgx.Tx, issu
 				"issue", start.Issue.Key, "role", claim.RoleArchitect, "phase", start.Issue.Phase, "entry", start.Entry, "given", start.Given)
 		})
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
-	if err != nil {
-		return err
-	}
-	return a.remindOverdueDesigns(ctx, tx, stalls)
+	return nil
 }
 
 func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
-	floor, paused, err := a.readStallFloor(ctx, tx)
+	_, paused, err := a.readStallFloor(ctx, tx)
 	if err != nil || paused {
 		return err
 	}
@@ -2851,7 +2765,7 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	a.last = &passJudgement{passRead: read}
-	return a.resumeSlottedArchitects(ctx, tx, read.issues, read.slots, read.facts, floor)
+	return a.resumeSlottedArchitects(ctx, tx, read.issues, read.slots, read.facts)
 }
 
 func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) (bool, error) {
@@ -2898,7 +2812,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			continue
 		}
 		if recorded && rooted && record.InWorkflow(issue) && owed.Generation != issue.GenerationOf("start", owed.Role) &&
-			claim.IsTreeRoot(root.Key, root.Tree) && record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
+			claim.IsTreeRoot(root.Key, root.Tree) && record.TreeRuns(root, facts.Lifecycles[root.Key]) {
 			moved = append(moved, owed)
 			tokens = append(tokens, owed.Claim)
 			continue

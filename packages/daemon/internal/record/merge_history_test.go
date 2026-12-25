@@ -42,7 +42,7 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 			HeadSHA: head, State: PullRequestOpen}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-5", Repo: "acme/widgets", Number: 15, Branch: "legion/ACME-5", Base: "main",
 			HeadSHA: head, HeadUpdatedAt: at, State: PullRequestClosed}))
-		_, err = records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-5", 2), forgetNothing)
+		err = records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-5", 2))
 		must(t, err)
 		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: "ACME-6", Project: "ACME", Tree: "ACME-6", Repo: "acme/widgets",
 			OpenedAt: at, BoundAt: at.Add(time.Hour)}))
@@ -160,7 +160,7 @@ func TestAMergeIntoAnyBaseIsTheIssuesMerge(t *testing.T) {
 		_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where base = 'legion/ACME-9'`)
 		must(t, err)
 		for _, key := range []string{"ACME-3", "ACME-4"} {
-			_, err := records.ClearGeneration(ctx, tx, closedIssueFixture(key, 2), forgetNothing)
+			err := records.ClearGeneration(ctx, tx, closedIssueFixture(key, 2))
 			must(t, err)
 		}
 		for i, key := range []string{"ACME-5", "ACME-6"} {
@@ -305,7 +305,7 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			must(t, err)
 			_, err = tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
 			must(t, err)

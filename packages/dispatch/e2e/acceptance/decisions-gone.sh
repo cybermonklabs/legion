@@ -6,15 +6,14 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: bash e2e/acceptance/decisions-gone.sh
-       (run from packages/dispatch; it reads the checkout this file is part of and builds that
-       checkout's packages/daemon/cmd/legion under TMPDIR, linked with the checkout's HEAD)
+       (run from packages/dispatch; it reads the checkout this file is part of)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-require_commands bun git go grep sed
+require_commands bun git grep sed
 require_env TMPDIR
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
@@ -639,91 +638,3 @@ while IFS= read -r sentence; do
     fail words "$page_path calls the view no reading of the decisions document" "$sentence"
 done < <(sentences "$root/$page_path")
 pass words "$page_path calls the view no reading of the decisions document"
-
-head_sha="$(git -C "$root" rev-parse --verify --quiet HEAD)" ||
-  fail config "read the commit this checkout stands on" "git rev-parse HEAD failed in $root"
-readonly head_sha
-readonly installed_legion=/opt/legion/bin/legion
-legion="$work/legion"
-go -C "$root/packages/daemon" build -ldflags "-X main.revision=$head_sha" -o "$legion" ./cmd/legion >"$work/build" 2>&1 ||
-  fail config "build legion from packages/daemon/cmd/legion" "$(tail -n 20 "$work/build")"
-go -C "$root/packages/daemon" build -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$head_sha" -o "$work/legiond" ./cmd/legiond >"$work/build-daemon" 2>&1 ||
-  fail config "build legiond from packages/daemon/cmd/legiond" "$(tail -n 20 "$work/build-daemon")"
-printf 'legion build: %s, from %s/packages/daemon/cmd/legion\n' "$legion" "$root"
-readonly legion
-on_path="$(command -v legion || true)"
-for installed in "$installed_legion" "$on_path"; do
-  if [[ -n "$installed" && "$legion" -ef "$installed" ]]; then
-    fail config "the legion this run executes is not the installed one" "$legion is the same file as $installed"
-  fi
-done
-"$legion" version >"$work/legion-version" 2>&1 ||
-  fail config "read the commit $legion reports" "legion version exited non-zero: $(<"$work/legion-version")"
-printf 'legion version: %s\n' "$(head -n 1 "$work/legion-version")"
-reported="$(sed -nE '1s/^legion [^ ]+ commit ([0-9a-f]{40})$/\1/p' "$work/legion-version")"
-[[ "$reported" == "$head_sha" ]] ||
-  fail config "the legion this run executes reports the commit this checkout stands on" \
-    "it reports '${reported:-no commit}' ($(head -n 1 "$work/legion-version")), and the checkout stands on $head_sha"
-pass config "the legion this run executes, $legion, reports commit $reported, the commit this checkout stands on, and is not the installed $installed_legion${on_path:+ nor the $on_path PATH finds}"
-
-mkdir "$work/config" "$work/state"
-printf 'operator\n' >"$work/config/operator-token"
-chmod 600 "$work/config/operator-token"
-printf '#!/bin/sh\nexit 0\n' >"$work/config/omp"
-chmod 700 "$work/config/omp"
-
-check_config() {
-  cat >"$work/config/$1.yaml" <<YAML
-project: GONE
-port: 1
-postgres_dsn: postgres://legion@127.0.0.1:1/legion
-state_dir: $work/state
-operator_token_file: ./operator-token
-gates:
-  design: [$2]
-YAML
-  config_code=0
-  # shellcheck disable=SC2031 # this shell's own PATH: only lib.sh's cli subshell sets another
-  (cd "$work/config" && env -i PATH="$work/state/bin:$PATH" HOME="$work" XDG_STATE_HOME="$work/state" \
-    LEGION_OMP_PATH="$work/config/omp" "$legion" config check --config "$work/config/$1.yaml") \
-    >"$work/$1.out" 2>&1 || config_code=$?
-  printf -- '--- legion config check, gates.design: [%s], exited %s:\n%s\n' "$2" "$config_code" "$(<"$work/$1.out")"
-}
-
-check_config accepted spec
-[[ "$config_code" == 0 ]] ||
-  fail config "a legion.yaml gating spec is accepted as written" "exit $config_code: $(<"$work/accepted.out")"
-grep -q '^Config OK: ' "$work/accepted.out" ||
-  fail config "a legion.yaml gating spec is accepted as written" "no 'Config OK:' line: $(<"$work/accepted.out")"
-pass config "accepted as written: $(grep '^Config OK: ' "$work/accepted.out")"
-
-check_config decisions "decisions, criteria, spec"
-if [[ "$config_code" == 0 ]]; then
-  fail config "a legion.yaml whose gates.design holds decisions is refused" \
-    "it was accepted: $(grep '^Config OK: ' "$work/decisions.out" || cat "$work/decisions.out")"
-fi
-lists_remaining_steps() {
-  grep -Eq "^legion config check: (.*; )?gates\\.design\\[0\\] must be 'criteria' or 'spec'\$" "$1"
-}
-readonly -a planted_refusals=(
-  "legion config check: gates.design[0] names the 'decisions' step, which is gone: decisions are nodes of the spec, so gate 'spec' to have a person approve them; gates.design[0] must be 'decisions', 'criteria' or 'spec'"
-  "legion config check: gates.design[0] names the 'decisions' step, which is gone: decisions are nodes of the spec, so gate 'spec' to have a person approve them; gates.design[0] must be 'criteria'"
-)
-for refusal in "${planted_refusals[@]}"; do
-  printf '%s\n' "$refusal" >"$work/planted-refusal"
-  ! lists_remaining_steps "$work/planted-refusal" ||
-    fail config "the refusal's matcher takes no planted refusal whose clause lists decisions or leaves spec out" "it takes: $refusal"
-  printf 'control: the refusal'"'"'s matcher takes no planted refusal: %s\n' "$refusal"
-done
-pass config "the refusal's matcher takes neither of the ${#planted_refusals[@]} planted refusals"
-lists_remaining_steps "$work/decisions.out" ||
-  fail config "the refusal of gates.design[0] ends in the clause naming the steps it may be, criteria and spec and no other" \
-    "$(<"$work/decisions.out")"
-pass config "refused, the line ending in the clause that names criteria and spec and no other step: $(<"$work/decisions.out")"
-
-check_config remaining "criteria, spec"
-[[ "$config_code" == 0 ]] ||
-  fail config "a legion.yaml gating the remaining steps is accepted" "exit $config_code: $(<"$work/remaining.out")"
-grep -q '^Config OK: .*design-gate-steps=criteria,spec' "$work/remaining.out" ||
-  fail config "a legion.yaml gating the remaining steps is accepted with both" "$(<"$work/remaining.out")"
-pass config "the remaining steps are accepted: $(grep '^Config OK: ' "$work/remaining.out")"

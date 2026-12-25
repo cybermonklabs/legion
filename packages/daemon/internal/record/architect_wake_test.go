@@ -36,7 +36,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	t.Parallel()
 	said := map[string]ArchitectStallArm{}
-	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
+	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable} {
 		words := arm.Words()
 		if words == "" || words == string(arm) {
 			t.Fatalf("the %s arm says %q, want words a person reads rather than the value the mark is keyed by", arm, words)
@@ -63,7 +63,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 		return ArchitectStall{Issue: root.Key, Tree: root.Tree, Generation: generation, Arm: arm, At: at}
 	}
 	took := stall(ArchitectTookNothing, root.Generation, at)
-	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)
+	unreachable := stall(ArchitectClaimUnreachable, root.Generation, at)
 	nextRun := stall(ArchitectTookNothing, root.Generation+1, at)
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, root, root.Phase)
@@ -80,16 +80,16 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took}); err != nil || untold {
 			t.Fatalf("an arm marked told reads as untold (%v), so the sweep's gate would open for it on every period", err)
 		}
-		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took, slow}); err != nil || !untold {
+		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took, unreachable}); err != nil || !untold {
 			t.Fatalf("a second arm of the same root reads as told (%v), so one arm would hide the other at the gate", err)
 		}
-		told, err = records.TellArchitectsStalled(ctx, tx, []ArchitectStall{stall(ArchitectTookNothing, root.Generation, at.Add(time.Minute)), slow, nextRun, slow})
+		told, err = records.TellArchitectsStalled(ctx, tx, []ArchitectStall{stall(ArchitectTookNothing, root.Generation, at.Add(time.Minute)), unreachable, nextRun, unreachable})
 		must(t, err)
 		if want := []bool{false, true, true, false}; !slices.Equal(told, want) {
 			t.Fatalf("the second call answers %v, want %v: the marked arm again tells nothing, a second arm and the run after a re-admission each tell, and a second copy of one stall in one call tells nothing",
 				told, want)
 		}
-		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took, slow, nextRun}); err != nil || untold {
+		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took, unreachable, nextRun}); err != nil || untold {
 			t.Fatalf("every stall marked reads as untold (%v), want none", err)
 		}
 		if untold, err = records.ArchitectStallsUntold(ctx, tx, nil); err != nil || untold {

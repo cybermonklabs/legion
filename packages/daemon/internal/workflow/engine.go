@@ -32,7 +32,6 @@ type Config struct {
 	Project              string
 	Pods                 Pods
 	IssueLocks           *issuelock.Locks
-	Steps                []record.DesignStep
 	Linger               time.Duration
 	WorkerSilence        time.Duration
 	TaskPluginFloor      int
@@ -135,20 +134,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
 		return e.dispatchIssue(ctx, tx, fact)
-	case intake.GateRegistered:
-		return e.gateRegistered(ctx, tx, fact)
 	case intake.DispatchArtifact:
 		return e.dispatchArtifact(ctx, tx, fact)
-	case intake.GateAboveDispatch:
-		return e.gateAboveDispatch(ctx, tx, fact)
-	case intake.PendingBasisRead:
-		return e.pendingBasisRead(ctx, tx, fact)
-	case intake.BasisChangesRead:
-		return e.basisChangesRead(ctx, tx, fact)
-	case intake.ReparentRead:
-		return e.reparentRead(ctx, tx, fact)
-	case intake.GateRequestFound:
-		return e.gateRequestFound(ctx, tx, fact)
 	case intake.CatchUpApplied:
 		return e.catchUpApplied(ctx, tx, fact)
 	case intake.DispatchAskOpened:

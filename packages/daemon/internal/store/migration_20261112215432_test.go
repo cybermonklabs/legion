@@ -38,9 +38,7 @@ func TestAWaitAChangesRequestAnsweredTakesItsVersionIn20261112215432(t *testing.
 		t.Fatalf("issues holds %d of the answer's columns before the migration, want none", columns)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through 20261112215432: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	for _, want := range []struct {
 		key     string

@@ -325,7 +325,7 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 	}
 	f := facts[0]
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted, f.MergedInMerging)
-	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation)) {
+	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation)) {
 		return f, backstopArmed, nil
 	}
 	return f, backstopNotOwed, nil
@@ -354,11 +354,6 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 	earlierRun := f.ServingGeneration != 0 && f.ServingGeneration < generation
 	return p != nil && p.StillWorked(generation, at, c.State) && (behind || earlierRun) &&
 		record.PhaseOwed(generation, generation, f.RowEntry, f.RowEntry, f.RowCompleted, f.MergedInMerging)
-}
-
-func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint64) bool {
-	p := c.Pending
-	return supervise.HoldsTaskOf(p, generation, at) && p.NewsOnly && p.ConfirmedAt.IsZero()
 }
 
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {

@@ -18,7 +18,6 @@ const (
 	HeldAncestry           HeldReason = "ancestry"
 	HeldRootAwaitingPerson HeldReason = "root_awaiting_person"
 	HeldAwaitingChildren   HeldReason = "awaiting_children"
-	HeldDesignGate         HeldReason = "design_gate"
 	HeldDispatchBlocker    HeldReason = "dispatch_blocker"
 	HeldChildrenFirst      HeldReason = "children_first"
 
@@ -36,7 +35,6 @@ var HeldReasons = []HeldReason{
 	HeldAncestry,
 	HeldRootAwaitingPerson,
 	HeldAwaitingChildren,
-	HeldDesignGate,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
 
@@ -81,11 +79,6 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 	return under
 }
 
-func reopensAtPromotion(root Issue, facts LineFacts) bool {
-	gate := facts.Gates[root.Key]
-	return gate.Open() && QueuedRoot(root, facts.Lifecycles[root.Key], gate)
-}
-
 func openChildren(wait ChildWait) []string {
 	children := make([]string, len(wait.Open))
 	for i, child := range wait.Open {
@@ -100,7 +93,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case recorded && root.MergeReadWaits && root.Status == "todo":
 		return HeldRootMergeRead, []string{issue.Tree}
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
-		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
+		(!claim.IsTreeRoot(issue.Key, issue.Tree) && QueuedRoot(root))):
 		return HeldTreeClosed, []string{issue.Tree}
 	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
@@ -115,8 +108,6 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 		return HeldRootAwaitingPerson, []string{issue.Tree}
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
-	case recorded && !facts.Facts.Gates[issue.Tree].Open():
-		return HeldDesignGate, []string{issue.Tree}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {
 		return HeldDispatchBlocker, blockedBy

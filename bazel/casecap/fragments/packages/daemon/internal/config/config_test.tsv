@@ -139,7 +139,6 @@
 ["TestLoadReadsProjectWatchedWorkflows"]	300
 ["TestLoadReadsRuntimeAsItsDiscriminator"]	300
 ["TestLoadReadsTheDaemonServiceTokenFileUnderTheConfigDirectory"]	300
-["TestLoadReadsTheDesignGateSteps"]	300
 ["TestLoadReadsTheHooks"]	300
 ["TestLoadRefuses"]	300
 ["TestLoadRefusesAHookNamingTheArchitect"]	300
@@ -277,7 +276,6 @@
 ["TestTheTmuxRuntimeWithoutABlockAddsNothing"]	300
 ["TestTheVirtualBlockRefusesEachShapeNamingItsKey"]	300
 ["TestTheVirtualBlockSettlesAndNamesItsIssues"]	300
-["TestTheZeroValueOfGatesGatesTheSpec"]	300
 ["TestTimeScopedOnAcceptsOneShippedVariant"]	300
 ["TestTmuxOverlayRefusedWhereTheWorkingDirectoryHoldsAColon"]	300
 ["TestTmuxOverlaysAreAbsoluteWhenLegionYamlIsNamedRelatively"]	300

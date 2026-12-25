@@ -42,7 +42,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 		write   func(pgx.Tx, Issue, PullRequest) error
 	}{
 		{name: "ClearGeneration", whole: true, write: func(tx pgx.Tx, issue Issue, _ PullRequest) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			err := records.ClearGeneration(ctx, tx, issue)
 			return err
 		}},
 		{name: "ClearTreeGeneration after readmission", whole: true, write: func(tx pgx.Tx, issue Issue, _ PullRequest) error {
@@ -51,7 +51,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			if err := recordtest.WriteIssue(ctx, tx, records, next); err != nil {
 				return err
 			}
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation)
 			return err
 		}},
 		{name: "ClearChangeGeneration after the next change", whole: true, write: func(tx pgx.Tx, issue Issue, _ PullRequest) error {
@@ -204,7 +204,7 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 		next := root
 		next.Generation++
 		must(t, recordtest.WriteIssue(ctx, tx, records, next))
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
+		err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation)
 		must(t, err)
 	})
 	for i, child := range children {

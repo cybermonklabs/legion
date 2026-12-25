@@ -987,42 +987,6 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 	read(10*time.Minute, map[string]time.Duration{owed: now.Sub(resumedAt)})
 }
 
-func TestALaunchWaitingInThePacingReadsAsLetOutAtTheReadersNow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	pause, _ := pauseLegion(t, st, pausedAt)
-	resumedAt := pausedAt.Add(time.Hour)
-	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
-		values (0, 'legion', $1, 'architect', $6, $2, $3, $4, $5)`, rootIssue, pods.WakePause, pausedAt.Add(time.Minute), resumedAt, pause.ID, "legion-legion-"+strings.ToLower(rootIssue)+"-architect"); err != nil {
-		t.Fatalf("record the architect's resume the pause held: %v", err)
-	}
-	now := resumedAt.Add(40 * time.Minute)
-	want := func(what string, want time.Time) {
-		t.Helper()
-		inTx(t, st, func(tx pgx.Tx) error {
-			letOuts, err := PauseLetOutsTx(ctx, tx, "legion", pause.ID, claim.RoleArchitect, now)
-			if err != nil {
-				return err
-			}
-			if got, held := letOuts[rootIssue]; !held || len(letOuts) != 1 || !got.Equal(want) {
-				t.Fatalf("%s the let-outs read %v, want the architect's of %s at %s", what, letOuts, rootIssue, want)
-			}
-			return nil
-		})
-	}
-	want("before its launch reaches the pacing", resumedAt)
-	if err := st.SetResumeQueued(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect)); err != nil {
-		t.Fatalf("stop the architect's stuck clock for its wait in the queue: %v", err)
-	}
-	want("while its launch waits in the queue", now)
-	letOut := resumedAt.Add(25 * time.Minute)
-	if _, err := st.SetResumeClock(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect), letOut); err != nil {
-		t.Fatalf("start the architect's stuck clock at its let-out: %v", err)
-	}
-	want("once the pacing has let its launch out", letOut)
-}
-
 func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

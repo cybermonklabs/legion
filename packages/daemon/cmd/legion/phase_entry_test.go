@@ -31,16 +31,13 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		`{"id":"d","state":"held","needs":[],"phase":"implementing","role":"implementer","holdReason":"escalated","counts":{"pass":0,"rounds":0}}]}`
 	unnamed := fmt.Sprintf(`"LEGION-300":{"key":"LEGION-300","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-300",`+
 		`"workers":{},"architect":{"session":"ses_architect_300","state":"working","pluginContract":81},`+
-		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":0,"admittedAt":%q},`+
-		`"designGate":{"artifactId":"d-300","currentVersion":1,"approvedVersion":null}},`+
+		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":0,"admittedAt":%q}},`+
 		`"LEGION-301":{"key":"LEGION-301","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-301",`+
 		`"workers":{},"architect":{"session":"ses_architect_301","state":"ready","pluginContract":81},`+
-		`"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","entryQueuedAt":%q,"slot":{"index":1,"admittedAt":%q},`+
-		`"designGate":{"artifactId":"d-301","currentVersion":1,"approvedVersion":null}},`+
+		`"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","entryQueuedAt":%q,"slot":{"index":1,"admittedAt":%q}},`+
 		`"LEGION-302":{"key":"LEGION-302","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-302",`+
 		`"workers":{},"architect":{"session":"ses_architect_302","state":"failed","pluginContract":81},`+
-		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":2,"admittedAt":%q},`+
-		`"designGate":{"artifactId":"d-302","currentVersion":1,"approvedVersion":null}},`+
+		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":2,"admittedAt":%q}},`+
 		`"LEGION-303":{"key":"LEGION-303","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-303",`+
 		`"workers":{},"architect":{"session":"ses_architect_303","state":"working","pluginContract":81},`+
 		`"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","entryQueuedAt":%q,"entryConfirmedAt":%q,"slot":{"index":3,"admittedAt":%q}}`,
@@ -50,8 +47,6 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["took-nothing"]},` +
 		`"LEGION-401":{"key":"LEGION-401","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-401",` +
 		`"workers":{},"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["claim-unreachable"]},` +
-		`"LEGION-402":{"key":"LEGION-402","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-402",` +
-		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["slow-before-gate"]},` +
 		`"LEGION-403":{"key":"LEGION-403","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-403",` +
 		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["took-nothing","claim-unreachable"]},` +
 		`"LEGION-404":{"key":"LEGION-404","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-404",` +
@@ -91,10 +86,9 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		{
 			name:   "each root the state names an arm for, with the words of each arm",
 			issues: `{"issues":{` + named + `}}`,
-			want: "roles not given their phase entry, and roots a wake names: 6 — " +
+			want: "roles not given their phase entry, and roots a wake names: 5 — " +
 				"LEGION-400 architect: entry 1, given 1, the architect took nothing; " +
 				"LEGION-401 architect: entry 2, given 1, the architect's claim cannot be reached; " +
-				"LEGION-402 architect: entry 1, given 1, the root is slow before its gate; " +
 				"LEGION-403 architect: entry 1, given 1, the architect took nothing, the architect's claim cannot be reached; " +
 				"LEGION-404 architect: the architect's claim cannot be reached; " +
 				"LEGION-405 architect: entry 2, given 1, the architect's claim cannot be reached\n",

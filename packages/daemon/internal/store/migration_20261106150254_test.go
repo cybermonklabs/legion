@@ -23,9 +23,7 @@ func TestTheStoredKeptApprovalBecomesTheSpecStepsWith20261106150254(t *testing.T
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'a re-admitted root', 'admitted', 2, 'in_progress', 'A', 1)`)
 	exec(`insert into readmitted_approvals (issue, approved_version, latest_version) values ('LEGION-208', 3, 4)`)
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the kept approval's step: %v", err)
-	}
+	migrateThrough(t, store, gateRemovedVersion-1)
 
 	var step string
 	var approved, latest int

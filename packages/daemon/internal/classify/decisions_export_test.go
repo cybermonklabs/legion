@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -180,81 +179,5 @@ func TestApplySettlementUsesTheExportedSettlementClassifiers(t *testing.T) {
 	})
 	if !applied || got.Generation != 1 || got.Snapshot != "snapshot" || len(got.Failing) != 1 || len(got.Cancelled) != 1 {
 		t.Fatalf("settlement = %#v applied %t, want red candidate applied", got, applied)
-	}
-}
-
-func TestApplyDesignGateEventTracksCurrentVersionApproval(t *testing.T) {
-	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 2}
-	approved := record.EventMark{Seq: 12}
-	opened := ApplyDesignGateEvent(gate, DesignGateApproved, 2, approved)
-	if !DesignGateOpen(opened) || opened.ApprovedMark != approved {
-		t.Fatalf("approved gate = %#v, want open with the approval's mark", opened)
-	}
-	closed := ApplyDesignGateEvent(opened, DesignGateVersion, 3, record.EventMark{})
-	if DesignGateOpen(closed) || closed.LatestVersion != 3 || closed.ApprovedVersion == nil || *closed.ApprovedVersion != 2 || closed.ApprovedMark != approved {
-		t.Fatalf("new version gate = %#v, want closed at v3 still recording the approval of v2 with its mark", closed)
-	}
-}
-
-func TestStaleReviewIsAReviewTheGateAlreadyFollowedWithAnother(t *testing.T) {
-	at := time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)
-	recorded := record.EventMark{Seq: 12, At: at}
-	approved := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 4, ApprovedVersion: new(4), ApprovedMark: recorded}
-	told := RecordChangesTold(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 4}, 4, "name the rollback path", recorded)
-	for _, tc := range []struct {
-		name  string
-		gate  record.DesignGate
-		mark  record.EventMark
-		stale bool
-	}{
-		{name: "an older review of an approved version", gate: approved, mark: record.EventMark{Seq: 11, At: at.Add(time.Minute)}, stale: true},
-		{name: "an older review of a told changes request", gate: told, mark: record.EventMark{Seq: 9}, stale: true},
-		{name: "a newer review", gate: approved, mark: record.EventMark{Seq: 13}},
-		{name: "the recorded review read with its time alone", gate: approved, mark: record.EventMark{At: at}},
-		{name: "a review no mark places", gate: approved},
-		{name: "a gate that holds no review", gate: record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 4}, mark: record.EventMark{Seq: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := StaleReview(tc.gate, 4, tc.mark); got != tc.stale {
-				t.Fatalf("StaleReview(%#v, 4, %#v) = %v, want %v", tc.gate, tc.mark, got, tc.stale)
-			}
-		})
-	}
-	completed := RecordChangesTold(RecordChangesTold(record.DesignGate{LatestVersion: 4}, 4, "why", record.EventMark{At: at}), 4, "why", record.EventMark{Seq: 12, At: at})
-	if completed.ToldChangesMark != recorded {
-		t.Fatalf("told record of one review read by time, then by sequence = %#v, want it completed to %#v", completed.ToldChangesMark, recorded)
-	}
-	if !ReviewAfter(told, 4, record.EventMark{Seq: 10}) || ReviewAfter(told, 4, record.EventMark{Seq: 12}) {
-		t.Fatalf("ReviewAfter of the review at sequence 12 = wrong, want it after a read at 10 and not after one at 12")
-	}
-}
-
-func TestReviewSupersededIsAReviewAnApprovalFollowed(t *testing.T) {
-	at := time.Date(2026, 11, 11, 20, 3, 22, 0, time.UTC)
-	approvedAt := func(version int, mark record.EventMark) record.DesignGate {
-		return record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: version, ApprovedVersion: new(version), ApprovedMark: mark}
-	}
-	for _, tc := range []struct {
-		name       string
-		gate       record.DesignGate
-		mark       record.EventMark
-		superseded bool
-	}{
-		{name: "an approval of a later version", gate: approvedAt(19, record.EventMark{Seq: 40, At: at}), mark: record.EventMark{Seq: 52}, superseded: true},
-		{name: "an approval of a later version no mark places", gate: approvedAt(19, record.EventMark{}), mark: record.EventMark{Seq: 52}, superseded: true},
-		{name: "an approval of the same version after the review", gate: approvedAt(13, record.EventMark{Seq: 40, At: at}), mark: record.EventMark{Seq: 30}, superseded: true},
-		{name: "an approval of the same version after the review by time", gate: approvedAt(13, record.EventMark{At: at}), mark: record.EventMark{At: at.Add(-time.Minute)}, superseded: true},
-		{name: "an approval of the same version before the review", gate: approvedAt(13, record.EventMark{Seq: 40, At: at}), mark: record.EventMark{Seq: 41}},
-		{name: "an approval of the same version before the review by time", gate: approvedAt(13, record.EventMark{At: at}), mark: record.EventMark{At: at.Add(time.Minute)}},
-		{name: "an approval of an older version", gate: record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 13, ApprovedVersion: new(12),
-			ApprovedMark: record.EventMark{Seq: 40}}, mark: record.EventMark{Seq: 30}},
-		{name: "no approval at all", gate: RecordChangesTold(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 13}, 13, "name the rollback path",
-			record.EventMark{Seq: 30}), mark: record.EventMark{Seq: 30}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ReviewSuperseded(tc.gate, 13, tc.mark); got != tc.superseded {
-				t.Fatalf("ReviewSuperseded(%#v, 13, %#v) = %v, want %v", tc.gate, tc.mark, got, tc.superseded)
-			}
-		})
 	}
 }

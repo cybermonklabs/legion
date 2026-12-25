@@ -68,8 +68,6 @@ insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, 
 insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'r-1', 'ask-answered', 'user:operator', '2026-01-02 03:04:05+00',
 		'legion-legion-legion-1-architect', 'plan-delivery');
-insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
-	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
 insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}');
 analyze`
 
@@ -208,17 +206,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		recordOne("internal/record Postgres.ClaimKeptDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
 			return s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{Decisions: []DecisionMark{{Ref: "r-1", At: keptAt}}}, outboxID)
 		}),
-		recordOne("internal/record Postgres.ClaimKeptDecisions 2", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
-			return s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: KeptApproval{Approved: 1, Latest: 2}}, outboxID)
+		recordOne("internal/record parkedDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
+			return err
 		}),
-		{
-			keys:   []string{"internal/record parkedDecisions 1", "internal/record Postgres.UnclaimedKept 1"},
-			bounds: []pgplan.Bound{scansOf(tokenScan), scansOf(tokenScan)},
-			call: func(ctx context.Context, tx pgx.Tx) error {
-				_, _, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
-				return err
-			},
-		},
 		recordOne("internal/record Postgres.HolderClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			return err
@@ -465,50 +456,33 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 				Issue: "LEGION-5", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:operator", At: at,
 			}))
 		}
-		approval := KeptApproval{Step: DesignStepSpec, Approved: 1, Latest: 2}
-		must(t, s.KeepReadmittedApproval(ctx, tx, "LEGION-5", approval))
 		_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 			values ('legion-legion-legion-7-architect', 'delivery-here', 'Continue.', now(), 0, ''),
 			       ('legion-legion-legion-1-architect', 'delivery-away', 'Continue.', now(), 0, '');
 			update parked_decisions set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
 			where issue = 'LEGION-5' and ref = 'held';
 			update parked_decisions set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'delivery-away'
-			where issue = 'LEGION-5' and ref = 'moved';
-			update readmitted_approvals set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
-			where issue = 'LEGION-5'`)
+			where issue = 'LEGION-5' and ref = 'moved'`)
 		must(t, err)
 		var row int64
 		must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-5', '{"op":"start","role":"architect"}', 0, now(), '') returning id`).Scan(&row))
 
-		decisions, gotApproval, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
+		decisions, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
 		must(t, err)
-		if len(decisions) != 2 || decisions[0].Ref != "free" || decisions[1].Ref != "moved" || gotApproval != (KeptApproval{}) {
-			t.Fatalf("UnclaimedKept = %+v, %+v; want free and moved decisions, no held approval", decisions, gotApproval)
+		if len(decisions) != 2 || decisions[0].Ref != "free" || decisions[1].Ref != "moved" {
+			t.Fatalf("UnclaimedKept = %+v; want free and moved decisions", decisions)
 		}
 		held := KeptDecisions{Decisions: []DecisionMark{{Ref: "held", At: at}}}
 		if err := s.ClaimKeptDecisions(ctx, tx, "LEGION-5", held, row); err == nil {
 			t.Fatal("ClaimKeptDecisions claimed a decision held by a pending delivery of the same tree")
 		}
-		if err := s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: approval}, row); err == nil {
-			t.Fatal("ClaimKeptDecisions claimed an approval held by a pending delivery of the same tree")
-		}
 		moved := KeptDecisions{Decisions: []DecisionMark{{Ref: "moved", At: at}}}
 		must(t, s.ClaimKeptDecisions(ctx, tx, "LEGION-5", moved, row))
-		_, err = tx.Exec(ctx, `update readmitted_approvals
-			set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'delivery-away'
-			where issue = 'LEGION-5'`)
+		decisions, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
 		must(t, err)
-		decisions, gotApproval, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
-		must(t, err)
-		if len(decisions) != 1 || decisions[0].Ref != "free" || gotApproval != approval {
-			t.Fatalf("UnclaimedKept after claim = %+v, %+v; want free decision and moved approval %+v", decisions, gotApproval, approval)
-		}
-		must(t, s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: approval}, row))
-		decisions, gotApproval, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
-		must(t, err)
-		if len(decisions) != 1 || decisions[0].Ref != "free" || gotApproval != (KeptApproval{}) {
-			t.Fatalf("UnclaimedKept after approval claim = %+v, %+v; want free decision and no approval", decisions, gotApproval)
+		if len(decisions) != 1 || decisions[0].Ref != "free" {
+			t.Fatalf("UnclaimedKept after claim = %+v; want the free decision", decisions)
 		}
 	})
 }

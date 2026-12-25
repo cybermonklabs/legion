@@ -46,7 +46,7 @@ Start at step 1 on each wake. If a read prevents progress, tell the architect wh
 6. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
 7. **REQUIRED: report each confirmed merge.** Read the assigned pull request's actual protected base, head and merge commit. Dispatch uses the delivery and applicable check results for verified close.
 
-A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
+Wait on no design state yourself: Dispatch reports design readiness to the pull request check. So continue an assigned merge, and leave a queued entry in the queue. When told of a newly approved version, read it, and move the work back only if it makes the head stale.
 
 ## Working with Legion
 

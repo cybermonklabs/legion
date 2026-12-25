@@ -61,11 +61,11 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
-	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
-	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
+	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume,
+	coalesce(d.carried_ran, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), d.task_launch`
+	c.answered_model, c.start_obligation, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), d.task_launch`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1099,7 +1099,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if column, unfit := unfitInt4(deliveryInt4Columns(d)); unfit {
 		return refusedRow(supervise.RuleInt4Fit, "put delivery %s on %s: %s %d does not fit an integer column", d.ID, token, column.name, column.value)
 	}
-	kept, news, carried := keptDecisions(d.Kept), designNews(d.News), designNews(d.Carried)
+	kept := keptDecisions(d.Kept)
 	var startAt []byte
 	if d.StartAt.Set() {
 		encoded, err := json.Marshal(d.StartAt)
@@ -1109,10 +1109,6 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		startAt = encoded
 	}
 	resume, err := resumeColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
-	shimRecord, err := shimRecordColumn(d)
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
@@ -1134,13 +1130,6 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 			return err
 		}
 	}
-	newsMark, carriedMark, err := deliveryMarks(ctx, tx, token, news, carried)
-	if err != nil {
-		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
-	}
-	if err := settleDesignNews(ctx, tx, token, d, carried, carriedMark); err != nil {
-		return err
-	}
 	assignmentID := ""
 	var assignmentRevision int64
 	if d.PhaseAssignment {
@@ -1151,12 +1140,12 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, marked_by,
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
-		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
-		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason, task_launch)
+		provider_error_retries, provider_error_note, resume, carried_ran,
+		round_named, start_at, retro_run, look_id, agent, plan_task, branch, role, wait_id,
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, plugin_contract_floor, owner_step, prompt_reason, task_launch)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45)
+		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23, $24, $25::jsonb, $26, nullif($27::text, ''),
+		$28, $29, $30, $31, $32, $33, $34, $35, $36::jsonb, $37::jsonb, $38, $39)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1168,21 +1157,20 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		kept_decisions = excluded.kept_decisions,
 		provider_error_retries = excluded.provider_error_retries,
 		provider_error_note = excluded.provider_error_note, resume = excluded.resume,
-		design_news = excluded.design_news, carried_news = excluded.carried_news,
-		carried_ran = excluded.carried_ran, news_only = excluded.news_only,
+		carried_ran = excluded.carried_ran,
 		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
-		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
+		plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record, plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
+		plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
 		prompt_reason = excluded.prompt_reason, task_launch = excluded.task_launch`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
-		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
-		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, taskLaunch,
+		d.ProviderErrorRetries, d.ProviderErrorNote, resume, d.Ran, d.RoundNamed,
+		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), d.PlanTask, d.Branch, string(d.Role), d.WaitID,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, floor, ownerStep, d.Reason, taskLaunch,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1242,24 +1230,16 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 
 func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var (
-			confirmed *time.Time
-			carried   []byte
-			mark      int64
-		)
-		err := tx.QueryRow(ctx, `update pending_task_deliveries set carried_ran = true
-			where claim_token = $1 and delivery_id = $2
-			returning confirmed_at, carried_news, carried_mark`,
-			string(token), deliveryID,
-		).Scan(&confirmed, &carried, &mark)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fencedRefusal(ctx, tx, token, fmt.Sprintf("mark delivery %s ran on %s", deliveryID, token))
-		}
+		tag, err := tx.Exec(ctx, `update pending_task_deliveries set carried_ran = true
+			where claim_token = $1 and delivery_id = $2`,
+			string(token), deliveryID)
 		if err != nil {
 			return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, err)
 		}
-		marked := supervise.Delivery{ID: deliveryID, ConfirmedAt: orZero(confirmed), Ran: true}
-		return settleDesignNews(ctx, tx, token, marked, designNews(carried), mark)
+		if tag.RowsAffected() == 0 {
+			return fencedRefusal(ctx, tx, token, fmt.Sprintf("mark delivery %s ran on %s", deliveryID, token))
+		}
+		return nil
 	})
 }
 
@@ -1312,7 +1292,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		assignmentEntry                                      int64
 		completedGeneration                                  int64
 		workRevision, completionRevision, assignmentRevision int64
-		shimRecord                                           []byte
 		completedPhase                                       string
 		deliveryCheckLook                                    *int
 		deliveryCheckOpened                                  *time.Time
@@ -1344,8 +1323,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		updateOpened, updateTasked                           *time.Time
 		updateSignalled, updateTold                          *time.Time
 		repository, repositoryRound                          string
-		kept, news, carried                                  []byte
-		ran, newsOnly                                        bool
+		kept                                                 []byte
+		ran                                                  bool
 		retries                                              *int64
 		note                                                 *string
 		resume                                               []byte
@@ -1404,9 +1383,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
-		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
-		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
+		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &ran,
+		&roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &pluginContractFloor,
 		&ownerStep, &promptReason, &taskLaunch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
@@ -1533,10 +1512,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
-		shim, err := shimRecordOf(shimRecord, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
 		floor, err := pluginContractFloorOf(pluginContractFloor, *deliveryID)
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
@@ -1556,7 +1531,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PhaseAssignment:         assignmentID != "" && assignmentID == *deliveryID,
 			PhaseAssignmentEntry:    assignmentEntry,
 			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
-			ShimRecord:              shim,
 			MinPluginContract:       floor,
 			OwnerStep:               step,
 			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
@@ -1573,10 +1547,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			LastSendError:           *lastSendError,
 			Kept:                    keptDecisions(kept),
 			Resume:                  wait,
-			News:                    designNews(news),
-			Carried:                 designNews(carried),
 			Ran:                     ran,
-			NewsOnly:                newsOnly,
 			ProviderErrorRetries:    int(orZeroInt(retries)),
 			ProviderErrorNote:       *note,
 			RoundNamed:              orFalse(roundNamed),
@@ -1700,39 +1671,6 @@ func pluginContractFloorOf(column []byte, delivery string) (int, error) {
 		return 0, fmt.Errorf("invalid floor %d for delivery %s", stored.Minimum, delivery)
 	}
 	return stored.Minimum, nil
-}
-
-type storedShimRecord struct {
-	Delivery   string `json:"delivery"`
-	Generation uint64 `json:"generation"`
-	News       []byte `json:"news,omitempty"`
-	Known      bool   `json:"known,omitempty"`
-}
-
-func shimRecordColumn(d supervise.Delivery) ([]byte, error) {
-	r := d.ShimRecord
-	if r.Generation == 0 {
-		return nil, nil
-	}
-	column, err := json.Marshal(storedShimRecord{Delivery: d.ID, Generation: r.Generation, News: r.News, Known: r.Known})
-	if err != nil {
-		return nil, fmt.Errorf("encode what it knew of the shim's record: %w", err)
-	}
-	return column, nil
-}
-
-func shimRecordOf(column []byte, id string) (supervise.ShimRecord, error) {
-	if len(column) == 0 {
-		return supervise.ShimRecord{}, nil
-	}
-	var stored storedShimRecord
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return supervise.ShimRecord{}, fmt.Errorf("decode what it knew of the shim's record: %w", err)
-	}
-	if stored.Delivery != id {
-		return supervise.ShimRecord{}, nil
-	}
-	return supervise.ShimRecord{Generation: stored.Generation, News: stored.News, Known: stored.Known}, nil
 }
 
 func instant(t time.Time) *time.Time {

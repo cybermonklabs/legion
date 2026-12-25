@@ -18,8 +18,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 	"The idle release stopped the pod of the merger while the issue waited for its merge. " +
 	"Nothing would start the merger again. " +
 	"The cutover owed the merger its merging task. " +
-	"At its boot, the daemon queued that task. " +
-	"The merger starts when the design gate of its tree allows it."
+	"At its boot, the daemon queued that task."
 
 func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.CutoverMergerRepair) (intake.Result, error) {
 	owed := []string{}

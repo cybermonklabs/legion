@@ -29,7 +29,6 @@ type Inputs struct {
 	Project      string
 	Issue        string
 	Cap          int
-	Steps        []record.DesignStep
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
 	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
@@ -46,7 +45,6 @@ type ObservedInputs struct {
 	Store   record.Store
 	Project string
 	Cap     int
-	Steps   []record.DesignStep
 	Claims  []supervise.Claim
 	Now     time.Time
 }
@@ -146,12 +144,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	entriesByIssue := byIssue(entryRuns)
-	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
-	if err != nil {
-		return api.State{}, err
-	}
 
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.SlotRule, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -343,18 +337,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			}
 		}
 
-		gates := gatesOf[issue.Key]
-		gate := record.SpecGate(gates)
-		if gate != nil {
-			view.DesignGate = &api.GateView{
-				ArtifactID:      gate.ArtifactID,
-				CurrentVersion:  gate.LatestVersion,
-				ApprovedVersion: gate.ApprovedVersion,
-			}
-		}
-		if issue.Key == issue.Tree {
-			view.GatedSteps = api.GatedStepViewsOf(record.TreeSteps(in.Steps, gates), gates)
-		}
 		if open := checks[issue.Key]; len(open) > 0 {
 			view.ProductionChecks = open
 			view.Check = &open[len(open)-1]
@@ -543,7 +525,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}

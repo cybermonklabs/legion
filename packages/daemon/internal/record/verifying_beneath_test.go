@@ -26,8 +26,6 @@ func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 		} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		approved := 1
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
@@ -36,7 +34,7 @@ func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		issues, err := records.LiveIssues(ctx, tx, "LEGION")
 		must(t, err)
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		must(t, err)
 		line, _ := Waiting(issues, nil, facts)
 		if !inLine(line, child) {

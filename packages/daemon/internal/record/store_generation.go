@@ -26,36 +26,29 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 	return treelifecycle.ReadMany(ctx, tx, project, trees)
 }
 
-func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
+func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
-	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
-		return nil, err
-	}
 	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe, keptPulls{})
 }
 
-func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {
+func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error {
 	describe := fmt.Sprintf("clear the generation of tree %s", tree)
-	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
-		return nil, err
-	}
 	kept, err := s.keptAtMerge(ctx, tx, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return fmt.Errorf("%s: %w", describe, err)
 	}
 	tag, err := tx.Exec(ctx, `update issues set tree_generation = generation where key = $1 and tree = key`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
+		return fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe, kept)
-	if err != nil {
-		return nil, err
+	if err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe, kept); err != nil {
+		return err
 	}
 	tag, err = tx.Exec(ctx, `update phases set completed_at = default
 		where issue in (select key from issues where tree = $1) and completed_at <> timestamptz '0001-01-01 00:00:00+00'`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: empty its rows' completions: %w", describe, err)
+		return fmt.Errorf("%s: empty its rows' completions: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	tag, err = tx.Exec(ctx, `update plan_tasks task set backward_moves = '{}'::jsonb from issues member
@@ -63,10 +56,10 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		and task.issue = member.key and task.generation = member.generation
 		and task.backward_moves <> '{}'::jsonb`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
+		return fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return emptied, nil
+	return nil
 }
 
 type clearIssueBy string
@@ -83,111 +76,22 @@ func (by clearIssueBy) relatedRows() string {
 	return "issue in (select key from issues where " + string(clearedTree) + " = $1)"
 }
 
-func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string, forget KeptForget, describe string) error {
-	if forget == nil {
-		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
-	}
-	decisions, err := s.ParkedDecisions(ctx, tx, tree)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	var owed KeptDecisions
-	for _, d := range decisions {
-		if issue == "" || d.Issue == issue {
-			owed.Decisions = append(owed.Decisions, d.Mark())
-		}
-	}
-	by, key := clearedTree, tree
-	if issue != "" {
-		by, key = clearedIssue, issue
-	}
-	queued, err := queuedChanges(ctx, tx, by, key)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if err := forget(ctx, tx, tree, owed, queued); err != nil {
-		return fmt.Errorf("%s: forget what is no longer the person's word: %w", describe, err)
-	}
-	return nil
-}
-
-func ChangesRequest(payload OutboxPayload) (Notice, bool) {
-	switch payload := payload.(type) {
-	case Notice:
-		if changesRequestKind(payload.Kind) {
-			return payload, true
-		}
-	case ControllerNotice:
-		if payload.Kind == ParkedDecisionNotice && payload.Decision == DecisionDesignChangesRequested {
-			return Notice(payload), true
-		}
-	}
-	return Notice{}, false
-}
-
-func changesRequestKind(kind NoticeKind) bool {
-	switch kind {
-	case "design-changes-requested", "basis-changes-requested":
-		return true
-	default:
-		return false
-	}
-}
-
-func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
-		and ((kind = $2 and payload->>'kind' in ($3, $4))
-			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
-		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
-		string(OutboxKindControllerNotice), string(ParkedDecisionNotice),
-		string(DecisionDesignChangesRequested))
-	if err != nil {
-		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
-	}
-	defer rows.Close()
-	var queued []QueuedChanges
-	for rows.Next() {
-		row, err := scanOutbox(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan a changes request the outbox holds: %w", err)
-		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		request, ok := ChangesRequest(payload)
-		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s holds no changes request by ChangesRequest's rule, "+
-				"which the select of the changes requests must match", row.ID, row.Kind)
-		}
-		queued = append(queued, QueuedChanges{Row: row.ID, Kind: row.Kind, Issue: row.Issue, Notice: request})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
-	}
-	return queued, nil
-}
-
 func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string,
-	kept keptPulls) ([]string, error) {
+	kept keptPulls) error {
 	where := by.relatedRows()
 	if err := s.clearPullRequests(ctx, tx, notOpen(where)+keptSQL, describe, key, generation, key, kept.repos, kept.numbers); err != nil {
-		return nil, err
+		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
-		return nil, err
+		return err
 	}
 	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return fmt.Errorf("%s: %w", describe, err)
 	}
-	statements := append(runStatements(where, where), "delete from design_news_told where "+where)
-	if err := runClearStatements(ctx, tx, statements, key, describe); err != nil {
-		return nil, err
-	}
-	return s.clearGates(ctx, tx, where, key, describe)
+	return runClearStatements(ctx, tx, runStatements(where, where), key, describe)
 }
 
 func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
@@ -457,40 +361,4 @@ func compareTrue(a, b bool) int {
 		return 1
 	}
 	return -1
-}
-
-func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning "+gateColumns+", now()", key)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	var due time.Time
-	cleared, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DesignGate, error) { return scanGate(row, &due) })
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	if len(cleared) > 0 {
-		noteRecordWrite(ctx)
-	}
-	steps := DesignSteps()
-	slices.SortFunc(cleared, func(a, b DesignGate) int {
-		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(steps, a.Step), slices.Index(steps, b.Step)))
-	})
-	state := s.state.Load()
-	emptied := make([]string, 0, len(cleared))
-	for at := 0; at < len(cleared); {
-		issue := cleared[at].Issue
-		var changes []StateFieldChange
-		for ; at < len(cleared) && cleared[at].Issue == issue; at++ {
-			changes = append(changes, gateChange(cleared[at].Step, &cleared[at], nil)...)
-		}
-		emptied = append(emptied, issue)
-		if state == nil {
-			continue
-		}
-		if err := s.queueStateChange(ctx, tx, state, keyProject(issue), issue, changes, due); err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-	}
-	return emptied, nil
 }

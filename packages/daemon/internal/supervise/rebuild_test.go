@@ -446,7 +446,6 @@ var rebuildFields = map[string]string{
 	"markedThrough":         built,
 	"prompts":               built,
 	"waitedOut":             built,
-	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
 	"replaced":              built,
 }
 

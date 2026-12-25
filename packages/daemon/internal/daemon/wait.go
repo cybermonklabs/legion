@@ -37,7 +37,7 @@ func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim
 }
 
 func (r *outbox) startWaits(ctx context.Context, issue record.Issue, token claim.Token, start record.SuperviseRequest) (bool, error) {
-	if start.News || start.WaitID != "" || start.Role == claim.RoleArchitect {
+	if start.WaitID != "" || start.Role == claim.RoleArchitect {
 		return false, nil
 	}
 	var waits bool

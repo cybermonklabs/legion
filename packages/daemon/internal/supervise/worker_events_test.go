@@ -75,7 +75,6 @@ func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 		{"a released pod's wake for a wait's time", Delivery{Reason: "wake wait_time: wait-3", WaitID: "wait-3"}, claim.RoleImplementer,
 			"wake wait_time: wait-3"},
 		{"a wait's task sent again", Delivery{WaitID: "wait-3", Prompted: true}, claim.RoleImplementer, "retry of wait due: wait-3"},
-		{"news alone", Delivery{NewsOnly: true, Phase: phase.Implementing}, claim.RoleImplementer, "approved design news"},
 		{"a person's answer", Delivery{Resume: []byte(`{}`)}, claim.RoleArchitect, "answer to a person's decision"},
 		{"a production check's look", Delivery{CheckLook: CheckLook{Look: 2}}, claim.RoleTester, "production check"},
 		{"a retro", Delivery{RetroRun: 3}, claim.RoleImplementer, "retro"},

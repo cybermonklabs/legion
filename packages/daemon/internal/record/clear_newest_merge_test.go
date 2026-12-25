@@ -45,7 +45,7 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 			clear func(tx pgx.Tx, issue Issue) error
 		}{
 			{"the clear of a generation", func(tx pgx.Tx, issue Issue) error {
-				_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+				err := records.ClearGeneration(ctx, tx, issue)
 				return err
 			}},
 			{"the clear of a next change", func(tx pgx.Tx, issue Issue) error {

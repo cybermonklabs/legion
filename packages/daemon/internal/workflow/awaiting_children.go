@@ -77,9 +77,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		}
 	}
 	if status := PhaseStatus(at); status != "" && writeStatus {
-		if err := e.endsAcceptedBases(ctx, tx, issue, status); err != nil {
-			return err
-		}
 		if err := e.status(ctx, tx, issue, status, ""); err != nil {
 			return err
 		}
@@ -135,17 +132,6 @@ func addOpenChildren(children []string, open []record.OpenChild) []string {
 		}
 	}
 	return children
-}
-
-func (e *Engine) endsAcceptedBases(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
-	if status == issue.Status || !record.AcceptedStatus(issue.Status) {
-		return nil
-	}
-	why, _, err := record.BasisAcceptance(ctx, e.store, tx, issue.Key)
-	if err != nil || why == "" {
-		return err
-	}
-	return e.endPendingOn(ctx, tx, issue.Key, ancestorLeft(issue.Key, why, "", true))
 }
 
 func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, from, to phase.Phase, pr *record.PullRequest) ([]record.OpenChild, error) {
@@ -457,9 +443,6 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		begun.StartReport, begun.StartReason = c.report, c.reason
 	}
 	if err := e.start(ctx, tx, c.back, c.role, begun, c.pull); err != nil {
-		return err
-	}
-	if err := e.queueMovedNews(ctx, tx, back.issue); err != nil {
 		return err
 	}
 	if c.starts {

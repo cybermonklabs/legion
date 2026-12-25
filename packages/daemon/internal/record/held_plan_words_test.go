@@ -3,20 +3,15 @@ package record
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func planHoldFacts(trees []string) LineFacts {
-	approved := 1
-	opened := time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)
-	facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{}, Gates: map[string]TreeGate{}, Parents: map[string]Issue{}}
+	facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{}, Parents: map[string]Issue{}}
 	for _, tree := range trees {
 		facts.Lifecycles[tree] = treelifecycle.Lifecycle{Tree: tree, Authority: treelifecycle.AuthorityWorkflow}
-		facts.Gates[tree] = TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {Issue: tree, Step: DesignStepSpec,
-			LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
 	}
 	return facts
 }
@@ -26,7 +21,7 @@ func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)), Facts: facts}
+	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues)), Facts: facts}
 }
 
 func TestTheHeldListNamesTheChildrenOfANativeWait(t *testing.T) {

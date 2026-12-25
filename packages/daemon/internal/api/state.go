@@ -444,8 +444,6 @@ type Issue struct {
 	Claims                map[claim.Token]IssueClaimView `json:"claims,omitempty"`
 	PullRequest           *PullRequestView               `json:"pullRequest,omitempty"`
 	PullRequests          []SetPullRequestView           `json:"pullRequests,omitempty"`
-	DesignGate            *GateView                      `json:"designGate,omitempty"`
-	GatedSteps            []GatedStepView                `json:"gatedSteps,omitempty"`
 	Slot                  *SlotView                      `json:"slot,omitempty"`
 	WaitingLine           *WaitingLineView               `json:"waitingLine,omitempty"`
 	Why                   *WhyView                       `json:"why,omitempty"`
@@ -565,7 +563,6 @@ type CloseWaitView struct {
 	ProductionChecks []CloseWaitProductionView  `json:"productionChecks,omitempty"`
 	Defects          []CloseWaitDefectView      `json:"defects,omitempty"`
 	NextChanges      int                        `json:"nextChanges"`
-	Unapproved       *CloseWaitUnapprovedView   `json:"unapproved,omitempty"`
 	Unread           *CloseWaitUnreadView       `json:"unread,omitempty"`
 }
 
@@ -608,11 +605,6 @@ type CloseWaitDefectView struct {
 	Head  string    `json:"head,omitempty"`
 	Check string    `json:"check,omitempty"`
 	Since time.Time `json:"since"`
-}
-
-type CloseWaitUnapprovedView struct {
-	Checks []string  `json:"checks,omitempty"`
-	Since  time.Time `json:"since"`
 }
 
 type CloseWaitUnreadView struct {
@@ -930,81 +922,6 @@ func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
 		Task   string `json:"task,omitempty"`
 		Linked bool   `json:"linked"`
 	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
-}
-
-type GateView struct {
-	ArtifactID      string `json:"artifactId"`
-	CurrentVersion  int    `json:"currentVersion"`
-	ApprovedVersion *int   `json:"approvedVersion"`
-}
-
-type GatedStepStatus string
-
-const (
-	GatedStepUnregistered     GatedStepStatus = "unregistered"
-	GatedStepWaiting          GatedStepStatus = "waiting"
-	GatedStepApproved         GatedStepStatus = "approved"
-	GatedStepChangesRequested GatedStepStatus = "changes_requested"
-	GatedStepOpenOnBasis      GatedStepStatus = "open_on_basis"
-	GatedStepPendingOnBasis   GatedStepStatus = "pending_on_basis"
-)
-
-type GatedStepView struct {
-	Step            record.DesignStep `json:"step"`
-	ArtifactID      string            `json:"artifactId,omitempty"`
-	CurrentVersion  int               `json:"currentVersion,omitempty"`
-	ApprovedVersion *int              `json:"approvedVersion"`
-	Status          GatedStepStatus   `json:"status"`
-	ChangesReason   string            `json:"changesReason,omitempty"`
-	Basis           *GatedStepBasis   `json:"basis,omitempty"`
-}
-
-type GatedStepBasis struct {
-	Issue      string     `json:"issue"`
-	ArtifactID string     `json:"artifactId"`
-	Version    int        `json:"version"`
-	Approver   string     `json:"approver,omitempty"`
-	ApprovedAt *time.Time `json:"approvedAt,omitempty"`
-	AskID      string     `json:"askId,omitempty"`
-}
-
-func gatedStepBasisOf(basis record.GateBasis) *GatedStepBasis {
-	view := &GatedStepBasis{Issue: basis.Issue, ArtifactID: basis.ArtifactID, Version: basis.Version, Approver: basis.Approver,
-		ApprovedAt: instant(basis.Approval.At)}
-	if basis.Pending != nil {
-		view.AskID = basis.Pending.Ask
-	}
-	return view
-}
-
-func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) []GatedStepView {
-	views := make([]GatedStepView, 0, len(steps))
-	for _, step := range steps {
-		gate, registered := gates[step]
-		if !registered {
-			views = append(views, GatedStepView{Step: step, Status: GatedStepUnregistered})
-			continue
-		}
-		view := GatedStepView{
-			Step:            step,
-			ArtifactID:      gate.ArtifactID,
-			CurrentVersion:  gate.LatestVersion,
-			ApprovedVersion: gate.ApprovedVersion,
-			Status:          GatedStepWaiting,
-		}
-		switch {
-		case gate.PendingOnBasis():
-			view.Status, view.Basis = GatedStepPendingOnBasis, gatedStepBasisOf(*gate.Basis)
-		case gate.OnBasis() && record.ToldStanding(gate):
-			view.Status, view.Basis = GatedStepOpenOnBasis, gatedStepBasisOf(*gate.Basis)
-		case record.ToldStanding(gate):
-			view.Status = GatedStepApproved
-		case gate.ToldChangesVersion != nil && *gate.ToldChangesVersion == gate.LatestVersion:
-			view.Status, view.ChangesReason = GatedStepChangesRequested, gate.ToldChangesReason
-		}
-		views = append(views, view)
-	}
-	return views
 }
 
 type SlotView struct {

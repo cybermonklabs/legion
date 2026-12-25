@@ -3,14 +3,12 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -19,8 +17,7 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
-		decision, record.Notice{}, e.cfg.Steps)
+	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(), decision, record.Notice{})
 	if err != nil {
 		return err
 	}
@@ -44,12 +41,12 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	return nil
 }
 
-func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
+func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string) (bool, error) {
 	root, err := treeRootOf(ctx, tx, store, key)
 	if err != nil || root == nil {
 		return false, err
 	}
-	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor, steps)
+	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor)
 	if err != nil {
 		return false, err
 	}
@@ -64,114 +61,36 @@ func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) 
 	return store.Issue(ctx, tx, issue.Tree)
 }
 
-func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) (string, *record.KeptDecisions, error) {
-	decisions, approval, err := store.UnclaimedKept(ctx, tx, root.Key)
+func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue) (string, *record.KeptDecisions, error) {
+	decisions, err := store.UnclaimedKept(ctx, tx, root.Key)
 	if err != nil {
 		return "", nil, err
 	}
-	owed := record.KeptDecisions{KeptApproval: approval}
+	var owed record.KeptDecisions
 	for _, d := range decisions {
 		owed.Decisions = append(owed.Decisions, d.Mark())
 	}
-	gates, err := ForgetSuperseded(ctx, tx, store, steps, root.Key, owed)
-	if err != nil {
-		return "", nil, err
-	}
-	task, kept := KeptDecisionsTask(gates, steps, root.Key, owed)
+	task := KeptDecisionsTask(root.Key, owed)
 	if task == "" {
 		return "", nil, nil
 	}
-	return task, &kept, nil
+	return task, &owed, nil
 }
 
-type KeptGates map[string]map[record.DesignStep]record.DesignGate
-
-func ReadKeptGates(ctx context.Context, tx pgx.Tx, store record.Store, tree string, owed record.KeptDecisions) (KeptGates, error) {
-	var issues []string
-	for _, d := range owed.Decisions {
-		if !slices.Contains(issues, d.Issue) {
-			issues = append(issues, d.Issue)
-		}
+func KeptDecisionsTask(tree string, owed record.KeptDecisions) string {
+	if len(owed.Decisions) == 0 {
+		return ""
 	}
-	if owed.Approved > 0 && !slices.Contains(issues, tree) {
-		issues = append(issues, tree)
+	named := make([]string, len(owed.Decisions))
+	for i, d := range owed.Decisions {
+		named[i] = fmt.Sprintf("%s (%s by %s)", d.Ref, d.Decision, d.Actor)
 	}
-	return store.Gates(ctx, tx, issues)
-}
-
-func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, tree string,
-	owed record.KeptDecisions) (KeptGates, error) {
-	gates, err := ReadKeptGates(ctx, tx, store, tree, owed)
-	if err != nil {
-		return nil, err
-	}
-	var spent record.KeptDecisions
-	for _, d := range owed.Decisions {
-		if keptSuperseded(gates[d.Issue], steps, d) != nil {
-			spent.Decisions = append(spent.Decisions, d)
-		}
-	}
-	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && record.GateOpen(gates[tree][owed.Step.OrSpec()]) {
-		spent.KeptApproval = owed.KeptApproval
-	}
-	if len(spent.Decisions) > 0 || spent.Approved > 0 {
-		if err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
-			return nil, err
-		}
-	}
-	return gates, nil
-}
-
-func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {
-	var kept record.KeptDecisions
-	named := make([]string, 0, len(owed.Decisions))
-	for _, d := range owed.Decisions {
-		if keptSuperseded(gates[d.Issue], steps, d) != nil {
-			continue
-		}
-		kept.Decisions = append(kept.Decisions, d)
-		named = append(named, fmt.Sprintf("%s (%s by %s)", d.Ref, d.Decision, d.Actor))
-	}
-	step := owed.Step.OrSpec()
-	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && !record.ToldStanding(gates[tree][step]) {
-		kept.KeptApproval = owed.KeptApproval
-	}
-	var parts []string
-	if len(named) > 0 {
-		parts = append(parts, fmt.Sprintf("While nobody in %s's tree could hear it, a person decided on the tree: %s. Read each before you continue.",
-			tree, strings.Join(named, "; ")))
-	}
-	if kept.Approved > 0 {
-		document, latest := kept.Step.Document(), kept.Latest
-		if gate, held := gates[tree][step]; held {
-			latest = max(latest, gate.LatestVersion)
-		}
-		parts = append(parts, fmt.Sprintf("A person approved version %d of the %s, and the %s is now at version %d. "+
-			"Request approval of version %d with `dispatch request-approval`. "+
-			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval.",
-			kept.Approved, document, document, latest, latest, tree))
-	}
-	return strings.Join(parts, " "), kept
-}
-
-func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
-	step := owed.Step.OrSpec()
-	return owed.Approved > 0 && record.TakesStep(steps, step) &&
-		StepApprovalStands(gates[tree], step, owed.Artifact, owed.Approved, false)
-}
-
-func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
-	gate := gates[tree][owed.Step.OrSpec()]
-	return keptApprovalStands(gates, steps, tree, owed) && !record.GateOpen(gate) && record.ToldStanding(gate)
-}
-
-func keptSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record.DesignStep, mark record.DecisionMark) *Supersession {
-	return RefSuperseded(gates, steps, mark.Issue, mark.Ref, Decision{Kind: mark.Decision, Artifact: mark.Artifact,
-		Version: mark.Version, Mark: record.EventMark{Seq: mark.Seq, At: mark.At}})
+	return fmt.Sprintf("While nobody in %s's tree could hear it, a person decided on the tree: %s. Read each before you continue.",
+		tree, strings.Join(named, "; "))
 }
 
 func (e *Engine) ParkedDecisionTask(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
-	return ParkedDecisionTask(ctx, tx, e.store, e.cfg.Steps, root)
+	return ParkedDecisionTask(ctx, tx, e.store, root)
 }
 
 func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
@@ -234,14 +153,14 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 		if root == nil {
 			continue
 		}
-		hears, err := ArchitectHears(ctx, tx, e.store, *root, e.cfg.Steps)
+		hears, err := ArchitectHears(ctx, tx, e.store, *root)
 		if err != nil {
 			return err
 		}
 		if !hears {
 			continue
 		}
-		if err := QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *root, launches[key], "", now); err != nil {
+		if err := QueueCatchUp(ctx, tx, e.store, *root, launches[key], "", now); err != nil {
 			return err
 		}
 		if err := e.tellOwedAfterCatchUp(ctx, tx, *root, launches[key], toldByTreeCatchUp); err != nil {
@@ -251,43 +170,16 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 	return nil
 }
 
-func ArchitectHears(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, steps []record.DesignStep) (bool, error) {
+func ArchitectHears(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue) (bool, error) {
 	if !ArchitectHearsSlotted(root) {
 		return false, nil
 	}
-	waits, err := record.WaitsForSlot(ctx, tx, store, root, steps)
+	waits, err := record.WaitsForSlot(ctx, tx, store, root)
 	return !waits, err
 }
 
 func ArchitectHearsSlotted(root record.Issue) bool {
 	return claim.IsTreeRoot(root.Key, root.Tree) && !root.Lingers() && !record.OutOfWorkflow(root.Status)
-}
-
-func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
-
-func stepRef(key string, step record.DesignStep) string {
-	if step == record.DesignStepCriteria {
-		return dispatch.DocumentRef(key, false, dispatch.VerificationSlug)
-	}
-	return dispatch.DocumentRef(key, true, "")
-}
-
-func refStep(key, ref string) (record.DesignStep, bool) {
-	for _, step := range record.DesignSteps() {
-		if stepRef(key, step) == ref {
-			return step, true
-		}
-	}
-	return "", false
-}
-
-func ChangesSuperseded(gates map[record.DesignStep]record.DesignGate, issue string, notice record.Notice) bool {
-	for step, gate := range gates {
-		if stepRef(issue, step) == notice.Ref {
-			return gate.ToldChangesVersion != nil && (*gate.ToldChangesVersion != notice.Version || gate.ToldChangesReason != notice.Reason)
-		}
-	}
-	return false
 }
 
 func itemRef(key, kind, id string) string { return "dispatch://" + key + "/" + kind + "/" + id }

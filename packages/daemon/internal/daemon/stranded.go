@@ -40,8 +40,8 @@ func strandedReleaseWakes(ctx context.Context, st *store.Store, tx pgx.Tx, proje
 	return wakes, nil
 }
 
-func reportStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time, log *slog.Logger) {
-	stranded, err := readStranded(ctx, st, records, project, projectToken, steps, clock)
+func reportStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, clock func() time.Time, log *slog.Logger) {
+	stranded, err := readStranded(ctx, st, records, project, projectToken, clock)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return
@@ -60,7 +60,7 @@ func reportStranded(ctx context.Context, st *store.Store, records record.Store, 
 	log.Error("legion daemon started with claims nothing will wake", attrs...)
 }
 
-func readStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time) ([]supervise.Claim, error) {
+func readStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, clock func() time.Time) ([]supervise.Claim, error) {
 	var stranded []supervise.Claim
 	err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		now := clock().UTC()
@@ -72,7 +72,7 @@ func readStranded(ctx context.Context, st *store.Store, records record.Store, pr
 		if err != nil {
 			return err
 		}
-		stranded, err = workflow.Stranded(ctx, tx, records, project, steps, claims, resumes, now)
+		stranded, err = workflow.Stranded(ctx, tx, records, project, claims, resumes, now)
 		return err
 	})
 	return stranded, err

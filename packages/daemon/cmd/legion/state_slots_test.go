@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -38,7 +37,6 @@ const slotsProject = "ACME"
 
 type slotsStateSource struct {
 	store *store.Store
-	steps []record.DesignStep
 	cap   int
 	now   time.Time
 }
@@ -52,7 +50,7 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: slotsProject, Steps: s.steps,
+	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: slotsProject,
 		Claims: claims, HolderClaims: record.HolderClaimsOf(claims), Now: s.now, Cap: s.cap})
 	if err != nil {
 		return api.State{}, nil, err
@@ -112,14 +110,12 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	before := func(d time.Duration) time.Time { return now.Add(-d) }
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	steps := config.DesignGate("").Steps()
 	const slotCap = 4
 	projectToken, err := legionclaim.ProjectToken(slotsProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	records := record.NewStore()
-	approved := 1
 	slotIndex := 0
 	seed := func(what string, fn func(ctx context.Context, tx pgx.Tx) error) {
 		t.Helper()
@@ -132,7 +128,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	running := func(ctx context.Context, tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
+	running := func(ctx context.Context, tx pgx.Tx, issue record.Issue, slotted bool) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
@@ -141,12 +137,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, projectToken, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
-		}
-		if gateOpen {
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, ArtifactID: "spec-" + issue.Key, LatestVersion: 1,
-				ApprovedVersion: &approved}); err != nil {
-				return err
-			}
 		}
 		if !slotted {
 			return nil
@@ -171,30 +161,30 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 
 	seed("the six holders", func(ctx context.Context, tx pgx.Tx) error {
-		if err := running(ctx, tx, root("ACME-1", "in_progress", phase.Implementing, "a"), true, true); err != nil {
+		if err := running(ctx, tx, root("ACME-1", "in_progress", phase.Implementing, "a"), true); err != nil {
 			return err
 		}
 		held := root("ACME-2", "in_progress", phase.Held, "c")
 		held.Hold = &record.Hold{From: phase.Implementing}
-		if err := running(ctx, tx, held, true, true); err != nil {
+		if err := running(ctx, tx, held, true); err != nil {
 			return err
 		}
 		asking := root("ACME-3", "in_progress", phase.AwaitingPerson, "d")
 		asking.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: before(2 * time.Hour)}}
-		if err := running(ctx, tx, asking, false, true); err != nil {
+		if err := running(ctx, tx, asking, true); err != nil {
 			return err
 		}
-		if err := running(ctx, tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true, true); err != nil {
+		if err := running(ctx, tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true); err != nil {
 			return err
 		}
 		resolved := root("ACME-8", "in_progress", phase.Implementing, "h")
 		resolved.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
-		if err := running(ctx, tx, resolved, true, true); err != nil {
+		if err := running(ctx, tx, resolved, true); err != nil {
 			return err
 		}
 		own := root("ACME-9", "in_progress", phase.Implementing, "i")
 		own.Priority = record.P0
-		return running(ctx, tx, own, true, true)
+		return running(ctx, tx, own, true)
 	})
 	claimOf("ACME-1", legionclaim.RoleImplementer, supervise.StateWorking, before(50*time.Minute), time.Time{})
 	claimOf("ACME-4", legionclaim.RoleImplementer, supervise.StateIdle, before(40*time.Minute), before(20*time.Minute))
@@ -208,7 +198,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			{key: "ACME-7", rank: "f", blocker: "ACME-8", status: "in_progress", at: before(150 * time.Minute)},
 			{key: "ACME-6", rank: "b", blocker: "ACME-9", status: "done", at: before(100 * time.Minute)},
 		} {
-			if err := running(ctx, tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
+			if err := running(ctx, tx, root(released.key, "in_progress", phase.Implementing, released.rank), true); err != nil {
 				return err
 			}
 			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at); err != nil {
@@ -249,7 +239,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("register the controller = %t, %v", ok, err)
 	}
 
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet, workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Clock: func() time.Time { return now }}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, slotCap, slotsProject, quiet)
 	admission.UseClock(func() time.Time { return now })
 	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick-slots", intake.ControllerTick{},
@@ -272,7 +262,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 
 	const operatorToken = "operator-bearer-for-slots-tests"
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-		State: slotsStateSource{store: st, steps: steps, cap: slotCap, now: now}, StateTransactions: st.Pool(),
+		State: slotsStateSource{store: st, cap: slotCap, now: now}, StateTransactions: st.Pool(),
 		Project: projectToken, DispatchProject: slotsProject, OperatorToken: operatorToken, Log: quiet,
 	}).Handler)
 	t.Cleanup(server.Close)

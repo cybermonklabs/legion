@@ -18,8 +18,6 @@ const strandedRoleRunBatchSize = 200
 
 const StrandedReleaseWake = 10 * time.Minute
 
-const ArchitectGateWake = 90 * time.Minute
-
 type ReleasedWake struct {
 	Claim   claim.Token
 	ClockAt time.Time
@@ -37,7 +35,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 	return woken
 }
 
-func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, steps []record.DesignStep, claims []supervise.Claim, wakes []ReleasedWake, now time.Time) ([]supervise.Claim, error) {
+func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, claims []supervise.Claim, wakes []ReleasedWake, now time.Time) ([]supervise.Claim, error) {
 	woken := strandedReleaseWakes(wakes, now)
 	issues, err := s.Issues(ctx, tx)
 	if err != nil {
@@ -47,7 +45,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	for _, issue := range issues {
 		recorded[issue.Key] = issue
 	}
-	running, err := record.ReadRunningRoots(ctx, tx, s, project, issues, steps)
+	running, err := record.ReadRunningRoots(ctx, tx, s, project, issues)
 	if err != nil {
 		return nil, err
 	}

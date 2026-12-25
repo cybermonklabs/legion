@@ -156,8 +156,8 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	retried := policies[engine.RetryUnspent]
 	slices.Sort(retried)
 	wantRetry := []string{
-		"BackwardMove", "CheckReport", "CloseRoot", "GateRegistered", "HandoffComplete", "ListenerWake",
-		"PendingBasisRead", "PodBackstopDue", "RetroReport", "SignOff", "TaskJoined", "TaskStopped",
+		"BackwardMove", "CheckReport", "CloseRoot", "HandoffComplete", "ListenerWake",
+		"PodBackstopDue", "RetroReport", "SignOff", "TaskJoined", "TaskStopped",
 	}
 	if !slices.Equal(retried, wantRetry) {
 		t.Errorf("types that retry when unspent = %v, want %v", retried, wantRetry)

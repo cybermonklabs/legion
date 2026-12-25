@@ -444,32 +444,6 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 	return p, true, nil
 }
 
-func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64, role claim.Role, now time.Time) (map[string]time.Time, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select issue, max(case when queued and first_turn_at is null and closed_at is null
-			then $4::timestamptz else clock_at end) from pod_resumes
-		where project = $1 and pause_id = $2 and role = $3 group by issue`, project, pause, string(role), now)
-	if err != nil {
-		return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-	}
-	defer rows.Close()
-	letOuts := map[string]time.Time{}
-	for rows.Next() {
-		var issue string
-		var at time.Time
-		if err := rows.Scan(&issue, &at); err != nil {
-			return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-		}
-		letOuts[issue] = at
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the let-outs of the %s launches pause %d held: %w", role, pause, err)
-	}
-	return letOuts, nil
-}
-
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

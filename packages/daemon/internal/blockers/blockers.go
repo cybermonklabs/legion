@@ -192,10 +192,10 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	if issue.AwaitingPerson() {
 		return record.StartedWait{}
 	}
-	if issue.Phase == phase.Admitted && record.AtWork(issue, facts.Gates[issue.Tree]) {
+	if issue.Phase == phase.Admitted && record.AtWork(issue) {
 		return record.StartedWait{}
 	}
-	if record.QueuedRoot(issue, facts.Lifecycles[issue.Tree], facts.Gates[issue.Tree]) {
+	if record.QueuedRoot(issue) {
 		return record.StartedWait{}
 	}
 	var waits record.StartedWait

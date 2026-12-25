@@ -63,7 +63,6 @@ type workflowRuntime struct {
 	stateRun                                                           string
 	bootSchemaVersion                                                  int64
 	issueLocks                                                         *issuelock.Locks
-	gatedSteps                                                         []record.DesignStep
 	bootRecord                                                         int64
 	bootStore                                                          *store.Store
 	release                                                            string
@@ -308,8 +307,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	} else {
 		w.recordStore = record.NewStore()
 	}
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -358,7 +356,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
 	w.handlers, w.reviewAppLogin = append(handlers, workflowReportWake{w}), reviewAppLogin
-	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
@@ -378,12 +375,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	w.backfillPending.Store(left)
-	if err := w.queueGatedStepsPublish(ctx); err != nil {
-		return nil, err
-	}
-	if err := w.queueRecordedGatesPublish(ctx); err != nil {
-		return nil, err
-	}
 	if err := w.queueRoleHoldersPublish(ctx); err != nil {
 		return nil, err
 	}

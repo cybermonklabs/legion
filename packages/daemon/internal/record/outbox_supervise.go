@@ -32,7 +32,6 @@ type SuperviseRequest struct {
 	OwedEffect           int64          `json:"owedEffect,omitempty"`
 	Obligation           *ObligationRef `json:"obligation,omitempty"`
 	ObligationGeneration uint64         `json:"obligationGeneration,omitempty"`
-	News                 bool           `json:"news,omitempty"`
 	ResendEntry          bool           `json:"resendEntry,omitempty"`
 	ResumeTask           bool           `json:"resumeTask,omitempty"`
 	RoundNamed           bool           `json:"roundNamed,omitempty"`
@@ -82,7 +81,7 @@ func (r SuperviseRequest) validateObligation() error {
 
 func firstMessageStart(value SuperviseRequest) bool {
 	return value.Op == "start" && value.WakeKind == pods.WakeRoleMessage && value.WakeDetail != "" &&
-		value.Phase == "" && value.Task == "" && value.Entry == 0 && !value.News && !value.NeedsSlot &&
+		value.Phase == "" && value.Task == "" && value.Entry == 0 && !value.NeedsSlot &&
 		!value.FreshSession && !value.RetroWake && !value.AfterSignOff
 }
 

@@ -25,39 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-type DesignGate string
-
-const (
-	DesignGateRootIssues DesignGate = "root-issues"
-	DesignGateOff        DesignGate = "off"
-)
-
-func (gate DesignGate) Valid() bool {
-	return gate == DesignGateRootIssues || gate == DesignGateOff
-}
-
-func (gate DesignGate) Steps() []record.DesignStep {
-	if gate == DesignGateOff {
-		return []record.DesignStep{}
-	}
-	return []record.DesignStep{record.DesignStepSpec}
-}
-
-type Gates struct {
-	Design []record.DesignStep
-}
-
-func (g Gates) Steps() []record.DesignStep {
-	if g.Design == nil {
-		return DesignGateRootIssues.Steps()
-	}
-	return g.Design
-}
 
 type Project struct {
 	SlackChannels           []string
@@ -349,66 +319,6 @@ func readCommitIssueTrailerRepos(value *yaml.Node, key string) ([]ghrepo.Reposit
 	}
 	return repos, nil
 }
-
-func readGates(value *yaml.Node, key string) (*Gates, error) {
-	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping", key)
-	}
-	if namesKey(value, "merge") {
-		return nil, errors.New(gatesMergeMessage)
-	}
-	fields, err := describedMembers(value, key, "gates")
-	if err != nil {
-		return nil, err
-	}
-	gates := Gates{Design: DesignGateRootIssues.Steps()}
-	if design := fields["design"]; design != nil {
-		steps, err := readDesignSteps(design, key+".design")
-		if err != nil {
-			return nil, err
-		}
-		gates.Design = steps
-	}
-	return &gates, nil
-}
-
-func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) {
-	names := record.StepWords()
-	refusal := fmt.Errorf("%s must be a list of %s, or 'root-issues' for the single step 'spec', or 'off' for no step", key, names)
-	switch {
-	case value.Tag == "!!null", value.Kind == yaml.ScalarNode && value.Tag == "!!str" && value.Value == "":
-		return DesignGateRootIssues.Steps(), nil
-	case value.Kind == yaml.ScalarNode && value.Tag == "!!str":
-		word := DesignGate(value.Value)
-		if !word.Valid() {
-			return nil, refusal
-		}
-		return word.Steps(), nil
-	case value.Kind != yaml.SequenceNode:
-		return nil, refusal
-	}
-	steps := make([]record.DesignStep, 0, len(value.Content))
-	for index, entry := range value.Content {
-		if entry.Kind != yaml.ScalarNode || entry.Tag != "!!str" {
-			return nil, fmt.Errorf("%s[%d] must be %s", key, index, names)
-		}
-		step := record.DesignStep(entry.Value)
-		if !step.Valid() {
-			if entry.Value == removedDecisionsStep {
-				return nil, fmt.Errorf("%s[%d] names the 'decisions' step, which is gone: decisions are nodes of the spec, "+
-					"so gate 'spec' to have a person approve them; %s[%d] must be %s", key, index, key, index, names)
-			}
-			return nil, fmt.Errorf("%s[%d] must be %s", key, index, names)
-		}
-		if slices.Contains(steps, step) {
-			return nil, fmt.Errorf("%s names '%s' twice", key, step)
-		}
-		steps = append(steps, step)
-	}
-	return steps, nil
-}
-
-const removedDecisionsStep = "decisions"
 
 func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
@@ -876,9 +786,6 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 		cfg.Projects = file.Projects
 	}
 	cfg.Warnings = file.Warnings
-	if file.Gates != nil {
-		cfg.Gates = *file.Gates
-	}
 	if workflowConfigured && file.GitHubApps == nil {
 		return errors.New("github_apps is required")
 	}

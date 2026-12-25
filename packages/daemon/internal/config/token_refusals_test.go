@@ -68,9 +68,9 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 	}
 	for _, token := range fakeTokens() {
 		for name, reader := range map[string]struct{ body, place string }{
-			"worker_backends":             {minimalFile + "worker_backends: {" + token.text + ": omp}\n", " at line 18 "},
-			"role_config_files":           {minimalFile + "role_config_files: {" + token.text + ": [/etc/a.yml]}\n", " at line 18 "},
-			"worker_stall_backstop_hours": {minimalFile + "worker_stall_backstop_hours: {" + token.text + ": 6}\n", " at line 18 "},
+			"worker_backends":             {minimalFile + "worker_backends: {" + token.text + ": omp}\n", " at line 16 "},
+			"role_config_files":           {minimalFile + "role_config_files: {" + token.text + ": [/etc/a.yml]}\n", " at line 16 "},
+			"worker_stall_backstop_hours": {minimalFile + "worker_stall_backstop_hours: {" + token.text + ": 6}\n", " at line 16 "},
 			"role_types":                  {minimalFile + "role_types: [security, " + token.text + "]\n", "role_types entry 2 "},
 			"a hook's roles":              {minimalFile + hookOf(token.text), "hooks[0].roles entry 1 "},
 			"default_steps":               {stepsOf(token.text), "projects.DEMO.default_steps entry 2 "},
@@ -175,9 +175,9 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"a hook's name twice": {body: hooks("{name: " + token.text + ", on: work_back, every: 1, roles: [implementer], prompt: A.}, {name: " + token.text + ", on: work_back, every: 1, roles: [tester], prompt: B.}"),
 				place: "hooks[1].name is the name hooks[0] already carries"},
 			"a hook's on": {body: hooks("{name: nudge, on: " + token.text + ", every: 1, roles: [implementer], prompt: A.}"),
-				place: "hooks[0].on at line 18 "},
+				place: "hooks[0].on at line 16 "},
 			"worker_backends' backend": {body: minimalFile + "worker_backends: {implementer: " + token.text + "}\n",
-				place: "worker_backends.implementer at line 18 "},
+				place: "worker_backends.implementer at line 16 "},
 			"an experiment's mode": {body: experimentsFile("{alpha: {mode: "+token.text+", variants: [{name: only}, {name: other}]}}", ""),
 				place: "projects.DEMO.experiments.alpha.mode at line 7 "},
 			"an experiment's unit": {body: experimentsFile("{alpha: {unit: "+token.text+", variants: [{name: only}]}}", ""),
@@ -254,7 +254,7 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"dispatch_url's scheme": {body: strings.Replace(minimalFile, "dispatch_url: http://127.0.0.1:8080", "dispatch_url: "+token.text+"://127.0.0.1:8080", 1),
 				place: "dispatch_url"},
 			"runtime.tmux.take_over": {body: minimalFile + "runtime: {tmux: {take_over: " + token.text + "}}\n",
-				place: "runtime.tmux.take_over at line 18 "},
+				place: "runtime.tmux.take_over at line 16 "},
 			"the repository cache's bucket": {body: kubernetesFile + "    repository_cache: {bucket: " + token.text + ", service_account: legion-cache}\n",
 				place: "runtime.kubernetes.repository_cache.bucket must be ", kubernetes: true, mixedOnly: true},
 			"a pod's service_account": {body: kubernetesFile + "    pod: {service_account: " + token.text + "}\n",

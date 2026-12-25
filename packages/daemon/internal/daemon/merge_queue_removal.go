@@ -131,17 +131,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return reviewWait
 		}
 	}
-	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
-		}
-	}
 	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
 		if reviewWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return reviewWait

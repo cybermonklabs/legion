@@ -209,32 +209,6 @@ func TestAStartQueuedIsNoProductionChecksLook(t *testing.T) {
 	}
 }
 
-func TestAStartQueuedIsNoArchitectsStartOfNewsAlone(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	openRunningTree(t, st)
-	records := podRecords(t, st)
-	queued := func() bool {
-		t.Helper()
-		var queued bool
-		inTx(t, st, func(tx pgx.Tx) error {
-			var err error
-			queued, err = records.StartQueued(context.Background(), tx, rootIssue, rootToken(claim.RoleArchitect), 1)
-			return err
-		})
-		return queued
-	}
-	queueSupervise(t, st, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleArchitect, Generation: 1, News: true})
-	if queued() {
-		t.Error("StartQueued = true with only the architect's start of news alone queued, want false: that start can finish without acting, and the role would stay released")
-	}
-	queueSupervise(t, st, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleArchitect,
-		Generation: 1, Task: entryTask, Entry: 2})
-	if !queued() {
-		t.Error("StartQueued = false with the architect's entry start queued, want true: that start brings the role back")
-	}
-}
-
 func TestACancelDeletesTheResumeOfAWakeWhoseClaimAnOperatorTookOver(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

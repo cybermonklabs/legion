@@ -1,8 +1,4 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-approved_version_news_live_test.go 1 pending
-approved_version_news_part_one_steps_live_test.go 4 pending
-approved_version_news_sessions_live_test.go 1 pending
-approved_version_news_sessions_setup_live_test.go 1 pending
 automatic_upgrade_live_test.go 1 pending
 boot_replay_test.go 1 convertible INFRA-7828: TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello (receive): The goroutine polls record.address, which only fakeRuntime's runtime override (daemon_test.go:395) sets, so that override can signal the moment; the goroutine is not the test goroutine, so testwait.Until cannot fail from it.
 boot_state_event_published_test.go 1 convertible INFRA-7828: TestABootOverALiveTreePublishesItsBootEventWithNoErrorLine (until): The loop polls a Postgres outbox row the test can read, under its own 30 s deadline; that deadline guards against a hang and is not what the test checks, and it is also the only reason the test is not parallel.

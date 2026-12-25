@@ -291,8 +291,8 @@ approve scope, carries your approval again when it is the whole change since the
 approved. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
 
-When Legion's design gate is on, Legion waits for this approval before it builds what a root
-issue's spec describes.
+Where the project's gated steps require it, Legion's implementation of an issue waits for this
+approval of the requirements and checks that the work cites.
 
 Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
 You can approve requirements that divide work already approved for the parent.

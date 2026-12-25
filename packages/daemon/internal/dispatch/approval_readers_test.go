@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +14,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
-var updateApprovalReads = flag.Bool("update", false, "rewrite packages/contracts/fixtures/approval-readers/daemon-approval-reads.json")
-
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers")
-
-const carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 
 func approvalReaderAnswers(t *testing.T, name string) map[string]json.RawMessage {
 	t.Helper()
@@ -94,35 +87,6 @@ func (s *replayServer) serve(body []byte) []sentRequest {
 	return taken
 }
 
-func withEveryReview(t *testing.T, body []byte, change func(review map[string]any)) []byte {
-	t.Helper()
-	var reviews []map[string]any
-	if err := json.Unmarshal(body, &reviews); err != nil {
-		t.Fatalf("decode the review list: %v", err)
-	}
-	for _, review := range reviews {
-		change(review)
-	}
-	changed, err := json.Marshal(reviews)
-	if err != nil {
-		t.Fatalf("encode the review list: %v", err)
-	}
-	return changed
-}
-
-type approvalRead struct {
-	Request                sentRequest `json:"request"`
-	Approval               Approval    `json:"approval"`
-	Stands                 bool        `json:"stands"`
-	ApprovedLatest         int         `json:"approved_latest"`
-	OwesDigest             bool        `json:"owes_digest"`
-	DigestFound            string      `json:"digest_found"`
-	ChangesRequestedLatest struct {
-		Version int    `json:"version"`
-		Reason  string `json:"reason"`
-	} `json:"changes_requested_latest"`
-}
-
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-artifact.json")
@@ -146,24 +110,16 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		return approval, requests[0]
 	}
 
-	type want struct {
-		state                 string
-		version, latest       int
-		stands                bool
-		reason, askID, waits  string
-		changesRequestedOfOne bool
-	}
-	wants := map[string]want{
-		"own":               {state: "approved", version: 1, latest: 1, stands: true},
-		"carried":           {state: "approved", version: 3, latest: 3, stands: true, reason: carriedReason},
-		"plan_review":       {state: "approved", version: 2, latest: 2, stands: true},
-		"stale":             {state: "stale", version: 1, latest: 2},
-		"changes_requested": {state: "changes_requested", version: 1, latest: 1, reason: "Name the rollback path.", changesRequestedOfOne: true},
-		"awaiting":          {state: "awaiting", latest: 1, askID: "00000000-0000-4000-8000-000000000010", waits: "human"},
-		"draft":             {state: "draft", latest: 1},
+	wants := map[string]Approval{
+		"own":               {IssueKey: "READER-1", LatestVersion: 1, Primary: true, Slug: "spec"},
+		"carried":           {IssueKey: "READER-1", LatestVersion: 3, Slug: "notes-md"},
+		"plan_review":       {IssueKey: "READER-1", LatestVersion: 2, Slug: "plan-md"},
+		"stale":             {IssueKey: "READER-1", LatestVersion: 2, Slug: "notes-md"},
+		"changes_requested": {IssueKey: "READER-1", LatestVersion: 1, Slug: "changes-md"},
+		"awaiting":          {IssueKey: "READER-1", LatestVersion: 1, Slug: "awaiting-md"},
+		"draft":             {IssueKey: "READER-1", LatestVersion: 1, Slug: "draft-md"},
 	}
 	allowed := []string{"Accept", "Accept-Encoding", "Authorization", DaemonContractHeader, "User-Agent"}
-	reads := map[string]approvalRead{}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
 			var document struct {
@@ -180,38 +136,10 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 				t.Fatalf("the read sent the headers %v (%+v), want exactly %v", headers, request.Headers, allowed)
 			}
 
-			w := wants[scenario]
-			gotVersion := 0
-			if approval.Version != nil {
-				gotVersion = *approval.Version
-			}
-			if approval.State != w.state || gotVersion != w.version || approval.LatestVersion != w.latest || approval.IssueKey != "READER-1" {
-				t.Fatalf("approval = %#v, want %s of version %d at latest %d on READER-1", approval, w.state, w.version, w.latest)
-			}
-			if approval.CurrentSHA256 != nil || approval.DigestOwed != nil || approval.OwesDigest() || approval.DigestFound() != "" {
-				t.Fatalf("approval = %#v, want no hash-gate verdict from a Dispatch that sends none", approval)
-			}
-			if approval.Stands() != w.stands || (approval.ApprovedLatest() != 0) != w.stands {
-				t.Fatalf("Stands = %t and ApprovedLatest = %d, want %t by today's rule", approval.Stands(), approval.ApprovedLatest(), w.stands)
-			}
-			gotReason := ""
-			if approval.Reason != nil {
-				gotReason = *approval.Reason
-			}
-			if gotReason != w.reason || approval.AskID != w.askID || approval.WaitingOn != w.waits {
-				t.Fatalf("approval = %#v, want reason %q, ask %q waiting on %q", approval, w.reason, w.askID, w.waits)
-			}
-			if version, reason := approval.ChangesRequestedLatest(); (version == 1 && reason == w.reason) != w.changesRequestedOfOne {
-				t.Fatalf("ChangesRequestedLatest = %d, %q", version, reason)
-			}
-			if w.state != "draft" && w.state != "awaiting" && (approval.By != Actor{Kind: "user", ID: "alice"} || approval.At.IsZero() || approval.Seq == 0) {
-				t.Fatalf("approval = %#v, want alice's review with its time and sequence", approval)
+			if want := wants[scenario]; approval != want {
+				t.Fatalf("approval = %#v, want %#v", approval, want)
 			}
 
-			provenance := json.RawMessage("null")
-			if scenario == "carried" {
-				provenance = json.RawMessage("1")
-			}
 			var whole map[string]any
 			if err := json.Unmarshal(answers[scenario], &whole); err != nil {
 				t.Fatalf("decode the GET body: %v", err)
@@ -220,7 +148,6 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 			if !ok {
 				t.Fatalf("the GET body %s has no approval object", answers[scenario])
 			}
-			addedApproval["carried_from_version"] = provenance
 			addedApproval["a_member_no_release_names"] = map[string]any{"nested": []any{1, "two", nil}}
 			whole["another_member_no_release_names"] = true
 			added, err := json.Marshal(whole)
@@ -229,92 +156,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 			}
 			again, againRequest := read(t, document.ID, added)
 			if !reflect.DeepEqual(again, approval) || !reflect.DeepEqual(againRequest, request) {
-				t.Fatalf("the read with carried_from_version %s and unknown members = %#v from %+v, want %#v from %+v", provenance, again, againRequest, approval, request)
-			}
-
-			recorded := approvalRead{Request: request, Approval: approval, Stands: approval.Stands(), ApprovedLatest: approval.ApprovedLatest(),
-				OwesDigest: approval.OwesDigest(), DigestFound: approval.DigestFound()}
-			recorded.ChangesRequestedLatest.Version, recorded.ChangesRequestedLatest.Reason = approval.ChangesRequestedLatest()
-			reads[scenario] = recorded
-		})
-	}
-	if t.Failed() {
-		return
-	}
-
-	testgolden.Check(t, filepath.Join(approvalReaderFixtures, "daemon-approval-reads.json"), reads, *updateApprovalReads,
-		"go test ./internal/dispatch/ -run '^TestBaselineApprovalReadReplaysTheCapturedAnswers$' -update, only where the change is this client's own")
-}
-
-func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
-	t.Parallel()
-	answers := approvalReaderAnswers(t, "v1-reviews.json")
-	scenarios := slices.Sorted(maps.Keys(answers))
-	if want := []string{"carried", "changes_requested", "own", "plan_review"}; !slices.Equal(scenarios, want) {
-		t.Fatalf("the captured review lists are %v, want %v", scenarios, want)
-	}
-	server := newReplayServer(t)
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
-	at := func(seconds int) time.Time {
-		return time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)
-	}
-	alice := Actor{Kind: "user", ID: "alice"}
-	sessionsPlanReview := Review{Version: 1, State: "approved", Actor: Actor{Kind: "session", ID: "session-0123456789abcdef"}, At: at(11),
-		Kind: new("plan_review"), CarryKnown: true}
-	wants := map[string]struct {
-		reviews          []Review
-		before, approved int
-		passed           []Review
-	}{
-		"own": {reviews: []Review{{Version: 1, State: "approved", Actor: alice, At: at(3), Kind: new("person"), CarryKnown: true}}, before: 2, approved: 1},
-		"carried": {reviews: []Review{
-			{Version: 3, State: "approved", Actor: alice, At: at(8), Reason: carriedReason, Kind: new("person"), CarriesVersion: new(1), CarryKnown: true},
-			{Version: 1, State: "approved", Actor: alice, At: at(6), Kind: new("person"), CarryKnown: true},
-		}, before: 3, approved: 1},
-		"plan_review": {reviews: []Review{
-			{Version: 2, State: "approved", Actor: alice, At: at(13), Kind: new("plan_review"), CarryKnown: true},
-			sessionsPlanReview,
-		}, before: 2, approved: 0, passed: []Review{sessionsPlanReview}},
-		"changes_requested": {reviews: []Review{{Version: 1, State: "changes_requested", Actor: alice, At: at(16), Reason: "Name the rollback path.",
-			Kind: new("person"), CarryKnown: true}}, before: 2, approved: 0},
-	}
-	for _, scenario := range scenarios {
-		t.Run(scenario, func(t *testing.T) {
-			var listed []struct {
-				ArtifactID string `json:"artifact_id"`
-			}
-			if err := json.Unmarshal(answers[scenario], &listed); err != nil || len(listed) == 0 || listed[0].ArtifactID == "" {
-				t.Fatalf("the captured %s list names no document: %v", scenario, err)
-			}
-			id := listed[0].ArtifactID
-			provenance := withEveryReview(t, answers[scenario], func(review map[string]any) {
-				review["carried_from_version"] = nil
-				if reason, _ := review["reason"].(string); reason == carriedReason {
-					review["carried_from_version"] = 1
-				}
-				review["a_member_no_release_names"] = []any{"one", 2}
-			})
-			w := wants[scenario]
-			for name, body := range map[string][]byte{"as captured": answers[scenario], "with carried_from_version": provenance} {
-				server.serve(body)
-				reviews, err := client.Reviews(context.Background(), id)
-				if err != nil {
-					t.Fatalf("%s: read the reviews of %s: %v", name, id, err)
-				}
-				approved, passed, err := client.ApprovedVersionBefore(context.Background(), id, w.before)
-				if err != nil {
-					t.Fatalf("%s: read the approval before version %d of %s: %v", name, w.before, id, err)
-				}
-				for _, request := range server.serve(nil) {
-					if request.Method != http.MethodGet || request.Path != "/api/v1/artifacts/"+id+"/reviews" || request.Query != "" {
-						t.Fatalf("%s: the client sent %+v, want GET /api/v1/artifacts/%s/reviews with no query", name, request, id)
-					}
-				}
-				if !reflect.DeepEqual(reviews, w.reviews) || approved != w.approved || !reflect.DeepEqual(passed, w.passed) {
-					t.Fatalf("%s: reviews = %#v %v, the approval before version %d = %d and the approvals passed over = %v, want %#v %v, %d and %v",
-						name, reviews, recordsOfReviews(reviews), w.before, approved, recordsOfReviews(passed), w.reviews, recordsOfReviews(w.reviews), w.approved,
-						recordsOfReviews(w.passed))
-				}
+				t.Fatalf("the read with unknown members = %#v from %+v, want %#v from %+v", again, againRequest, approval, request)
 			}
 		})
 	}

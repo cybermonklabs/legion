@@ -9,91 +9,85 @@ import (
 )
 
 type issueSummaryResponse struct {
-	Key               string            `json:"key"`
-	Title             string            `json:"title"`
-	Status            string            `json:"status"`
-	Parent            *string           `json:"parent"`
-	Rank              string            `json:"rank"`
-	Priority          *int              `json:"priority"`
-	ResolvedPriority  json.RawMessage   `json:"resolved_priority"`
-	PriorityFrom      *string           `json:"priority_from"`
-	Labels            []string          `json:"labels"`
-	LastSeq           int64             `json:"last_seq"`
-	RankRevision      *int64            `json:"rank_revision"`
-	CreatedAt         IssueCreationTime `json:"created_at"`
-	ResolvedRepo      *string           `json:"resolved_repo"`
-	BlockedBy         []string          `json:"blocked_by"`
-	Claim             *claimResponse    `json:"claim"`
-	PrimaryArtifactID string            `json:"primary_artifact_id"`
+	Key              string            `json:"key"`
+	Title            string            `json:"title"`
+	Status           string            `json:"status"`
+	Parent           *string           `json:"parent"`
+	Rank             string            `json:"rank"`
+	Priority         *int              `json:"priority"`
+	ResolvedPriority json.RawMessage   `json:"resolved_priority"`
+	PriorityFrom     *string           `json:"priority_from"`
+	Labels           []string          `json:"labels"`
+	LastSeq          int64             `json:"last_seq"`
+	RankRevision     *int64            `json:"rank_revision"`
+	CreatedAt        IssueCreationTime `json:"created_at"`
+	ResolvedRepo     *string           `json:"resolved_repo"`
+	BlockedBy        []string          `json:"blocked_by"`
+	Claim            *claimResponse    `json:"claim"`
 }
 
 func (r issueSummaryResponse) summary() IssueSummary {
 	return IssueSummary{
-		Key:               r.Key,
-		CreatedAt:         r.CreatedAt.Time,
-		Title:             r.Title,
-		Status:            r.Status,
-		Parent:            r.Parent,
-		Rank:              r.Rank,
-		Priority:          r.Priority,
-		Resolved:          resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
-		HandedOver:        CarriesLegionLabel(r.Labels),
-		Labels:            r.Labels,
-		PrimaryArtifactID: r.PrimaryArtifactID,
-		LastSeq:           r.LastSeq,
-		RankRevision:      r.RankRevision,
-		ResolvedRepo:      deref(r.ResolvedRepo),
-		BlockedBy:         r.BlockedBy,
-		ClaimedBy:         r.Claim.holder(),
-		ClaimUnread:       r.Claim.unread(),
+		Key:          r.Key,
+		CreatedAt:    r.CreatedAt.Time,
+		Title:        r.Title,
+		Status:       r.Status,
+		Parent:       r.Parent,
+		Rank:         r.Rank,
+		Priority:     r.Priority,
+		Resolved:     resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
+		HandedOver:   CarriesLegionLabel(r.Labels),
+		Labels:       r.Labels,
+		LastSeq:      r.LastSeq,
+		RankRevision: r.RankRevision,
+		ResolvedRepo: deref(r.ResolvedRepo),
+		BlockedBy:    r.BlockedBy,
+		ClaimedBy:    r.Claim.holder(),
+		ClaimUnread:  r.Claim.unread(),
 	}
 }
 
 type issueResponse struct {
-	Key                    string            `json:"key"`
-	Project                string            `json:"project"`
-	CreatedAt              IssueCreationTime `json:"created_at"`
-	Title                  string            `json:"title"`
-	Status                 string            `json:"status"`
-	Parent                 *string           `json:"parent"`
-	Rank                   string            `json:"rank"`
-	Priority               *int              `json:"priority"`
-	ResolvedPriority       json.RawMessage   `json:"resolved_priority"`
-	PriorityFrom           *string           `json:"priority_from"`
-	Labels                 []string          `json:"labels"`
-	PrimaryArtifactID      string            `json:"primary_artifact_id"`
-	VerificationArtifactID string            `json:"verification_artifact_id"`
-	LastSeq                int64             `json:"last_seq"`
-	RankRevision           *int64            `json:"rank_revision"`
-	ResolvedRepo           *string           `json:"resolved_repo"`
-	BlockedBy              []string          `json:"blocked_by"`
-	Claim                  *claimResponse    `json:"claim"`
-	ExternalLinks          []IssueLink       `json:"external_links"`
+	Key              string            `json:"key"`
+	Project          string            `json:"project"`
+	CreatedAt        IssueCreationTime `json:"created_at"`
+	Title            string            `json:"title"`
+	Status           string            `json:"status"`
+	Parent           *string           `json:"parent"`
+	Rank             string            `json:"rank"`
+	Priority         *int              `json:"priority"`
+	ResolvedPriority json.RawMessage   `json:"resolved_priority"`
+	PriorityFrom     *string           `json:"priority_from"`
+	Labels           []string          `json:"labels"`
+	LastSeq          int64             `json:"last_seq"`
+	RankRevision     *int64            `json:"rank_revision"`
+	ResolvedRepo     *string           `json:"resolved_repo"`
+	BlockedBy        []string          `json:"blocked_by"`
+	Claim            *claimResponse    `json:"claim"`
+	ExternalLinks    []IssueLink       `json:"external_links"`
 }
 
 func (r issueResponse) issue() Issue {
 	return Issue{
-		Key:                    r.Key,
-		Project:                r.Project,
-		CreatedAt:              r.CreatedAt.Time,
-		Title:                  r.Title,
-		Status:                 r.Status,
-		Parent:                 r.Parent,
-		Rank:                   r.Rank,
-		Priority:               r.Priority,
-		Resolved:               resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
-		Labels:                 r.Labels,
-		HandedOver:             CarriesLegionLabel(r.Labels),
-		PrimaryArtifactID:      r.PrimaryArtifactID,
-		VerificationArtifactID: r.VerificationArtifactID,
-		LastSeq:                r.LastSeq,
-		RankRevision:           r.RankRevision,
-		ResolvedRepo:           deref(r.ResolvedRepo),
-		BlockedBy:              r.BlockedBy,
-		Claim:                  r.Claim.claim(),
-		ClaimUnread:            r.Claim.unread(),
-		Links:                  r.ExternalLinks,
-		LinksKnown:             r.ExternalLinks != nil,
+		Key:          r.Key,
+		Project:      r.Project,
+		CreatedAt:    r.CreatedAt.Time,
+		Title:        r.Title,
+		Status:       r.Status,
+		Parent:       r.Parent,
+		Rank:         r.Rank,
+		Priority:     r.Priority,
+		Resolved:     resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
+		Labels:       r.Labels,
+		HandedOver:   CarriesLegionLabel(r.Labels),
+		LastSeq:      r.LastSeq,
+		RankRevision: r.RankRevision,
+		ResolvedRepo: deref(r.ResolvedRepo),
+		BlockedBy:    r.BlockedBy,
+		Claim:        r.Claim.claim(),
+		ClaimUnread:  r.Claim.unread(),
+		Links:        r.ExternalLinks,
+		LinksKnown:   r.ExternalLinks != nil,
 	}
 }
 
@@ -152,7 +146,6 @@ type artifactResponse struct {
 	IssueKey *string           `json:"issue_key"`
 	Slug     string            `json:"slug"`
 	Primary  bool              `json:"primary"`
-	Role     string            `json:"role"`
 	Approval *approvalResponse `json:"approval"`
 }
 
@@ -165,16 +158,6 @@ type issueArtifactResponse struct {
 	Versions []struct {
 		Number int `json:"number"`
 	} `json:"versions"`
-}
-
-type reviewResponse struct {
-	Version        int             `json:"version"`
-	State          string          `json:"state"`
-	Kind           json.RawMessage `json:"kind"`
-	CarriesVersion json.RawMessage `json:"carries_version"`
-	Actor          actor           `json:"actor"`
-	Reason         *string         `json:"reason"`
-	CreatedAt      time.Time       `json:"created_at"`
 }
 
 type versionBlocksResponse struct {
@@ -212,55 +195,7 @@ func (v *attributeValue) UnmarshalJSON(data []byte) error {
 }
 
 type approvalResponse struct {
-	State          string          `json:"state"`
-	LatestVersion  int             `json:"latest_version"`
-	Version        *int            `json:"version"`
-	Reason         *string         `json:"reason"`
-	AskID          *string         `json:"ask_id"`
-	WaitingOn      string          `json:"waiting_on"`
-	At             *string         `json:"at"`
-	Seq            *int64          `json:"seq"`
-	By             *actor          `json:"by"`
-	CurrentSHA256  *string         `json:"current_sha256"`
-	DigestOwed     *bool           `json:"digest_owed"`
-	Kind           json.RawMessage `json:"kind"`
-	CarriesVersion json.RawMessage `json:"carries_version"`
-}
-
-func DecodeReviewKind(raw json.RawMessage) *string {
-	if raw == nil {
-		return nil
-	}
-	var kind string
-	if json.Unmarshal(raw, &kind) != nil {
-		kind = ""
-	}
-	return &kind
-}
-
-func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err error) {
-	if raw == nil {
-		return nil, false, nil
-	}
-	if err = json.Unmarshal(raw, &version); err != nil {
-		return nil, true, fmt.Errorf("carries_version %s is no version: %w", raw, err)
-	}
-	if version != nil && *version < 1 {
-		return nil, true, fmt.Errorf("carries_version %d is no version: a version is 1 or more", *version)
-	}
-	return version, true, nil
-}
-
-type askReadResponse struct {
-	Ask struct {
-		State  string `json:"state"`
-		Answer *struct {
-			User string `json:"user"`
-		} `json:"answer"`
-		Resolution *struct {
-			Actor actor `json:"actor"`
-		} `json:"resolution"`
-	} `json:"ask"`
+	LatestVersion int `json:"latest_version"`
 }
 
 type handoffResponse struct {
@@ -321,17 +256,6 @@ type artifactUpload struct {
 
 type uploadPrecondition struct {
 	Document string `json:"document"`
-}
-
-type gatedStepsWrite struct {
-	Steps []string `json:"steps"`
-	Actor actor    `json:"actor"`
-}
-
-type designGatesWrite struct {
-	Gates []DesignGateDocument `json:"gates"`
-	Open  *bool                `json:"open"`
-	Actor actor                `json:"actor"`
 }
 
 type roleHoldersWrite struct {

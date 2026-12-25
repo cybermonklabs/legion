@@ -144,7 +144,6 @@ func TestRaisePluginFloorLeavesAClaimItDoesNotCover(t *testing.T) {
 		gone bool
 	}{
 		{name: "an operator's task of no phase", edit: func(d *Delivery) { d.Phase, d.Generation = "", 0 }},
-		{name: "a task of news alone", edit: func(d *Delivery) { d.NewsOnly = true }},
 		{name: "another delivery than the boot read", id: "outbox:70"},
 		{name: "a task whose step no longer stands", gone: true},
 	} {

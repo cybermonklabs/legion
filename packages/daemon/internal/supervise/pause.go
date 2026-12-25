@@ -212,11 +212,6 @@ func (m *Machine) OwedPauseStops() []PauseStop {
 }
 
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
-	if c.Pending != nil {
-		pending := *c.Pending
-		pending.ShimRecord = m.shimRecord(pending)
-		c.Pending = &pending
-	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err

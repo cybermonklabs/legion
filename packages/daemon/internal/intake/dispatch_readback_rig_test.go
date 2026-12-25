@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -132,13 +131,6 @@ func (f *dispatchFeed) prepareRepository(_ context.Context, issue DispatchIssue)
 	return issue, nil
 }
 
-func (f *dispatchFeed) prepareArtifact(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.steps = append(f.steps, feedStep{preparer: "PrepareArtifact", fact: artifact})
-	return artifact, nil
-}
-
 func (f *dispatchFeed) log() []feedStep {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -169,7 +161,7 @@ func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
-		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
+		PrepareRepository: f.prepareRepository}
 }
 
 type factsHandler struct {
@@ -479,8 +471,6 @@ func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	switch fact.(type) {
 	case DispatchIssue:
 		want = []feedStep{{preparer: "PrepareRepository", fact: fact}}
-	case DispatchArtifact:
-		want = []feedStep{{preparer: "PrepareArtifact", fact: fact}}
 	}
 	if got := r.feed.prepared(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the preparers were handed %v, want %v", got, want)
@@ -542,18 +532,6 @@ func readBackPair(t *testing.T, variant string) capturedPair {
 		t.Fatalf("the captured envelope of %s names event %q (%v), want %s, the feed's event", variant, head.EventID, err, pair.eventID())
 	}
 	pair.subject = head.Topic
-	return pair
-}
-
-func digestPair(t *testing.T) capturedPair {
-	t.Helper()
-	const subject = "notifications.dispatch.issue.ACME-7.artifact.digest"
-	event := hashGateEvent(t, "artifact-digest.json", 41, "2026-11-27T18:00:01.5Z", dispatch.Actor{Kind: "system", ID: "digest-fill"})
-	envelope := editedJSON(t, envelopeJSON(t, "dispatch-9041", "dispatch", string(event)), func(fields map[string]any) {
-		fields["topic"] = subject
-	})
-	pair := pairOf(t, event, envelope)
-	pair.subject = subject
 	return pair
 }
 

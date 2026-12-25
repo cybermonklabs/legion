@@ -181,7 +181,6 @@ packages/daemon/internal/shimwire/writer_test.go 1
 packages/daemon/internal/store/bound_outage_test.go 2
 packages/daemon/internal/store/claim_sessions_test.go 2
 packages/daemon/internal/store/commit_join_test.go 1
-packages/daemon/internal/store/design_news_told_test.go 1
 packages/daemon/internal/store/idle_test.go 1
 packages/daemon/internal/store/kept_decisions_test.go 1
 packages/daemon/internal/store/pod_replacement_test.go 1

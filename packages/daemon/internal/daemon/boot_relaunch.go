@@ -245,7 +245,7 @@ func handPlace(pool []*wakepace.Place, next int) (*wakepace.Place, int) {
 }
 
 func owedSince(c supervise.Claim) time.Time {
-	if !supervise.HoldsWork(c.Pending) {
+	if !supervise.HoldsTask(c.Pending) {
 		return time.Time{}
 	}
 	return c.Pending.QueuedAt
