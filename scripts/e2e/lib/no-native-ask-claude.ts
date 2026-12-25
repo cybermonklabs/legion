@@ -18,15 +18,8 @@ import {
 } from "./no-native-ask-common";
 import { anthropicFixture, finished, options, question } from "./no-native-ask-model";
 
-type Variant =
-  | "bridge"
-  | "bridge-control"
-  | "bridge-off"
-  | "tmux"
-  | "tmux-control"
-  | "pane"
-  | "pane-control"
-  | "pane-off";
+type Variant = "bridge" | "tmux" | "pane" | "pane-control" | "pane-off";
+const disabledInPrintMode = "AskUserQuestion is disabled for this session";
 const denial = "Dispatch is on in this session, so Claude Code's AskUserQuestion is off";
 
 async function launcher(rig: Rig): Promise<string> {
@@ -100,7 +93,6 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
     const direct = variant.startsWith("pane");
     const inTmux = direct || variant.startsWith("tmux");
     const dispatch = !variant.endsWith("-off");
-    const launcherControl = variant === "bridge-control" || variant === "tmux-control";
     const path = join(rig.work, label);
     const baseEnv = await sessionEnv(rig, path, dispatch);
     const config = join(path, "config");
@@ -184,14 +176,6 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
         `Managed launcher did not produce its command: ${out.stderr.toString()}`
       );
       argv = JSON.parse(out.stdout.toString());
-      if (launcherControl || !dispatch) {
-        const index = argv.indexOf("--disallowed-tools");
-        requireCase(
-          index >= 0 && argv[index + 1] === "AskUserQuestion",
-          "Could not remove only the managed AskUserQuestion flag"
-        );
-        argv.splice(index, 2);
-      }
     }
     await Bun.write(join(path, "argv.json"), JSON.stringify(argv));
     const model = anthropicFixture(
@@ -352,8 +336,18 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
         "The native init message contains no tool list with Bash"
       );
       requireCase(
-        init.tools.includes("AskUserQuestion") === (launcherControl || !dispatch),
-        "Unexpected AskUserQuestion offer in Claude Code init"
+        !init.tools.includes("AskUserQuestion"),
+        "Claude Code listed AskUserQuestion in the managed session's init"
+      );
+      requireCase(
+        model.requests.every(
+          (row) => !(Array.isArray(row.offered) && row.offered.includes("AskUserQuestion"))
+        ),
+        "The model was offered AskUserQuestion in the managed session"
+      );
+      requireCase(
+        answered.includes(disabledInPrintMode),
+        `Expected Claude Code's own refusal of AskUserQuestion, got ${answered}`
       );
       requireCase(
         records.some((row) => row.type === "assistant" && JSON.stringify(row).includes(finished)),
@@ -363,19 +357,10 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
         (row) =>
           row.type === "control_request" &&
           fields(row.request).subtype === "can_use_tool" &&
-          fields(row.request).tool_name === "AskUserQuestion" &&
-          JSON.stringify(row).includes(question)
+          fields(row.request).tool_name === "AskUserQuestion"
       );
-      requireCase(
-        native === !dispatch,
-        `Expected native Claude control request=${!dispatch}, saw ${native}`
-      );
-      if (launcherControl)
-        requireCase(
-          answered.includes(denial),
-          "The launcher control lost the independent hook denial"
-        );
-      return `${launcherControl ? "control=failed-on-offered-ask " : ""}offered=${launcherControl || !dispatch ? "AskUserQuestion" : "absent"} request=${native ? "seen" : "absent"} ${receipt}`;
+      requireCase(!native, "Claude Code sent a native AskUserQuestion control request");
+      return `offered=absent refusal=claude-code request=absent ${receipt}`;
     } finally {
       try {
         if (paneStarted) tmuxRun("kill-server");
@@ -387,18 +372,7 @@ export async function claudeCases(rig: Rig): Promise<Case[]> {
     }
   }
 
-  return (
-    [
-      "bridge-control",
-      "tmux-control",
-      "pane-control",
-      "bridge-off",
-      "pane-off",
-      "bridge",
-      "tmux",
-      "pane",
-    ] as const
-  ).map((variant) => ({
+  return (["pane-control", "pane-off", "bridge", "tmux", "pane"] as const).map((variant) => ({
     name: `claude-${variant}`,
     run: () => run(variant),
   }));

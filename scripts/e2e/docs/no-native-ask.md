@@ -16,9 +16,9 @@ The driver writes its evidence beneath `NO_NATIVE_ASK_OUT` when set, or beneath 
   The call guard cases restore `ask` to the active list in both runs, and the control removes only the call guard.
 
 - Managed Claude Code runs the launcher's argument vector both with a bridge subprocess and in a tmux pane.
-  A tap reads Claude Code's native init event and tool control requests before the bridge handles them.
-  Removing the launcher flag exposes `AskUserQuestion` in the init tool list.
-  A separate interactive Claude Code pane exercises the plugin's hook and native dialog, with only its `PreToolUse` entry removed in the control.
+  A tap reads Claude Code's init event and tool control requests before the bridge handles them, and the model fixture records the offered tools and the ask call's result.
+  In the `-p` stream mode the bridge runs, Claude Code 2.1.311 refuses `AskUserQuestion` for the whole session by itself, so these cases require that refusal and have no launcher-flag control.
+  A separate interactive Claude Code pane exercises the plugin's hook and native dialog, with only its `PreToolUse` entry removed in the control, and shows the dialog with Dispatch disabled.
 
 - Codex uses the shared app-server daemon for a thread start and resume, also starts one standalone stdio server, and runs both Plan and async question tools.
   The driver reads native `item/tool/requestUserInput` requests and async agent messages, and reads the hook's denial from the next model request.
