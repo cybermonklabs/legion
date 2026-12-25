@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt } from "../../../shared/contract";
-import type { Summary, WorkStateDuration } from "../../../shared/timeline";
+import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
   markerLabelCharacters,
@@ -14,17 +14,25 @@ import {
   readWork,
   transcriptCoverage,
   verifiedWorkCoverage,
+  type Work,
   workIncomplete,
 } from "../../model/work-sums";
 import {
   type Bindings,
   experimentScopeSql,
+  idleHostMs,
   iso,
   readHostCoverage,
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
-import { preparedTargets, type TargetKind, targetWork } from "./target-work";
+import {
+  effortByKey,
+  preparedTargets,
+  storedEffort,
+  type TargetKind,
+  targetWork,
+} from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
 export const workRule =
@@ -56,9 +64,24 @@ type Issue = {
   key: string;
   title: string | null;
   status: string | null;
-  activityRank: number;
-  sessionRank: number;
+  /** Active effort (model and tools) in the window, in milliseconds: the page's order. */
+  effort: number;
 };
+
+/** The rows after `after` in effort order (highest first, then the key), at most `limit`. */
+function afterPosition<T extends { key: string; effort: number }>(
+  rows: readonly T[],
+  after: readonly [number, string] | null,
+  limit: number
+): T[] {
+  const start =
+    after === null
+      ? 0
+      : rows.findIndex(
+          ({ effort, key }) => effort < after[0] || (effort === after[0] && key > after[1])
+        );
+  return start < 0 ? [] : rows.slice(start, start + limit);
+}
 export type Mark = {
   id: string;
   at: number;
@@ -235,7 +258,11 @@ export class TimelineRead {
     return { ...this.receipt, coverage: [...this.receipt.coverage, ...coverage] };
   }
 
-  private metrics({ sql, values, target }: Population, density: boolean): Map<string, Measures> {
+  private metrics(
+    { sql, values, target }: Population,
+    density: boolean,
+    work?: readonly Work[]
+  ): Map<string, Measures> {
     const base = `WITH RECURSIVE ${this.scoped}, population AS (${sql})`;
     const bindings = { ...this.bindings, ...values };
     const result = new Map<string, Measures>();
@@ -253,13 +280,27 @@ export class TimelineRead {
         FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
           LEFT JOIN session_spans s USING (host, session_id)
         GROUP BY p.rowKey, p.host
+      ), idle_hosts AS MATERIALIZED (
+        -- An idle host (no record and no import in the last idleHostMs of the window) has
+        -- imports that find nothing newer, so its import time does not bound the row's
+        -- "measured through". A host that still imports is not idle, even if none of its new
+        -- records is linked to an issue. Only a host whose import is that old can be idle, so
+        -- only its records are read, once per host and apart from the scope's rows.
+        SELECT h.host FROM transcript_coverage h
+        WHERE CASE WHEN h.transcript_through < $to - ${idleHostMs}
+          THEN (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = h.host) < $to - ${idleHostMs}
+        END
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
       -- A host with no transcript import marks each of its sessions incomplete.
       SELECT rowKey, sum(sessions) AS sessions,
         sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
-        CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
-      FROM hosts LEFT JOIN transcript_coverage h USING (host)
+        -- When every host is idle, none bounds it: it is the window's end, and the page states no
+        -- lag. (Null means that a host has no confirmed cutoff.)
+        CASE WHEN count(*) = count(h.transcript_through)
+          THEN coalesce(min(h.transcript_through) FILTER (WHERE i.host IS NULL), $to)
+        END AS activityThrough
+      FROM hosts LEFT JOIN transcript_coverage h USING (host) LEFT JOIN idle_hosts i USING (host)
       GROUP BY rowKey`,
       values
     )) {
@@ -320,6 +361,7 @@ export class TimelineRead {
     }
     const stateTotals = new Map<string, WorkStateDuration[]>();
     const rows =
+      work ??
       (target &&
         targetWork(
           this.db,
@@ -363,34 +405,70 @@ export class TimelineRead {
     };
   }
 
-  issues(after: [number, number, string] | null, limit: number): Issue[] {
-    const [activity, sessions, key] = after ?? [
-      Number.MIN_SAFE_INTEGER,
-      Number.MIN_SAFE_INTEGER,
-      "",
-    ];
-    // The stored ranks are the Timeline step's. If its write was not kept in this generation, they
-    // lack the issues added since: those rank 0 until the next kept write, so none is hidden and
-    // no request scans the activity to rank them.
-    return this.all<Issue>(
-      `WITH ${this.scoped}, ranked AS (
-        SELECT issue_key, title, status, coalesce(activity_rank, 0) AS activity_rank,
-          coalesce(session_rank, 0) AS session_rank
-        FROM scoped LEFT JOIN issue_ranks USING (issue_key)
-      )
-      SELECT issue_key AS key, title, status, activity_rank AS activityRank, session_rank AS sessionRank
-      FROM ranked
-      WHERE (activity_rank, session_rank, issue_key) > ($activity, $sessions, $key)
-      ORDER BY activity_rank, session_rank, issue_key LIMIT $limit`,
-      { activity, sessions, key, limit }
+  /**
+   * Active effort (model and tools) in the window of each row key, in milliseconds. A key with
+   * no counted work is left out (zero).
+   */
+  private effortByRow(keys: readonly string[]): Map<string, number> {
+    const kind = this.memberKey === "issue_key" ? "issue" : "experiment";
+    const stored =
+      this.prepared &&
+      storedEffort(
+        this.db,
+        this.receipt.generation,
+        kind,
+        keys,
+        this.selection.from,
+        this.selection.to
+      );
+    if (stored) return stored;
+    const population = this.rowPopulation(keys);
+    return effortByKey(
+      (population.target &&
+        targetWork(
+          this.db,
+          this.receipt.generation,
+          population.target.kind,
+          population.target.targets,
+          this.selection.from,
+          this.selection.to
+        )) ??
+        readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
+          ...this.bindings,
+          ...population.values,
+        })
     );
   }
 
-  experiments(after: [string] | null, limit: number): string[] {
-    return this.all<{ experiment_id: string }>(
-      `WITH ${this.scoped} SELECT experiment_id FROM scoped WHERE experiment_id > $after ORDER BY experiment_id LIMIT $limit`,
-      { after: after?.[0] ?? "", limit }
-    ).map(({ experiment_id }) => experiment_id);
+  /** Rows ordered by active effort in the window, highest first, then by key. */
+  private byEffort<T extends { key: string }>(rows: readonly T[]): (T & { effort: number })[] {
+    const effort = this.effortByRow(rows.map(({ key }) => key));
+    return rows
+      .map((row) => ({ ...row, effort: Math.round(effort.get(row.key) ?? 0) }))
+      .sort((a, b) => b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+
+  /**
+   * The scope's issues by active effort in the window, highest first, after `after`. Every issue
+   * in the scope is listed: none waits for the Timeline step's own tables, which a failed write
+   * leaves behind the generation.
+   */
+  issues(after: readonly [number, string] | null, limit: number): Issue[] {
+    const all = this.all<Omit<Issue, "effort">>(
+      `WITH ${this.scoped} SELECT issue_key AS key, title, status FROM scoped`
+    );
+    return afterPosition(this.byEffort(all), after, limit);
+  }
+
+  /** The scope's experiments by active effort in the window, highest first, after `after`. */
+  experiments(
+    after: readonly [number, string] | null,
+    limit: number
+  ): { key: string; effort: number }[] {
+    const all = this.all<{ key: string }>(
+      `WITH ${this.scoped} SELECT experiment_id AS key FROM scoped`
+    );
+    return afterPosition(this.byEffort(all), after, limit);
   }
 
   issueMeasures(keys: string[]): Map<string, Measures> {
@@ -448,9 +526,103 @@ export class TimelineRead {
     }
   }
 
-  roles(issue: string): Map<string, Measures> {
-    const roles = this.metrics(this.rolePopulation(issue), true);
-    return new Map([...roles].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  private issueRoleWork(issue: string) {
+    const periods = this.rowPopulation([issue]);
+    const shared = this.prepared
+      ? `EXISTS (
+          SELECT 1 FROM timeline_ties INDEXED BY timeline_ties_session
+          WHERE kind = 'issue' AND host = p.host AND session_id = p.session_id
+            AND target <> $issue AND ${inWindow}
+        )`
+      : `(p.host, p.session_id) IN (
+          SELECT host, session_id FROM (${this.members(
+            "issue_key <> $issue AND (host, session_id) IN (SELECT host, session_id FROM issue_periods)"
+          )}) WHERE ${inWindow}
+        )`;
+    const inherited = `EXISTS (SELECT 1 FROM json_each(m.evidence) WHERE value = 'parent')
+      AND NOT EXISTS (SELECT 1 FROM json_each(m.evidence) WHERE value IN ('title', 'claim'))`;
+    const members = `FROM issue_periods p JOIN memberships m
+      ON m.issue_key = $issue AND m.host = p.host AND m.session_id = p.session_id`;
+    const inIssueWindow = "p.from_at < $to AND p.to_at > $from";
+    const issuePeriods = `WITH issue_periods AS MATERIALIZED (${periods.sql})`;
+    const bindings = { ...this.bindings, ...periods.values, issue, unknown: unrecordedRole };
+    const rows = readWork(
+      this.db,
+      `${issuePeriods}, population AS MATERIALIZED (
+        SELECT json_array(coalesce(m.role, $unknown), p.host, p.session_id,
+          ${inherited}, ${shared}) AS rowKey,
+          p.host, p.session_id, p.from_at, p.to_at
+        ${members} WHERE ${inIssueWindow}
+      )`,
+      bindings
+    );
+    const sessions = new Map<
+      string,
+      { role: string; inherited: number; shared: number; entries: Work[] }
+    >();
+    const work = rows.map((row) => {
+      let session = sessions.get(row.rowKey);
+      if (!session) {
+        const [role, , , inherited, shared] = JSON.parse(row.rowKey) as [
+          string,
+          string,
+          string,
+          number,
+          number,
+        ];
+        session = { role, inherited, shared, entries: [] };
+        sessions.set(row.rowKey, session);
+      }
+      session.entries.push(row);
+      return { ...row, rowKey: session.role };
+    });
+    const own = { activeMs: 0, sessions: 0, incomplete: false };
+    const subagents = { activeMs: 0, sessions: 0, incomplete: false };
+    let sharedSessionMs = 0;
+    for (const { inherited, shared, entries } of sessions.values()) {
+      const time = workTimeParts(entries);
+      const part = inherited ? subagents : own;
+      if (time?.unknown) part.incomplete = true;
+      if (!time?.work) continue;
+      part.activeMs += time.work;
+      part.sessions++;
+      if (shared) sharedSessionMs += time.work;
+    }
+    if (own.activeMs === 0 || subagents.activeMs === 0) {
+      // A membership can have no work rows at all. Verify coverage before reporting a zero.
+      for (const { inherited: inheritedTie } of this.all<{ inherited: number }>(
+        `${issuePeriods}, ${verifiedWorkCoverage}, ${transcriptCoverage}
+        SELECT DISTINCT ${inherited} AS inherited
+        ${members}
+        LEFT JOIN verified_work_coverage w ON w.host = p.host AND w.session_id = p.session_id
+        LEFT JOIN session_spans s ON s.host = p.host AND s.session_id = p.session_id
+        LEFT JOIN transcript_coverage h ON h.host = p.host
+        WHERE ${inIssueWindow} AND (${workIncomplete} OR h.transcript_through IS NULL)`,
+        bindings
+      )) {
+        (inheritedTie ? subagents : own).incomplete = true;
+      }
+    }
+    const hours: IssueHours = {
+      own:
+        own.activeMs === 0 && own.incomplete
+          ? null
+          : { activeMs: own.activeMs, sessions: own.sessions },
+      subagents:
+        subagents.activeMs === 0 && subagents.incomplete
+          ? null
+          : { activeMs: subagents.activeMs, sessions: subagents.sessions },
+      sharedSessionMs,
+    };
+    return { work, hours: rows.length > 0 ? hours : undefined };
+  }
+
+  roles(issue: string) {
+    const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
+    const roles = [...this.metrics(this.rolePopulation(issue), true, issueWork?.work)]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([role, measures]) => ({ role, ...measures }));
+    return { roles, issueHours: issueWork?.hours };
   }
 
   sessions(

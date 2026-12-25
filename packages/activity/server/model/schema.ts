@@ -204,6 +204,14 @@ const stageMarksMissing: Migration = {
     project TEXT PRIMARY KEY, since INTEGER NOT NULL
   ) WITHOUT ROWID, STRICT;`,
 };
+// How long each recent refresh took, from its cut to its publication, for the receipt's age limit.
+// A writer from before this table publishes without a row, which only leaves the times older.
+const refreshTimes: Migration = {
+  id: "refresh-times.001",
+  sql: `CREATE TABLE refresh_times (
+    id INTEGER PRIMARY KEY, took_ms INTEGER NOT NULL CHECK (took_ms >= 0)
+  ) STRICT;`,
+};
 
 // Each surface's last good preparation and its last failure (surface-steps.ts): a surface's step
 // never stops the generation, so its page says from when its data is, and why.
@@ -215,6 +223,17 @@ const surfacePreparations: Migration = {
     observed_at INTEGER,
     complete_from INTEGER,
     failed_at INTEGER,
+    reason TEXT
+  ) WITHOUT ROWID, STRICT;`,
+};
+
+const surfaceHistoryStatus: Migration = {
+  id: "core.019",
+  sql: `CREATE TABLE surface_history_status (
+    surface TEXT PRIMARY KEY,
+    last_attempt_at INTEGER,
+    failed_waits INTEGER NOT NULL,
+    last_failed_at INTEGER,
     reason TEXT
   ) WITHOUT ROWID, STRICT;`,
 };
@@ -236,7 +255,9 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     membershipClaims,
     membershipClaimsStamp,
     stageMarksMissing,
+    refreshTimes,
     surfacePreparations,
+    surfaceHistoryStatus,
     ...migrations,
   ];
   const ids = new Set<string>();

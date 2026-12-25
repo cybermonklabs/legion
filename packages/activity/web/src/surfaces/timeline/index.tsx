@@ -5,7 +5,6 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
-  type ComponentType,
   lazy,
   memo,
   Suspense,
@@ -19,10 +18,11 @@ import {
 import type { Selection, Window } from "../../../../shared/contract";
 import {
   activityResolutionMs,
+  type IssueHours,
   rolesSchema,
   sessionsSchema,
   type Timeline,
-  timelineSchema,
+  timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
@@ -55,11 +55,6 @@ import {
 const Minimap = lazy(() => import("./minimap"));
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
-const roleDetails = Object.entries(
-  import.meta.glob<{
-    default: ComponentType<{ selection: Selection; issue: string; generation: string }>;
-  }>("../*/timeline-roles.tsx", { eager: true })
-);
 
 function targetKey(target: Target) {
   const { kind, key } = target.group;
@@ -292,8 +287,9 @@ function TimelineRows({
                 group.kind === expandedGroup.kind &&
                 group.key === expandedGroup.key
               : target.kind === "role" && role === target.role.role;
-          // Both group kinds use the existing top-level label layout.
-          const level = target.kind === "group" ? "issue" : target.kind;
+          // An issue key is never cut. An experiment ID can be long, so it ends in an ellipsis
+          // when it does not fit; the button's title and the inspector keep the whole ID.
+          const level = target.kind === "group" ? group.kind : target.kind;
           return (
             <div className="row-label" data-level={level}>
               {target.kind !== "session" && (
@@ -359,7 +355,11 @@ function TimelineRows({
       },
       {
         id: "effort",
-        header: "Active effort",
+        header: () => (
+          <span title="Rows are sorted by active effort in this window, highest first">
+            Active effort <span aria-hidden="true">↓</span>
+          </span>
+        ),
         cell: ({
           row: {
             original: { target },
@@ -415,25 +415,26 @@ function TimelineRows({
     getRowId: (row) => row.id,
   });
   const visible = table.getRowModel().rows;
+  const issueHours = roles.data?.issueHours;
   const lanes = useMemo(() => {
     const result: (
       | { id: string; row: (typeof visible)[number] }
-      | { id: string; issue: string }
+      | { id: string; issueHours: IssueHours }
     )[] = visible.map((row) => ({ id: row.id, row }));
-    if (expandedGroup?.kind === "issue" && roleDetails.length > 0) {
+    if (expandedGroup?.kind === "issue" && issueHours) {
       const { key } = expandedGroup;
       const last = visible.findLastIndex(
         ({ original: { target } }) => target.group.kind === "issue" && target.group.key === key
       );
       if (last >= 0)
-        result.splice(last + 1, 0, { id: JSON.stringify(["issue-role-details", key]), issue: key });
+        result.splice(last + 1, 0, { id: JSON.stringify(["issue-hours", key]), issueHours });
     }
     return result;
-  }, [expandedGroup, visible]);
+  }, [expandedGroup, issueHours, visible]);
   const virtualizer = useWindowVirtualizer({
     count: lanes.length,
     getItemKey: useCallback((index: number) => lanes[index]?.id ?? index, [lanes]),
-    estimateSize: (index) => (lanes[index] && "issue" in lanes[index] ? 280 : rowHeight),
+    estimateSize: () => rowHeight,
     overscan: 8,
     scrollMargin,
   });
@@ -487,6 +488,22 @@ function TimelineRows({
   return (
     <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
       <div className="timeline-grid">
+        <div className="lane-order">
+          <p>
+            {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
+            this window, highest first.
+          </p>
+          {groupKind === "issue" && (
+            <span className="mark-legend">
+              <span>
+                <i data-tone="alert" /> Compaction or failure
+              </span>
+              <span>
+                <i data-tone="delivery" /> Pull request
+              </span>
+            </span>
+          )}
+        </div>
         <div className="lane-head">
           {table.getFlatHeaders().map((header) =>
             header.column.id === "activity" ? (
@@ -505,7 +522,8 @@ function TimelineRows({
           {items.map((item) => {
             const lane = lanes[item.index];
             if (!lane) return null;
-            if ("issue" in lane) {
+            if ("issueHours" in lane) {
+              const { own, subagents, sharedSessionMs } = lane.issueHours;
               return (
                 <div
                   key={lane.id}
@@ -514,14 +532,25 @@ function TimelineRows({
                   className="absolute inset-x-0 top-0"
                   style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
                 >
-                  {roleDetails.map(([path, { default: Details }]) => (
-                    <Details
-                      key={path}
-                      selection={selection}
-                      issue={lane.issue}
-                      generation={generation}
-                    />
-                  ))}
+                  <section aria-label="Issue hours" className="grid gap-1 px-3 py-2 text-sm">
+                    <p>
+                      The issue's own agents:{" "}
+                      {own === null
+                        ? "unknown"
+                        : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
+                      . Their subagents:{" "}
+                      {subagents === null
+                        ? "unknown"
+                        : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
+                      .
+                    </p>
+                    {sharedSessionMs > 0 && (
+                      <p>
+                        {cellHours(sharedSessionMs)} are in sessions that also belong to another
+                        issue.
+                      </p>
+                    )}
+                  </section>
                 </div>
               );
             }
@@ -601,12 +630,14 @@ function TimelineRows({
 function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
   const query = useActivityPages(
     timelinePath,
-    timelineSchema,
+    timelinePageSchema,
     selection,
     {},
     (page) => page.experiments ?? page.issues
   );
-  const first = query.data?.pages[0];
+  // The first page has the totals and the density; later pages have only rows.
+  const head = query.data?.pages[0];
+  const first = head && "totals" in head ? head : undefined;
   const availableWindow = first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
@@ -806,16 +837,6 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     <span>
                       <i className="activity-coverage-key" /> Incomplete activity coverage
                     </span>
-                  )}
-                  {groups[0]?.kind === "issue" && (
-                    <>
-                      <span>
-                        <i data-tone="alert" /> Compaction or failure
-                      </span>
-                      <span>
-                        <i data-tone="delivery" /> Pull request
-                      </span>
-                    </>
                   )}
                 </div>
               </>

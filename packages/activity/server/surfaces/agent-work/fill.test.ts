@@ -221,7 +221,10 @@ test("publishes the newest quarter first and invalidates its old checkpoint afte
   const end = latest + 900_000;
   const captures: number[] = [];
   const fixture = commandStore({
-    commands: () => [[newest, 7, sessionId], [latest, 11, sessionId]],
+    commands: () => [
+      [newest, 7, sessionId],
+      [latest, 11, sessionId],
+    ],
     spend: (from) => captures.push(from),
   });
   let evidenceReads = 0;
@@ -230,7 +233,7 @@ test("publishes the newest quarter first and invalidates its old checkpoint afte
     yield* fixture(sql, params, decode, readSignal, seconds);
   };
   const registry = registerSurfaces([agentWork, timeline], store);
-  const model = registry.openWriter(":memory:");
+  const model = registry.openWriter(join(directories(), "activity.sqlite"));
   try {
     const generation = await model.refresh(
       sources,
@@ -240,17 +243,26 @@ test("publishes the newest quarter first and invalidates its old checkpoint afte
     const first = await summary(model, newest, end);
     expect(first.totals.commands).toBe(11);
     expect(captures).toEqual([latest]);
-    expect(first).toMatchObject({ checkpoint: String(latest), availability: { window: "partial" } });
+    expect(first).toMatchObject({
+      checkpoint: String(latest),
+      availability: { window: "partial" },
+    });
 
     const handle = createHandler(registry.routes({ model, sources }));
     const query = new URLSearchParams({
-      project: "DEMO", from: stamp(newest), to: stamp(end), section: "command",
-      generation: generation.id, checkpoint: String(latest),
+      project: "DEMO",
+      from: stamp(newest),
+      to: stamp(end),
+      section: "command",
+      generation: generation.id,
+      checkpoint: String(latest),
     });
     const request = (path: string) =>
-      handle(new Request(`http://localhost/api/agent-work/${path}?${query}`, {
-        headers: { "Tailscale-User-Login": "fixture" },
-      }));
+      handle(
+        new Request(`http://localhost/api/agent-work/${path}?${query}`, {
+          headers: { "Tailscale-User-Login": "fixture" },
+        })
+      );
     const detail = await request("detail");
     expect(detail.status).toBe(200);
     const page = detailSchema.parse(await detail.json());
@@ -262,7 +274,8 @@ test("publishes the newest quarter first and invalidates its old checkpoint afte
     expect(model.current()?.id).toBe(generation.id);
     const finished = await summary(model, newest, end);
     expect(finished).toMatchObject({
-      checkpoint: "complete", availability: { window: "complete", uncertain: [] },
+      checkpoint: "complete",
+      availability: { window: "complete", uncertain: [] },
       totals: { commands: 18 },
     });
     const native = model.db.query<{ commands: number }, [string, string, number, number]>(`
@@ -292,8 +305,11 @@ test("rejects a continuation cursor from a previous same-generation checkpoint",
   const end = latest + 900_000;
   const commands: Command[] = [[newest, 1, sessionId]];
   for (let i = 0; i < 51; i++) commands.push([latest, 1, sessionId, `command-${i}`]);
-  const registry = registerSurfaces([agentWork, timeline], commandStore({ commands: () => commands }));
-  const model = registry.openWriter(":memory:");
+  const registry = registerSurfaces(
+    [agentWork, timeline],
+    commandStore({ commands: () => commands })
+  );
+  const model = registry.openWriter(join(directories(), "activity.sqlite"));
   try {
     const { id } = await model.refresh(sources, { from: newest, to: end }, signal);
     const handle = createHandler(registry.routes({ model, sources }));
@@ -305,9 +321,11 @@ test("rejects a continuation cursor from a previous same-generation checkpoint",
       generation: id,
     });
     const request = () =>
-      handle(new Request(`http://localhost/api/agent-work/detail?${query}`, {
-        headers: { "Tailscale-User-Login": "fixture" },
-      }));
+      handle(
+        new Request(`http://localhost/api/agent-work/detail?${query}`, {
+          headers: { "Tailscale-User-Login": "fixture" },
+        })
+      );
     const initial = await request();
     expect(initial.status).toBe(200);
     const { checkpoint, events } = detailSchema.parse(await initial.json());
@@ -343,11 +361,16 @@ test("foreground rereads only the dirty session and leaves its later hour availa
   const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
     if (sql.includes("sumOrNull(f.durationMs)"))
       reads.push({
-        sessions: params.sessions, from: params.from, to: params.to, bucketFrom: params.bucketFrom,
+        sessions: params.sessions,
+        from: params.from,
+        to: params.to,
+        bucketFrom: params.bucketFrom,
       });
     yield* fixture(sql, params, decode, readSignal, seconds);
   };
-  const model = registerSurfaces([agentWork, timeline], store).openWriter(":memory:");
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+    join(directories(), "activity.sqlite")
+  );
   try {
     await model.refresh(sources, cut, signal);
     await model.fillHistory(Date.now() + 60_000, signal);
@@ -355,9 +378,13 @@ test("foreground rereads only the dirty session and leaves its later hour availa
     reads.length = 0;
     revised = true;
     await model.refresh(sources, { ...cut, observedAt: to + 1 }, signal);
-    expect(reads).toEqual([{ sessions: [resetSession], from: older, to: newest, bucketFrom: middle }]);
+    expect(reads).toEqual([
+      { sessions: [resetSession], from: older, to: newest, bucketFrom: middle },
+    ]);
     expect(await summary(model, middle, newest)).toMatchObject({
-      checkpoint: "complete", totals: { commands: 13 }, availability: { window: "complete" },
+      checkpoint: "complete",
+      totals: { commands: 13 },
+      availability: { window: "complete" },
     });
     expect((await summary(model, newest, to)).totals.commands).toBe(9);
   } finally {
@@ -444,7 +471,9 @@ test.each([false, true])(
         probes.push({ from: params.from, to: params.to, observedAt: params.observedAt });
       yield* fixture(sql, params, decode, readSignal, seconds);
     };
-    const model = registerSurfaces([agentWork, timeline], store).openWriter(":memory:");
+    const model = registerSurfaces([agentWork, timeline], store).openWriter(
+      join(directories(), "activity.sqlite")
+    );
     try {
       await model.refresh(sources, cut, signal);
       if (covered) await model.fillHistory(Date.now() + 60_000, signal);
@@ -474,7 +503,7 @@ test.each([false, true])(
 
 test("withholds a wider saved checkpoint until its hours are read again", async () => {
   const registry = registerSurfaces([agentWork, timeline], commandStore());
-  const model = registry.openWriter(":memory:");
+  const model = registry.openWriter(join(directories(), "activity.sqlite"));
   try {
     await model.refresh(sources, cut, signal);
     await model.fillHistory(Date.now() + 60_000, signal);
@@ -525,7 +554,7 @@ test("masks a reset part while newer quarters and unaffected older parts stay re
     },
   });
   const registry = registerSurfaces([agentWork, timeline], store);
-  const model = registry.openWriter(":memory:");
+  const model = registry.openWriter(join(directories(), "activity.sqlite"));
   try {
     const first = await model.refresh(sources, cut, signal);
     await model.fillHistory(Date.now() + 60_000, signal);
@@ -619,7 +648,9 @@ test("a rejected surface write leaves its own observation available for recovery
           ]
         : commandCounts,
   });
-  const model = registerSurfaces([agentWork, timeline], store).openWriter(":memory:");
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+    join(directories(), "activity.sqlite")
+  );
   const moving: Sources = {
     ...sources,
     async *issues() {

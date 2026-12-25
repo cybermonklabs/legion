@@ -321,7 +321,11 @@ function addCoverage(covered: Map<number, Part>, range: Window) {
   const start = floorPart(range.from);
   const old = covered.get(start);
   if (old && old.to >= range.from && range.to >= old.from) {
-    covered.set(start, { start, from: Math.min(old.from, range.from), to: Math.max(old.to, range.to) });
+    covered.set(start, {
+      start,
+      from: Math.min(old.from, range.from),
+      to: Math.max(old.to, range.to),
+    });
   } else if (!old || range.to > old.to) {
     covered.set(start, { start, ...range });
   }
@@ -362,9 +366,13 @@ async function prepareWithinBudget(
 }
 
 function summaryGeneration(db: Database) {
-  return db.query<{ generation: string }, []>(
-    "SELECT generation_id AS generation FROM agent_work_summary_cell_state"
-  ).get()?.generation ?? null;
+  return (
+    db
+      .query<{ generation: string }, []>(
+        "SELECT generation_id AS generation FROM agent_work_summary_cell_state"
+      )
+      .get()?.generation ?? null
+  );
 }
 
 function publishPreparedParts({
@@ -402,15 +410,19 @@ function publishPreparedParts({
     completeFrom = part.from;
   }
   const envelope = { from: parts[0]?.from ?? closed.to, to: parts.at(-1)?.to ?? closed.to };
-  const replacements = prepared.flatMap(({ range, revisions }) => revisions ? [] : [range]);
+  const replacements = prepared.flatMap(({ range, revisions }) => (revisions ? [] : [range]));
   const newlyCovered = replacements.filter(
     ({ from, to }) => !sourceParts.some((source) => source.from <= from && source.to >= to)
   );
   const facts = prepared.flatMap(({ range, revisions }) =>
-    [...(revisions?.values() ?? [])].map(({ session, from }) => [...session, from, range.to] as const)
+    [...(revisions?.values() ?? [])].map(
+      ({ session, from }) => [...session, from, range.to] as const
+    )
   );
   const launches = prepared.flatMap(({ range, revisions }) =>
-    [...(revisions?.values() ?? [])].map(({ session }) => [...session, range.from, range.to] as const)
+    [...(revisions?.values() ?? [])].map(
+      ({ session }) => [...session, range.from, range.to] as const
+    )
   );
   const priorCore = foreground ? foreground.previousCore : previous?.generation;
   const reconcile = summaryState !== null && priorCore !== summaryState;
@@ -426,16 +438,21 @@ function publishPreparedParts({
             ...issuePeriodChanges(writer).map(({ host, session }) => [host, session] as const),
           ])
         : indexKeys(attributed);
-      publishAgentWorkParts(writer, {
-        from: closed.from,
-        replacements,
-        newlyCovered,
-        sessions: [...changed.values()],
-        facts,
-        launches,
-        children: [],
-        peerChanges: foreground?.peers ?? new Set<string>(),
-      }, prepared.flatMap(({ chunks }) => chunks), hosts);
+      publishAgentWorkParts(
+        writer,
+        {
+          from: closed.from,
+          replacements,
+          newlyCovered,
+          sessions: [...changed.values()],
+          facts,
+          launches,
+          children: [],
+          peerChanges: foreground?.peers ?? new Set<string>(),
+        },
+        prepared.flatMap(({ chunks }) => chunks),
+        hosts
+      );
     }
     writer.run("DELETE FROM agent_work_fill_parts");
     const savePart = writer.query("INSERT INTO agent_work_fill_parts VALUES (?, ?, ?)");
@@ -461,10 +478,20 @@ function publishPreparedParts({
       ON CONFLICT (singleton) DO UPDATE SET generation_id = ?1, observed_at = ?2, retention_from = ?3,
         complete_to = ?4, prepare_ms = ?5, write_ms = ?6, prepared_parts = ?7`,
       [
-        id, closed.observedAt, closed.from, closed.to, prepareMs, Math.ceil(performance.now() - started),
-        JSON.stringify(prepared.map(({ range, keyCount, rowCount, prepareMs }) => ({
-          range, keyCount, rowCount, prepareMs,
-        }))),
+        id,
+        closed.observedAt,
+        closed.from,
+        closed.to,
+        prepareMs,
+        Math.ceil(performance.now() - started),
+        JSON.stringify(
+          prepared.map(({ range, keyCount, rowCount, prepareMs }) => ({
+            range,
+            keyCount,
+            rowCount,
+            prepareMs,
+          }))
+        ),
       ]
     );
     return undefined;
@@ -540,7 +567,9 @@ export async function prepareAgentWorkFill(
     expectedMs = Math.max(expectedMs, rows.prepareMs);
   }
   expectedMs = 0;
-  const revisionsByRecency = [...changes.scoped.values()].sort((a, b) => b.range.from - a.range.from);
+  const revisionsByRecency = [...changes.scoped.values()].sort(
+    (a, b) => b.range.from - a.range.from
+  );
   for (const { range, revisions } of revisionsByRecency) {
     const rows = await prepareWithinBudget(budget, expectedMs, () =>
       prepareAgentWorkRevisions(store, closed, range, revisions, sessions, hosts, budget.readSignal)

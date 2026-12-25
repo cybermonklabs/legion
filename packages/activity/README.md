@@ -28,7 +28,7 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_CHANGE_EFFECT_REPOSITORIES`: comma-separated `owner/name` repositories that Change effect mirrors, beside the repositories of its configured cases. Each refresh fetches a treeless mirror of each one into `change-effect-mirrors/` next to `ACTIVITY_DB_PATH`.
 - `ACTIVITY_GIT_TOKEN_FILE`: file that holds a GitHub token that can read those repositories' contents. The refresh reads it at each git call and passes it to git over HTTPS. Without it, git uses the host's own credentials.
 - `ACTIVITY_REFRESH_HOURS`: number of hours retained in the read model. The default is 192.
-- `ACTIVITY_REFRESH_SECONDS`: delay between refreshes. The default is 300.
+- `ACTIVITY_REFRESH_SECONDS`: delay between refreshes, in whole seconds. The default is 300. The most is 2147483 (about 24.8 days), the longest delay a timer holds; the service does not start with a larger value.
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
 - `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2; set at least 2 in a deployment, because with 1 a read waits behind a slow read until it ends or passes its deadline. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
 - `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
@@ -73,10 +73,15 @@ Use `experiment=trial-one&experiment=trial-two` to select experiments instead of
 The Timeline response has an `experiments` page for this selection. For role, session, and transcript detail, pass `experimentId` instead of `issue`.
 Experiments have transcript evidence, not Dispatch issue events.
 
-1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page.
+1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page. Issues (and experiments) come in order of their active effort in the window, highest first, then by key.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.
-3. Use the returned continuation as `cursor`. Repeat the same scope and window selector.
+3. Use the returned continuation as `cursor`. Repeat the same scope and window selector. A later page has only its rows and the receipt: the totals and the density are on the first page.
 4. For detail, repeat the same selection and pass `receipt.generation` as `generation`. On a conflict, reload Timeline before you continue.
+
+`receipt.publishedAt` is when the generation was published. `receipt.refreshError` is set when the last refresh failed; the data is then the last good generation.
+`receipt.dataThrough` is the exclusive end of the generation's read window. `receipt.window` is the part of the selection actually read, and a source's `receipt.coverage` entry says, in its `state`, whether that source is complete, partial or unknown. A rolling refresh moves `dataThrough` to the refresh's start; a fixed replay (`ACTIVITY_REFRESH_TO`) keeps it, also days before `publishedAt`. `receipt.ageLimitSeconds`, when present, is how old the data gets in normal running, in seconds after `dataThrough`: the configured wait between refreshes (`ACTIVITY_REFRESH_SECONDS`) plus twice the median time, from observation to publication, of up to the last 9 successful refreshes, rounded up to whole seconds. That covers the refresh that made the data and the refresh that replaces it. A refresh slower than usual can pass it. After a service restart, if the writer can reuse its saved generation, it waits out any remaining part of the refresh interval. Otherwise it starts its refresh after its setup.
+After a restart on an empty read model, reads answer 503 `warming` with the first build's stage and `Retry-After` until the first generation is published; wait that many seconds and read again. A read can also answer 503 `model_building`, which means the same.
+If the first build's refresh failed, reads answer 503 `model_unavailable` with the reason and when the next try runs, and `/healthz` answers 503 `unavailable`.
 
 The service returns HTTP 400 and names the field in `error.field` when it rejects an undeclared query parameter.
 
@@ -89,7 +94,8 @@ Work includes model and tool time only. Both fields are `null` if no time is mea
 The receipt lists the classifier versions for hosts in the selected population.
 `receipt.workRule` states in plain text when a session's work counts toward a row and a total.
 `partialWorkSessions` counts sessions whose own work in the window may be missing: a session with no certified time, or one whose certified time ends before the window does and whose last record is later than, or within an hour of, that time.
-The import's lag alone marks no session; `activityThrough` states it.
+The import's lag alone marks no session; `activityThrough` states it. A host whose newest record and import time are both more than 12 hours before the window's end is idle: it does not bound `activityThrough`, and its `transcripts` coverage line says since when it has no new records. When every host is idle, `activityThrough` is the window's end.
+A row's `marks` hold at most one event per bucket, the one the lane draws: a pull request event over an alert (a compaction, a failure or a request for changes); other events are left out. `/api/timeline/markers` lists every event.
 A transcript's last recorded timestamp does not establish when the session stopped.
 A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

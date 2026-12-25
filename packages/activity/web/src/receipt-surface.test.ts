@@ -79,3 +79,19 @@ test("a partial six-hour fill names its UTC boundary without rounding it to midn
   expect(html(loading)).toContain(notice);
   expect(html(receipt())).not.toContain("are loading");
 });
+
+test("stalled history says why while current surface data keeps its published date", () => {
+  const stalled = receipt({
+    dataFrom: null,
+    reason: null,
+    completeFrom: "2026-12-23T18:15:00.001Z",
+    historyError: "the store did not answer",
+  });
+  expect(stalled.surfaceData?.completeFrom).toBe("2026-12-23T18:15:00.001Z");
+  const markup = html(stalled);
+  expect(markup).toContain("Data from 23 Dec, 18:16 UTC");
+  expect(markup).toContain("Earlier days could not be loaded: the store did not answer.");
+  expect(markup).toContain("Data published");
+  expect(markup).not.toContain("earlier days are loading");
+  expect(markup).not.toContain("This page's data is from");
+});

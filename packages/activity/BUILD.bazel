@@ -16,13 +16,33 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
-_TEST_PATTERNS = ["**/*.test.ts", "**/*.test.tsx"]
+# The first data set's warming state and the data age limit run as their own lane, to keep it and
+# the main lane each inside a small test's 60 seconds.
+_WARMING_TESTS = [
+    "server/first-generation-service.test.ts",
+    "server/first-generation-setup.test.ts",
+    "server/first-generation.test.ts",
+    "server/freshness.test.ts",
+    "web/src/data-age.test.ts",
+    "web/src/warming.test.ts",
+]
 
-_SURFACE_FOLDERS = ["server/surfaces", "web/src/surfaces"]
+_TEST_PATTERNS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
+_SURFACE_FOLDERS = [
+    "server/surfaces",
+    "web/src/surfaces",
+]
 
 _SURFACE_NAMES = [
     entry.split("/")[2]
-    for entry in glob(["server/surfaces/*/index.ts"], allow_empty = True)
+    for entry in glob(
+        ["server/surfaces/*/index.ts"],
+        allow_empty = True,
+    )
 ]
 
 _SURFACE_TESTS = {
@@ -48,7 +68,12 @@ _SURFACE_TEST_TARGETS = {
 _COLLIDING_SURFACE_LANES = [
     name
     for name, target in _SURFACE_TEST_TARGETS.items()
-    if target in ["bun_test_pool", "bun_test_store", "bun_test_service"] or any([
+    if target in [
+        "bun_test_pool",
+        "bun_test_store",
+        "bun_test_service",
+        "bun_test_warming",
+    ] or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
     ])
@@ -57,7 +82,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _SURFACE_TEST_FILES,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -124,6 +149,13 @@ bun_test(
     name = "bun_test_service",
     size = "small",
     srcs = _SERVICE_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_warming",
+    size = "small",
+    srcs = _WARMING_TESTS,
     data = _TEST_DATA,
 )
 

@@ -1,6 +1,6 @@
 import type { Migration, RefreshStep } from "../../model";
 import { preparedDensityMigrationSql, publishIssueDensity } from "./prepared-density";
-import { publishTargetWork } from "./target-work";
+import { publishTargetRanks, publishTargetWork } from "./target-work";
 
 export const migrations: readonly Migration[] = [
   {
@@ -81,6 +81,38 @@ export const migrations: readonly Migration[] = [
       DELETE FROM timeline_density_windows;
     `,
   },
+  {
+    // Each issue's and experiment's active effort in the last day and the last 7 days, so a page
+    // of a rolling window ranks its rows without reading every target's work.
+    id: "timeline.006",
+    sql: `
+      CREATE TABLE timeline_target_ranks (
+        from_at INTEGER NOT NULL, to_at INTEGER NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+        work_ms INTEGER NOT NULL,
+        PRIMARY KEY (from_at, to_at, kind, target)
+      ) WITHOUT ROWID, STRICT;
+      CREATE TABLE timeline_rank_windows (
+        from_at INTEGER NOT NULL, to_at INTEGER NOT NULL, generation_id TEXT NOT NULL,
+        PRIMARY KEY (from_at, to_at)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  {
+    id: "issue-time.005",
+    sql: `
+      DROP TABLE IF EXISTS issue_time_generation;
+      DROP TABLE IF EXISTS issue_time_windows;
+      DROP TABLE IF EXISTS issue_time_members;
+      DROP TABLE IF EXISTS issue_time_sessions;
+      DROP TABLE IF EXISTS issue_time_parts;
+      DROP TABLE IF EXISTS issue_time_observed_days;
+      DROP TABLE IF EXISTS issue_time_session_checks;
+      DROP TABLE IF EXISTS issue_time_reconciled_generation;
+      DROP TABLE IF EXISTS issue_time_active_generation;
+      DROP TABLE IF EXISTS issue_time_active_session_checks;
+      DROP TABLE IF EXISTS issue_time_active_parts;
+    `,
+  },
 ];
 
 /** The Timeline step's surface name. Its tables are current when its last kept write is in the
@@ -107,6 +139,7 @@ export function refresh(): readonly RefreshStep[] {
           db.run("DELETE FROM issue_ranks");
           db.run(`INSERT INTO issue_ranks ${issueRanksSql}`);
           publishTargetWork(db, generation);
+          publishTargetRanks(db, generation, from, to);
           publishIssueDensity(db, generation, from, to);
           return undefined;
         };

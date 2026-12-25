@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { createHandler } from "../../http";
 import { migrate, openModel, surfacePreparation } from "../../model";
 import type { StoreReader } from "../../sources/store";
@@ -10,6 +12,7 @@ import { migrations, refresh, routes } from "./index";
 import { publishSummaries, rebuildSummaryDays } from "./summary-snapshot";
 import { quarterHourMs } from "./window";
 
+const directories = temporaryDirectories("activity-agent-work-summary-days");
 const hour = 60 * 60 * 1000;
 const day = 24 * hour;
 const start = Date.UTC(2026, 0, 2);
@@ -311,8 +314,11 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
     } else if (sql.includes("FROM events.session_batches AS b") && updated) {
       yield decode({ host: local, sessionId: "shared" });
       yield decode({ host: remote, sessionId: child });
-    } else if (updated && sql.includes("SELECT DISTINCT host, sessionId FROM (") &&
-      sql.includes("FROM transcripts.resets FINAL")) {
+    } else if (
+      updated &&
+      sql.includes("SELECT DISTINCT host, sessionId FROM (") &&
+      sql.includes("FROM transcripts.resets FINAL")
+    ) {
       yield decode({ host: remote, sessionId: child });
     } else if (sql.includes("AS launchTouched") && includes(local, "shared")) {
       const at = second + 7 * hour;
@@ -347,7 +353,9 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
       }
     }
   };
-  const model = registerSurfaces([{ migrations, refresh, routes }, timeline], warmStore).openWriter(":memory:");
+  const model = registerSurfaces([{ migrations, refresh, routes }, timeline], warmStore).openWriter(
+    join(directories(), "activity.sqlite")
+  );
   try {
     const signal = new AbortController().signal;
     const handle = createHandler(routes({ model, sources: warmSources, store }));

@@ -7,16 +7,23 @@ import {
   sessionsSchema,
   summarySchema,
   type TimeParts,
+  timelineMoreSchema,
+  timelinePageSchema,
   timelineSchema,
   transcriptSchema,
   workTimeClassification,
 } from "../../../shared/timeline";
+import { coverageOffset } from "../../../web/src/surfaces/timeline/plot";
 import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/present";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
-import { TranscriptObservationError } from "../../sources";
+import { idleHostDetail } from "../../selection";
+import { createSources, TranscriptObservationError } from "../../sources";
+import { queries } from "../../sources/queries";
+import { StoreResponseError } from "../../sources/store";
 import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
+import { effortByKey, storedEffort, targetWork } from "./target-work";
 
 const refresh = timelineRefresh();
 
@@ -301,16 +308,21 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       density: [2, 1],
     });
     expect(first.issues.rows).toHaveLength(50);
-    expect(first.issues.rows[0]?.key).toBe("DEMO-2");
+    expect(first.issues.rows[0]?.key).toBe("DEMO-1");
     expect(first.issues.rows[0]).toMatchObject({
-      href: "https://dispatch.example.com/issues/DEMO-2",
+      href: "https://dispatch.example.com/issues/DEMO-1",
     });
     const next = encodeURIComponent(first.issues.next ?? "missing");
-    const second = timelineSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
+    const second = timelineMoreSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
     expect(second.issues.rows).toHaveLength(12);
-    expect(new Set([...first.issues.rows, ...second.issues.rows].map(({ key }) => key)).size).toBe(
-      62
+    const rows = [...first.issues.rows, ...second.issues.rows];
+    expect(new Set(rows.map(({ key }) => key)).size).toBe(62);
+    // Both pages follow one order: active effort in the window, highest first, then the key.
+    const order = rows.map(({ key, timeByPart }) => [timeByPart?.work ?? 0, key] as const);
+    expect(order).toEqual(
+      order.toSorted(([a, x], [b, y]) => b - a || (x < y ? -1 : x > y ? 1 : 0))
     );
+    expect(order[0]?.[0]).toBeGreaterThan(order.at(-1)?.[0] ?? 0);
     expect((await get("timeline", `cursor=${next}`, "DEMO-2")).status).toBe(400);
     const overview = summarySchema.parse(await (await get("timeline/summary")).json());
     expect(overview.totals).toEqual(first.totals);
@@ -425,6 +437,265 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     await model.refresh(sources, span, new AbortController().signal, refresh);
     expect((await get("timeline", `cursor=${next}`)).status).toBe(409);
     expect((await get("timeline/roles", detail)).status).toBe(409);
+  } finally {
+    model.close();
+  }
+});
+
+const hour = 60 * minute;
+// Three days of work on one host. The last day and the last 7 days (clipped to the three days)
+// rank the rows in different orders, and neither order is the key order.
+// [kind, row key, session, first record, last record]; each session is model time throughout.
+const rankedSessions = [
+  ["issue", "DEMO-2", "two-early", t + hour, t + 11 * hour],
+  ["issue", "DEMO-2", "two-late", t + 60 * hour, t + 61 * hour],
+  ["issue", "DEMO-3", "three-late", t + 50 * hour, t + 53 * hour],
+  ["issue", "DEMO-4", "four-early", t + 5 * hour, t + 11 * hour],
+  ["issue", "DEMO-4", "four-late", t + 55 * hour, t + 57 * hour],
+  ["experiment", "trial-a", "a-late", t + 60 * hour, t + 61 * hour],
+  ["experiment", "trial-b", "b-late", t + 50 * hour, t + 54 * hour],
+  ["experiment", "trial-c", "c-early", t + hour, t + 21 * hour],
+  ["experiment", "trial-c", "c-late", t + 62 * hour, t + 64 * hour],
+] as const;
+const threeDays = { from: t, to: t + 72 * hour, observedAt: t + 72 * hour + 1_000 };
+
+function rankedFixture(): Sources {
+  const sources = fixture();
+  sources.issues = async function* () {
+    yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    for (const key of ["DEMO-2", "DEMO-3", "DEMO-4"])
+      yield { key, project: "DEMO", title: null, status: null, ancestors: ["DEMO-1"] };
+  };
+  sources.memberships = async function* () {
+    for (const [kind, issueKey, sessionId, startedAt, endedAt] of rankedSessions)
+      if (kind === "issue")
+        yield {
+          issueKey,
+          host: "good",
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt,
+          endedAt,
+          evidence: ["title"],
+        };
+  };
+  sources.experimentHosts = { modern: "good", legacy: null };
+  sources.experiments = async function* () {
+    for (const [kind, experimentId, sessionId, startedAt, endedAt] of rankedSessions)
+      if (kind === "experiment")
+        yield {
+          experimentId,
+          host: "good",
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt,
+          endedAt,
+          evidence: "experiment_path",
+        };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [, , sessionId, from, to] of rankedSessions)
+      yield { host: "good", sessionId, from, to };
+  };
+  sources.activity = async function* () {
+    for (const [, , sessionId, , to] of rankedSessions)
+      yield { host: "good", sessionId, at: to - 1, count: 1 };
+  };
+  sources.intervalRevisions = async function* () {
+    for (const [, , sessionId] of rankedSessions)
+      yield { host: "good", sessionId, revision: "1", certified: true };
+  };
+  sources.intervals = async function* () {
+    for (const [, , sessionId, from, to] of rankedSessions)
+      yield {
+        host: "good",
+        sessionId,
+        classified: { from, to },
+        intervals: [{ from, to, state: "model", classifier: classifierVersion, revision: "1" }],
+      };
+  };
+  sources.markers = async function* () {};
+  sources.coverage = async () => [
+    { source: "intervals", host: "good", through: threeDays.to, state: "complete", detail: null },
+    { source: "transcripts", host: "good", through: threeDays.to, state: "complete", detail: null },
+  ];
+  return sources;
+}
+
+/** Every row of a Timeline scope, across its pages: its key and the active effort it shows. */
+async function rowOrder(handle: (request: Request) => Promise<Response>, query: string) {
+  const rows: [string, number][] = [];
+  let cursor = "";
+  do {
+    const response = await handle(
+      new Request(`http://localhost/api/timeline?${query}${cursor}`, { headers: header })
+    );
+    expect(response.status).toBe(200);
+    const page = timelinePageSchema.parse(await response.json());
+    const group = page.experiments ?? page.issues;
+    for (const row of group.rows)
+      rows.push(["key" in row ? row.key : row.id, row.timeByPart?.work ?? 0]);
+    cursor = group.next
+      ? `&generation=${page.receipt.generation}&cursor=${encodeURIComponent(group.next)}`
+      : "";
+  } while (cursor);
+  return rows;
+}
+
+test("the effort order stored at publish for each rolling window is the order the pages use", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const { id } = await model.refresh(
+      rankedFixture(),
+      threeDays,
+      new AbortController().signal,
+      refresh
+    );
+    // Each stored effort equals the effort read live from the work sums, target by target, in
+    // both windows: the last day, and the last 7 days clipped to the generation's start.
+    for (const kind of ["issue", "experiment"] as const) {
+      const targets = model.db
+        .query<{ target: string }, [string]>(
+          "SELECT DISTINCT target FROM timeline_ties WHERE kind = ?"
+        )
+        .all(kind)
+        .map(({ target }) => target);
+      for (const from of [threeDays.to - 24 * hour, threeDays.from]) {
+        const live = effortByKey(targetWork(model.db, id, kind, targets, from, threeDays.to) ?? []);
+        expect([...live.values()].filter((ms) => ms > 0).length).toBeGreaterThan(2);
+        expect(storedEffort(model.db, id, kind, targets, from, threeDays.to)).toEqual(
+          new Map(targets.map((target) => [target, live.get(target) ?? 0]))
+        );
+      }
+    }
+    const handle = createHandler(routes({ model, sources: rankedFixture() }));
+    const day = () => rowOrder(handle, "root=DEMO-1&hours=24");
+    const week = () => rowOrder(handle, "root=DEMO-1&hours=168");
+    const liveDay: [string, number][] = [
+      ["DEMO-3", 3 * hour],
+      ["DEMO-4", 2 * hour],
+      ["DEMO-2", hour],
+      ["DEMO-1", 0],
+    ];
+    const liveWeek: [string, number][] = [
+      ["DEMO-2", 11 * hour],
+      ["DEMO-4", 8 * hour],
+      ["DEMO-3", 3 * hour],
+      ["DEMO-1", 0],
+    ];
+    expect(await day()).toEqual(liveDay);
+    expect(await week()).toEqual(liveWeek);
+    // A changed stored effort moves the row: the page ranks by the stored effort, while the
+    // row still shows the effort that the work sums give.
+    model.db.run(
+      "UPDATE timeline_target_ranks SET work_ms = ? WHERE kind = 'issue' AND target = 'DEMO-2' AND from_at = ?",
+      [10 * hour, threeDays.to - 24 * hour]
+    );
+    expect(await day()).toEqual([
+      ["DEMO-2", hour],
+      ["DEMO-3", 3 * hour],
+      ["DEMO-4", 2 * hour],
+      ["DEMO-1", 0],
+    ]);
+    expect(await week()).toEqual(liveWeek);
+    // Without the stored ranking, the read ranks every row from the work sums.
+    model.db.run("DROP TABLE timeline_rank_windows");
+    expect([await day(), await week()]).toEqual([liveDay, liveWeek]);
+  } finally {
+    model.close();
+  }
+});
+
+test("experiment rows come by their own stored effort, and a ranking of another generation is not used", async () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(rankedFixture(), threeDays, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources: rankedFixture() }));
+    const scope = "experiment=trial-a&experiment=trial-b&experiment=trial-c";
+    const day = () => rowOrder(handle, `${scope}&hours=24`);
+    // Neither the key order nor the issues' ranking (no issue has these keys, so each would
+    // rank 0 and come by key): the experiments' own effort in the window.
+    const liveDay: [string, number][] = [
+      ["trial-b", 4 * hour],
+      ["trial-c", 2 * hour],
+      ["trial-a", hour],
+    ];
+    expect(await day()).toEqual(liveDay);
+    expect(await rowOrder(handle, `${scope}&hours=168`)).toEqual([
+      ["trial-c", 22 * hour],
+      ["trial-b", 4 * hour],
+      ["trial-a", hour],
+    ]);
+    // The experiments' stored effort decides their order.
+    model.db.run(
+      "UPDATE timeline_target_ranks SET work_ms = ? WHERE kind = 'experiment' AND target = 'trial-a' AND from_at = ?",
+      [10 * hour, threeDays.to - 24 * hour]
+    );
+    expect(await day()).toEqual([
+      ["trial-a", hour],
+      ["trial-b", 4 * hour],
+      ["trial-c", 2 * hour],
+    ]);
+    // A stored ranking stamped with another generation is not used, even where its rows exist.
+    model.db.run("UPDATE timeline_rank_windows SET generation_id = 'another-generation'");
+    expect(await day()).toEqual(liveDay);
+  } finally {
+    model.close();
+  }
+});
+
+test("a later experiments page has only its rows and the selection's receipt", async () => {
+  const model = openModel(":memory:", migrations);
+  // 52 experiments with one session each, so the scope has two pages.
+  const ids = Array.from({ length: 52 }, (_, i) => `trial-${String(i).padStart(2, "0")}`);
+  const sources = rankedFixture();
+  sources.experiments = async function* () {
+    for (const [i, experimentId] of ids.entries())
+      yield {
+        experimentId,
+        host: "good",
+        sessionId: `many-${i}`,
+        title: null,
+        role: "worker",
+        startedAt: t + 50 * hour,
+        endedAt: t + 51 * hour,
+        evidence: "experiment_path",
+      };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [i] of ids.entries())
+      yield { host: "good", sessionId: `many-${i}`, from: t + 50 * hour, to: t + 51 * hour };
+  };
+  try {
+    await model.refresh(sources, threeDays, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const query = `${ids.map((id) => `experiment=${id}`).join("&")}&hours=24`;
+    const read = async (cursor: string) => {
+      const response = await handle(
+        new Request(`http://localhost/api/timeline?${query}${cursor}`, { headers: header })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const first = timelineSchema.parse(await read(""));
+    expect([first.totals.experiments, first.experiments?.rows.length]).toEqual([52, 50]);
+    const body = await read(
+      `&generation=${first.receipt.generation}&cursor=${encodeURIComponent(first.experiments?.next ?? "")}`
+    );
+    // No totals, density or bucket size, and no hosts' coverage lines: those are the first
+    // page's alone.
+    expect(Object.keys(body).sort()).toEqual(["experiments", "issues", "receipt"]);
+    const second = timelineMoreSchema.parse(body);
+    expect(second.experiments?.rows.map(({ id }) => id)).toEqual(["trial-50", "trial-51"]);
+    expect(first.receipt.coverage.some(({ source }) => source === "transcripts")).toBe(true);
+    expect(second.receipt).toEqual({
+      ...first.receipt,
+      coverage: first.receipt.coverage.filter(
+        ({ source }) => source !== "intervals" && source !== "transcripts"
+      ),
+    });
   } finally {
     model.close();
   }
@@ -757,7 +1028,13 @@ function workRefreshSources(sessionIds: readonly string[]): Sources {
     },
     async coverage() {
       return [
-        { source: "transcripts", host: "worker", through: span.to, state: "complete", detail: null },
+        {
+          source: "transcripts",
+          host: "worker",
+          through: span.to,
+          state: "complete",
+          detail: null,
+        },
       ];
     },
   };
@@ -804,7 +1081,12 @@ test("recovers Timeline work for a published pending session with no saved cover
       ...sources,
       async *recoverableWork(cut: RecoverableWorkCut) {
         expect(cut.sessions.map(({ sessionId, revision }) => [sessionId, revision])).toEqual(
-          pendingCertified ? [["never", undefined]] : [["never", undefined], ["pending", "5"]]
+          pendingCertified
+            ? [["never", undefined]]
+            : [
+                ["never", undefined],
+                ["pending", "5"],
+              ]
         );
         if (!pendingCertified)
           yield { ...workGroup("pending", t + 195_000, "4"), completeThrough: t + 180_000 };
@@ -832,7 +1114,10 @@ test("recovers Timeline work for a published pending session with no saved cover
       partialWorkSessions: 0,
     });
     const after = await getRows(window.replace("00:03:00.000", "00:04:00.000"));
-    expect(after.pending).toMatchObject({ timeByState: { model: 120_000 }, partialWorkSessions: 1 });
+    expect(after.pending).toMatchObject({
+      timeByState: { model: 120_000 },
+      partialWorkSessions: 1,
+    });
     expect(after.never).toMatchObject({ timeByState: null, partialWorkSessions: 1 });
     expect(after.fresh).toMatchObject({ timeByPart: { work: 150_000 }, partialWorkSessions: 0 });
     expect(
@@ -968,8 +1253,9 @@ test("keeps verified waiting work without interval reads until a newer revision 
     await publish(4);
     expect(payloads).toEqual([]);
     expect(await totals()).toMatchObject({ timeByPart: { work: 119_983 }, partialWorkSessions: 1 });
-    expect(model.db.query("SELECT revision FROM interval_revisions WHERE session_id = 'pending'").get())
-      .toEqual({ revision: "4" });
+    expect(
+      model.db.query("SELECT revision FROM interval_revisions WHERE session_id = 'pending'").get()
+    ).toEqual({ revision: "4" });
 
     available = "4";
     frontier = t + 180_000;
@@ -1043,7 +1329,9 @@ test("a host load reads only the session it changed", async () => {
     expect(payloads).toEqual([sessionIds, ["changed"]]);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
-      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, { headers: header })
+      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+        headers: header,
+      })
     );
     expect(response.status).toBe(200);
     expect(summarySchema.parse(await response.json()).totals.timeByPart?.work).toBe(120_000);
@@ -1083,7 +1371,15 @@ test("reads certified intervals past the prior window when its host was already 
     async *recoverableWorkProofs() {},
     async *recoverableWork() {},
     async coverage() {
-      return [{ source: "transcripts", host: "worker", through, state: "complete" as const, detail: null }];
+      return [
+        {
+          source: "transcripts",
+          host: "worker",
+          through,
+          state: "complete" as const,
+          detail: null,
+        },
+      ];
     },
   };
   const firstEnd = span.to;
@@ -1091,7 +1387,12 @@ test("reads certified intervals past the prior window when its host was already 
   try {
     await model.refresh(sources, { ...span, observedAt: t + 295_000 }, signal, refresh);
     through = t + 299_000;
-    await model.refresh(sources, { ...span, to: secondEnd, observedAt: t + 301_000 }, signal, refresh);
+    await model.refresh(
+      sources,
+      { ...span, to: secondEnd, observedAt: t + 301_000 },
+      signal,
+      refresh
+    );
     expect(payloads).toEqual([firstEnd, secondEnd]);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
@@ -1207,6 +1508,484 @@ test("withdraws saved work when proof-only recovery finds an uncovered reset", a
   }
 });
 
+test.each([
+  "proof",
+  "payload",
+  "payload without proof",
+  "proof on full refresh",
+  "proof on cold start",
+] as const)(
+  "publishes saved work and retries when the recovery %s runs out of memory",
+  async (kind) => {
+    const model = openModel(":memory:", migrations);
+    const signal = new AbortController().signal;
+    let phase: "fresh" | "failure" | "reset" = "fresh";
+    let refusals = 0;
+    let freshReads = 0;
+    const expanded = kind === "proof on full refresh";
+    const cold = kind === "proof on cold start";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        if (sql === queries.intervalSizes) return new Response("");
+        if (
+          sql === queries.recoverableWorkProofs &&
+          !kind.startsWith("proof") &&
+          phase === "failure"
+        ) {
+          const ids = String(form.get("param_sessions")).match(/saved|cold/g) ?? [];
+          return new Response(
+            ids
+              .map((sessionId) =>
+                JSON.stringify({
+                  host: "worker",
+                  sessionId,
+                  revision: "8",
+                  completeThrough: t + 180_000,
+                })
+              )
+              .join("\n")
+          );
+        }
+        expect([queries.recoverableWorkProofs, queries.recoverableWork]).toContain(sql);
+        if (phase !== "failure") return new Response("");
+        refusals++;
+        return new Response("Memory limit", {
+          status: 500,
+          headers: { "X-ClickHouse-Exception-Code": "241" },
+        });
+      },
+    });
+    const recovery = createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href });
+    const sources: Sources = {
+      ...workRefreshSources(["saved", "cold"]),
+      ...(kind !== "payload without proof" &&
+        recovery.recoverableWorkProofs && {
+          recoverableWorkProofs: recovery.recoverableWorkProofs,
+        }),
+      ...(recovery.recoverableWork && { recoverableWork: recovery.recoverableWork }),
+      async coverage() {
+        return ["transcripts", "intervals"].map((source) => ({
+          source,
+          host: "worker",
+          through: span.to,
+          state: "complete" as const,
+          detail: null,
+        }));
+      },
+      async *intervalRevisions() {
+        yield {
+          host: "worker",
+          sessionId: "saved",
+          revision: phase === "fresh" ? "7" : "8",
+          certified: phase === "fresh",
+        };
+        if (phase !== "fresh")
+          yield { host: "worker", sessionId: "cold", revision: "8", certified: false };
+      },
+      async *intervals(cut) {
+        if (
+          phase === "fresh" &&
+          (!cut.sessions || cut.sessions.some((key) => key.sessionId === "saved"))
+        ) {
+          freshReads++;
+          yield workGroup("saved", t + 180_000, "7");
+        }
+      },
+    };
+    const publish = (offset: number) =>
+      model.refresh(
+        sources,
+        {
+          from: expanded && offset === 0 ? t + 90_000 : span.from,
+          to: expanded && offset > 0 ? span.to : t + 150_000,
+          observedAt: span.observedAt + offset,
+        },
+        signal,
+        refresh
+      );
+    const handle = createHandler(routes({ model, sources }));
+    const bounds = "from=2025-01-01T00:01:00Z&to=2025-01-01T00:02:29Z";
+    const get = async (path: string, selection: string) => {
+      const response = await handle(
+        new Request(`http://localhost/api/timeline${path}?${selection}&${bounds}`, {
+          headers: header,
+        })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const summary = async (selection = "root=DEMO-1") =>
+      summarySchema.parse(await get("/summary", selection));
+    try {
+      const before = cold ? null : await publish(0);
+      phase = "failure";
+      const failedGeneration = await publish(1);
+      expect(failedGeneration.id).not.toBe(before?.id);
+      expect(refusals).toBe(3);
+      const failed = await summary();
+      expect(failed.totals).toMatchObject({
+        timeByPart: cold ? null : { work: expanded ? 59_000 : 89_000 },
+        partialWorkSessions: 2,
+      });
+      expect(failed.receipt.coverage.find(({ source }) => source === "intervals")).toMatchObject({
+        state: "partial",
+        detail: expect.stringContaining("2 sessions with a failed work recovery read."),
+      });
+      expect(
+        model.db.query("SELECT session_id, complete_through FROM session_work_coverage").all()
+      ).toEqual(cold ? [] : [{ session_id: "saved", complete_through: 1_735_689_750_000 }]);
+      expect(
+        model.db.query("SELECT session_id, cause FROM uncounted_work ORDER BY session_id").all()
+      ).toEqual([
+        { session_id: "cold", cause: "recovery_unavailable" },
+        { session_id: "saved", cause: "recovery_unavailable" },
+      ]);
+      if (expanded) {
+        expect((await summary("project=DEMO")).totals).toMatchObject({
+          timeByPart: { work: 59_000 },
+          partialWorkSessions: 2,
+        });
+        const issue = timelineSchema.parse(await get("", "root=DEMO-1")).issues.rows[0];
+        expect(issue).toMatchObject({ timeByPart: { work: 59_000 }, partialWorkSessions: 2 });
+        const detail = `root=DEMO-1&issue=DEMO-1&generation=${failedGeneration.id}`;
+        expect(rolesSchema.parse(await get("/roles", detail)).roles).toMatchObject([
+          { role: "worker", timeByPart: { work: 59_000 }, partialWorkSessions: 2 },
+        ]);
+        const { rows } = sessionsSchema.parse(
+          await get("/sessions", `${detail}&role=worker`)
+        ).sessions;
+        expect(rows.find((row) => row.sessionId === "saved")).toMatchObject({
+          timeByPart: { work: 59_000 },
+          partialWorkSessions: 1,
+        });
+      }
+
+      phase = "fresh";
+      await publish(2);
+      expect(freshReads).toBe(cold ? 1 : 2);
+      expect((await summary()).totals).toMatchObject({
+        timeByPart: { work: 89_000 },
+        partialWorkSessions: 1,
+      });
+
+      phase = "reset";
+      await publish(3);
+      expect((await summary()).totals).toMatchObject({ timeByPart: null, partialWorkSessions: 2 });
+      expect(model.db.query("SELECT session_id FROM session_work_coverage").all()).toEqual([]);
+    } finally {
+      model.close();
+      await server.stop(true);
+    }
+  }
+);
+
+test("shares the recovery budget across recovery stages and resumes newest work first", async () => {
+  const model = openModel(":memory:", migrations);
+  const signal = new AbortController().signal;
+  const sessionIds = ["a-old", "b-tie", "c-tie", "fresh", "y-membership", "z-new"];
+  const base = workRefreshSources(sessionIds);
+  const ends = new Map([
+    ["a-old", t + 150_000],
+    ["b-tie", t + 180_000],
+    ["c-tie", t + 180_000],
+    ["fresh", t + 235_000],
+    ["z-new", t + 225_000],
+  ]);
+  const initialWork = new Map([
+    ["a-old", t + 70_000],
+    ["b-tie", t + 80_000],
+    ["c-tie", t + 90_000],
+    ["fresh", t + 70_000],
+    ["z-new", t + 100_000],
+  ]);
+  const proofReads: string[][] = [];
+  const payloadReads: string[][] = [];
+  const completed: string[] = [];
+  let elapsed = 0;
+  let attempt = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const sources: Sources = {
+    ...base,
+    async *memberships(cut, signal) {
+      for await (const row of base.memberships(cut, signal))
+        yield row.sessionId === "y-membership" ? { ...row, endedAt: t + 210_000 } : row;
+    },
+    async *transcriptSpans(cut) {
+      for (const [sessionId, end] of ends)
+        if (!cut.sessions || cut.sessions.some((row) => row.sessionId === sessionId))
+          yield { host: "worker", sessionId, from: t, to: end };
+      if (
+        attempt > 0 &&
+        (!cut.sessions || cut.sessions.some((row) => row.sessionId === "y-membership"))
+      )
+        yield { host: "worker", sessionId: "y-membership", from: t, to: t + 210_000 };
+    },
+    async *intervalRevisions() {
+      for (const sessionId of sessionIds)
+        if (attempt > 0 || initialWork.has(sessionId))
+          yield {
+            host: "worker",
+            sessionId,
+            revision: attempt > 0 ? "9" : "7",
+            certified: attempt === 0 || sessionId === "fresh",
+          };
+    },
+    async *intervals(cut) {
+      if (attempt > 0) elapsed += 45_000;
+      for (const [sessionId, end] of initialWork)
+        if (!cut.sessions || cut.sessions.some((row) => row.sessionId === sessionId))
+          yield workGroup(sessionId, end, attempt > 0 ? "9" : "7");
+    },
+    async *recoverableWorkProofs(cut) {
+      proofReads.push(cut.sessions.map(({ sessionId }) => sessionId));
+      if (attempt === 1) elapsed += 10_000;
+      for (const { host, sessionId } of cut.sessions)
+        yield { host, sessionId, revision: "9", completeThrough: t + 180_000 };
+    },
+    async *recoverableWork(cut) {
+      payloadReads.push(cut.sessions.map(({ sessionId }) => sessionId));
+      for (const { sessionId } of cut.sessions) {
+        cut.recoveryDeadline?.throwIfAborted();
+        completed.push(sessionId);
+        const group = workGroup(sessionId, t + 120_000, "9");
+        let staged = false;
+        yield {
+          ...group,
+          get intervals() {
+            if (attempt === 1 && !staged) {
+              elapsed += 20_000;
+              staged = true;
+            }
+            return group.intervals;
+          },
+          completeThrough: t + 180_000,
+        };
+      }
+    },
+  };
+  const publish = () =>
+    model.refresh(sources, { ...span, observedAt: span.observedAt + attempt }, signal, refresh);
+  try {
+    await publish();
+    attempt = 1;
+    await publish();
+    const order = ["z-new", "y-membership", "b-tie", "c-tie", "a-old"];
+    expect(proofReads).toEqual([order]);
+    expect(payloadReads).toEqual([order]);
+    expect(completed).toEqual(["z-new"]);
+    const summed = model.db.query("SELECT sum(ms) AS work FROM work_hours WHERE state = 'model'");
+    expect(summed.get()).toEqual({ work: 130_000 });
+    expect(
+      model.db
+        .query(
+          "SELECT session_id FROM uncounted_work WHERE cause = 'recovery_unavailable' ORDER BY session_id"
+        )
+        .all()
+    ).toEqual([
+      { session_id: "a-old" },
+      { session_id: "b-tie" },
+      { session_id: "c-tie" },
+      { session_id: "y-membership" },
+    ]);
+    const handle = createHandler(routes({ model, sources }));
+    const response = await handle(
+      new Request(
+        "http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:01:00Z&to=2025-01-01T00:02:29Z",
+        { headers: header }
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(summarySchema.parse(await response.json()).totals).toMatchObject({
+      timeByPart: { work: 130_000 },
+      partialWorkSessions: 4,
+    });
+
+    attempt = 2;
+    await publish();
+    expect(payloadReads).toEqual([order, order.slice(1)]);
+    expect(completed).toEqual(order);
+    expect(summed.get()).toEqual({ work: 310_000 });
+    expect(model.db.query("SELECT session_id FROM uncounted_work").all()).toEqual([]);
+  } finally {
+    clock.mockRestore();
+    log.mockRestore();
+    model.close();
+  }
+});
+
+test("logs the recovery operation and ClickHouse refusal without logging the raw error message", async () => {
+  const model = openModel(":memory:", migrations);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const refused = new StoreResponseError(500, 241);
+  refused.message = "raw-response-body-with-credentials";
+  let budgetExhausted = false;
+  const sources: Sources = {
+    ...workRefreshSources(["private-session-key"]),
+    async *intervalRevisions() {
+      yield { host: "worker", sessionId: "private-session-key", revision: "9", certified: false };
+    },
+    async *recoverableWorkProofs(cut) {
+      cut.onReadFailure?.(cut.sessions, refused, "proofs", budgetExhausted);
+      yield* [];
+    },
+    recoverableWork() {
+      throw new Error("Unverified work should not reach the payload reader.");
+    },
+  };
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh);
+    budgetExhausted = true;
+    await model.refresh(sources, span, new AbortController().signal, refresh);
+    expect(log).toHaveBeenCalledTimes(2);
+    const diagnostics = log.mock.calls.map((call) => JSON.stringify(call));
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic).toContain("proofs");
+      expect(diagnostic).toContain(String(refused.clickHouseCode));
+      expect(diagnostic).not.toContain("raw-response-body");
+      expect(diagnostic).not.toContain("private-session-key");
+    }
+    expect(diagnostics[0]).not.toBe(diagnostics[1]);
+  } finally {
+    log.mockRestore();
+    model.close();
+  }
+});
+
+test.each([
+  "proof",
+  "payload",
+  "payload without proof",
+  "equal after left expansion",
+  "fresh certificate",
+  "fresh certificate without proof",
+] as const)(
+  "keeps saved work incomplete until a failed recovery can be repaired through %s",
+  async (kind) => {
+    const model = openModel(":memory:", migrations);
+    const signal = new AbortController().signal;
+    const expanded = kind === "equal after left expansion";
+    const freshRetry = kind.startsWith("fresh certificate");
+    let phase: "fresh" | "failed" | "older" | "repaired" | "reset" = "fresh";
+    const recoveryPayloads: string[] = [];
+    const normalPayloads: string[] = [];
+    const sources: Sources = {
+      ...workRefreshSources(["saved"]),
+      async *intervalRevisions() {
+        yield {
+          host: "worker",
+          sessionId: "saved",
+          revision: phase === "fresh" ? "9" : freshRetry && phase === "older" ? "7" : "11",
+          certified:
+            phase === "fresh" || (freshRetry && (phase === "older" || phase === "repaired")),
+        };
+      },
+      async *intervals(cut) {
+        if (phase !== "fresh" && !(freshRetry && (phase === "older" || phase === "repaired")))
+          return;
+        if (cut.sessions?.every(({ sessionId }) => sessionId !== "saved")) return;
+        const revision = phase === "fresh" ? "9" : phase === "older" ? "7" : "11";
+        const end = phase === "fresh" ? t + 180_000 : phase === "older" ? t + 120_000 : t + 125_000;
+        normalPayloads.push(revision);
+        yield workGroup("saved", end, revision);
+      },
+      ...(!kind.endsWith("without proof") && {
+        async *recoverableWorkProofs() {
+          if (phase === "reset") return;
+          if (phase === "failed" && (kind === "proof" || expanded || freshRetry))
+            throw new StoreResponseError(500, 241);
+          const revision = phase === "older" && kind === "proof" ? "7" : expanded ? "9" : "11";
+          yield { host: "worker", sessionId: "saved", revision, completeThrough: t + 180_000 };
+        },
+      }),
+      async *recoverableWork() {
+        if (phase === "failed") throw new StoreResponseError(500, 241);
+        const revision = phase === "older" ? "7" : expanded ? "9" : "11";
+        const end = phase === "older" ? t + 120_000 : expanded ? t + 180_000 : t + 125_000;
+        recoveryPayloads.push(revision);
+        yield { ...workGroup("saved", end, revision), completeThrough: t + 180_000 };
+      },
+    };
+    const publish = (offset: number) =>
+      model.refresh(
+        sources,
+        {
+          from: expanded && offset === 0 ? t + 90_000 : span.from,
+          to: t + 150_000,
+          observedAt: span.observedAt + offset,
+        },
+        signal,
+        refresh
+      );
+    const savedState = model.db.query(
+      `SELECT r.revision, w.complete_through, u.cause
+       FROM session_work_coverage w JOIN interval_revisions r USING (host, session_id)
+       LEFT JOIN uncounted_work u USING (host, session_id)`
+    );
+    const handle = createHandler(routes({ model, sources }));
+    const totals = async () => {
+      const response = await handle(
+        new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+      );
+      expect(response.status).toBe(200);
+      return summarySchema.parse(await response.json()).totals;
+    };
+    try {
+      await publish(0);
+      phase = "failed";
+      await publish(1);
+      const retained = {
+        revision: "9",
+        complete_through: 1_735_689_750_000,
+        cause: "recovery_unavailable",
+      };
+      expect(savedState.get()).toEqual(retained);
+      if (!expanded) {
+        phase = "older";
+        await publish(2);
+        expect(savedState.get()).toEqual(retained);
+        expect(normalPayloads).toEqual(["9"]);
+        expect(await totals()).toMatchObject({
+          timeByPart: { work: 90_000 },
+          partialWorkSessions: 1,
+        });
+      }
+
+      phase = "repaired";
+      await publish(3);
+      expect(savedState.get()).toEqual({
+        revision: expanded ? "9" : "11",
+        complete_through: freshRetry ? 1_735_689_840_000 : 1_735_689_780_000,
+        cause: null,
+      });
+      expect(await totals()).toMatchObject({
+        timeByPart: { work: expanded ? 90_000 : 65_000 },
+        partialWorkSessions: 0,
+      });
+      expect(recoveryPayloads).toEqual(
+        freshRetry ? [] : expanded ? ["9"] : kind === "proof" ? ["11"] : ["7", "11"]
+      );
+      expect(normalPayloads).toEqual(freshRetry ? ["9", "11"] : ["9"]);
+      if (kind === "proof") {
+        phase = "failed";
+        await publish(4);
+        expect(savedState.get()).toMatchObject({ revision: "11", cause: "recovery_unavailable" });
+        phase = "reset";
+        await publish(5);
+        expect(savedState.get()).toBeNull();
+        expect(await totals()).toMatchObject({ timeByPart: null, partialWorkSessions: 1 });
+        expect(recoveryPayloads).toEqual(["11"]);
+      }
+    } finally {
+      model.close();
+    }
+  }
+);
+
 test("preflights uncached waiting sessions before either interval payload reader", async () => {
   const model = openModel(":memory:", migrations);
   const normal: string[][] = [];
@@ -1255,21 +2034,27 @@ test("leaves unchanged unmeasured and never-classified sessions out of refresh r
     },
     async *activity(cut: { sessions?: readonly { sessionId: string }[] }) {
       noteRead("activity", cut);
+      yield* [];
     },
     async *markers(cut: { sessions?: readonly { sessionId: string }[] }) {
       noteRead("session marks", cut);
+      yield* [];
     },
     async *transcriptSpans(cut: { sessions?: readonly { sessionId: string }[] }) {
       noteRead("span", cut);
+      yield* [];
     },
     async *intervals(cut: { sessions?: readonly { sessionId: string }[] }) {
       noteRead("normal payload", cut);
+      yield* [];
     },
     async *recoverableWorkProofs(cut: RecoverableWorkCut) {
       perSessionReads.push(`proof for ${cut.sessions.map(({ sessionId }) => sessionId).join(",")}`);
+      yield* [];
     },
     async *recoverableWork(cut: RecoverableWorkCut) {
       noteRead("recovery payload", cut);
+      yield* [];
     },
   };
   const signal = new AbortController().signal;
@@ -1315,7 +2100,12 @@ test("keeps saved work when fresh certification agrees within the saved window",
   try {
     await model.refresh(sources, retained, signal, refresh);
     certified = true;
-    await model.refresh(sources, { ...retained, observedAt: retained.observedAt + 1 }, signal, refresh);
+    await model.refresh(
+      sources,
+      { ...retained, observedAt: retained.observedAt + 1 },
+      signal,
+      refresh
+    );
     expect(reads).toBe(0);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
@@ -1554,6 +2344,150 @@ test("a session is incomplete only when its own work in the window may be missin
   } finally {
     model.close();
   }
+});
+
+test("a host with no record in the last 12 hours leaves measured-through, and its line says since when", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const hour = 60 * minute;
+  const day = { from: t, to: t + 24 * hour, observedAt: t + 24 * hour + 1_000 };
+  // Host `busy` has a record 30 min before the window's end; host `idle` none after t + 2 h, and
+  // its later imports found nothing newer. [host, session, first record, last record, import]
+  const sessions = [
+    ["busy", "recent", t + 20 * hour, t + 23.5 * hour, t + 23.8 * hour],
+    ["idle", "old", t + hour, t + 2 * hour, t + 3 * hour],
+  ] as const;
+  sources.memberships = async function* () {
+    for (const [host, sessionId, from] of sessions)
+      yield {
+        issueKey: "DEMO-2",
+        host,
+        sessionId,
+        title: null,
+        role: "worker",
+        startedAt: from,
+        endedAt: null,
+        evidence: ["title"],
+      };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [host, sessionId, from, to] of sessions) yield { host, sessionId, from, to };
+  };
+  sources.activity = async function* () {
+    for (const [host, sessionId, , to] of sessions) yield { host, sessionId, at: to - 1, count: 1 };
+  };
+  sources.coverage = async () =>
+    sessions.flatMap(([host, , , , through]) => [
+      { source: "intervals", host, through, state: "complete" as const, detail: null },
+      { source: "transcripts", host, through, state: "complete" as const, detail: null },
+    ]);
+  try {
+    await model.refresh(sources, day, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const summary = async (to: string) => {
+      const response = await handle(
+        new Request(
+          `http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:00:00.000Z&to=${to}`,
+          { headers: header }
+        )
+      );
+      expect(response.status).toBe(200);
+      const body = summarySchema.parse(await response.json());
+      const idle = body.receipt.coverage.find(
+        ({ source, host }) => source === "transcripts" && host === "idle"
+      );
+      return [body.totals.activityThrough, idle?.detail ?? null];
+    };
+    // At the day's end, the idle host's import time does not bound "measured through".
+    expect(await summary("2025-01-02T00:00:00.000Z")).toEqual([
+      new Date(t + 23.8 * hour).toISOString(),
+      idleHostDetail(t + 2 * hour),
+    ]);
+    // A window that ends within 12 hours of the idle host's record keeps it, as before.
+    expect(await summary("2025-01-01T10:00:00.000Z")).toEqual([
+      new Date(t + 3 * hour).toISOString(),
+      null,
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a host that still imports is not idle, and a scope whose hosts are all idle states no lag and shades nothing", async () => {
+  const hour = 60 * minute;
+  const day = { from: t, to: t + 24 * hour, observedAt: t + 24 * hour + 1_000 };
+  // [host, session, first record, last record, import]
+  type Session = readonly [string, string, number, number, number];
+  const busy: Session = ["busy", "recent", t + 20 * hour, t + 23.5 * hour, t + 23.8 * hour];
+  // No linked record after t + 2 h, but its import ran 1 h before the end: it still imports.
+  const quiet: Session = ["quiet", "linked-early", t + hour, t + 2 * hour, t + 23 * hour];
+  const idle: Session = ["idle", "old", t + hour, t + 2 * hour, t + 3 * hour];
+  const summary = async (sessions: readonly Session[], host: string) => {
+    const model = openModel(":memory:", migrations);
+    const sources = fixture();
+    sources.memberships = async function* () {
+      for (const [host, sessionId, from] of sessions)
+        yield {
+          issueKey: "DEMO-2",
+          host,
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt: from,
+          endedAt: null,
+          evidence: ["title"],
+        };
+    };
+    sources.transcriptSpans = async function* () {
+      for (const [host, sessionId, from, to] of sessions) yield { host, sessionId, from, to };
+    };
+    sources.activity = async function* () {
+      for (const [host, sessionId, , to] of sessions)
+        yield { host, sessionId, at: to - 1, count: 1 };
+    };
+    sources.coverage = async () =>
+      sessions.flatMap(([host, , , , through]) => [
+        { source: "intervals", host, through, state: "complete" as const, detail: null },
+        { source: "transcripts", host, through, state: "complete" as const, detail: null },
+      ]);
+    try {
+      await model.refresh(sources, day, new AbortController().signal, refresh);
+      const response = await createHandler(routes({ model, sources }))(
+        new Request(
+          "http://localhost/api/timeline?root=DEMO-2&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z",
+          { headers: header }
+        )
+      );
+      expect(response.status).toBe(200);
+      const body = timelineSchema.parse(await response.json());
+      const line = body.receipt.coverage.find(
+        (item) => item.source === "transcripts" && item.host === host
+      );
+      const [row] = body.issues.rows;
+      expect(row?.key).toBe("DEMO-2");
+      // Where the minimap and the issue's lane start to shade: null shades nothing.
+      const shade = [body.totals.activityThrough, row?.activityThrough ?? null].map((through) =>
+        coverageOffset(through, day.from, day.to - day.from)
+      );
+      return [body.totals.activityThrough, line?.detail ?? null, shade];
+    } finally {
+      model.close();
+    }
+  };
+  // The quiet host's import is recent, so it bounds "measured through" and is not called idle;
+  // the page shades the window after it.
+  expect(await summary([busy, quiet], "quiet")).toEqual([
+    new Date(t + 23 * hour).toISOString(),
+    null,
+    [23 * hour, 23 * hour],
+  ]);
+  // Every host is idle: none bounds "measured through", which is the window's end, so the page
+  // states no lag and shades nothing, and the idle line's sentence stays true.
+  expect(await summary([idle], "idle")).toEqual([
+    new Date(day.to).toISOString(),
+    idleHostDetail(t + 2 * hour),
+    [null, null],
+  ]);
 });
 
 test("reports partial live work past the proven frontier even with an observed session end", async () => {
@@ -1869,8 +2803,9 @@ test("discloses minute resolution in a short window and preserves exact markers"
       state: "partial",
       detail: "Density can miss activity in windows shorter than one minute.",
     });
+    // A lane gets only the mark it draws in a bucket (the compaction); the comment is not drawn,
+    // and the inspector lists both from `/api/timeline/markers`.
     expect(data.issues.rows.find(({ key }) => key === "DEMO-2")?.marks).toEqual([
-      { bucket: 0, kind: "comment" },
       { bucket: 0, kind: "compaction" },
     ]);
   } finally {
@@ -1916,7 +2851,20 @@ test.each([
         const second = await get(time, cursor);
         expect(second.status).toBe(200);
         const secondBody = await second.json();
-        expect(secondBody.receipt).toEqual(firstBody.receipt);
+        if (path === "timeline") {
+          // A later Timeline page has only its rows and the selection's receipt: its coverage
+          // keeps the read model's line, without the hosts' lines that the first page reads with
+          // the totals.
+          expect(secondBody).not.toHaveProperty("totals");
+          expect(secondBody).not.toHaveProperty("density");
+          expect(firstBody.receipt.coverage.some(({ host }: { host: unknown }) => host)).toBe(true);
+          expect(secondBody.receipt).toEqual({
+            ...firstBody.receipt,
+            coverage: firstBody.receipt.coverage.filter(
+              ({ source }: { source: string }) => source === "read model"
+            ),
+          });
+        } else expect(secondBody.receipt).toEqual(firstBody.receipt);
         expect(secondBody[list].rows[0][key]).toBe(firstKey);
 
         const wrongTime = time.includes("from=")

@@ -72,8 +72,9 @@ check test "$temporary" = "$ACTIVITY_PREVIEW_MEMORY_DIR/tmp"
 check test -d "$temporary"
 check test ! -L "$temporary"
 check test "$port" = 8790
-# The Timeline read of the activation. FIXTURE_SUMMARY: ok, crash (read workers fail),
-# warming-once, warming, or model-unavailable (no generation yet).
+# The Timeline read of the activation. FIXTURE_SUMMARY: ok, no-generation (200 without one),
+# crash (read workers fail), warming-once, warming, model-building or model-unavailable (no
+# generation yet; the first refresh still runs, or it failed).
 if [[ $read_out == yes ]]; then
     [[ $url == *'/api/timeline/summary?hours=24' ]]
     [[ $header == 'Tailscale-User-Login: activity-preview-probe@localhost' ]]
@@ -83,8 +84,10 @@ if [[ $read_out == yes ]]; then
     fi
     case $mode in
         ok) printf '{"receipt":{"generation":"g1"}}\n200 ' ;;
+        no-generation) printf '{"receipt":{}}\n200 ' ;;
         crash) printf '{"error":{"code":"unavailable","message":"No read worker."}}\n503 ' ;;
         warming) printf '{"error":{"code":"warming","message":"Building."}}\n503 1' ;;
+        model-building) printf '{"error":{"code":"model_building","message":"Building."}}\n503 10' ;;
         model-unavailable) printf '{"error":{"code":"model_unavailable","message":"No refresh."}}\n503 ' ;;
     esac
     exit 0
@@ -352,11 +355,25 @@ if FIXTURE_SUMMARY=warming ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$active
 fi
 expect_current "$other" "$active"
 fixture systemctl --user reset-failed legion-activity-preview.service
+# A 200 without a generation is no Timeline answer, and on a kept read model "no generation yet"
+# means the release lost it: each is refused.
+for mode in no-generation model-building model-unavailable; do
+    if FIXTURE_SUMMARY=$mode ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$active" 2>/dev/null; then
+        printf 'FAIL: activated a release whose Timeline read answered %s on a kept read model\n' "$mode" >&2
+        exit 1
+    fi
+    expect_current "$other" "$active"
+    fixture systemctl --user reset-failed legion-activity-preview.service
+done
 # On an empty read model, a release that is still building its first data set is accepted.
 mv -- "$memory/read-model.sqlite" "$tmp/model.saved"
 FIXTURE_SUMMARY=warming ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$active" > /dev/null
 expect_current "$active" "$other"
 FIXTURE_SUMMARY=model-unavailable ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$other" > /dev/null
+expect_current "$other" "$active"
+FIXTURE_SUMMARY=model-building ACTIVITY_PREVIEW_READ_SECONDS=2 run activate "$active" > /dev/null
+expect_current "$active" "$other"
+run rollback > /dev/null
 expect_current "$other" "$active"
 mv -- "$tmp/model.saved" "$memory/read-model.sqlite"
 

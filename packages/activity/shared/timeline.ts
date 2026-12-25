@@ -79,7 +79,38 @@ const measures = {
   activityThrough: timestampSchema.nullable(),
 };
 const evidence = z.enum(["title", "folder", "parent", "claim", "experiment_path", "trial_folder"]);
-const marks = z.array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) }));
+/**
+ * A lane's marks: at most one per bucket, the event a lane draws there. A pull request event wins
+ * over an alert (a compaction, a failure or a request for changes); other events are not drawn,
+ * so they are not sent. The inspector lists every event of a bucket from `/api/timeline/markers`.
+ */
+const marks = z
+  .array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) }))
+  .refine((list) => new Set(list.map(({ bucket }) => bucket)).size === list.length, {
+    message: "One mark per bucket",
+  });
+
+/** The tone a lane draws for an event kind; `other` events are not drawn. */
+export function markerTone(kind: string): "delivery" | "alert" | "other" {
+  if (kind.startsWith("pull.")) return "delivery";
+  if (/compaction|fail|changes[-_ ]requested/i.test(kind)) return "alert";
+  return "other";
+}
+
+/** The marks a lane draws: per bucket, the first delivery event, else the first alert. */
+export function laneMarks(events: readonly { bucket: number; kind: string }[]) {
+  const chosen = new Map<number, { bucket: number; kind: string; delivery: boolean }>();
+  for (const { bucket, kind } of events) {
+    const tone = markerTone(kind);
+    if (tone === "other") continue;
+    const current = chosen.get(bucket);
+    if (!current || (tone === "delivery" && !current.delivery))
+      chosen.set(bucket, { bucket, kind, delivery: tone === "delivery" });
+  }
+  return [...chosen.values()]
+    .sort((a, b) => a.bucket - b.bucket)
+    .map(({ bucket, kind }) => ({ bucket, kind }));
+}
 const sourceLink = z
   .string()
   .refine((text) => {
@@ -179,9 +210,41 @@ export const timelineSchema = summarySchema
         row.marks.every((mark) => mark.bucket < density.length)
     );
   });
+/**
+ * A later page of the Timeline ("Load more"): only its rows and the selection's receipt. The
+ * first page carries the totals and the density, which do not change between pages.
+ */
+export const timelineMoreSchema = z
+  .strictObject({
+    receipt: receiptSchema,
+    issues: pageSchema(issueRowSchema),
+    experiments: pageSchema(experimentRowSchema).optional(),
+  })
+  .refine(({ issues, experiments, receipt }) =>
+    receipt.scope.kind === "experiments"
+      ? experiments !== undefined && issues.rows.length === 0 && issues.next === null
+      : experiments === undefined
+  );
+/** Any page of the Timeline: the first has the totals, later pages only rows. */
+export const timelinePageSchema = z.union([timelineSchema, timelineMoreSchema]);
+const agentHours = z.strictObject({ activeMs: count, sessions: count }).nullable();
+const issueHoursSchema = z
+  .strictObject({
+    own: agentHours,
+    subagents: agentHours,
+    sharedSessionMs: count,
+  })
+  .refine(
+    ({ own, subagents, sharedSessionMs }) =>
+      sharedSessionMs <= (own?.activeMs ?? 0) + (subagents?.activeMs ?? 0)
+  );
+
+export type IssueHours = z.infer<typeof issueHoursSchema>;
+
 export const rolesSchema = z.strictObject({
   receipt: receiptSchema,
   roles: z.array(roleRowSchema),
+  issueHours: issueHoursSchema.optional(),
 });
 export const sessionsSchema = z.strictObject({
   receipt: receiptSchema,
@@ -204,6 +267,7 @@ export type Marker = z.infer<typeof markerSchema>;
 export type Entry = z.infer<typeof entrySchema>;
 export type Summary = z.infer<typeof summarySchema>;
 export type Timeline = z.infer<typeof timelineSchema>;
+export type TimelinePage = z.infer<typeof timelinePageSchema>;
 export type Roles = z.infer<typeof rolesSchema>;
 export type Sessions = z.infer<typeof sessionsSchema>;
 export type Markers = z.infer<typeof markersSchema>;

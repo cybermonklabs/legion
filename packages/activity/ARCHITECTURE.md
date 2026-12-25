@@ -22,13 +22,17 @@ The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that w
 So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
 At the deadline the request ends; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads; in the model lane the idle spare takes the next request, and in the store lane, which has no spare, the next store read waits for the new worker.
 A request past its deadline never answers 504: it answers 503 `busy` with `Retry-After: 2`, for every route, pooled or in the main process.
-A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries `unavailable` and `busy` reads again at most three times, and `warming` reads until warming ends.
+A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries `unavailable` and `busy` reads again at most three times, and `warming` and `model_building` reads until they end.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s; each lane counts its own failed starts.
 The service serves once one model-lane worker has loaded the read model (a store-lane worker alone cannot read it), but `/healthz` answers 503 `warming` until every model-lane worker and one store-lane worker have loaded, so a pod first takes traffic only with its spare ready.
 After that, `/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
 When model-lane workers stop before any has loaded, the start answers `/healthz` and data requests with 503 `unavailable` and the count of tries, so nothing waits for a load that keeps failing.
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
+On an empty read model, such as after a reboot of a host that keeps it in memory, the writer then builds the first generation, which takes minutes.
+Until it publishes, a read worker answers a data request 503 `model_building`, and the main process turns a ready `/healthz` answer and that answer into 503 `warming` with the writer's last stage (`Step 3 of 18: reading issues`), the time since the writer started and `Retry-After: 10`; the page shows these words in a banner while its reads wait.
+If a refresh fails before the first generation, the read worker answers 503 `model_unavailable`, and `/healthz` answers 503 `unavailable` and data requests 503 `model_unavailable`, each with the failure's reason and when the next try runs, or that it runs now, so nothing waits on a build that failed.
+The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands. Once it sees a generation it stops reading.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
 After each publish the writer tries to truncate the write-ahead log so it releases the pages held by that generation.
 Size the memory-backed volume for the read model and the write-ahead log.
@@ -50,11 +54,18 @@ That rule holds for the core's own reads.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
-`surface_preparations` records each surface's last kept generation, the UTC time its data is complete from, and its last failure.
-The coverage notice shows when an older generation supplied the data or when earlier times are still loading.
-A first fill larger than the budget publishes completed parts newest first.
+`surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
+A first fill larger than the budget goes in parts, newest first.
+Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
+The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
+A completion can leave time for the next surface.
+History reads in short statements against the committed cut.
+Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
+History failure keeps current data and its age.
+Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
+The note shows only in a selection that can hold that project's issues: that project, an issue scope with one of its issues, or all projects; the reader finds the note's project from `stage_marks_missing`, not from the sentence.
 The reader retries only an unavailable store, so a read the store refuses costs one try; after a read finds the store not answering (past those retries), the other projects are marked missing without a read, so an outage does not hold the writer for each project in turn.
 A missing measure would make numbers wrong, so every other core read keeps the rule above.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: for the core's reads, five tries over about two minutes, at the same pinned cut; for a surface step's reads, four tries over 17 s at most, so a refusal fails only that surface inside its budget.
@@ -86,12 +97,10 @@ A session row shows the session's observed span, not the start and end of its me
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
 The reader refuses a generation that a writer without observed spans published, until the next refresh.
 
-Issue hours uses the same membership periods and incomplete-work check as Timeline.
-Active effort counts model and tool intervals.
-Waiting time stays separate.
-The refresh keeps active attribution only where the stored split and certified intervals determine it.
-The issue-hours response accounts for the row's active effort from included and omitted sessions.
-Each issue or scope counts a selected session once.
+The Timeline roles response groups the issue row's measured active effort and counts its working sessions by issue membership.
+A title or claim counts as the issue's own tie. A parent tie counts as inherited even when the subagent also shares the folder.
+The panel also shows the measured work of sessions with a tie to another issue in the window.
+That amount is part of the issue row, and the tree still counts the session and its work once.
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
@@ -117,18 +126,30 @@ An unchanged session can extend its current certificate without an interval read
 While a session waits, an eligible result at or below the saved revision can keep its verified sums.
 When only an older revision is available, that reuse ends at the earlier window's measured boundary.
 A non-usage reset blocks recovery until a successful revision covers the reset's committed load.
+The writer reads recovery work newest first and spends at most 30 seconds per refresh on its proof, size, and interval reads and staging.
+Ordinary source reads do not use this budget.
+After a failed recovery read, the writer keeps verified sums within their previous covered bounds and marks the session incomplete.
+An older eligible result leaves that session incomplete.
+The writer retries until it can read the saved revision or a newer one.
 A generation from an earlier artifact has no work sums, so the next refresh rebuilds them in full.
 The migration to work sums empties the raw interval tables and clears the earlier proof column, so a rolled-back reader reports unmeasured work, not zero.
 A rolled-back writer refills those tables; the next full refresh of this writer empties them again.
 Other pending sessions on the same host do not disqualify a certified session.
-A host's interval receipt counts member sessions in the window for which the writer publishes no certified work frontier.
+A host's interval receipt counts member sessions with missing work or a failed recovery read in the window.
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
-Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
+Rows and totals mark a session incomplete after a failed recovery read or when it has no certified time.
+They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
 The import's lag marks no session: the page states it once, as the time activity is measured through.
+A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
+A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
+When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
+An idle host's transcript line in the coverage panel says since when it has no new records.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
-The browser plots pull request and alert marks, and keeps ordinary events in the inspector.
+The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
+Issues and experiments are ordered by their active effort in the window.
+At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.
@@ -181,8 +202,12 @@ A session's inspector starts reading the first transcript page when it opens, an
    The writer runs that function in a savepoint inside the transaction that publishes the core generation. Write only the surface's own tables.
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
+   A surface with `prepareHistory` uses its foreground step to refresh current and already recorded data.
+   Register at most one history step per surface.
+   The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no part is ready.
+   Paginated and cached reads of a partial surface include its checkpoint as well as the generation.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
-   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind (as issue time does).
+   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
@@ -195,10 +220,6 @@ A session's inspector starts reading the first transcript page when it opens, an
    The child and the main process exchange structured-clone messages over the channel.
    Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
    The child exits when the service stops.
-
-7. Export a default component from `web/src/surfaces/<name>/timeline-roles.tsx` to add details to a Timeline issue.
-   Timeline mounts it after the expanded issue's role and session rows.
-   The component receives `selection`, `issue`, and `generation` from Timeline so a detail read can use the same window and generation as the issue row.
 
 A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.

@@ -1,5 +1,7 @@
 import { Button } from "@legion/design/ui";
+import { useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
+import { dataAge } from "./data-age";
 
 const receiptTime = new Intl.DateTimeFormat("en-GB", {
   month: "short",
@@ -16,7 +18,7 @@ const surfaceDay = new Intl.DateTimeFormat("en-GB", {
 
 /**
  * The sentences that say how a surface page's own data stands: from when and why, when it is
- * older than the generation; and from when it is complete, while earlier records load.
+ * older than the generation; and from which time it is complete, while earlier data loads.
  */
 export function surfaceDataText(data: Receipt["surfaceData"]) {
   if (!data) return { age: null, loading: null };
@@ -26,13 +28,15 @@ export function surfaceDataText(data: Receipt["surfaceData"]) {
       : data.dataFrom === null
         ? `This page has no data yet: ${data.reason}.`
         : `This page's data is from ${receiptTime.format(Date.parse(data.dataFrom))} UTC: ${data.reason}.`;
-  const completeFrom = data.completeFrom === null ? null : Date.parse(data.completeFrom);
-  const loading =
-    completeFrom === null
-      ? null
-      : completeFrom % 86_400_000 === 0
-        ? `Data from ${surfaceDay.format(completeFrom)}; earlier days are loading.`
-        : `Data from ${receiptTime.format(completeFrom)} UTC; earlier hours are loading.`;
+  if (data.completeFrom === null) return { age, loading: null };
+  const at = Date.parse(data.completeFrom);
+  const dayBoundary = at % 86_400_000 === 0;
+  const from = dayBoundary
+    ? surfaceDay.format(at)
+    : `${receiptTime.format(Math.ceil(at / 60_000) * 60_000)} UTC`;
+  const loading = data.historyError
+    ? `Data from ${from}. Earlier days could not be loaded: ${data.historyError}.`
+    : `Data from ${from}; earlier ${dayBoundary ? "days" : "hours"} are loading.`;
   return { age, loading };
 }
 
@@ -58,6 +62,27 @@ export function LoadError({
         {action}
       </Button>
     </div>
+  );
+}
+
+/** The clock, read again every `intervalMs`, so an age on the page grows while it is open. */
+function useNow(intervalMs: number) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+/** The data's age against the limit the server states for its generation. */
+function DataAge({ receipt }: { receipt: Receipt }) {
+  const age = dataAge(receipt, useNow(30_000));
+  if (!age) return null;
+  return age.old ? (
+    <strong className="data-old">{age.text}</strong>
+  ) : (
+    <span className="data-age">{age.text}</span>
   );
 }
 
@@ -89,6 +114,7 @@ export function CoverageNotice({
           </span>
         )}
         {surface.loading && <span className="surface-loading">{surface.loading}</span>}
+        <DataAge receipt={receipt} />
       </summary>
       <div className="coverage-detail">
         {receipt.refreshError && (
