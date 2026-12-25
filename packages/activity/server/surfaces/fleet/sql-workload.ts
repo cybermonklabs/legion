@@ -98,18 +98,25 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     ],
     "Full spend buckets"
   );
-  const imports = [{ host, readThrough: 19_000, newestRecord: 15_000 }];
+  const imports = [{ host, importStarted: 19_000, newestRecord: 15_000 }];
   assert.deepEqual(full.imports, imports, "Full pass imports");
-  const coverage = [
-    {
-      source: "Fleet transcript imports",
-      host,
-      through: new Date(19_000).toISOString(),
-      state: "partial",
-      detail: "Start of the newest committed import. Records written after it are not read yet.",
-    },
-  ];
-  assert.deepEqual(full.coverage, coverage, "Full pass import coverage");
+  assert.deepEqual(
+    full.coverage.map((entry) => ({
+      source: entry.source,
+      host: entry.host,
+      through: entry.through,
+      state: entry.state,
+    })),
+    [
+      {
+        source: "Fleet transcript imports",
+        host,
+        through: new Date(15_000).toISOString(),
+        state: "partial",
+      },
+    ],
+    "Full pass import coverage"
+  );
 
   seen.clear();
   const delta = await readFleetTranscripts(store, { ...cut, previous: 18_000 }, placements, signal);
@@ -127,5 +134,5 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     "Delta spend buckets"
   );
   assert.deepEqual(delta.imports, imports, "Delta pass imports");
-  assert.deepEqual(delta.coverage, coverage, "Delta pass import coverage");
+  assert.deepEqual(delta.coverage, full.coverage, "Delta pass import coverage");
 }

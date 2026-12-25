@@ -21,8 +21,8 @@ const callSchema = z
   })
   .nullable();
 
-// silence: the longest gap between a session's last record and its host's read time first.
-// latest: the newest record first. Sessions with no record come last in both.
+// silence: the longest gap between a session's last record and its host's newest imported record
+// first. latest: the newest record first. Sessions with no record come last in both.
 export const rosterOrders = ["silence", "latest"] as const;
 
 export const fleetRowSchema = z.strictObject({
@@ -35,7 +35,6 @@ export const fleetRowSchema = z.strictObject({
   memory: z.string().nullable(),
   issueKeys: z.array(issueKeySchema),
   activity: activitySchema,
-  readThrough: timestampSchema.nullable(),
   call: callSchema,
   firstEvent: activitySchema,
   starter: starterSchema,
@@ -56,7 +55,7 @@ export const fleetSchema = z.strictObject({
   hosts: z.array(
     z.strictObject({
       host: key,
-      readThrough: timestampSchema,
+      importStarted: timestampSchema,
       newestRecord: timestampSchema.nullable(),
       behind: z.boolean(),
       sessions: z.int().nonnegative(),

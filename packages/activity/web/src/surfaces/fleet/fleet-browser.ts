@@ -33,7 +33,6 @@ const stale: FleetRow = {
   memory: "16 GiB",
   issueKeys: ["TEST-1"],
   activity: { at: old, kind: "tool_result" },
-  readThrough: read,
   call: { at: old, tool: "get-job", firstAt: from, repeats: 4, arguments: null },
   firstEvent: { at: from, kind: "assistant" },
   starter: null,
@@ -51,7 +50,6 @@ const boxRow: FleetRow = {
   memory: null,
   issueKeys: ["TEST-2"],
   activity: { at: from, kind: "assistant" },
-  readThrough: to,
   call: null,
   firstEvent: null,
   starter: null,
@@ -66,7 +64,6 @@ const missing: FleetRow = {
   title: "Read missing import",
   kind: "pod",
   activity: null,
-  readThrough: null,
   importHost: null,
   call: {
     at: "2026-01-01T11:00:00.000Z",
@@ -162,14 +159,14 @@ function respond(url: URL): { status: number; body: unknown } {
         : [
             {
               host: "archive-host",
-              readThrough: read,
+              importStarted: read,
               newestRecord: old,
               behind: true,
               sessions: 1,
             },
             {
               host: "build-box",
-              readThrough: to,
+              importStarted: to,
               newestRecord: to,
               behind: false,
               sessions: all ? 49 : 1,
@@ -273,12 +270,9 @@ try {
   const roster = (title: string) => evaluate(`${row(title)}.textContent`);
   assert.match(
     String(await roster(stale.title)),
-    /Tool result.*No record since.*data read through.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown.*First recorded event: Assistant output/s
+    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown.*First recorded event: Assistant output/s
   );
-  assert.match(
-    String(await roster(boxRow.title)),
-    /Assistant output.*No record since.*data read through/s
-  );
+  assert.match(String(await roster(boxRow.title)), /Assistant output.*Last imported record/s);
   assert.match(
     String(await roster(missing.title)),
     /No imported transcript.*old-check.*Repeat count unknown/s
@@ -300,7 +294,7 @@ try {
     ),
     true
   );
-  await click("Newest record");
+  await click("Newest record first");
   await browser(
     "wait",
     "--timeout",
@@ -310,7 +304,7 @@ try {
   );
   assert.equal(await evaluate('new URLSearchParams(location.search).get("order")'), "latest");
   assert.equal(requests.at(-1)?.searchParams.get("order"), "latest");
-  await click("Longest without a record");
+  await click("Oldest record first");
   await browser(
     "wait",
     "--timeout",

@@ -39,10 +39,11 @@ export interface FleetSpend {
   members: { host: string; id: string; batch: number }[];
   buckets: FleetSpendBucket[];
 }
-// readThrough: start of the host's newest committed import; a batch holds the lines written before it starts.
+// An import can hold a file only up to some time before it starts, and the store keeps no read point
+// for a file: the newest record is how far the data shows that the host was read.
 export interface FleetImport {
   host: string;
-  readThrough: number;
+  importStarted: number;
   newestRecord: number | null;
 }
 export interface FleetTranscripts {
@@ -587,20 +588,24 @@ export async function readFleetTranscripts(
   for (const batch of chunks(hosts, 200)) {
     for await (const row of read(importsSql, { hosts: batch }, importRow, "import")) {
       if (hosts.has(row.host) && row.through < observedAt)
-        imports.push({ host: row.host, readThrough: row.through, newestRecord: row.newestRecord });
+        imports.push({
+          host: row.host,
+          importStarted: row.through,
+          newestRecord: row.newestRecord,
+        });
     }
   }
   for (const host of hosts) {
-    const through = imports.find((entry) => entry.host === host)?.readThrough;
+    const newest = imports.find((entry) => entry.host === host)?.newestRecord ?? null;
     coverage.push({
       source: "Fleet transcript imports",
       host,
-      through: through === undefined ? null : new Date(through).toISOString(),
-      state: through === undefined ? "unknown" : through >= cut.to ? "complete" : "partial",
+      through: newest === null ? null : new Date(newest).toISOString(),
+      state: newest === null ? "unknown" : "partial",
       detail:
-        through === undefined
-          ? "No committed import from this host before this observation."
-          : "Start of the newest committed import. Records written after it are not read yet.",
+        newest === null
+          ? "No imported record from this host before this observation."
+          : "Newest record imported from this host. A session can have newer records that are not imported yet.",
     });
   }
   for (const host of partialHosts)

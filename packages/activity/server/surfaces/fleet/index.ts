@@ -128,14 +128,14 @@ function hostRows(
     .flatMap(({ host, sessions }) => {
       const entry = imports.get(host);
       if (!entry) return [];
-      const { readThrough, newestRecord } = entry;
+      const { importStarted, newestRecord } = entry;
       const behind =
-        snapshot.callTo - readThrough > behindMs ||
-        (newestRecord !== null && readThrough - newestRecord > behindMs);
+        snapshot.callTo - importStarted > behindMs ||
+        (newestRecord !== null && importStarted - newestRecord > behindMs);
       return [
         {
           host,
-          readThrough: iso(readThrough),
+          importStarted: iso(importStarted),
           newestRecord: newestRecord === null ? null : iso(newestRecord),
           behind,
           sessions,

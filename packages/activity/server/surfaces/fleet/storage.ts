@@ -11,8 +11,8 @@ import {
   spendBucketMs,
 } from "./transcripts";
 
-// A host's data is behind when it was read longer ago than this before the cut, or when its newest
-// record is this much older than its read time.
+// A host's data is behind when its newest import started longer ago than this before the cut, or
+// when its newest record is this much older than that start.
 export const behindMs = 60 * 60_000;
 const unranked = Number.MAX_SAFE_INTEGER;
 
@@ -128,8 +128,8 @@ export function prepareFleetWrite(
     const mapKey = key({ host: record.placementHost, id: record.id });
     mapped.set(mapKey, mapped.has(mapKey) ? null : node);
   }
-  const readThrough = new Map(
-    transcripts.imports.map(({ host, readThrough }) => [host, readThrough])
+  const newestByHost = new Map(
+    transcripts.imports.map(({ host, newestRecord }) => [host, newestRecord])
   );
   const roster = runtime.placements.map((placement) => {
     const node = nodes.get(key(placement)) ?? mapped.get(key(placement)) ?? null;
@@ -137,7 +137,7 @@ export function prepareFleetWrite(
     const recorded = record?.activity;
     const call = record?.call;
     const latest = Math.max(recorded?.at ?? -Infinity, call?.at ?? -Infinity);
-    const through = record ? (readThrough.get(record.host) ?? null) : null;
+    const newest = record ? (newestByHost.get(record.host) ?? null) : null;
     const { startedAt: _started, ...fields } = placement;
     const first = record?.first ?? null;
     const row: Omit<FleetRow, "issueKeys"> = {
@@ -147,7 +147,6 @@ export function prepareFleetWrite(
         latest === -Infinity
           ? null
           : { at: atIso(latest), kind: recorded?.at === latest ? recorded.kind : "tool_call" },
-      readThrough: iso(through),
       call: call ? { ...call, at: atIso(call.at), firstAt: iso(call.firstAt) } : null,
       firstEvent: first && { at: atIso(first.at), kind: first.kind },
       starter: starter(first),
@@ -159,9 +158,9 @@ export function prepareFleetWrite(
     return {
       row,
       sourceHost: record?.host ?? null,
-      // Longest gap between the last record and the host's read time first, so the sort cannot
-      // mistake a host whose data is behind for an agent with nothing to do.
-      silenceRank: known && through !== null ? latest - through : unranked,
+      // Measured from the host's newest imported record, so a host whose imports lag does not
+      // fill the top of the roster.
+      silenceRank: known && newest !== null ? latest - newest : unranked,
       latestRank: known ? -latest : unranked,
     };
   });

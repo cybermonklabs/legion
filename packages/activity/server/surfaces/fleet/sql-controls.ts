@@ -292,7 +292,7 @@ const controls = {
     replace: "",
     assertion: "Latest live activity",
   },
-  "read-through": {
+  "import-start": {
     find: "max(started_at) AS through FROM transcripts.load_starts",
     replace: "max(loaded_at) AS through FROM transcripts.loads FINAL",
     assertion: "Full pass imports",
