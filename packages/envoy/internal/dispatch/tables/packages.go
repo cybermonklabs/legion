@@ -27,6 +27,29 @@ type Package struct {
 	Files []string
 }
 
+// PackageRootThrough returns an implicit package-root pattern whose starting path
+// may be alias or lie below it, or an empty string if there is no such root.
+func PackageRootThrough(alias string) string {
+	for _, root := range packageRoots {
+		pattern, name := root, alias
+		for {
+			rootPart, rootRest, rootMore := strings.Cut(pattern, "/")
+			aliasPart, aliasRest, aliasMore := strings.Cut(name, "/")
+			if matched, err := path.Match(rootPart, aliasPart); err != nil || !matched {
+				break
+			}
+			if !aliasMore {
+				return root
+			}
+			if !rootMore {
+				break
+			}
+			pattern, name = rootRest, aliasRest
+		}
+	}
+	return ""
+}
+
 func (s *Set) Packages() ([]Package, error) {
 	var roots []string
 	for _, root := range packageRoots {

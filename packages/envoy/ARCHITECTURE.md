@@ -174,7 +174,9 @@ The three share one module, which pins their dependency versions, and one image;
   Its input skeleton preserves the checkout checker's source set, including build-ignored files and Bazel-excluded directories; target selection retains their original source identities.
   One inventory supplies original-source selector groups and skipped Envoy directory aliases.
   The test consumes the sorted alias list as JSON in its required environment attribute, so alias membership affects target selection even when no source is copied.
-  A skipped directory alias that a module claim may read must be represented or refused as an incomplete input, never treated as an unmatched claim.
+  A skipped directory alias that an explicit module claim or an implicit checker starting root may read must be represented or refused as an incomplete input.
+  The starting-root matcher uses the same root patterns as checkout traversal, without requiring an omitted alias to exist in the reconstructed tree.
+  Unrelated aliases and unclaimed aliases nested below starting roots remain outside that traversal.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.

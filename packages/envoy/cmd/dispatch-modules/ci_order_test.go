@@ -110,6 +110,11 @@ func checkSkippedAliases(root, metadata string) error {
 		return err
 	}
 	var problems []error
+	for _, alias := range aliases {
+		if pattern := tables.PackageRootThrough(alias); pattern != "" {
+			problems = append(problems, fmt.Errorf("implicit package root %q may read through skipped source alias %q; the CI input tree cannot represent that source", pattern, alias))
+		}
+	}
 	for _, claim := range set.ModuleClaims() {
 		for _, alias := range aliases {
 			if claimCrossesAlias(claim, alias) {
@@ -186,6 +191,7 @@ func TestModuleOrderRejectsClaimedSkippedAliases(t *testing.T) {
 	const parentAlias = tables.EnvoyTree + "/internal/dispatch/rank/bridge"
 	for _, tc := range []struct {
 		name, claim, metadata, want string
+		rootPattern                 string
 		physical                    bool
 	}{
 		{name: "an exact file claim through an alias", claim: alias + "/bad.go", metadata: `["` + alias + `"]`, want: alias + "/bad.go"},
@@ -194,6 +200,13 @@ func TestModuleOrderRejectsClaimedSkippedAliases(t *testing.T) {
 		{name: "a directory claim below an alias", claim: alias + "/nested", metadata: `["` + alias + `"]`, want: alias + "/nested"},
 		{name: "a claim below an excluded root alias", claim: rootAlias + "/demo/bad.go", metadata: `["` + rootAlias + `"]`, want: rootAlias},
 		{name: "an ordinary parent alias above excluded source", claim: parentAlias + "/node_modules/demo/bad.go", metadata: `["` + parentAlias + `"]`, want: parentAlias},
+		{name: "an exact implicit starting root", metadata: `["packages/envoy/dispatchwire"]`, want: "packages/envoy/dispatchwire", rootPattern: "packages/envoy/dispatchwire"},
+		{name: "a wildcard implicit starting root", metadata: `["packages/envoy/cmd/dispatch-shadow"]`, want: "packages/envoy/cmd/dispatch-shadow", rootPattern: "packages/envoy/cmd/dispatch*"},
+		{name: "an empty wildcard suffix at an implicit root", metadata: `["packages/envoy/cmd/dispatch"]`, want: "packages/envoy/cmd/dispatch", rootPattern: "packages/envoy/cmd/dispatch*"},
+		{name: "an alias above an exact implicit root", metadata: `["packages/envoy/internal"]`, want: "packages/envoy/internal", rootPattern: "packages/envoy/internal/dispatch"},
+		{name: "an alias above a wildcard implicit root", metadata: `["packages/envoy/cmd"]`, want: "packages/envoy/cmd", rootPattern: "packages/envoy/cmd/dispatch*"},
+		{name: "an unrelated command alias", metadata: `["packages/envoy/cmd/ordinary-shadow"]`},
+		{name: "a nonstarting alias nested below an implicit root", metadata: `["packages/envoy/cmd/dispatch-shadow/nested"]`},
 		{name: "missing metadata", want: "MODULE_ORDER_SKIPPED_ALIASES is required"},
 		{name: "an explicit empty alias list", metadata: "[]"},
 		{name: "metadata that is not an array", metadata: "null", want: "JSON array"},
@@ -240,6 +253,18 @@ func TestModuleOrderRejectsClaimedSkippedAliases(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("checkSkippedAliases returned %v; want %q", err, tc.want)
+			}
+			if tc.rootPattern != "" {
+				var rootRefusal string
+				for line := range strings.Lines(err.Error()) {
+					if strings.Contains(line, fmt.Sprintf("%q", tc.rootPattern)) && !strings.Contains(line, ".md") {
+						rootRefusal = line
+						break
+					}
+				}
+				if rootRefusal == "" || !strings.Contains(rootRefusal, tc.want) {
+					t.Fatalf("implicit-root refusal loses its root pattern or alias, or invents a module note: %v", err)
+				}
 			}
 			if tc.claim != "" && (!strings.Contains(err.Error(), tc.claim) || !strings.Contains(err.Error(), "dispatch-lib.md") || !strings.Contains(err.Error(), "skipped source alias")) {
 				t.Fatalf("alias refusal loses the claim or its owning note: %v", err)
