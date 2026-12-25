@@ -368,6 +368,12 @@ async function drawsEveryThreadInBounds(
     await expect
       .soft(threadRows(page), "the list let a row go after it drew every thread")
       .toHaveCount(walked.length);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Performance.enable");
+    const metricsBefore = (await cdp.send("Performance.getMetrics")).metrics;
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.setSamplingInterval", { interval: 250 });
+    await cdp.send("Profiler.start");
     const openedAt = await pressAndWatch(
       threadRow(page, seed.largest.id).getByRole("link"),
       {
@@ -377,6 +383,73 @@ async function drawsEveryThreadInBounds(
       seed.largest.entries
     );
     const opened = await drawnInPage(page);
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 1_500)));
+    const { profile } = await cdp.send("Profiler.stop");
+    const metricsAfter = (await cdp.send("Performance.getMetrics")).metrics;
+    const metricDelta = metricsAfter
+      .map((after) => {
+        const before = metricsBefore.find((one) => one.name === after.name)?.value ?? 0;
+        return `${after.name}=${Math.round((after.value - before) * (after.name.endsWith("Duration") ? 1000 : 1))}`;
+      })
+      .join(" ");
+    console.log(`DIAG metrics delta over the record open: ${metricDelta}`);
+    const byId = new Map(profile.nodes.map((node) => [node.id, node]));
+    const parentOf = new Map<number, number>();
+    for (const node of profile.nodes) for (const child of node.children ?? []) parentOf.set(child, node.id);
+    const tick = new Map<number, number>();
+    const deltas = profile.timeDeltas ?? [];
+    (profile.samples ?? []).forEach((id, index) => {
+      tick.set(id, (tick.get(id) ?? 0) + (deltas[index + 1] ?? 0) / 1000);
+    });
+    const self = new Map<string, { ms: number; frame: (typeof profile.nodes)[number]["callFrame"] }>();
+    const total = new Map<string, { ms: number; frame: (typeof profile.nodes)[number]["callFrame"] }>();
+    for (const [id, ms] of tick) {
+      const node = byId.get(id);
+      if (node === undefined) continue;
+      const key = (frame: typeof node.callFrame) =>
+        `${frame.functionName || "(anon)"} ${frame.url.split("/").pop()}:${frame.lineNumber}:${frame.columnNumber}`;
+      const one = self.get(key(node.callFrame)) ?? { frame: node.callFrame, ms: 0 };
+      one.ms += ms;
+      self.set(key(node.callFrame), one);
+      const seen = new Set<string>();
+      for (let at: number | undefined = id; at !== undefined; at = parentOf.get(at)) {
+        const up = byId.get(at);
+        if (up === undefined) break;
+        const k = key(up.callFrame);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const sum = total.get(k) ?? { frame: up.callFrame, ms: 0 };
+        sum.ms += ms;
+        total.set(k, sum);
+      }
+    }
+    await cdp.send("Debugger.enable");
+    const sources = new Map<string, string>();
+    const snippet = async (frame: (typeof profile.nodes)[number]["callFrame"]) => {
+      if (frame.scriptId === "0" || frame.url === "") return "";
+      if (!sources.has(frame.scriptId)) {
+        try {
+          sources.set(
+            frame.scriptId,
+            (await cdp.send("Debugger.getScriptSource", { scriptId: frame.scriptId })).scriptSource
+          );
+        } catch {
+          sources.set(frame.scriptId, "");
+        }
+      }
+      const lines = (sources.get(frame.scriptId) ?? "").split("\n");
+      const line = lines[frame.lineNumber] ?? "";
+      return line.slice(Math.max(0, frame.columnNumber - 40), frame.columnNumber + 160).replace(/\s+/g, " ");
+    };
+    for (const [label, table] of [
+      ["self", self],
+      ["total", total],
+    ] as const) {
+      const top = [...table.entries()].sort((one, two) => two[1].ms - one[1].ms).slice(0, 40);
+      for (const [key, { frame, ms }] of top) {
+        console.log(`DIAG ${label} ${Math.round(ms)} ms ${key} :: ${await snippet(frame)}`);
+      }
+    }
     const tasks = await longTasksFrom(page, pressedAt);
     const pagesRead = await watch.pages();
 
