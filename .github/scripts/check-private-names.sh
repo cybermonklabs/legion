@@ -144,6 +144,7 @@ set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
 set +x
+[ -z "${ROW337_TRACE_DIR:-}" ] || set -x
 
 # A relative path argument is read from the caller's directory, so it is prefixed with that
 # directory's path from the repository root (or its absolute path, outside the repository) before

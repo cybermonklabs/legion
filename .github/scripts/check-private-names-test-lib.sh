@@ -37,6 +37,84 @@ tee_pid=$!
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
+# Scratch measurement (row 337), not for merging. --row337-hogs=<n> starts n busy loops on the
+# harness's CPUs, each ending with the harness; every case, and every call of the helpers wrapped at
+# the end of this file, writes a ROW337 line to the real stderr (fd 4: the test's log, not the self
+# log); --row337-trace traces each bash script started after this point into
+# $TEST_TMPDIR/row337-trace, and the exit writes the time, shell, line and first word of each traced
+# command, gzipped and base64-encoded, on one ROW337Z line.
+row337_hogs=0 row337_trace=no
+for row337_arg in "$@"; do
+  case $row337_arg in
+    --row337-hogs=*) row337_hogs=${row337_arg#*=} ;;
+    --row337-trace) row337_trace=yes ;;
+  esac
+done
+row337_line() {
+  local IFS=$'\t'
+  printf 'ROW337\t%s\n' "$*" >&4
+}
+row337_snap() {
+  local f l
+  row337_t=$EPOCHREALTIME
+  read -r -a f < "/proc/$$/stat"
+  row337_c=$((f[15] + f[16])) row337_s=$((f[13] + f[14]))
+  read -r _ _ _ _ l < /proc/loadavg
+  row337_p=$l
+}
+row337_cpus=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)
+row337_pids=()
+for ((row337_i = 0; row337_i < row337_hogs; row337_i++)); do
+  sh -c 'while kill -0 "$PPID" 2> /dev/null; do :; done' < /dev/null > /dev/null 2>&1 3>&- 4>&- &
+  row337_pids+=("$!")
+done
+(
+  while sleep 5 4>&-; do
+    read -r row337_l1 _ < /proc/loadavg
+    row337_line loadavg "$EPOCHREALTIME" "$row337_l1"
+  done
+) < /dev/null > /dev/null 2>&1 3>&- &
+row337_sampler=$!
+if [ "$row337_trace" = yes ]; then
+  export ROW337_TRACE_DIR="$TEST_TMPDIR/row337-trace"
+  mkdir -p "$ROW337_TRACE_DIR"
+  cat > "$TEST_TMPDIR/row337-env.sh" << 'ENV'
+exec {ROW337_FD}>> "$ROW337_TRACE_DIR/$BASHPID"
+BASH_XTRACEFD=$ROW337_FD
+PS4='+@${EPOCHREALTIME}@${BASHPID}@${BASH_SOURCE[0]##*/}:${LINENO}@ '
+set -x
+ENV
+  export BASH_ENV="$TEST_TMPDIR/row337-env.sh"
+fi
+row337_snap
+row337_line start "$row337_t" "hogs:$row337_hogs" "cpus:$row337_cpus" "$(< /proc/loadavg)" "trace:$row337_trace" \
+  "self:$row337_s" "children:$row337_c" "lastpid:$row337_p" "$(getconf CLK_TCK)"
+row337_exit() {
+  set +e
+  kill "${row337_pids[@]}" "$row337_sampler" 2> /dev/null
+  row337_snap
+  row337_line end "$row337_t" "$(< /proc/loadavg)" "self:$row337_s" "children:$row337_c" "lastpid:$row337_p"
+  if [ "$row337_trace" = yes ]; then
+    unset BASH_ENV
+    row337_line trace-files "$(find "$ROW337_TRACE_DIR" -type f | wc -l)"
+    printf 'ROW337Z\t' >&4
+    find "$ROW337_TRACE_DIR" -type f -exec cat {} + |
+      awk -F'@' '/^\++@[0-9]/ { cmd = $5; sub(/^ +/, "", cmd); split(cmd, w, " "); print $2 "\t" $3 "\t" $4 "\t" w[1] }' |
+      gzip -c | base64 -w0 >&4
+    printf '\n' >&4
+  fi
+}
+trap 'row337_exit; rm -rf "$work"' EXIT
+echo() {
+  case ${1-} in
+    "case: "*)
+      row337_snap
+      row337_line case "${BASH_SOURCE[1]##*/}:${BASH_LINENO[0]}" "$row337_t" "$row337_c" "$row337_s" "$row337_p" "${1#case: }"
+      ;;
+  esac
+  builtin echo "$@"
+}
+
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
 repo="agent""-c"
@@ -609,3 +687,26 @@ finish_self_log() {
   check "the suite's own PASS/FAIL log passes the guard, its placeholder terms included" \
     "$(is "$suite_status" 0)"
 }
+
+# Scratch measurement (row 337): each call of these helpers writes a ROW337 call line: its name,
+# the caller's file:line, then before and after it the time, the main shell's waited children's
+# CPU ticks, its own CPU ticks and the last PID the kernel gave out.
+row337_wrap() {
+  local name=$1
+  eval "$(declare -f "$name" | sed "1s/^$name /row337_orig_$name /")"
+  eval "$name() {
+    local row337_at=\"\${BASH_SOURCE[1]##*/}:\${BASH_LINENO[0]}\" row337_bt row337_bc row337_bs row337_bp row337_rc
+    row337_snap
+    row337_bt=\$row337_t row337_bc=\$row337_c row337_bs=\$row337_s row337_bp=\$row337_p
+    row337_orig_$name \"\$@\"
+    row337_rc=\$?
+    row337_snap
+    row337_line call $name \"\$row337_at\" \"\$row337_bt\" \"\$row337_bc\" \"\$row337_bs\" \"\$row337_bp\" \\
+      \"\$row337_t\" \"\$row337_c\" \"\$row337_s\" \"\$row337_p\"
+    return \$row337_rc
+  }"
+}
+for row337_f in run_pr_text run_pr_text_in_job run_check run_check_as write_pr_text pr_push pr_start pr_many \
+  pr_git_commit fixture items finish_self_log; do
+  row337_wrap "$row337_f"
+done

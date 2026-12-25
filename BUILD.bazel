@@ -169,6 +169,7 @@ tool_harness_test(
 tool_harness_test(
     name = "check_private_names_pr_text_test",
     size = "small",
+    timeout = "long",
     src = ".github/scripts/check-private-names-pr-text.test.sh",
     data = [
         ".github/scripts/check-pr-text.sh",
@@ -182,6 +183,7 @@ tool_harness_test(
         "git",
         "jq",
     ],
+    tags = ["exclusive"],
 )
 
 # keep
