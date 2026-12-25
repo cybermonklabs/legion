@@ -51,6 +51,9 @@ const (
 	ownWorktreeGitConfig = "[core]\n\tpackedGitWindowSize = 32m\n\tpackedGitLimit = 256m\n\tdeltaBaseCacheLimit = 64m\n" +
 		"[pack]\n\twindowMemory = 64m\n[trace2]\n\teventTarget = " + ownWorktreeTraceDir + "\n"
 	ownWorktreeStart = 20 * time.Minute
+	// r is issue-placed in every arm, so its relaunch at the foreground attach joins the issue copy
+	// that a's process already works in.
+	ownWorktreeJoiner = "r"
 )
 
 // ownWorktreeArm is the positive arm, or one deliberate-failure control of v-own-worktree, each
@@ -96,7 +99,18 @@ type ownWorktreeState struct {
 
 type ownWorktreeWhere struct {
 	cwd, workspace, host, podUID, head string
+	generation                         uint64
 	at                                 time.Time
+}
+
+// ownWorktreeCodegraph is what the joiner's first CodeGraph query found and did in its copy.
+type ownWorktreeCodegraph struct {
+	Task        string `json:"task"`
+	Status      string `json:"status"`
+	Initialized bool   `json:"initialized"`
+	Action      string `json:"action"`
+	Exit        int    `json:"exit"`
+	Output      string `json:"output"`
 }
 
 type ownWorktreeRun struct {
@@ -303,7 +317,44 @@ func (p *ownWorktreeRun) token(id string) claim.Token {
 }
 
 func ownWorktreeWhereStep(id string) issueCreateStep {
-	return issueCreateStep{id: id, command: `printf 'WHERE\t%s\t%s\t%s\t%s\t%s\n' "$(pwd -P)" "${LEGION_WORKSPACE:-}" "$(cat /proc/sys/kernel/hostname)" "${POD_UID:-}" "$(GIT_TRACE2_EVENT=0 git rev-parse HEAD 2>/dev/null)"`}
+	return issueCreateStep{id: id, command: `printf 'WHERE\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(pwd -P)" "${LEGION_WORKSPACE:-}" "$(cat /proc/sys/kernel/hostname)" "${POD_UID:-}" "$(GIT_TRACE2_EVENT=0 git rev-parse HEAD 2>/dev/null)" "${LEGION_GENERATION:-}"`}
+}
+
+// ownWorktreeNextWhereStep is a WHERE step that only a process of a later generation than after
+// answers. The claim's earlier process can still take a turn after the step is scripted, before the
+// daemon stops it, and the next process resumes the same conversation.
+func ownWorktreeNextWhereStep(id string, after uint64) issueCreateStep {
+	step := ownWorktreeWhereStep(id)
+	step.accept = func(output string) bool {
+		w, ok := parseOwnWorktreeWhere(output)
+		return ok && w.generation > after
+	}
+	return step
+}
+
+func parseOwnWorktreeWhere(output string) (ownWorktreeWhere, bool) {
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 7 || fields[0] != "WHERE" {
+			continue
+		}
+		generation, err := strconv.ParseUint(fields[6], 10, 64)
+		if err != nil {
+			return ownWorktreeWhere{}, false
+		}
+		return ownWorktreeWhere{cwd: fields[1], workspace: fields[2], host: fields[3], podUID: fields[4], head: fields[5], generation: generation}, true
+	}
+	return ownWorktreeWhere{}, false
+}
+
+// ownWorktreeCodegraphStep is the joiner's first CodeGraph query, held until the driver marks the
+// attach window closed. It syncs an index that exists, and builds one where none does.
+func ownWorktreeCodegraphStep() issueCreateStep {
+	return issueCreateStep{id: "codegraph", timeout: 3600, command: `m="$LEGION_WORKSPACE/` + ownWorktreeMarks + `" && ` +
+		`timeout 3000 sh -c 'until [ -f "$1/codegraph-go" ]; do sleep 1; done' cg "$m" && s=$(codegraph status --json 2>&1); ` +
+		`printf 'CODEGRAPH\tstatus\t%s\n' "$(printf %s "$s" | tr -d '\n')"; ` +
+		`case $s in *'"initialized": true'* | *'"initialized":true'*) a=sync ;; *) a=init ;; esac; ` +
+		`printf 'CODEGRAPH\taction\t%s\n' "$a"; codegraph "$a" 2>&1; printf 'CODEGRAPH\texit\t%s\n' "$?"`}
 }
 
 // scriptTasks gives each task's session its commands. a edits a tracked file, writes ticks in its
@@ -338,14 +389,12 @@ func (p *ownWorktreeRun) where(id, step string) ownWorktreeWhere {
 		result, ok = p.result(id, step)
 		return ok
 	})
-	for _, line := range strings.Split(result.Output, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) == 6 && fields[0] == "WHERE" {
-			return ownWorktreeWhere{cwd: fields[1], workspace: fields[2], host: fields[3], podUID: fields[4], head: fields[5], at: result.Answered}
-		}
+	w, ok := parseOwnWorktreeWhere(result.Output)
+	if !ok || w.generation == 0 {
+		p.t.Fatalf("task %s's %s printed no WHERE line with its process's LEGION_GENERATION: %q", id, step, result.Output)
 	}
-	p.t.Fatalf("task %s's %s printed no WHERE line: %q", id, step, result.Output)
-	return ownWorktreeWhere{}
+	w.at = result.Answered
+	return w
 }
 
 func (p *ownWorktreeRun) pod(w ownWorktreeWhere) *corev1.Pod {
@@ -386,28 +435,32 @@ func (p *ownWorktreeRun) currentAttempt(id string, snapshot dispatch.WorkflowSna
 	return dispatch.WorkflowAttempt{}, false
 }
 
-// observe reads the process that ran task id's step: its own working directory and pod, as the
-// agent's shell printed them, and the attempt and launch Dispatch holds for its session.
+// observe reads the process that ran task id's step: its own working directory, pod and generation,
+// as the agent's shell printed them, and the attempt and launch the daemon bound to that process.
 func (p *ownWorktreeRun) observe(id, step string) ownWorktreeProcess {
 	p.t.Helper()
 	w := p.where(id, step)
 	pod := p.pod(w)
 	var row ownWorktreeProcess
-	p.r.await("Dispatch to hold task "+id+"'s launch for its session", 3*time.Minute, func() bool {
+	p.r.await("task "+id+"'s launch bound to its process of generation "+strconv.FormatUint(w.generation, 10), 3*time.Minute, func() bool {
 		generation, session, alive := p.claimOf(id)
 		a, current := p.currentAttempt(id, p.snapshot())
 		if !current || len(a.Launches) == 0 || session == "" {
 			return false
 		}
 		launch := a.Launches[len(a.Launches)-1]
-		if launch.Session != session {
+		saved, found, err := p.r.st.LatestTaskLaunch(testwait.Context(p.t), p.issue, a.TaskKey, a.ID)
+		if err != nil {
+			p.t.Fatalf("read task %s's saved launch: %v", id, err)
+		}
+		if launch.Session != session || !found || saved.Launch != launch.Number || saved.ProcessGeneration != w.generation {
 			return false
 		}
-		row = ownWorktreeProcess{Pod: string(pod.UID), PodName: pod.Name, Cwd: w.cwd, Workspace: w.workspace, Alive: alive,
-			Attempt: a.ID, Launch: launch.Number, StartedAt: w.at.UTC().Format(time.RFC3339Nano), Session: session, Generation: generation}
+		row = ownWorktreeProcess{Pod: string(pod.UID), PodName: pod.Name, Cwd: w.cwd, Workspace: w.workspace, Alive: alive && generation == w.generation,
+			Attempt: a.ID, Launch: launch.Number, StartedAt: w.at.UTC().Format(time.RFC3339Nano), Session: session, Generation: w.generation}
 		return true
 	})
-	p.r.note("task %s (%s): pod %s (%s), directory %s, LEGION_WORKSPACE %s, attempt %s launch %d", id, step, row.PodName, row.Pod, row.Cwd, row.Workspace, row.Attempt, row.Launch)
+	p.r.note("task %s (%s): pod %s (%s), directory %s, LEGION_WORKSPACE %s, attempt %s launch %d, generation %d", id, step, row.PodName, row.Pod, row.Cwd, row.Workspace, row.Attempt, row.Launch, row.Generation)
 	return row
 }
 
@@ -547,7 +600,11 @@ func (p *ownWorktreeRun) attach(ticks string, step string, rows map[string]*ownW
 	from := ownWorktreeNow()
 	for _, id := range ids {
 		p.kill(id, *rows[id])
-		p.standin.script(p.token(id), id, "", []issueCreateStep{ownWorktreeWhereStep(step)})
+		steps := []issueCreateStep{ownWorktreeWhereStep(step)}
+		if id == ownWorktreeJoiner && ticks == "a-fg" {
+			steps = append(steps, ownWorktreeCodegraphStep())
+		}
+		p.standin.script(p.token(id), id, "", steps)
 	}
 	if ticks == "a-fg" && p.arm.resetFile {
 		p.must(p.issuePodName, `cd "$1" && GIT_TRACE2_EVENT=0 /usr/bin/git checkout -- "$(cat .own-worktree/a-edited-path)"`, p.issueCopy)
@@ -623,6 +680,8 @@ func (p *ownWorktreeRun) run(out string) {
 	p.revision = foreground.Before.Head
 	aRow := p.alive("a", a)
 	foreground.A = &aRow
+	p.mark("codegraph-go")
+	codegraph := p.codegraph(ownWorktreeJoiner)
 
 	p.mark("fg-stop")
 	r.await("a's background writer to start", 5*time.Minute, func() bool { _, ok := p.result("a", "bg"); return ok })
@@ -640,22 +699,35 @@ func (p *ownWorktreeRun) run(out string) {
 	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-2")})
 	again := p.relaunched("b", first, "where-2")
 
-	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-3")})
+	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeNextWhereStep("where-3", again.Generation)})
 	p.report("b", report.Facts{Summary: "b's first attempt is done.", Commit: p.revision, Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
 	p.report("c", report.Facts{Summary: "b's first attempt fails on purpose.", Verdict: "fail", FailedTasks: []string{"b"},
 		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
-	var next ownWorktreeProcess
-	r.await("b's next attempt to launch", ownWorktreeStart, func() bool {
-		attempt, current := p.currentAttempt("b", p.snapshot())
-		return current && attempt.ID != first.Attempt && len(attempt.Launches) > 0 && attempt.Launches[len(attempt.Launches)-1].Session != ""
+	var attempt dispatch.WorkflowAttempt
+	var launched store.SavedTaskLaunch
+	r.await("b's next attempt to be bound to a process", ownWorktreeStart, func() bool {
+		a, current := p.currentAttempt("b", p.snapshot())
+		if !current || a.ID == first.Attempt || len(a.Launches) == 0 || a.Launches[len(a.Launches)-1].Session == "" {
+			return false
+		}
+		saved, found, err := r.st.LatestTaskLaunch(testwait.Context(t), p.issue, a.TaskKey, a.ID)
+		if err != nil {
+			t.Fatalf("read b's next attempt's saved launch: %v", err)
+		}
+		attempt, launched = a, saved
+		return found && saved.Launch == a.Launches[len(a.Launches)-1].Number && saved.ProcessGeneration != 0
 	})
-	if generation, _, _ := p.claimOf("b"); generation > again.Generation {
+	var next ownWorktreeProcess
+	if launched.ProcessGeneration > again.Generation {
 		next = p.observe("b", "where-3")
+		if next.Attempt != attempt.ID || next.Generation != launched.ProcessGeneration {
+			t.Fatalf("b's where-3 came from attempt %s, generation %d; want the next attempt %s's own process, generation %d",
+				next.Attempt, next.Generation, attempt.ID, launched.ProcessGeneration)
+		}
 	} else {
 		// Dispatch gave the next attempt to the process that is still in b's own copy.
-		attempt, _ := p.currentAttempt("b", p.snapshot())
 		next = p.alive("b", again)
-		next.Attempt, next.Launch, next.StartedAt = attempt.ID, attempt.Launches[len(attempt.Launches)-1].Number, ownWorktreeNow()
+		next.Attempt, next.Launch, next.StartedAt = attempt.ID, launched.Launch, ownWorktreeNow()
 		r.note("b's next attempt %s went to the live process of attempt %s, generation %d, in %s", attempt.ID, again.Attempt, again.Generation, again.Cwd)
 	}
 	p.mark("bg-stop")
@@ -677,7 +749,7 @@ func (p *ownWorktreeRun) run(out string) {
 	}
 	observations := map[string]any{
 		"runtime": "kubernetes", "issue_copy": p.issueCopy, "copies": strings.Fields(copies), "pods": podUIDs, "revision": p.revision,
-		"tasks": tasks, "foreground": foreground, "background": background, "git": trace, "attaches": attaches,
+		"tasks": tasks, "foreground": foreground, "background": background, "git": trace, "attaches": attaches, "codegraph": codegraph,
 		"plan_change": map[string]any{"first": first, "selected_at": selected, "relaunch": again, "next": next},
 	}
 	wire, err := json.MarshalIndent(observations, "", "  ")
@@ -688,4 +760,81 @@ func (p *ownWorktreeRun) run(out string) {
 		t.Fatalf("write the observations: %v", err)
 	}
 	r.note("observations in %s", out)
+}
+
+// codegraph reads task id's first CodeGraph query: the index status it found, what it ran and how
+// that ended.
+func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
+	p.t.Helper()
+	var result issueCreateStepResult
+	p.r.await("task "+id+"'s first CodeGraph query", 10*time.Minute, func() bool {
+		var ok bool
+		result, ok = p.result(id, "codegraph")
+		return ok
+	})
+	q := ownWorktreeCodegraph{Task: id, Exit: -1, Output: result.Output}
+	for _, line := range strings.Split(result.Output, "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 || fields[0] != "CODEGRAPH" {
+			continue
+		}
+		switch fields[1] {
+		case "status":
+			q.Status = fields[2]
+		case "action":
+			q.Action = fields[2]
+		case "exit":
+			if n, err := strconv.Atoi(fields[2]); err == nil {
+				q.Exit = n
+			}
+		}
+	}
+	var status struct {
+		Initialized bool `json:"initialized"`
+	}
+	q.Initialized = json.Unmarshal([]byte(q.Status), &status) == nil && status.Initialized
+	p.r.note("task %s's first CodeGraph query: index initialized %t, ran %q, exit %d", id, q.Initialized, q.Action, q.Exit)
+	return q
+}
+
+func TestOwnWorktreeWhereOfTheNextProcessIsNotTakenFromTheOldOne(t *testing.T) {
+	t.Parallel()
+	const token = "legion-own-worktree-merger"
+	tools := []json.RawMessage{json.RawMessage(`{"name":"bash"}`)}
+	answer := func(id string, generation int) json.RawMessage {
+		text := fmt.Sprintf("WHERE\t/w/issue-1%s\t/w/issue-1\thost\tuid\t%s\t%d\n", map[bool]string{true: ".b", false: ""}[generation < 3], strings.Repeat("a", 40), generation)
+		wire, err := json.Marshal(map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": id, "content": text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire
+	}
+	s := &issueCreateStandin{scripts: map[string]*issueCreateScript{}}
+	s.script(token, "b", "", []issueCreateStep{ownWorktreeNextWhereStep("where-3", 2)})
+
+	old := roleProfileMessages{Tools: tools}
+	if step, call := s.next(token, old); step.id != "where-3" || call != "bash" {
+		t.Fatalf("the old process's turn was offered %q with %q, want where-3 with bash", step.id, call)
+	}
+	old.Messages = append(old.Messages, answer("where-3", 2))
+	if step, call := s.next(token, old); call != "" {
+		t.Fatalf("after the old process answered, its turn went on with %q", step.id)
+	}
+	if result := s.results(token)["where-3"]; !result.Answered.IsZero() {
+		t.Fatalf("the old process's answer was taken as where-3: %q", result.Output)
+	}
+
+	resumed := roleProfileMessages{Tools: tools, Messages: slices.Clone(old.Messages)}
+	step, call := s.next(token, resumed)
+	if call != "bash" || step.id == "where-3" {
+		t.Fatalf("the next process, resuming the conversation, was offered %q with %q, want where-3 again under a new id", step.id, call)
+	}
+	resumed.Messages = append(resumed.Messages, answer(step.id, 3))
+	if _, call := s.next(token, resumed); call != "" {
+		t.Fatalf("the script went on after where-3: %q", call)
+	}
+	w, ok := parseOwnWorktreeWhere(s.results(token)["where-3"].Output)
+	if !ok || w.generation != 3 || w.cwd != "/w/issue-1" {
+		t.Fatalf("where-3 = %+v (parsed %t), want the next process's answer: generation 3 in the issue copy", w, ok)
+	}
 }

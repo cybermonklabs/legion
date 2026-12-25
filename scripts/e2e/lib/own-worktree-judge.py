@@ -144,6 +144,10 @@ def placed_failures(row):
             failures.add('d-placement')
         if issue_pod not in pods or len(pods) != 2:
             failures.add('resources')
+        query = require(row, 'codegraph', dict)
+        if (require(query, 'action') != 'sync' or not require(query, 'initialized', bool)
+                or require(query, 'exit', int) != 0):
+            failures.add('codegraph-sync')
     elif 'd' in tasks:
         failures.add('d-placement')
 

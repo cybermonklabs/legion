@@ -69,7 +69,18 @@ def placed(runtime='tmux'):
     if runtime == 'kubernetes':
         row['tasks']['d'] = proc(ISSUE + '.d', 'task-uid')
         row['pods'] = ['issue-uid', 'task-uid']
+        row['codegraph'] = synced()
     return row
+
+
+def synced():
+    return {'task': 'r', 'status': '{"initialized": true, "index": {"state": "complete"}}', 'initialized': True,
+            'action': 'sync', 'exit': 0, 'output': 'CODEGRAPH\taction\tsync\nSynced 0 files\nCODEGRAPH\texit\t0\n'}
+
+
+def built():
+    return {'task': 'r', 'status': '{"initialized": false}', 'initialized': False,
+            'action': 'init', 'exit': 0, 'output': 'CODEGRAPH\taction\tinit\nIndexed 12 files\nCODEGRAPH\texit\t0\n'}
 
 
 class PlacedTest(unittest.TestCase):
@@ -101,6 +112,8 @@ class PlacedTest(unittest.TestCase):
             control('plan-change', lambda row: row['plan_change']['relaunch'].update(attempt='att-2')),
             control('plan-change', lambda row: row['plan_change'].update(selected_at='2026-12-25T10:13:00Z')),
             control('d-placement', lambda row: row['tasks']['d'].update(pod='issue-uid'), 'kubernetes'),
+            control('codegraph-sync', lambda row: row.update(codegraph=built()), 'kubernetes'),
+            control('codegraph-sync', lambda row: row['codegraph'].update(exit=1), 'kubernetes'),
         ]
         for name, row in cases:
             with self.subTest(name):
@@ -142,6 +155,12 @@ class PlacedTest(unittest.TestCase):
         for index, change in enumerate(blind):
             with self.subTest(index):
                 row = placed()
+                change(row)
+                with self.assertRaises(judge.Unknown):
+                    self.failures(row)
+        for index, change in enumerate([lambda row: row.pop('codegraph'), lambda row: row['codegraph'].update(action='')]):
+            with self.subTest(f'codegraph {index}'):
+                row = placed('kubernetes')
                 change(row)
                 with self.assertRaises(judge.Unknown):
                     self.failures(row)
@@ -193,6 +212,13 @@ class CommandLineTest(unittest.TestCase):
         answer = self.run_judge(row, 'placed', '--reject', 'forbidden-trace')
         self.assertEqual(answer.returncode, 1)
         self.assertTrue(answer.stdout.startswith('UNKNOWN arm:'), answer.stdout)
+
+    def test_a_joiner_that_built_its_index_fails_the_positive_arm(self):
+        row = placed('kubernetes')
+        row['codegraph'] = built()
+        answer = self.run_judge(row, 'placed')
+        self.assertEqual((answer.returncode, answer.stdout.strip()), (1, "FAIL arm: observed ['codegraph-sync'], expected []"))
+        self.assertEqual(self.run_judge(placed('kubernetes'), 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
 
 if __name__ == '__main__':

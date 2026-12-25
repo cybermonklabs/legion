@@ -61,12 +61,15 @@ It reads that head through its GitHub App client, which the driver points at a G
 1. `a` appends a line to the first tracked file of the issue copy, then writes a tick each second inside its own turn.
 2. While `a` writes, the driver ends the processes of `t` and `r` (SIGTERM to their slot's `role-init`), and the daemon relaunches the same attempts.
    The driver records the ticks, the copy's `HEAD`, branch and edited file before and after, and the window of the attach.
-3. The driver ends `a`'s turn; `a` starts a background writer and its turn ends.
+3. Once that window has closed, `r`, whose relaunch joined the issue copy `a` works in, runs its first CodeGraph query: `codegraph sync` where the copy has an index, `codegraph init` where it has none.
+   The judge's `codegraph-sync` check requires the sync: the issue's first launch builds the index, and a joining launch has no warm-up of its own.
+4. The driver ends `a`'s turn; `a` starts a background writer and its turn ends.
    The driver relaunches `t` again while the background writer writes.
-4. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
-5. The driver submits `b`'s report and `c`'s failing report of `b` through the daemon's Dispatch client, and records where `b`'s next attempt runs.
+5. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
+6. The driver submits `b`'s report and `c`'s failing report of `b` through the daemon's Dispatch client, and records where `b`'s next attempt runs.
+   It takes that place only from the process the daemon bound the next attempt's launch to: `b`'s earlier process can still take a turn before the daemon stops it.
 
-Each session prints its own working directory (`pwd -P`), `LEGION_WORKSPACE`, its pod's name and `POD_UID`.
+Each session prints its own working directory (`pwd -P`), `LEGION_WORKSPACE`, its pod's name, `POD_UID` and its process's `LEGION_GENERATION`.
 The driver reads the copies beside the issue copy and the issue's running pods.
 
 Every pod of the run mounts a system Git configuration whose `trace2.eventTarget` is a world-writable directory.
