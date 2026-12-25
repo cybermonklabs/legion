@@ -440,9 +440,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				if err != nil {
 					return data, err
 				}
-				if patchesBase != "" {
-					commits[patchesBase] = true
-				}
+				// PLANT reg-5: the pack leaves the patches_base commit out.
 				if m.Kind == "module_merge" {
 					if err := r.moduleMergeSums(m, span, patchesBase, sums); err != nil {
 						return data, err
