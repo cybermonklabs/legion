@@ -557,6 +557,82 @@ test("a kept surface history checkpoint invalidates a cursor in the same generat
   }
 });
 
+test("a committed repair invalidates a cursor without moving its coverage cutoff", async () => {
+  const { writer, reader, close } = await fixture(true);
+  try {
+    writer.db.exec(`
+      INSERT INTO surface_preparations (surface, generation_id, observed_at, complete_from)
+      VALUES ('repair-page-probe', 'first', 100, 12);
+      CREATE TABLE repair_page_rows (at INTEGER PRIMARY KEY);
+      CREATE TABLE repair_page_version (version TEXT);
+      INSERT INTO repair_page_rows VALUES (300);
+    `);
+    for (let i = 0; i < pageSize; i++) {
+      writer.db.run("INSERT INTO repair_page_rows VALUES (?)", [100 + i]);
+    }
+    let queries = 0;
+    const readPage = (request: URL, checkpoint?: string) => {
+      const surface = {
+        name: "repair-page-probe",
+        checkpoint,
+        version: () =>
+          reader.db.query<{ version: string }, []>("SELECT version FROM repair_page_version").get()
+            ?.version,
+      };
+      return withPage(
+        reader,
+        { url: request, selection },
+        z.int(),
+        [],
+        ({ after, checkpoint, page }) => {
+          queries++;
+          const rows = reader.db
+            .query<{ at: number }, [number, number]>(
+              "SELECT at FROM repair_page_rows WHERE at > ? ORDER BY at LIMIT ?"
+            )
+            .all(after ?? -1, pageSize + 1);
+          return {
+            ...page(
+              rows,
+              ({ at }) => at,
+              ({ at }) => at
+            ),
+            checkpoint,
+          };
+        },
+        "first",
+        surface
+      );
+    };
+    const start = new URL("http://localhost/api/repair-page-probe");
+    const before = readPage(start);
+    expect(before.checkpoint).toBe("12");
+    if (before.next === null) throw new Error("Expected the old repair-probe cursor.");
+    const next = new URL(start);
+    next.searchParams.set("cursor", before.next);
+    expect(readPage(next).rows).toEqual([300]);
+
+    writer.db.transaction(() => {
+      writer.db.exec("UPDATE repair_page_rows SET at = 301 WHERE at = 300");
+      writer.db.exec("INSERT INTO repair_page_version VALUES ('1')");
+    })();
+    expect(reader.current()?.id).toBe("first");
+    expect(surfacePreparation(reader.db, "repair-page-probe")?.completeFrom).toBe(12);
+    const calls = queries;
+    const stale = expect.objectContaining({ status: 409, code: "stale_generation" });
+    expect(() => readPage(next)).toThrow(stale);
+    expect(() => readPage(start, "12")).toThrow(stale);
+    expect(queries).toBe(calls);
+    const after = readPage(start);
+    expect(after.checkpoint).toBe("12@1");
+    if (after.next === null) throw new Error("Expected the new repair-probe cursor.");
+    next.searchParams.set("cursor", after.next);
+    expect(readPage(next, "12@1").rows).toEqual([301]);
+  } finally {
+    close();
+  }
+});
+
 test("scopeFilter applies the selection's scope rule to a surface's own rows", async () => {
   const { writer, close } = await fixture();
   try {

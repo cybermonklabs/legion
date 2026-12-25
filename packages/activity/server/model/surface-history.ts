@@ -3,12 +3,11 @@ import type { ReadCut } from "../sources/types";
 import { type Generation, openReadModel, type ReadModel } from "./index";
 import {
   announcePublished,
-  type PartialWrite,
+  type HistoryWrite,
   type RefreshStep,
   readFailureCause,
   type SurfacePreparation,
   surfacePreparation,
-  type WriteGeneration,
 } from "./surface-steps";
 
 export const surfaceHistoryReserveMs = 20_000;
@@ -23,12 +22,13 @@ function publishHistory(
   generation: Generation,
   surface: string,
   before: SurfacePreparation,
-  result: WriteGeneration | PartialWrite,
+  result: HistoryWrite,
   signal: AbortSignal,
   budgetEndsAt: number
 ) {
-  const write = typeof result === "function" ? result : result.write;
-  const completeFrom = typeof result === "function" ? null : result.completeFrom;
+  const repair = typeof result !== "function" && "repair" in result;
+  const write = typeof result === "function" ? result : repair ? result.repair : result.write;
+  const completeFrom = typeof result === "function" || repair ? null : result.completeFrom;
   return model.db
     .transaction(() => {
       const current = surfacePreparation(model.db, surface);
@@ -52,10 +52,11 @@ function publishHistory(
         throw new Error("A history step must write synchronously.");
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) throw new Error("The history write passed its budget.");
-      model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
-        completeFrom,
-        surface,
-      ]);
+      if (!repair)
+        model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
+          completeFrom,
+          surface,
+        ]);
       model.db.run(
         "UPDATE surface_history_status SET failed_waits = 0, last_failed_at = NULL, reason = NULL WHERE surface = ?",
         [surface]
@@ -76,7 +77,7 @@ function saveTurn(db: Database, surface: string, startedAt: number, reason: stri
   );
 }
 
-/** Extends already published surfaces during the wait before the next core refresh. */
+/** Extends and repairs already published surfaces during the wait before the next core refresh. */
 export async function fillSurfaceHistory(
   model: Writer,
   path: string,
@@ -92,14 +93,15 @@ export async function fillSurfaceHistory(
   const lastAttempt = model.db.query<{ lastAttempt: number | null }, [string]>(
     "SELECT last_attempt_at AS lastAttempt FROM surface_history_status WHERE surface = ?"
   );
-  const currentPartial = (surface: string) => {
-    const preparation = surfacePreparation(model.db, surface);
-    return preparation?.generation === generation.id && preparation.completeFrom !== null
+  const currentHistory = (step: RefreshStep) => {
+    const preparation = surfacePreparation(model.db, step.surface);
+    return preparation?.generation === generation.id &&
+      (preparation.completeFrom !== null || step.hasHistoryRepairs?.(model.db, generation.id))
       ? preparation
       : null;
   };
   const eligible = steps.flatMap((step) =>
-    step.prepareHistory && currentPartial(step.surface)
+    step.prepareHistory && currentHistory(step)
       ? [
           {
             step,
@@ -132,9 +134,12 @@ export async function fillSurfaceHistory(
       let completed = false;
       let reason = noProgress;
       while (!stop.aborted && Date.now() < budgetEndsAt) {
-        const last = currentPartial(step.surface);
-        if (!last) break;
-        let ready: WriteGeneration | PartialWrite | null;
+        const last = currentHistory(step);
+        if (!last) {
+          completed = progressed;
+          break;
+        }
+        let ready: HistoryWrite | null;
         try {
           ready = await Promise.race([
             prepare(cut, stop, { db: reader.db, last, budgetEndsAt }),
@@ -166,10 +171,6 @@ export async function fillSurfaceHistory(
         }
         progressed = true;
         announcePublished([step], generation.id);
-        if (typeof ready === "function") {
-          completed = true;
-          break;
-        }
       }
       if (index === 0 && !signal.aborted && model.current()?.id === generation.id)
         saveTurn(model.db, step.surface, startedAt, progressed ? null : reason);

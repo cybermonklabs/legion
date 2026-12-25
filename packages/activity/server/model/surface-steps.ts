@@ -15,6 +15,9 @@ export interface PartialWrite {
   invalidates?: true;
 }
 
+/** A part that extends the checkpoint, a write that completes it, or a repair that leaves it in place. */
+export type HistoryWrite = WriteGeneration | PartialWrite | { repair: WriteGeneration };
+
 /** A surface's last good preparation and its last failure. */
 export interface SurfacePreparation {
   /** The generation its last kept write was published in; null when no write was ever kept. */
@@ -69,16 +72,18 @@ export interface RefreshStep {
     context: SurfaceStepContext
   ): Promise<WriteGeneration | PartialWrite>;
   /**
-   * Extends a partial checkpoint during the writer's wait using the published cut.
+   * Extends or repairs the surface during the writer's wait using the published cut.
    * Pass `signal` to each short read and let an abort throw.
-   * Return a synchronous write that finishes within a few seconds, or null if no part is ready.
+   * Return a synchronous write that finishes within a few seconds, or null if no work is ready.
    */
   prepareHistory?(
     cut: ReadCut,
     signal: AbortSignal,
     context: SurfaceStepContext
-  ): Promise<WriteGeneration | PartialWrite | null>;
-  /** Called after each kept write commits, including history parts within one generation. */
+  ): Promise<HistoryWrite | null>;
+  /** Reads the committed queue for repairs to this generation, including when coverage is complete. */
+  hasHistoryRepairs?(db: Database, generation: string): boolean;
+  /** Called after each kept write commits, including history parts and repairs within one generation. */
   published?(generation: string): void;
 }
 
@@ -277,9 +282,17 @@ export function writeSurfaces(
       // The state is written in the savepoint too, so a failure here also rolls the write back.
       else {
         keep.run(item.surface, generation, observedAt, item.completeFrom);
-        if (item.completeFrom === null && item.steps.some((step) => step.prepareHistory))
+        const complete =
+          item.completeFrom === null
+            ? item.steps.find((step) => step.prepareHistory !== undefined)
+            : undefined;
+        if (complete && !complete.hasHistoryRepairs)
           db.run("DELETE FROM surface_history_status WHERE surface = ?", [item.surface]);
-        else if (item.historyAdvanced)
+        // Repairing surfaces can need another turn after completion. Keep their place in turn order.
+        else if (
+          item.historyAdvanced ||
+          (complete && !complete.hasHistoryRepairs?.(db, generation))
+        )
           db.run(
             "UPDATE surface_history_status SET failed_waits = 0, last_failed_at = NULL, reason = NULL WHERE surface = ?",
             [item.surface]

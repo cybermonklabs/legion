@@ -54,6 +54,17 @@ type PageRead<T> = {
   page<Row, Output>(rows: Row[], key: (row: Row) => T, map: (row: Row) => Output): Page<Output>;
 };
 
+export function pageCheckpoint(
+  preparation: ReturnType<typeof surfacePreparation>,
+  generation: string,
+  version?: (generation: string) => string | undefined
+) {
+  if (preparation?.generation !== generation) return null;
+  const checkpoint = String(preparation.completeFrom ?? "complete");
+  const contentVersion = version?.(generation);
+  return contentVersion === undefined ? checkpoint : `${checkpoint}@${contentVersion}`;
+}
+
 export function withPage<T, Output>(
   model: ReadModel,
   { url, selection }: Pick<RouteContext, "url" | "selection">,
@@ -61,7 +72,11 @@ export function withPage<T, Output>(
   identifiers: readonly string[],
   query: (page: PageRead<T>) => Output,
   expectedGeneration?: string,
-  surface?: { name: string; checkpoint?: string | null }
+  surface?: {
+    name: string;
+    checkpoint?: string | null;
+    version?: (generation: string) => string | undefined;
+  }
 ) {
   const cursor = parseCursor(url, position, surface !== undefined);
   return withSelection(
@@ -87,11 +102,9 @@ export function withPage<T, Output>(
           );
         }
       }
-      const preparation = surface && surfacePreparation(model.db, surface.name);
-      const checkpoint =
-        preparation?.generation === generation
-          ? String(preparation.completeFrom ?? "complete")
-          : null;
+      const checkpoint = surface
+        ? pageCheckpoint(surfacePreparation(model.db, surface.name), generation, surface.version)
+        : null;
       if (
         surface &&
         ((cursor && cursor[3] !== checkpoint) ||
