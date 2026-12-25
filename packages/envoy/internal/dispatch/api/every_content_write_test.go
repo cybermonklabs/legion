@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const earlierPageBuild = "/assets/index-earlier.js"
 
 const currentPageBuild = "/assets/index-current.js"
 
@@ -48,13 +47,19 @@ func pageRequest(t *testing.T, handler http.Handler, method, target string, body
 type staleContentCaller struct {
 	name, build string
 	capable     bool
-	code        string
+	code, text  string
 }
 
+const (
+	wantDeletedSinceRead = "This document has been deleted since the text this change was made on was read, and may have been restored: nothing was written. Read the document again and make the change on what it holds now."
+	wantEarlierPage      = "This page was built before a document could be deleted and restored, and this document has been deleted since: nothing was written. Reload the page; what you typed stays in this browser."
+)
+
 var staleContentCallers = []staleContentCaller{
-	{name: "a page with the capability", build: currentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ"},
-	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ"},
-	{name: "an earlier page", build: earlierPageBuild, code: "EARLIER_PAGE_REFUSED"},
+	{name: "a page with the capability", build: currentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ", text: wantDeletedSinceRead},
+	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ", text: wantDeletedSinceRead},
+	{name: "an earlier page v44.1.0", build: "/assets/index-o2uqzBmx.js", code: "EARLIER_PAGE_REFUSED", text: wantEarlierPage},
+	{name: "an earlier page F0", build: "/assets/index-BKXOxeNR.js", code: "EARLIER_PAGE_REFUSED", text: wantEarlierPage},
 }
 
 type pageWriteState struct {
@@ -279,25 +284,25 @@ func (f contentWriteFixture) text(t *testing.T, document string) string {
 	return decodeBody[artifactText](t, read).Markdown
 }
 
-func (f contentWriteFixture) deleteWritten(t *testing.T, document string) {
+func (f contentWriteFixture) deleteWritten(t *testing.T, document string, want int64) {
 	t.Helper()
-	if mark := readDeleteMark(t, f.database, document); mark.held {
-		t.Fatalf("before DELETE, %s has a delete mark %+v, want a never-deleted document", document, mark)
+	if mark := readDeleteMark(t, f.database, document); mark.held != (want > 1) || mark.count != want-1 || mark.deletedAt != "" || mark.deletedBy != "" {
+		t.Fatalf("before DELETE, %s has a delete mark %+v, want a live document at %d deletes", document, mark, want-1)
 	}
 	if state := readPageWriteState(t, f.database, document); state.updates == 0 {
 		t.Fatalf("before DELETE, %s has no stored document updates", document)
 	}
 	removedDocument(t, f.handler, document)
-	if mark := readDeleteMark(t, f.database, document); mark.count != 1 || mark.deletedAt == "" || mark.deletedBy != "alice" {
-		t.Fatalf("after DELETE, %s has a delete mark %+v, want count 1 and marked deleted by alice", document, mark)
+	if mark := readDeleteMark(t, f.database, document); mark.count != want || mark.deletedAt == "" || mark.deletedBy != "alice" {
+		t.Fatalf("after DELETE, %s has a delete mark %+v, want count %d and marked deleted by alice", document, mark, want)
 	}
 }
 
-func (f contentWriteFixture) restoreWritten(t *testing.T, document string) {
+func (f contentWriteFixture) restoreWritten(t *testing.T, document string, want int64) {
 	t.Helper()
 	restoredDocument(t, f.handler, document)
-	if mark := readDeleteMark(t, f.database, document); mark.count != 1 || mark.deletedAt != "" || mark.deletedBy != "" {
-		t.Fatalf("after POST restores, %s has a delete mark %+v, want count 1 and live", document, mark)
+	if mark := readDeleteMark(t, f.database, document); mark.count != want || mark.deletedAt != "" || mark.deletedBy != "" {
+		t.Fatalf("after POST restores, %s has a delete mark %+v, want count %d and live", document, mark, want)
 	}
 	if state := readPageWriteState(t, f.database, document); state.updates == 0 {
 		t.Fatalf("after POST restores, %s has no stored document updates", document)
@@ -353,13 +358,13 @@ func (f contentWriteFixture) checkUnchangedUpdates(t *testing.T, what, document 
 	}
 }
 
-func (f contentWriteFixture) checkAbsentText(t *testing.T, what, document, words string) {
+func (f contentWriteFixture) checkAbsentText(t *testing.T, what, document, words string, count int64) {
 	t.Helper()
 	if version := newestVersionMarkdown(t, f.database, document); strings.Contains(version, words) {
 		t.Errorf("%s: the newest version holds the write: %q", what, version)
 	}
 	f.evict(t, document)
-	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws/doc/" + document + "?" + deleteCheckPage(true, "1").Encode()
+	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws/doc/" + document + "?" + deleteCheckPage(true, strconv.FormatInt(count, 10)).Encode()
 	peer := docstest.Dial(t, wsURL, http.Header{"X-Dispatch-User": {"alice"}}, document, crdt.New())
 	defer peer.Close()
 	if err := peer.AskForDocument(); err != nil {
@@ -379,16 +384,26 @@ func (f contentWriteFixture) checkAbsentText(t *testing.T, what, document, words
 	}
 }
 
-func (f contentWriteFixture) checkStale(t *testing.T, what, document string, caller staleContentCaller, before contentUpdateSnapshot, response *httptest.ResponseRecorder, words string) {
+func (f contentWriteFixture) checkStale(t *testing.T, what, document string, caller staleContentCaller, before contentUpdateSnapshot, response *httptest.ResponseRecorder, words string, count int64) {
 	t.Helper()
 	f.checkUnchangedUpdates(t, what, document, before, response)
-	f.checkAbsentText(t, what, document, words)
-	if response.Code == http.StatusConflict {
-		if code, _ := refusalOf(t, response); code == caller.code {
-			return
-		}
+	f.checkAbsentText(t, what, document, words, count)
+	if response.Code != http.StatusConflict {
+		t.Errorf("%s answered %d %s, want 409 %s", what, response.Code, response.Body.String(), caller.code)
+		return
 	}
-	t.Errorf("%s answered %d %s, want 409 %s", what, response.Code, response.Body.String(), caller.code)
+	if code, text := refusalOf(t, response); code != caller.code || text != caller.text {
+		t.Errorf("%s answered 409 %s with text %q, want 409 %s with full text %q", what, code, text, caller.code, caller.text)
+	}
+}
+
+func (f contentWriteFixture) checkRestoreRace(t *testing.T, target contentWriteTarget, caller staleContentCaller, words string, count int64) {
+	t.Helper()
+	resume := f.park(t, target, caller, words, &count)
+	f.deleteWritten(t, target.document, count+1)
+	f.restoreWritten(t, target.document, count+1)
+	before := f.updateSnapshot(t, target.document)
+	f.checkStale(t, fmt.Sprintf("race made at %d, resumed after restore", count), target.document, caller, before, resume(), words, count+1)
 }
 
 func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
@@ -422,12 +437,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			f.requireStored(t, row.name, document, before, f.send(t, target, caller, row.words, row.count), target.stored, row.words)
 		}
 
-		const racing = "Written before the delete"
-		resume := f.park(t, target, caller, racing, &zero)
-		f.deleteWritten(t, document)
-		f.restoreWritten(t, document)
-		beforeRace := f.updateSnapshot(t, document)
-		f.checkStale(t, "race made at 0, resumed after restore", document, caller, beforeRace, resume(), racing)
+		f.checkRestoreRace(t, target, caller, "Written before the delete", zero)
 
 		const current = "Written at one"
 		before := readPageWriteState(t, f.database, document)
@@ -441,15 +451,17 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			{"naming no count at count 1", "Written without the current count", nil},
 		} {
 			before := f.updateSnapshot(t, document)
-			f.checkStale(t, row.name, document, caller, before, f.send(t, target, caller, row.words, row.count), row.words)
+			f.checkStale(t, row.name, document, caller, before, f.send(t, target, caller, row.words, row.count), row.words, one)
 		}
+
+		f.checkRestoreRace(t, target, caller, "Written before the second delete", one)
 	})
 
 	t.Run("accepted suggestions", func(t *testing.T) {
 		t.Parallel()
 		issue := createInteractionIssue(t, f.handler, "SUGGEST", "Suggestions survive a delete and a restore", "Context.\n").Key
 		owner := "/api/v1/issues/" + issue
-		clauses := []string{"Alpha clause", "Beta clause", "Gamma clause"}
+		clauses := []string{"Alpha clause", "Beta clause", "Gamma clause", "Delta clause"}
 		document := uploadDocument(t, f.handler, owner, "notes.md", strings.Join(clauses, ".\n\n")+".\n").Artifact
 		suggestions := make([]string, len(clauses))
 		for index, clause := range clauses {
@@ -462,8 +474,8 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			}
 			suggestions[index] = decodeBody[model.Comment](t, created).ID
 		}
-		f.deleteWritten(t, document.ID)
-		f.restoreWritten(t, document.ID)
+		f.deleteWritten(t, document.ID, 1)
+		f.restoreWritten(t, document.ID, 1)
 		for index, caller := range staleContentCallers {
 			method, path, body := http.MethodPost, "/api/v1/comments/"+suggestions[index]+"/accept", any(map[string]any{})
 			if caller.build == "" {
@@ -484,12 +496,12 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 		zero := int64(0)
 		document := target.document
 		resume := f.park(t, target, caller, words, &zero)
-		f.deleteWritten(t, document)
+		f.deleteWritten(t, document, 1)
 		before := f.updateSnapshot(t, document)
 		response := resume()
 		f.checkUnchangedUpdates(t, "race while still deleted", document, before, response)
-		f.restoreWritten(t, document)
-		f.checkAbsentText(t, "race while still deleted", document, words)
+		f.restoreWritten(t, document, 1)
+		f.checkAbsentText(t, "race while still deleted", document, words, 1)
 		if response.Code == http.StatusGone {
 			if code, _ := refusalOf(t, response); code == "ARTIFACT_DELETED" {
 				return

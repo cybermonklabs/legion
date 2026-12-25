@@ -31,6 +31,8 @@ import (
 )
 
 func TestTheDeleteCheck(t *testing.T) {
+	f0, f0NoCount, v44 := deleteCheckPage(false, "0"), deleteCheckPage(false, ""), deleteCheckPageV44("0")
+
 	t.Run("count zero answers from admission even under the room lock", func(t *testing.T) {
 		rig := newDeleteCheckRig(t)
 		closed := issueIn(t, rig.server.Config.Handler, "DSC", "Closed socket check")
@@ -49,8 +51,9 @@ func TestTheDeleteCheck(t *testing.T) {
 			page                  url.Values
 		}{
 			{"capable page", rig.document, "read-write", capable},
-			{"F0 page", rig.document, "read-write", deleteCheckPage(false, "")},
-			{"v44.1.0 page", rig.document, "read-write", deleteCheckPageV44("0")},
+			{"F0 page", rig.document, "read-write", f0},
+			{"F0 page with no count", rig.document, "read-write", f0NoCount},
+			{"v44.1.0 page", rig.document, "read-write", v44},
 			{"closed issue", closedDocument, "readonly", capable},
 			{"page outside the schema", rig.document, "readonly", outsideSchema},
 		} {
@@ -66,7 +69,7 @@ func TestTheDeleteCheck(t *testing.T) {
 	t.Run("an earlier-page socket at count 1", func(t *testing.T) {
 		t.Parallel()
 		rig := newDeleteCheckRig(t)
-		for _, page := range []url.Values{deleteCheckPage(false, ""), deleteCheckPage(false, "0"), deleteCheckPageV44("0")} {
+		for _, page := range []url.Values{f0, f0NoCount, v44} {
 			earlier := rig.open(t, "earlier page at count zero: "+page.Encode(), rig.document, page)
 			earlier.authenticate(t, "read-write", time.Time{})
 			_ = earlier.conn.Close()
@@ -74,22 +77,15 @@ func TestTheDeleteCheck(t *testing.T) {
 		if err := rig.service.Evict(testwait.Context(t), rig.document); err != nil {
 			t.Fatalf("evict the count-zero room before the new upgrade: %v", err)
 		}
-		rig.deleteAndRestore(t)
-		for _, page := range []url.Values{deleteCheckPage(false, ""), deleteCheckPage(false, "0"), deleteCheckPage(false, "1"), deleteCheckPageV44("0"), deleteCheckPageV44("1")} {
-			conn, response, err := rig.dial(t, rig.document, page)
-			if conn != nil {
-				_ = conn.Close()
-				t.Fatalf("the upgrade is refused with 409: earlier page with %s was upgraded", page.Encode())
-			}
-			if err == nil || response == nil || response.StatusCode != http.StatusConflict {
-				t.Fatalf("the upgrade is refused with 409: earlier page with %s got response=%v, err=%v", page.Encode(), response, err)
-			}
-			body, readErr := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if readErr != nil || !strings.HasPrefix(string(body), "EARLIER_PAGE_REFUSED:") {
-				t.Fatalf("earlier page with %s: HTTP 409 body=%q, err=%v, want EARLIER_PAGE_REFUSED", page.Encode(), body, readErr)
-			}
-			t.Logf("earlier page with %s: HTTP 409 EARLIER_PAGE_REFUSED, no upgraded socket", page.Encode())
+		rig.setDeleted(t, true)
+		rig.requireUpgradeRefused(t, "F0 while still deleted", f0, http.StatusConflict, "EARLIER_PAGE_REFUSED:")
+		rig.requireUpgradeRefused(t, "F0 with no count while still deleted", f0NoCount, http.StatusConflict, "EARLIER_PAGE_REFUSED:")
+		rig.requireUpgradeRefused(t, "capable page while still deleted", deleteCheckPage(true, "1"), http.StatusNotFound, "")
+		rig.requireUpgradeRefused(t, "v44.1.0 while still deleted", v44, http.StatusConflict, "EARLIER_PAGE_REFUSED:")
+
+		rig.setDeleted(t, false)
+		for _, page := range []url.Values{f0NoCount, f0, deleteCheckPage(false, "1"), v44, deleteCheckPageV44("1")} {
+			rig.requireUpgradeRefused(t, "earlier page after restore", page, http.StatusConflict, "EARLIER_PAGE_REFUSED:")
 		}
 		rig.open(t, "capable page at count one", rig.document, deleteCheckPage(true, "1")).authenticate(t, "read-write", time.Time{})
 	})
@@ -110,8 +106,9 @@ func TestTheDeleteCheck(t *testing.T) {
 		close int
 	}{
 		{"capable page", deleteCheckPage(true, "0"), 4410},
-		{"F0 page", deleteCheckPage(false, ""), 4412},
-		{"v44.1.0 page", deleteCheckPageV44("0"), 4412},
+		{"F0 page", f0, 4412},
+		{"F0 page with no count", f0NoCount, 4412},
+		{"v44.1.0 page", v44, 4412},
 	} {
 		t.Run("before token/"+page.name, func(t *testing.T) {
 			t.Parallel()
@@ -144,15 +141,26 @@ func TestTheDeleteCheck(t *testing.T) {
 			rig := newDeleteCheckRig(t)
 			capable := rig.open(t, "capable reader", rig.document, deleteCheckPage(true, "0"))
 			capable.authenticate(t, "read-write", time.Time{})
-			earlier := rig.open(t, "earlier reader", rig.document, deleteCheckPage(false, ""))
-			earlier.authenticate(t, "read-write", time.Time{})
+			earlierReaders := []*deleteCheckSocket{
+				rig.open(t, "F0 reader", rig.document, f0),
+				rig.open(t, "F0 reader with no count", rig.document, f0NoCount),
+				rig.open(t, "v44.1.0 reader", rig.document, v44),
+			}
+			for _, reader := range earlierReaders {
+				reader.authenticate(t, "read-write", time.Time{})
+			}
 			const keptEdit = "A real socket stored this new paragraph."
 			capable.sendEdit(t, keptEdit)
 			capable.readUntil(t, "SyncStatus 1", nil, time.Time{})
 			stored := rig.stored(t)
-			relay := earlier.readUntil(t, "Update", stored, time.Time{})
-			if !bytes.Contains(relay, []byte(keptEdit)) {
-				t.Fatalf("the earlier reader did not receive the stored edit %q", keptEdit)
+			if !bytes.Contains(stored, []byte(keptEdit)) {
+				t.Fatalf("doc_updates lacks the edit %q after the writer's receipt", keptEdit)
+			}
+			for _, reader := range earlierReaders {
+				relay := reader.readUntil(t, "Update", stored, time.Time{})
+				if !bytes.Contains(relay, []byte(keptEdit)) {
+					t.Fatalf("%s did not receive the stored edit %q", reader.name, keptEdit)
+				}
 			}
 
 			release := rig.arm(t, docs.SocketPauseAfterTokenRead)
@@ -165,11 +173,10 @@ func TestTheDeleteCheck(t *testing.T) {
 			const refusedEdit = "The stale room must not store or relay this paragraph."
 			writer.sendEdit(t, refusedEdit)
 
-			for _, row := range []struct {
-				peer *deleteCheckSocket
-				code int
-			}{{writer, page.close}, {capable, 4410}, {earlier, 4412}} {
-				row.peer.requireClose(t, row.code, stored, "SyncStep1", "Awareness", "SyncStep2", "Update")
+			writer.requireClose(t, page.close, stored, "SyncStep1", "Awareness", "SyncStep2", "Update")
+			capable.requireClose(t, 4410, stored, "SyncStep1", "Awareness", "SyncStep2", "Update")
+			for _, reader := range earlierReaders {
+				reader.requireClose(t, 4412, stored, "SyncStep1", "Awareness", "SyncStep2", "Update")
 			}
 			rig.requireEditAbsent(t, refusedEdit)
 		})
@@ -238,37 +245,39 @@ func (r deleteCheckRig) withStoredParagraphDeletion(t *testing.T) (*crdt.Doc, []
 
 func (r deleteCheckRig) deleteAndRestore(t *testing.T) {
 	t.Helper()
+	r.setDeleted(t, true)
+	r.setDeleted(t, false)
+}
+
+func (r deleteCheckRig) setDeleted(t *testing.T, marked bool) {
+	t.Helper()
 	path := "/api/v1/artifacts/" + r.document
-	for _, row := range []struct {
-		method, path string
-		status       int
-		marked       bool
-	}{
-		{http.MethodDelete, path, http.StatusNoContent, true},
-		{http.MethodPost, path + "/restores", http.StatusOK, false},
-	} {
-		request, err := http.NewRequestWithContext(testwait.Context(t), row.method, r.server.URL+row.path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("X-Dispatch-User", "alice")
-		response, err := r.server.Client().Do(request)
-		if err != nil {
-			t.Fatalf("%s %s: %v", row.method, row.path, err)
-		}
-		body, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil || response.StatusCode != row.status {
-			t.Fatalf("%s %s: status=%d body=%s err=%v, want %d", row.method, row.path, response.StatusCode, body, err, row.status)
-		}
-		var count int
-		var marked bool
-		if err := r.database.Pool.QueryRow(t.Context(), `select delete_count, deleted_at is not null from artifact_deletions where artifact_id = $1`, r.document).Scan(&count, &marked); err != nil {
-			t.Fatalf("read the committed mark after %s: %v", row.method, err)
-		}
-		if count != 1 || marked != row.marked {
-			t.Fatalf("after %s: delete_count=%d, marked=%t, want 1 and %t", row.method, count, marked, row.marked)
-		}
+	method, status := http.MethodDelete, http.StatusNoContent
+	if !marked {
+		path += "/restores"
+		method, status = http.MethodPost, http.StatusOK
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, r.server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", "alice")
+	response, err := r.server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != status {
+		t.Fatalf("%s %s: status=%d body=%s err=%v, want %d", method, path, response.StatusCode, body, err, status)
+	}
+	var count int
+	var storedMark bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select delete_count, deleted_at is not null from artifact_deletions where artifact_id = $1`, r.document).Scan(&count, &storedMark); err != nil {
+		t.Fatalf("read the committed mark after %s: %v", method, err)
+	}
+	if count != 1 || storedMark != marked {
+		t.Fatalf("after %s: delete_count=%d, marked=%t, want 1 and %t", method, count, storedMark, marked)
 	}
 }
 
@@ -366,6 +375,24 @@ func (r deleteCheckRig) dial(t *testing.T, document string, page url.Values) (*g
 	t.Helper()
 	return dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(r.server.URL, "http")+"/ws/doc/"+document+"?"+page.Encode(),
 		http.Header{"X-Dispatch-User": {"alice"}})
+}
+
+func (r deleteCheckRig) requireUpgradeRefused(t *testing.T, when string, page url.Values, status int, code string) {
+	t.Helper()
+	conn, response, err := r.dial(t, r.document, page)
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatalf("the upgrade is refused with %d: %s (%s) was upgraded", status, when, page.Encode())
+	}
+	if err == nil || response == nil {
+		t.Fatalf("the upgrade is refused with %d: %s (%s): response=%v err=%v", status, when, page.Encode(), response, err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode != status || (code != "" && !strings.HasPrefix(string(body), code)) {
+		t.Fatalf("the upgrade is refused with %d %s: %s (%s) got HTTP %d body=%q err=%v", status, code, when, page.Encode(), response.StatusCode, body, readErr)
+	}
+	t.Logf("%s (%s): HTTP %d %s, no upgraded socket", when, page.Encode(), response.StatusCode, code)
 }
 
 func (r deleteCheckRig) open(t *testing.T, name, document string, page url.Values) *deleteCheckSocket {
