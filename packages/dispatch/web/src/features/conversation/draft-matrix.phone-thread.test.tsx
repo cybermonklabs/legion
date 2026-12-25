@@ -53,6 +53,10 @@ const replyToA: ReplyTarget = {
 
 interface Page {
   readonly carryCommentAAgain: () => Promise<void>;
+  readonly loadOnePage: () => Promise<void>;
+  readonly loadTheLastPage: () => Promise<void>;
+  readonly serveCommentADeleted: () => void;
+  readonly serveWithoutCommentA: () => void;
   readonly createComment: Mock<typeof api.createComment>;
   readonly omitCommentA: () => Promise<void>;
   readonly deleteCommentA: () => Promise<void>;
@@ -71,11 +75,12 @@ async function listed(): Promise<void> {
 async function openPhone(
   stopped: boolean,
   signedIn = false,
-  older: readonly Comment[] = []
+  older: readonly Comment[] = [],
+  messagesFail = false
 ): Promise<Page> {
   const user = userEvent.setup();
   let queryClient = signedIn ? signedInAsReader(newQueryClient()) : newQueryClient();
-  const reads = stubLists({ comments: [commentA, commentB, ...older] });
+  const reads = stubLists({ comments: [commentA, commentB, ...older], messagesFail });
   const createComment = spyOn(api, "createComment");
   if (stopped) {
     await stopSend(queryClient, THREAD_KEY, sentRequest(BODY, replyToA), [createComment]);
@@ -91,6 +96,30 @@ async function openPhone(
       await waitFor(() => expect(listTurn(NEW_THREAD.id).textContent).toContain("A new thread"));
     },
     createComment,
+    serveCommentADeleted: () => {
+      reads.lists.comments = [
+        { ...commentA, body: "", deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice },
+        commentB,
+        ...older,
+        NEW_THREAD,
+      ];
+    },
+    serveWithoutCommentA: () => {
+      reads.lists.comments = [commentB, ...older, NEW_THREAD];
+    },
+    loadOnePage: async () => {
+      const drawn = document.querySelectorAll("[data-turn]").length;
+      await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+      await waitFor(() =>
+        expect(document.querySelectorAll("[data-turn]").length).toBeGreaterThan(drawn)
+      );
+    },
+    loadTheLastPage: async () => {
+      await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Load older conversations" })).toBe(null)
+      );
+    },
     omitCommentA: async () => {
       reads.lists.comments = [commentB];
       await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
@@ -490,6 +519,15 @@ const NEWER_THREADS = Array.from({ length: 23 }, (_, index) =>
   )
 );
 
+const EVEN_OLDER_THREADS = Array.from({ length: 10 }, (_, index) =>
+  conversationComment(
+    `evenolder-${index}`,
+    `Even older thread ${index}`,
+    `2026-09-18T00:${String(index).padStart(2, "0")}:00Z`,
+    alice
+  )
+);
+
 const NEW_THREAD = conversationComment(
   "newest-thread",
   "A new thread",
@@ -508,10 +546,16 @@ test(`${HOST} · a parked parent pushed to page two by a new thread, its deletio
     await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
     await back(page.user, dialog);
     await page.carryCommentAAgain();
-    expect(goneIn(form)).toEqual({
+    expect({
+      ...goneIn(form),
+      card: document.querySelector(`[data-turn="comment:${commentA.id}"]`) !== null,
+      stored: inTheTab(BODY),
+    }).toEqual({
+      card: true,
       discard: true,
-      line: `The comment by alice that your reply answered is no longer listed. Your reply is kept here:${BODY}`,
+      line: `The comment by alice that your reply answered is not in the conversation you have loaded, so its reply waits. Your reply is kept here:${BODY}`,
       pressReply: false,
+      stored: false,
       use: false,
     });
   } finally {
@@ -520,11 +564,9 @@ test(`${HOST} · a parked parent pushed to page two by a new thread, its deletio
 });
 
 test(`${HOST} · a loaded tombstone is not read as standing when the messages read fails · typed`, async () => {
-  const messages = spyOn(api, "listIssueMessages").mockRejectedValue(
-    new Error("the messages read failed")
-  );
-  const page = await openPhone(false, true);
+  const page = await openPhone(false, true, [], true);
   try {
+    await screen.findByText("Could not load the messages.");
     const form = screen.getByRole("form", { name: "Comment composer" });
     const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await page.user.click(dockedField);
@@ -533,14 +575,73 @@ test(`${HOST} · a loaded tombstone is not read as standing when the messages re
     await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
     await back(page.user, dialog);
     await page.deleteCommentA();
-    expect(goneIn(form)).toEqual({
+    expect({ ...goneIn(form), stored: inTheTab(BODY) }).toEqual({
       discard: true,
       line: `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`,
       pressReply: false,
+      stored: false,
       use: false,
     });
   } finally {
     page.restore();
-    messages.mockRestore();
+  }
+});
+
+test(`${HOST} · a deletion that arrives while the parent is off page one reads deleted · typed`, async () => {
+  const page = await openPhone(false, true, [
+    ...NEWER_THREADS,
+    ...OLDER_THREADS,
+    ...EVEN_OLDER_THREADS,
+  ]);
+  try {
+    const form = screen.getByRole("form", { name: "Comment composer" });
+    const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await page.user.click(dockedField);
+    await page.user.paste(DOCKED_DRAFT);
+    const dialog = await holdInThreadA(page, "typed");
+    await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+    await back(page.user, dialog);
+    await page.carryCommentAAgain();
+    page.serveCommentADeleted();
+    await page.loadOnePage();
+    await waitFor(() =>
+      expect(goneIn(form).line).toBe(
+        `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`
+      )
+    );
+    expect({ ...goneIn(form), stored: inTheTab(BODY) }).toEqual({
+      discard: true,
+      line: `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`,
+      pressReply: false,
+      stored: false,
+      use: false,
+    });
+  } finally {
+    page.restore();
+  }
+});
+
+test(`${HOST} · loading the last page does not turn an unknown parent into a standing one · typed`, async () => {
+  const page = await openPhone(false, true, NEWER_THREADS);
+  try {
+    const form = screen.getByRole("form", { name: "Comment composer" });
+    const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await page.user.click(dockedField);
+    await page.user.paste(DOCKED_DRAFT);
+    const dialog = await holdInThreadA(page, "typed");
+    await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+    await back(page.user, dialog);
+    await page.carryCommentAAgain();
+    page.serveWithoutCommentA();
+    await page.loadTheLastPage();
+    expect({ ...goneIn(form), stored: inTheTab(BODY) }).toEqual({
+      discard: true,
+      line: `The comment by alice that your reply answered is not in the conversation you have loaded, so its reply waits. Your reply is kept here:${BODY}`,
+      pressReply: false,
+      stored: false,
+      use: false,
+    });
+  } finally {
+    page.restore();
   }
 });
