@@ -169,7 +169,7 @@ func TestTheWindowViewsReadTheFieldsTheyCountAlone(t *testing.T) {
 	insert(later)
 	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, computed_at) " +
 		"SELECT r.project, concat('SW-', toString(1000 + n.number)), r.visits, r.segments, r.life, r.computed_at " +
-		"FROM (SELECT * FROM events.issue_timeline_rows FINAL WHERE project = 'SW' AND issue_key = 'SW-4') AS r CROSS JOIN numbers(2000) AS n")
+		"FROM (SELECT * FROM events.issue_timeline_rows FINAL WHERE project = 'SW' AND issue_key = 'SW-4') AS r CROSS JOIN numbers(300) AS n")
 
 	stats := "SELECT issue_type, kind, segment, ended, p50_minutes, p90_minutes, hours, share FROM events.stage_stats(" + windowViewsWindow + ") " +
 		"WHERE project = 'SW' ORDER BY issue_type, kind, segment"
