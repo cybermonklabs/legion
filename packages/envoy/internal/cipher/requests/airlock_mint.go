@@ -138,8 +138,7 @@ func (m *Machine) handOff(grantID string, checked grantRelease, read []releasedN
 }
 
 // airlockSlots is a session's release of g, a granted name behind the airlock whose binding's way
-// is way, served as served, for a session that acts for person (releasePerson), which only the
-// userdata metadata reads. For a minted type it answers the slots the type's value would fill and
+// is way, served as served. For a minted type it answers the slots the type's value would fill and
 // the shape the session holds in its place, read from the type's metadata (Machine.Minters) with
 // no minter called, and handled true. A name of no minted type is answered unhandled: its release
 // reads the stored value as every release does, and takes the slots from that document's own
@@ -156,7 +155,7 @@ func (m *Machine) handOff(grantID string, checked grantRelease, read []releasedN
 // proxy once the release is recorded (handOff). Such a mint is the minter's whole release, with
 // every refusal of its answer (secrets.GitHubApp.Mint's heldBy among them) and its MintMessage
 // lines; a value whose split fails is answered with the error, so the caller gives it back.
-func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret, way, person string) (released releasedName, handled bool, err error) {
+func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret, way string) (released releasedName, handled bool, err error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil || !minted {
 		return releasedName{}, false, nil
@@ -169,7 +168,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, checked)
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
