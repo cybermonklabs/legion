@@ -360,3 +360,68 @@ func footnoteResolutions(t *testing.T, markdown string) []string {
 	}
 	return resolved
 }
+
+// sourceLabelsAt reads no bytes that hold no `]:`, so every footnote definition the parser
+// accepts must hold one: over every top-level block of every corpus document, as a render writes
+// it, and over a probe of each definition form, the labels sourceLabelsAt answers are the labels
+// a read of the same bytes finds, and a definition is never found in bytes without `]:`.
+func TestEveryFootnoteDefinitionHoldsItsOpener(t *testing.T) {
+	t.Parallel()
+	defining := 0
+	check := func(t *testing.T, name, markdown string, first bool) {
+		t.Helper()
+		read := readSourceLabels(markdown, first)
+		if len(read) > 0 {
+			defining++
+			if !strings.Contains(markdown, "]:") {
+				t.Errorf("%s: %q defines %q and holds no `]:`", name, markdown, read)
+			}
+		}
+		if got := sourceLabelsAt(markdown, first); !slices.Equal(got, read) {
+			t.Errorf("%s: sourceLabelsAt(%q) = %q; a read of the bytes finds %q", name, markdown, got, read)
+		}
+	}
+	probes := []string{
+		"[^a]: Text.\n",
+		"[^a]:Text.\n",
+		"[^a]:\n",
+		"[^a]:\ttab.\n",
+		"   [^a]: Indented.\n",
+		"> [^a]: Quoted.\n",
+		"> > [^a]: Quoted twice.\n",
+		"- [^a]: In a list.\n",
+		"1. [^a]: In an ordered list.\n",
+		"[^a]: First line\n    continued.\n",
+		"[^a]: First\n\n    Second paragraph.\n",
+		"[^long-label_1.x]: Punctuated label.\n",
+		"[^ü]: Unicode label.\n",
+		"[^1]: Digits.\n",
+		"[^a b]: Spaced label.\n",
+		"[^a\\]b]: Escaped bracket.\n",
+		"[^a]: One.\n[^b]: Two.\n",
+		"Text.\n\n[^a]: After a paragraph.\n",
+		":::callout{kind=\"note\"}\n[^a]: In a directive.\n:::\n",
+		"\ufeff[^a]: After a byte order mark.\n",
+		"---\ntitle: x\n---\n\n[^a]: After front matter.\n",
+		"Call[^a] and no definition.\n",
+		"[^a] : Space before the colon.\n",
+	}
+	for _, probe := range probes {
+		for _, first := range []bool{true, false} {
+			check(t, fmt.Sprintf("probe first=%v", first), probe, first)
+		}
+	}
+	if defining < len(probes) {
+		t.Fatalf("the probes made %d defining reads, fewer than their %d forms: they no longer write the definitions they name", defining, len(probes))
+	}
+	for _, shape := range editCostCorpus(t) {
+		markdown, _, layout, err := RenderWithLayout(shape.tree)
+		if err != nil {
+			continue
+		}
+		check(t, shape.name, markdown, true)
+		for index := range layout.ends {
+			check(t, fmt.Sprintf("%s block %d", shape.name, index), markdown[layout.start(index):layout.ends[index]], index == 0)
+		}
+	}
+}

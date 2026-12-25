@@ -124,11 +124,16 @@ func blockStandIns(markdown string, keys FootnoteLabelKeys) string {
 // spell it (sourceFootnoteLabels). Whether a line is a definition does not depend on any other
 // definition, so the bytes are read alone, by goldmark's parse and on the read-back budget,
 // which stops at no element count: a definition after the growth guard's stop is found too, and
-// so is one in bytes conversion would refuse. Bytes holding no `[^` define none and are not read.
-func sourceLabelsAt(markdown string, first bool) (labels []string) {
-	if !strings.Contains(markdown, "[^") {
+// so is one in bytes conversion would refuse. A definition opens `[^label]:`, so bytes holding no
+// `[^` or no `]:` define none and are not read.
+func sourceLabelsAt(markdown string, first bool) []string {
+	if !strings.Contains(markdown, "[^") || !strings.Contains(markdown, "]:") {
 		return nil
 	}
+	return readSourceLabels(markdown, first)
+}
+
+func readSourceLabels(markdown string, first bool) (labels []string) {
 	var err error
 	defer recoverPanic(&labels, &err, "reading a block's footnote labels")
 	if first {
