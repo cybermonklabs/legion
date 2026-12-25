@@ -782,7 +782,7 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := storedCopyForConsumer(t, shape)
+			stored := fullMarginStoredCopy(t, shape)
 			noMarginDB, artifactID := stored.open(t)
 			dispatchSlots.reserve(t, 2)
 
@@ -800,29 +800,28 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
-				writer := h.startWriter(t)
 				taken := 0
-				for {
-					body, err := json.Marshal(map[string]any{
-						"body":       "a suggestion",
-						"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
-						"suggestion": map[string]string{"replace_with": replacement},
-					})
-					if err != nil {
-						t.Fatalf("encode the suggestion: %v", err)
+				h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
+					for {
+						body, err := json.Marshal(map[string]any{
+							"body":       "a suggestion",
+							"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
+							"suggestion": map[string]string{"replace_with": replacement},
+						})
+						if err != nil {
+							return fmt.Errorf("encode the suggestion: %w", err)
+						}
+						answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/comments", bytes.NewReader(body), "X-Dispatch-User", "alice")
+						if answer.Code == http.StatusCreated && taken < 8 {
+							taken++
+							continue
+						}
+						if answer.Code != http.StatusRequestEntityTooLarge || !bytes.Contains(answer.Body.Bytes(), []byte("a document's margin holds at most 1 MiB")) {
+							return fmt.Errorf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.Code, answer.Body.Bytes())
+						}
+						return nil
 					}
-					answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+h.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
-					if answer.status == http.StatusCreated && taken < 8 {
-						taken++
-						continue
-					}
-					if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
-						t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
-					}
-					break
-				}
-				writer.stop(t)
-				h.drainAfterSnapshotBuild(t, writer.base)
+				})
 				return taken
 			})
 			textDB, taken := margin.open(t)
