@@ -600,130 +600,134 @@ test("a pull request run tests its base, so its creation time can place it", () 
   );
 });
 
-test("a base's state is known only where evidence closes it", () => {
-  const minute = 60_000;
-  const change: ChangePoint = {
-    revision,
-    branch: "main",
-    at: changeMs,
-    number: 24,
-    landed: "main",
-  };
-  const holding = "f".repeat(40);
-  const mirror = view({ [unrelatedRevision]: 9, [holding]: 10, [otherRevision]: 9 }, [
-    unrelatedRevision,
-    holding,
-    otherRevision,
-  ]);
-  const window = { since: 0, cutoff: changeMs + 24 * 60 * minute };
-  const runAt = (states: ReturnType<typeof branchStates>, offset: number) =>
-    classifyAttempt(
-      { head: otherRevision, created: changeMs + offset * minute, pulls: [30] },
-      "pull_request",
-      change,
-      mirror,
-      new Map([[30, ["main"]]]),
-      states
-    );
-  // A gap across the merge: after it the store missed a reset, and the next push starts from a
-  // revision without the change, so nothing closes the merge's state.
-  const crossing = branchStates(
-    change,
-    [{ branch: "main", before: earlier, after: holding, at: changeMs + 20 * minute }],
-    mirror,
-    window
+// The evidence rule's replays share a change merged into main at `changeMs` and one pull request
+// run on main, #30, whose head `otherRevision` lacks the change, so only its base can place it.
+const evidenceMinute = 60_000;
+const evidenceChange: ChangePoint = {
+  revision,
+  branch: "main",
+  at: changeMs,
+  number: 24,
+  landed: "main",
+};
+const holding = "f".repeat(40);
+const evidenceMirror = view({ [unrelatedRevision]: 9, [holding]: 10, [otherRevision]: 9 }, [
+  unrelatedRevision,
+  holding,
+  otherRevision,
+]);
+const evidenceWindow = { since: 0, cutoff: changeMs + 24 * 60 * evidenceMinute };
+const evidenceStates = (
+  pushes: Parameters<typeof branchStates>[1],
+  seen: MirrorView = evidenceMirror,
+  window = evidenceWindow
+) => branchStates(evidenceChange, pushes, seen, window);
+const runAt = (states: ReturnType<typeof branchStates>, offset: number) =>
+  classifyAttempt(
+    { head: otherRevision, created: changeMs + offset * evidenceMinute, pulls: [30] },
+    "pull_request",
+    evidenceChange,
+    evidenceMirror,
+    new Map([[30, ["main"]]]),
+    states
   );
-  expect(runAt(crossing, 10)).toBe("unknown");
-  // A delivery without a push time is unknown for its own interval too, even when the next push
-  // moves the branch on from its revision.
-  const untimed = branchStates(
-    change,
-    [
-      {
-        branch: "main",
-        before: revision,
-        after: holding,
-        at: changeMs + 20 * minute,
-        untimed: true,
-      },
-      { branch: "main", before: holding, after: "1".repeat(40), at: changeMs + 600 * minute },
-    ],
-    mirror,
-    window
-  );
-  expect(runAt(untimed, 60)).toBe("unknown");
-  // A reset and a restore without push times, received later, could stand for pushes at any
-  // earlier moment, so the branch is unknown from the read start up to their receipt.
-  const timed = [
-    { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
-    { branch: "main", before: holding, after: "1".repeat(40), at: changeMs + 30 * minute },
-  ];
-  const later = [
-    {
-      branch: "main",
-      before: "1".repeat(40),
-      after: unrelatedRevision,
-      at: changeMs + 50 * minute,
-      untimed: true,
-    },
-    {
-      branch: "main",
-      before: unrelatedRevision,
-      after: "1".repeat(40),
-      at: changeMs + 51 * minute,
-      untimed: true,
-    },
-  ];
+const pushAt = (before: string, after: string, offset: number, untimed?: boolean) => ({
+  branch: "main",
+  before,
+  after,
+  at: changeMs + offset * evidenceMinute,
+  ...(untimed && { untimed }),
+});
+// A push at ten hours that moves main on from `holding` closes a state of `holding` before it.
+const onward = pushAt(holding, "1".repeat(40), 600);
+// The mirror's tip for main, read by a fetch that began at `started` and ended at `ended`
+// minutes.
+const withTip = (tip: string, started: number, ended = started): MirrorView => ({
+  ...evidenceMirror,
+  tipsAt: changeMs + started * evidenceMinute,
+  fetchedAt: changeMs + ended * evidenceMinute,
+  tips: new Map([["main", tip]]),
+});
+
+test("a gap across the merge record leaves the merge's state unknown", () => {
+  // After the merge the store missed a reset: the next push starts from a revision without the
+  // change, so nothing closes the merge's state. Control: a push that starts from the merged
+  // revision closes it.
+  expect(runAt(evidenceStates([pushAt(earlier, holding, 20)]), 10)).toBe("unknown");
+  expect(runAt(evidenceStates([pushAt(revision, holding, 20)]), 10)).toBe("contains");
+});
+
+test("a last interval with no mirror tip is unknown", () => {
+  const last = [pushAt(revision, holding, 10)];
+  expect(runAt(evidenceStates(last), 30)).toBe("unknown");
+  // Control: the same interval closed by a later push.
+  expect(runAt(evidenceStates([...last, onward]), 30)).toBe("contains");
+});
+
+test("a mirror tip that differs from the last interval's revision closes nothing", () => {
+  const last = [pushAt(revision, holding, 10)];
+  expect(runAt(evidenceStates(last, withTip(unrelatedRevision, 60)), 30)).toBe("unknown");
+  // Control: the matching tip closes the interval when its fetch began, and not after.
   expect(
-    [timed, [...timed, ...later]].map((rows) =>
-      runAt(branchStates(change, rows, mirror, window), 20)
-    )
+    [30, 62].map((offset) => runAt(evidenceStates(last, withTip(holding, 60)), offset))
   ).toEqual(["contains", "unknown"]);
-  // The last state is closed only by the mirror's tip for the branch, fetched by the cutoff; it
-  // is known up to the fetch.
-  const lastPush = [
-    { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
+});
+
+test("a mirror tip from a fetch that ended after the cutoff closes nothing", () => {
+  const last = [pushAt(revision, holding, 10)];
+  const cutoff = { since: 0, cutoff: changeMs + 50 * evidenceMinute };
+  expect(
+    runAt(
+      evidenceStates(last, withTip(holding, 40, 62), {
+        since: 0,
+        cutoff: changeMs + 61 * evidenceMinute,
+      }),
+      30
+    )
+  ).toBe("unknown");
+  expect(runAt(evidenceStates(last, withTip(holding, 60), cutoff), 30)).toBe("unknown");
+  // Control: a fetch that ended by the cutoff closes it.
+  expect(runAt(evidenceStates(last, withTip(holding, 40, 45), cutoff), 30)).toBe("contains");
+});
+
+test("a mirror tip closes the last interval when its fetch began", () => {
+  // A push may land while the fetch runs, so a run during the fetch is not placed.
+  const last = [pushAt(revision, holding, 10)];
+  expect(
+    [30, 61].map((offset) => runAt(evidenceStates(last, withTip(holding, 40, 62)), offset))
+  ).toEqual(["contains", "unknown"]);
+  // A fetch that began before the interval started does not show it held.
+  expect(runAt(evidenceStates(last, withTip(holding, 5, 30)), 30)).toBe("unknown");
+});
+
+test("a delivery without a push time is unknown for its own interval", () => {
+  // Even when the next push moves the branch on from its revision.
+  expect(runAt(evidenceStates([pushAt(revision, holding, 20, true), onward]), 60)).toBe("unknown");
+  expect(runAt(evidenceStates([pushAt(revision, holding, 20), onward]), 60)).toBe("contains");
+});
+
+test("a delivery without a push time leaves the branch unknown back to the read start", () => {
+  // A reset and a restore without push times, received later, could stand for pushes at any
+  // earlier moment.
+  const timed = [pushAt(revision, holding, 10), pushAt(holding, "1".repeat(40), 30)];
+  const later = [
+    pushAt("1".repeat(40), unrelatedRevision, 50, true),
+    pushAt(unrelatedRevision, "1".repeat(40), 51, true),
   ];
-  // A fetch that began at `started` and ended at `ended` minutes read the tip.
-  const tipped = (tip: string, started: number, ended = started, cutoff = window.cutoff) =>
-    branchStates(
-      change,
-      lastPush,
-      {
-        ...mirror,
-        tipsAt: changeMs + started * minute,
-        fetchedAt: changeMs + ended * minute,
-        tips: new Map([["main", tip]]),
-      },
-      { since: 0, cutoff }
-    );
-  expect(runAt(branchStates(change, lastPush, mirror, window), 30)).toBe("unknown");
-  expect([30, 62].map((offset) => runAt(tipped(holding, 60), offset))).toEqual([
+  expect([timed, [...timed, ...later]].map((rows) => runAt(evidenceStates(rows), 20))).toEqual([
     "contains",
     "unknown",
   ]);
-  expect(runAt(tipped(unrelatedRevision, 60), 30)).toBe("unknown");
-  expect(runAt(tipped(holding, 60, 60, changeMs + 50 * minute), 30)).toBe("unknown");
-  // The tip closes the state when its fetch began: a push may have landed while the fetch ran,
-  // so a run during the fetch is not placed, and a fetch that ended after the cutoff says nothing.
-  expect([30, 61].map((offset) => runAt(tipped(holding, 40, 62), offset))).toEqual([
-    "contains",
-    "unknown",
-  ]);
-  expect(runAt(tipped(holding, 40, 62, changeMs + 61 * minute), 30)).toBe("unknown");
-  // A fetch that began before the state started does not show the state held.
-  expect(runAt(tipped(holding, 5, 30), 30)).toBe("unknown");
-  // A push before the read starts is left out: the merge's state then has no closing push.
-  const early = [
-    ...lastPush,
-    { branch: "main", before: holding, after: "1".repeat(40), at: changeMs + 600 * minute },
-  ];
+});
+
+test("a delivery before the read starts is left out, so the state it began is unknown", () => {
+  const early = [pushAt(revision, holding, 10), onward];
   expect(
     [0, 20].map((start) =>
       runAt(
-        branchStates(change, early, mirror, {
-          since: changeMs + start * minute,
-          cutoff: window.cutoff,
+        evidenceStates(early, evidenceMirror, {
+          since: changeMs + start * evidenceMinute,
+          cutoff: evidenceWindow.cutoff,
         }),
         30
       )

@@ -26,6 +26,9 @@ const holder = "c".repeat(40);
 // Revisions pushed by deliveries the branch-pushes query must not read.
 const notRead = ["1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
 const late = ".github/workflows/late.yaml";
+const afterCutoff = ".github/workflows/after-cutoff.yaml";
+const twin = ".github/workflows/twin.yaml";
+const tipped = ".github/workflows/tipped.yaml";
 const workflow = ".github/workflows/check.yaml";
 const sparse = ".github/workflows/sparse.yaml";
 const branches = ".github/workflows/branches.yaml";
@@ -280,26 +283,36 @@ const nativeRows = [
     branch: "stable",
     revision: holder,
   }),
-  // A comparison from 00:01 to 01:00 with the cutoff at 02:00: pull request runs into `late`,
-  // `after-cutoff`, `twin` and `tipped`, and #41's runs at 23:50 and 01:20 as the edges.
+  // A comparison from 00:01 to 01:00 with the cutoff at 02:00. Each base has its own workflow,
+  // so each case is its own test: pull request runs into `late`, `after-cutoff`, `twin` and
+  // `tipped`, each with #41's runs at 23:50 and 01:20 as the window's edges.
   ...(
     [
-      [700, "2026-01-01 23:50:00", 41, earlier],
-      [701, "2026-01-02 00:40:00", 44, withoutChange],
-      [702, "2026-01-02 00:55:00", 44, withoutChange],
-      [703, "2026-01-02 00:50:00", 45, withoutChange],
-      [704, "2026-01-02 00:55:00", 46, withoutChange],
-      [705, "2026-01-02 00:45:00", 47, withoutChange],
-      [706, "2026-01-02 01:20:00", 41, withoutChange],
+      [
+        late,
+        [
+          [701, "2026-01-02 00:40:00", 44],
+          [702, "2026-01-02 00:55:00", 44],
+        ],
+      ],
+      [afterCutoff, [[703, "2026-01-02 00:50:00", 45]]],
+      [twin, [[704, "2026-01-02 00:55:00", 46]]],
+      [tipped, [[705, "2026-01-02 00:45:00", 47]]],
     ] as const
-  ).map(([id, at, number, head]) =>
-    run(id, at, at, at, {
-      path: late,
-      event: "pull_request",
-      branch: `demo-${number}/work`,
-      revision: head,
-      pulls: [number],
-    })
+  ).flatMap(([path, runs], index) =>
+    [
+      [710 + index * 2, "2026-01-01 23:50:00", 41, earlier] as const,
+      ...runs.map(([id, at, number]) => [id, at, number, withoutChange] as const),
+      [711 + index * 2, "2026-01-02 01:20:00", 41, withoutChange] as const,
+    ].map(([id, at, number, head]) =>
+      run(id, at, at, at, {
+        path,
+        event: "pull_request",
+        branch: `demo-${number}/work`,
+        revision: head,
+        pulls: [number],
+      })
+    )
   ),
 ];
 
@@ -845,7 +858,9 @@ sqlTest(
   }
 );
 
-sqlTest("a base's state counts only where evidence received by the cutoff closes it", async () => {
+// Reads a round-7 case: the comparison runs from 00:01 to 01:00, the cutoff is at 02:00, and the
+// mirror's tips, if any are given, come from a fetch that began at 01:00 and ended 30 s later.
+async function readCase(path: string, tips: [string, string][] = []) {
   const pushes: Record<string, unknown>[] = [];
   const watched: StoreReader = async function* (sql, params, decode, signal) {
     const keep = sql.includes("change-effect: branch-pushes");
@@ -859,7 +874,7 @@ sqlTest("a base's state counts only where evidence received by the cutoff closes
     {
       ...input,
       number: 24,
-      workflow: late,
+      workflow: path,
       workflowEvent: "pull_request",
       workflowBranch: undefined,
       destinationWorkflow: workflow,
@@ -877,34 +892,58 @@ sqlTest("a base's state counts only where evidence received by the cutoff closes
             ...view,
             tipsAt: Date.parse("2026-01-02T01:00:00Z"),
             fetchedAt: Date.parse("2026-01-02T01:00:30Z"),
-            tips: new Map([
-              ["late", holder],
-              ["twin", holder],
-              ["tipped", holder],
-            ]),
+            tips: new Map(tips),
           }
         );
       },
     }
   );
-  // #44 at 00:40 is on `late` before its push back; at 00:55 after it, which the store
-  // received after the comparison but by the cutoff. #45's push back reached the store after
-  // the cutoff, so its last state is open. #46's last delivery has no push time. #47's last
-  // state is closed by the mirror's tip.
-  expect(evidence.containment).toEqual({ contains: 2, lacks: 0, unknown: 3 });
-  // One row per delivery: the stored-twice push is one row, the two pushes back with the same
-  // revisions are two.
-  expect(pushes.filter((row) => row.branch === "twin")).toHaveLength(4);
-  // The two without a push time are marked, and placed at their receipt.
-  expect(
-    pushes
-      .filter((row) => row.branch === "twin" && row.untimed)
-      .map((row) => new Date(Number(row.at)).toISOString())
-  ).toEqual(["2026-01-02T00:20:00.000Z", "2026-01-02T00:40:00.000Z"]);
-  // The push back the store received after the cutoff is not read; the one received after the
-  // comparison but by the cutoff is.
+  return { containment: evidence.containment, pushes };
+}
+
+sqlTest(
+  "a push back received after the comparison window but by the cutoff stops placement",
+  async () => {
+    // `late` holds the change from 00:30; its push back at 00:45 reached the store at 01:05.
+    // #44's run at 00:40 is before it and its run at 00:55 after it.
+    const { containment, pushes } = await readCase(late, [["late", holder]]);
+    expect(containment).toEqual({ contains: 1, lacks: 0, unknown: 1 });
+    expect(pushes.filter((row) => row.branch === "late")).toHaveLength(2);
+  }
+);
+
+sqlTest("a delivery received after the cutoff is ignored, so the state stays open", async () => {
+  // `after-cutoff` holds the change from 00:30; its push back at 01:30 reached the store at 02:10,
+  // after the 02:00 cutoff. #45's run at 00:50 cannot be placed: no evidence closes the state.
+  const { containment, pushes } = await readCase(afterCutoff);
+  expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
   expect(pushes.filter((row) => row.branch === "after-cutoff")).toHaveLength(1);
-  expect(pushes.filter((row) => row.branch === "late")).toHaveLength(2);
+});
+
+sqlTest(
+  "distinct deliveries are distinct rows, so two untimed resets with the same revisions both count",
+  async () => {
+    // `twin`: a push at 00:10 stored twice under one delivery id, an untimed reset at 00:20, a
+    // timed restoration at 00:30, and a second untimed reset at 00:40 with the same revisions.
+    // #46's run at 00:55 cannot be placed.
+    const { containment, pushes } = await readCase(twin, [["twin", holder]]);
+    expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+    expect(pushes.filter((row) => row.branch === "twin")).toHaveLength(4);
+    // The two without a push time are marked, and placed at their receipt.
+    expect(
+      pushes
+        .filter((row) => row.branch === "twin" && row.untimed)
+        .map((row) => new Date(Number(row.at)).toISOString())
+    ).toEqual(["2026-01-02T00:20:00.000Z", "2026-01-02T00:40:00.000Z"]);
+  }
+);
+
+sqlTest("a mirror tip closes a branch's last state only when it matches", async () => {
+  // `tipped` holds the change from 00:20 and has no later push; #47's run is at 00:45.
+  const runs = async (tips: [string, string][]) => (await readCase(tipped, tips)).containment;
+  expect(await runs([["tipped", holder]])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+  expect(await runs([["tipped", earlier]])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(await runs([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
 });
 
 sqlTest("the refresh reads every merged pull request's revision as a change to check", async () => {
