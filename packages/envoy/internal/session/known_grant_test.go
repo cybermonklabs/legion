@@ -227,8 +227,6 @@ const knownLookupSubject = "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
 
 const refusalMark = "session.test.refusal-mark"
 
-// refusals holds the subjects of the publishes the server refused a connection, in the order it
-// refused them, until it refuses the mark.
 type refusals struct {
 	mu        sync.Mutex
 	published []string
@@ -274,10 +272,6 @@ func (r *refusals) after(t testing.TB, conn *nats.Conn) []string {
 	return slices.Clone(r.published)
 }
 
-// countedOpening is the JetStream context the open asks through. It passes each call on to the
-// store's own context and names, in order, each call it overrides that sends a request: KeyValue,
-// which takes no wait of its own, and the calls that could send the same STREAM.INFO lookup or
-// another request with a wait of the caller's.
 type countedOpening struct {
 	nats.JetStreamContext
 	mu    sync.Mutex
