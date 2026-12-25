@@ -4,7 +4,6 @@ import { matchRoutes } from "react-router-dom";
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
-import { InboxPage } from "./inbox-page";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
@@ -13,6 +12,7 @@ type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["
 type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
 
 export const ROUTE_LOADERS = {
+  inbox: () => import("./features/inbox/inbox-surface").then((module) => module.InboxPage),
   "unsent-edits": () =>
     import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
@@ -98,7 +98,6 @@ export function preloadRoute(
 }
 
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
-  inbox: InboxPage,
   answers: RouteRedirect,
   replies: RouteRedirect,
   delivery: RouteRedirect,

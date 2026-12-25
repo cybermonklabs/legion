@@ -208,6 +208,7 @@ TOOLS = {
     "wget": struct(path = ["@wget//:wget"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
+    "zstd": struct(path = ["@zstd//:zstd"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"

@@ -34,6 +34,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { controlRow } from "./filters";
 import {
   binaryB,
   type DispatchProcess,
@@ -264,6 +265,7 @@ interface Visit {
   readonly url: string;
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
+  readonly press?: (page: Page) => Locator;
   readonly outline?: true;
 }
 
@@ -277,6 +279,10 @@ function issueHeading(page: Page, name: string): Locator {
 
 function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
+}
+
+async function pressFor(page: Page, visit: Visit): Promise<void> {
+  if (visit.press !== undefined) await visit.press(page).click();
 }
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
@@ -300,6 +306,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      loads: ["compose"],
+      press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
+      route: "/",
+      shows: (page) => [
+        page
+          .getByRole("dialog", { exact: true, name: "New message" })
+          .getByRole("button", { name: /^Recipients/ }),
+      ],
+      url: "/",
+    },
     {
       route: "/answers",
       shows: (page) => [
@@ -791,6 +808,7 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
+        await pressFor(page, visit);
         await expect
           .poll(async () => {
             if (problems.length > 0) return true;
@@ -1128,6 +1146,7 @@ async function roll(
           );
         }
         await navigateInApp(page, visit.url);
+        await pressFor(page, visit);
         await expect
           .poll(async () => {
             if (refused.length > before.refused) return true;
