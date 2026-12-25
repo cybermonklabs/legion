@@ -84,7 +84,6 @@
       "tree": "LEGION-207",
       "repo": "acme/widgets",
       "defaultBranch": "main",
-      "lingerUntil": "2126-09-22T10:10:12Z",
       "workers": {
         "implementer": {
           "claim": {
@@ -1393,7 +1392,6 @@
         }
       }
     },
-    "linger_hours": 1.5,
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
@@ -1442,7 +1440,8 @@
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
     ],
-    "review_round_cap": 3
+    "review_round_cap": 3,
+    "linger_hours": 72
   },
   "consumers": [
     {
