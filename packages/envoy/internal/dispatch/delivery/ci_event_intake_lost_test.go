@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"strconv"
 	"strings"
 	"sync"
@@ -215,7 +216,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
 			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 				return reading, nil
-			}, at)
+			}, ciDeliveryFrontier{}, uuid.Nil, nil, at)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +278,7 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 		reading.now, reading.quiet = at, quiet
 		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, at); err != nil {
+		}, ciDeliveryFrontier{}, uuid.Nil, nil, at); err != nil {
 			t.Fatal(err)
 		}
 	}

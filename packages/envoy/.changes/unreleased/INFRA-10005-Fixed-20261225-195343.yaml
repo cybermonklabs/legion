@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  The CI copy lane judges a lost copy by what its own durable delivers, not by
+  the stream leader's first retained sequence. Two deliveries with consecutive
+  consumer sequences and a jump in stream sequences prove that the stream no
+  longer holds what lies between, whatever a replica reports and whatever the
+  lane has already applied. The lane kept the stream sequence, the consumer
+  sequence and the publish time of its last delivery, so the next holder judges
+  its first delivery against them. A copy the durable still delivers is no
+  longer recorded as a gap, and a copy that left the middle of the stream is no
+  longer missed. Loss recovery reads a range the durable proved without the
+  leader's first-sequence and retained-through checks. The lane no longer
+  records a gap for a dedicated copy stream whose oldest uncommitted message is
+  older than the stream's age limit, nor for a cursor skip. A jump the process
+  cannot attribute is counted in
+  `envoy_dispatch_ci_intake_gap_unproved_total{durable, reason}` with
+  `envoy_dispatch_ci_intake_gap_unproved_open{durable, reason}`, with the causes
+  `unattributed_delivery_jump` and `consumer_filter_not_the_whole_stream`.
+time: 2026-12-25T19:53:43Z
+custom:
+  Issue: INFRA-10005

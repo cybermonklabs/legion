@@ -166,6 +166,7 @@ go_test(
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_dedicated_test.go",
+        "ci_event_intake_durable_gap_test.go",
         "ci_event_intake_held_test.go",
         "ci_event_intake_lost_test.go",
         "ci_event_intake_refuse_test.go",

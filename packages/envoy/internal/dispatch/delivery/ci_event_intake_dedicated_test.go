@@ -100,7 +100,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	epoch := r.streamEpoch()
 	if _, _, err := watchCIPosition(ctx, r.pool, bus.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
 		return ciStreamReading{epoch: epoch, consumerCreated: epoch, lastSeq: 35, delivered: 35}, nil
-	}, time.Now()); err != nil {
+	}, ciDeliveryFrontier{}, uuid.Nil, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := readCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
@@ -165,21 +165,29 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, proveLoss: true, filterCovers: true,
+		quiet: true, firstSeq: 1, now: now}
+	frontier := ciDeliveryFrontier{}
 	watch := func() {
 		t.Helper()
-		if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		finding, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, reading.now); err != nil {
+		}, frontier, uuid.Nil, nil, reading.now)
+		if err != nil {
 			t.Fatal(err)
 		}
+		frontier = finding.frontier
 	}
 	watch()
-	reading.firstSeq, reading.lastSeq = 3, 2
-	gapEnd := now.Add(time.Minute)
-	reading.now = gapEnd
+	// One delivery anchors the lane, and the next proves that the durable passed copy 2.
+	reading.lastSeq, reading.deliveries = 1, []ciDelivery{{seq: 1, consumerSeq: 1, published: now}}
 	watch()
-	reading.now = now.Add(2 * time.Minute)
+	gapEnd := now.Add(time.Minute)
+	reading.now, reading.lastSeq = gapEnd, 3
+	reading.deliveries = []ciDelivery{{seq: 3, consumerSeq: 2, published: gapEnd}}
+	watch()
+	reading.now, reading.deliveries = now.Add(2*time.Minute), nil
+	watch()
 	watch()
 	var count int
 	var last time.Time
@@ -203,7 +211,7 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 			for _, epoch := range []int64{101, 202} {
 				_, _, err := watchCIPosition(ctx, pool, lane.durable, func(context.Context) (ciStreamReading, error) {
 					return ciStreamReading{epoch: epoch, consumerCreated: epoch, metadataOnly: true, lastSeq: 10}, nil
-				}, time.Now())
+				}, ciDeliveryFrontier{}, uuid.Nil, nil, time.Now())
 				if err != nil {
 					t.Fatal(err)
 				}

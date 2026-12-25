@@ -1,0 +1,601 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const durableGapHead = "dddddddddddddddddddddddddddddddddddddddd"
+
+type durableGapRig struct {
+	*ciRig
+	client *bus.Client
+	leases DurableLeases
+	meters *metrics.Registry
+}
+
+func newDurableGapRig(t *testing.T, ackWait time.Duration) *durableGapRig {
+	t.Helper()
+	cluster := testnats.StartCluster(t, 3)
+	r := &durableGapRig{ciRig: newCIRigOn(t, cluster.URLs()[0], cievents.Default(), ciRigOptions{noDurable: true})}
+	if _, err := r.js.AddStream(&natsgo.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{cievidence.CopiesSubjects},
+		Storage: natsgo.FileStorage, Replicas: 3, MaxAge: time.Hour, Duplicates: time.Minute}); err != nil {
+		t.Fatalf("make the three-replica copy stream: %v", err)
+	}
+	if _, err := r.js.AddConsumer(cievidence.CopiesStream, &natsgo.ConsumerConfig{Durable: bus.DispatchCIDurable,
+		FilterSubject: cievidence.CopiesSubjects, AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxDeliver: -1,
+		Replicas: 3}); err != nil {
+		t.Fatalf("make the copy durable: %v", err)
+	}
+	client, err := bus.Connect(cluster.URLs(), bus.WithName(ciIntakeConnectionName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	r.client, r.leases, r.meters = client, storetest.RawLeases(t, r.pool), metrics.New()
+	return r
+}
+
+func (r *durableGapRig) run() (stop func()) {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(r.t.Context())
+	lane := dedicatedCILanes[0]
+	intake := newCILane(r.tuning, r.client, r.pool, r.leases, r.registry, lane.stream, lane.durable, lane.positionKey)
+	meters := metrics.New()
+	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(meters)
+	r.meters = meters
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		intake.Run(ctx)
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		<-done
+	})
+	r.t.Cleanup(stop)
+	return stop
+}
+
+func (r *durableGapRig) copy(id int64) uint64 {
+	r.t.Helper()
+	item := ciEnvelope(contracts.GithubCheckRun, fmt.Sprintf("durable-gap-%d", id), checkRunBodyAt(id, durableGapHead, "success"))
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+	ack, err := r.js.PublishMsg(ciMessage(r.t, item))
+	if err != nil || ack.Stream != cievidence.CopiesStream {
+		r.t.Fatalf("publish copy %d: %+v, %v", id, ack, err)
+	}
+	return ack.Sequence
+}
+
+func (r *durableGapRig) awaitFloor(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the copy durable to acknowledge %d", seq), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("ack floor %d, delivered %d, %d pending", info.AckFloor.Stream, info.Delivered.Stream, info.NumAckPending),
+			info.AckFloor.Stream >= seq
+	})
+}
+
+func (r *durableGapRig) expire(through uint64) {
+	r.t.Helper()
+	r.setMaxAge(time.Second)
+	testwait.Until(r.t, fmt.Sprintf("every replica to drop copies through %d", through), func() (string, bool) {
+		stream, err := r.js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			return err.Error(), false
+		}
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("stream first %d, durable pending %d", stream.State.FirstSeq, info.NumPending),
+			stream.State.FirstSeq > through && info.NumPending == 0
+	})
+	r.setMaxAge(time.Hour)
+}
+
+func (r *durableGapRig) setMaxAge(age time.Duration) {
+	r.t.Helper()
+	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	config := stream.Config
+	config.MaxAge, config.Duplicates = age, min(age, time.Minute)
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		r.t.Fatalf("set the copy stream's age limit to %s: %v", age, err)
+	}
+}
+
+func (r *durableGapRig) leaderFirst(first uint64) {
+	report := func(uint64) uint64 { return first }
+	r.tuning.streamFirst.Store(&report)
+}
+
+type durableGapRange struct{ first, last int64 }
+
+func (r *durableGapRig) ranges(table string) []durableGapRange {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select first_seq, last_seq from `+table+` order by first_seq, last_seq`)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (durableGapRange, error) {
+		var g durableGapRange
+		return g, row.Scan(&g.first, &g.last)
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return found
+}
+
+func (r *durableGapRig) awaitRanges(want ...durableGapRange) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("ci_event_gaps and ci_loss_recovery to hold exactly %v", want), func() (string, bool) {
+		gaps, loss := r.ranges("ci_event_gaps"), r.ranges("ci_loss_recovery")
+		return fmt.Sprintf("gaps %v, loss ranges %v", gaps, loss), slices.Equal(gaps, want) && slices.Equal(loss, want)
+	})
+	var proved int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from ci_loss_recovery where durable_proved`).Scan(&proved); err != nil || proved != len(want) {
+		r.t.Fatalf("%d of %d loss ranges are marked as the durable's proof (%v)", proved, len(want), err)
+	}
+}
+
+func (r *durableGapRig) requireNoRanges() {
+	r.t.Helper()
+	if gaps, loss := r.ranges("ci_event_gaps"), r.ranges("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+		r.t.Fatalf("gaps %v and loss ranges %v for copies the durable delivered, want none\n%s", gaps, loss, r.logs.String())
+	}
+	if strings.Contains(r.logs.String(), ciGapsLost) {
+		r.t.Fatalf("the intake logged %q for copies the durable delivered\n%s", ciGapsLost, r.logs.String())
+	}
+}
+
+func (r *durableGapRig) requireRecorded(ids ...int64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the record to hold check runs %v", ids), func() (string, bool) {
+		var held int
+		err := r.pool.QueryRow(r.t.Context(), `select count(*) from ci_check_runs where check_run_id = any($1)`, ids).Scan(&held)
+		return fmt.Sprintf("%d of %d (%v)", held, len(ids), err), err == nil && held == len(ids)
+	})
+}
+
+func TestACopyTheDurableStillDeliversIsNoGapWhenTheLeaderReportsItGone(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91001))
+	stop()
+	var last uint64
+	for _, id := range []int64{91002, 91003, 91004} {
+		last = r.copy(id)
+	}
+	r.leaderFirst(last + 1)
+	r.run()
+	r.awaitFloor(last)
+	r.requireRecorded(91002, 91003, 91004)
+	r.requireNoRanges()
+}
+
+func TestACopyTheDurableSkipsIsAGapWhileTheLeaderStillReportsIt(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	floor := r.copy(91011)
+	r.awaitFloor(floor)
+	stop()
+	first := r.copy(91012)
+	r.copy(91013)
+	last := r.copy(91014)
+	r.expire(last)
+	retained := r.copy(91015)
+	r.leaderFirst(floor + 1)
+	r.run()
+	r.awaitFloor(retained)
+	r.requireRecorded(91015)
+	r.awaitRanges(durableGapRange{int64(first), int64(last)})
+}
+
+func TestACopyTheDurableSkipsWithNothingAfterItWaitsForTheNextCopy(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	floor := r.copy(91021)
+	r.awaitFloor(floor)
+	stop()
+	first := r.copy(91022)
+	last := r.copy(91023)
+	r.expire(last)
+	r.run()
+	r.awaitQuiet()
+	r.requireNoRanges()
+	retained := r.copy(91024)
+	r.awaitFloor(retained)
+	r.awaitRanges(durableGapRange{int64(first), int64(last)})
+}
+
+func TestOneCopyMissingBelowAnAppliedCopyIsAGapAcrossARebind(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91061))
+	stop()
+	// The stream keeps its first sequence and the lane applies the copy above the lost one, so
+	// only the durable's own deliveries can show that the copy between them is gone.
+	lost := r.copy(91062)
+	above := r.copy(91063)
+	if err := r.js.DeleteMsg(cievidence.CopiesStream, lost); err != nil {
+		t.Fatalf("remove copy %d from the middle of the stream: %v", lost, err)
+	}
+	r.run()
+	r.awaitFloor(above)
+	r.requireRecorded(91063)
+	r.awaitRanges(durableGapRange{int64(lost), int64(lost)})
+}
+
+func (r *durableGapRig) awaitQuiet() {
+	r.t.Helper()
+	testwait.Until(r.t, "the copy lane to fetch from an empty durable twice", func() (string, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d pending, %d watches", info.NumPending, r.watches.Load()), info.NumPending == 0 && r.watches.Load() >= 2
+	})
+}
+
+func TestCopiesAnEarlierHolderLeftPendingAreNoGap(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, 2*time.Second)
+	stop := r.run()
+	r.awaitFloor(r.copy(91031))
+	stop()
+	r.copy(91032)
+	r.copy(91033)
+	r.leaveUnacknowledged(2)
+	last := r.copy(91034)
+	r.run()
+	r.awaitFloor(last)
+	r.requireRecorded(91032, 91033, 91034)
+	r.requireNoRanges()
+}
+
+func TestCopiesAnEarlierHolderLeftPendingThatExpireAreCountedAsUnproved(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, 8*time.Second)
+	stop := r.run()
+	r.awaitFloor(r.copy(91041))
+	stop()
+	r.copy(91042)
+	r.copy(91043)
+	r.leaveUnacknowledged(2)
+	r.expire(r.copy(91044))
+	retained := r.copy(91045)
+	r.run()
+	r.awaitFloor(retained)
+	r.requireRecorded(91045)
+	r.awaitUnproved(1)
+}
+
+func TestAStopLongerThanTheCopyAgeIsNoGapWhileTheDurableDeliversEveryCopy(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91051))
+	stop()
+	// The lane was last caught up longer ago than the copies' age limit, as a process stopped
+	// for half a day leaves it.
+	if _, err := r.pool.Exec(r.t.Context(), `update ci_event_positions
+		set behind_since = now() - interval '2 hours', last_applied_published_at = now() - interval '2 hours'
+		where durable = $1 and worker = 0`, bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+	last := r.copy(91052)
+	r.run()
+	r.awaitFloor(last)
+	r.requireRecorded(91052)
+	r.requireNoRanges()
+}
+
+func (r *durableGapRig) awaitUnproved(want int64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the lane to count %d unattributable jump", want), func() (string, bool) {
+		counted := ciMetricValue(r.t, r.meters, "envoy_dispatch_ci_intake_gap_unproved_total")
+		open := ciMetricValue(r.t, r.meters, "envoy_dispatch_ci_intake_gap_unproved_open")
+		return fmt.Sprintf("counted %d, open %d, ranges %v", counted, open, r.ranges("ci_loss_recovery")),
+			counted >= want && open == 1
+	})
+	if gaps := r.ranges("ci_event_gaps"); len(gaps) != 0 {
+		r.t.Fatalf("an unattributable jump recorded gaps %v, want none: only a proved jump is a gap", gaps)
+	}
+}
+
+func ciMetricValue(t *testing.T, registry *metrics.Registry, name string) int64 {
+	t.Helper()
+	total := int64(0)
+	for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
+		if !strings.HasPrefix(line, name) {
+			continue
+		}
+		var value int64
+		if _, err := fmt.Sscanf(line[strings.LastIndex(line, " ")+1:], "%d", &value); err == nil {
+			total += value
+		}
+	}
+	return total
+}
+
+func (r *durableGapRig) leaveUnacknowledged(n int) {
+	r.t.Helper()
+	sub, err := r.js.PullSubscribe(cievidence.CopiesSubjects, bus.DispatchCIDurable, natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	msgs, err := sub.Fetch(n, natsgo.MaxWait(10*time.Second))
+	if err != nil || len(msgs) != n {
+		r.t.Fatalf("an earlier holder's fetch got %d copies, want %d: %v", len(msgs), n, err)
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestTheCopyLaneJudgesLossFromWhatItsDurableDelivers(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	stored := ciPosition{stored: true, epoch: 7, fetchedSeq: 4, lastAppliedSeq: 4, lastAppliedPublishedAt: at, consumerCreated: 7,
+		deliveredSeq: 4, deliveredConsumerSeq: 40, deliveredEpoch: 7, deliveredCreated: 7, deliveredKnown: true}
+	first := func(seq, consumer uint64) ciDelivery {
+		return ciDelivery{seq: seq, consumerSeq: consumer, published: at.Add(time.Duration(seq) * time.Second)}
+	}
+	again := func(seq, consumer uint64) ciDelivery {
+		d := first(seq, consumer)
+		d.redelivered = true
+		return d
+	}
+	watch := func(f ciDeliveryFrontier, d ...ciDelivery) (ciDeliveryFrontier, [][2]uint64, int) {
+		t.Helper()
+		reading := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+			firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute), deliveries: d}
+		finding := findCIGaps(stored, reading, f, at)
+		var got [][2]uint64
+		for _, gap := range finding.gaps {
+			got = append(got, [2]uint64{gap.firstSeq, gap.lastSeq})
+		}
+		return finding.frontier, got, finding.unattributed
+	}
+	narrowed := func(f ciDeliveryFrontier, d ...ciDelivery) (ciDeliveryFrontier, [][2]uint64, int, string) {
+		t.Helper()
+		reading := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: false,
+			firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute), deliveries: d}
+		finding := findCIGaps(stored, reading, f, at)
+		var got [][2]uint64
+		for _, gap := range finding.gaps {
+			got = append(got, [2]uint64{gap.firstSeq, gap.lastSeq})
+		}
+		return finding.frontier, got, finding.unattributed, finding.unattributedReason
+	}
+	if _, got, unproved := watch(ciDeliveryFrontier{}, first(5, 41), first(6, 42), first(11, 43), first(12, 44)); !slices.Equal(got, [][2]uint64{{7, 10}}) || unproved != 0 {
+		t.Errorf("a jump between consecutive deliveries lost %v with %d unproved, want 7..10 and none unproved", got, unproved)
+	}
+	if _, got, _ := watch(ciDeliveryFrontier{}, first(5, 41), first(6, 42), first(7, 43), first(8, 44)); len(got) != 0 {
+		t.Errorf("an unbroken run of deliveries lost %v, want nothing", got)
+	}
+	if _, got, unproved := watch(ciDeliveryFrontier{}, first(11, 55)); len(got) != 0 || unproved != 1 {
+		t.Errorf("a jump after deliveries this holder never saw lost %v with %d unproved, want nothing and one unproved", got, unproved)
+	}
+	if _, got, unproved := watch(ciDeliveryFrontier{}, again(3, 42), first(7, 43)); len(got) != 0 || unproved != 1 {
+		t.Errorf("a first delivery after a break that a lower redelivery revealed lost %v with %d unproved, want nothing and one unproved", got, unproved)
+	}
+	if _, got, unproved := watch(ciDeliveryFrontier{}, again(5, 41), again(6, 42), first(7, 43)); len(got) != 0 || unproved != 0 {
+		t.Errorf("an earlier holder's copies redelivered in order lost %v with %d unproved, want nothing", got, unproved)
+	}
+	if _, got, unproved := watch(ciDeliveryFrontier{}, again(7, 41), first(8, 42)); len(got) != 0 || unproved != 1 {
+		t.Errorf("a redelivery past the last delivery lost %v with %d unproved, want nothing and one unproved", got, unproved)
+	}
+	held, got, _ := watch(ciDeliveryFrontier{}, first(5, 41))
+	if len(got) != 0 {
+		t.Fatalf("the first delivery after the stored pair lost %v, want nothing", got)
+	}
+	if _, got, _ := watch(held, first(9, 42)); !slices.Equal(got, [][2]uint64{{6, 8}}) {
+		t.Errorf("a jump across two fetches lost %v, want 6..8", got)
+	}
+	// The contiguity case: one sequence 5 is missing just below the applied 6, across a rebind.
+	if _, got, unproved := watch(ciDeliveryFrontier{}, first(6, 41)); !slices.Equal(got, [][2]uint64{{5, 5}}) || unproved != 0 {
+		t.Errorf("one missing sequence below the applied delivery lost %v with %d unproved, want 5..5 and none unproved", got, unproved)
+	}
+	// A consumer that does not filter the whole stream proves nothing: its jumps are unattributable.
+	if _, got, unproved, reason := narrowed(ciDeliveryFrontier{}, first(6, 41)); len(got) != 0 || unproved != 1 || reason != ciGapFilterNarrowed {
+		t.Errorf("a narrowed filter's jump lost %v with %d unproved (%s), want nothing, one unproved, and %s", got, unproved, reason, ciGapFilterNarrowed)
+	}
+	// A frontier from a replacement consumer incarnation does not carry this holder's run: that
+	// consumer counts its sequences from its own start. The control is the same frontier with
+	// the incarnation the reading names, which does prove the jump.
+	anchorless := stored
+	anchorless.deliveredKnown = false
+	replacement := func(created int64) ciGapFinding {
+		t.Helper()
+		reading := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+			firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute), deliveries: []ciDelivery{first(6, 41)}}
+		return findCIGaps(anchorless, reading, ciDeliveryFrontier{epoch: 7, created: created, seq: 4, consumerSeq: 40, chain: true, known: true}, at)
+	}
+	if finding := replacement(6); len(finding.gaps) != 0 || finding.unattributed != 0 {
+		t.Errorf("a jump judged against another consumer incarnation's frontier lost %v with %d unproved, want nothing and none unproved",
+			finding.gaps, finding.unattributed)
+	}
+	if finding := replacement(7); len(finding.gaps) != 1 || finding.gaps[0].firstSeq != 5 || finding.gaps[0].lastSeq != 5 {
+		t.Errorf("a jump judged against this consumer incarnation's frontier lost %v, want 5..5", finding.gaps)
+	}
+	// A saved anchor another writer relabelled, by moving the row's stream or consumer without
+	// clearing the anchor, names a stream or a consumer of its own and is refused.
+	for _, row := range []struct {
+		name           string
+		epoch, created int64
+	}{{"another stream incarnation", 6, 7}, {"another consumer incarnation", 7, 6}} {
+		relabelled := stored
+		relabelled.deliveredEpoch, relabelled.deliveredCreated = row.epoch, row.created
+		reading := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+			firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute), deliveries: []ciDelivery{first(6, 41)}}
+		if finding := findCIGaps(relabelled, reading, ciDeliveryFrontier{}, at); len(finding.gaps) != 0 {
+			t.Errorf("an anchor of %s lost %v, want nothing", row.name, finding.gaps)
+		}
+	}
+	// A loss below an applied copy is still a loss: the rule does not read the checkpoint.
+	ahead := stored
+	ahead.lastAppliedSeq, ahead.fetchedSeq = 9, 9
+	reading := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+		firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute), deliveries: []ciDelivery{first(6, 41)}}
+	if finding := findCIGaps(ahead, reading, ciDeliveryFrontier{}, at); len(finding.gaps) != 1 ||
+		finding.gaps[0].firstSeq != 5 || finding.gaps[0].lastSeq != 5 {
+		t.Errorf("a jump below the applied checkpoint 9 lost %v, want 5..5", finding.gaps)
+	}
+}
+
+func TestAProvedRangeIsItsOwnGapRowAndNeverSpansADeliveredCopy(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	reading := ciStreamReading{epoch: 303, consumerCreated: 303, metadataOnly: true, proveLoss: true, filterCovers: true,
+		firstSeq: 1, now: now}
+	frontier := ciDeliveryFrontier{}
+	watch := func() {
+		t.Helper()
+		finding, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, frontier, uuid.Nil, nil, reading.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frontier = finding.frontier
+	}
+	watch()
+	reading.lastSeq, reading.deliveries = 1, []ciDelivery{{seq: 1, consumerSeq: 1, published: now}}
+	watch()
+	reading.lastSeq, reading.now = 5, now.Add(time.Minute)
+	reading.deliveries = []ciDelivery{{seq: 3, consumerSeq: 2, published: reading.now}, {seq: 5, consumerSeq: 3, published: reading.now}}
+	watch()
+	// A consumer replaced while the proved rows are open records its own row and widens neither.
+	reading.consumerCreated, reading.lastSeq, reading.deliveries = 304, 9, nil
+	watch()
+	rows, err := pool.Query(ctx, `select first_seq, last_seq from ci_event_gaps order by first_seq, last_seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (durableGapRange, error) {
+		var g durableGapRange
+		return g, row.Scan(&g.first, &g.last)
+	})
+	want := []durableGapRange{{1, 1}, {2, 2}, {4, 4}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("the gap rows are %v (%v), want %v: a row that spans two proved ranges names delivered copy 3, and the replaced consumer's row is its own at the sequence after the fetched one",
+			got, err, want)
+	}
+}
+
+func TestAConsumerThatPassesOverStoredCopiesProvesNothing(t *testing.T) {
+	t.Parallel()
+	whole := []string{cievidence.CopiesSubjects}
+	for _, row := range []struct {
+		name   string
+		config natsgo.ConsumerConfig
+		want   bool
+	}{
+		{"the declared filter and policy", natsgo.ConsumerConfig{FilterSubject: cievidence.CopiesSubjects, DeliverPolicy: natsgo.DeliverAllPolicy}, true},
+		{"the filter as the only entry of FilterSubjects", natsgo.ConsumerConfig{FilterSubjects: whole, DeliverPolicy: natsgo.DeliverNewPolicy}, true},
+		{"a narrower filter", natsgo.ConsumerConfig{FilterSubject: cievidence.CopiesSubjectPrefix + "octo.>", DeliverPolicy: natsgo.DeliverAllPolicy}, false},
+		{"no filter", natsgo.ConsumerConfig{DeliverPolicy: natsgo.DeliverAllPolicy}, false},
+		{"the last message of each subject", natsgo.ConsumerConfig{FilterSubject: cievidence.CopiesSubjects, DeliverPolicy: natsgo.DeliverLastPerSubjectPolicy}, false},
+		{"the stream's last message", natsgo.ConsumerConfig{FilterSubject: cievidence.CopiesSubjects, DeliverPolicy: natsgo.DeliverLastPolicy}, false},
+	} {
+		if got := ciConsumerCoversStream(row.config, whole); got != row.want {
+			t.Errorf("%s covers the stream = %v, want %v", row.name, got, row.want)
+		}
+	}
+	if ciConsumerCoversStream(natsgo.ConsumerConfig{FilterSubject: cievidence.CopiesSubjects, DeliverPolicy: natsgo.DeliverAllPolicy}, nil) {
+		t.Error("a stream that reports no subjects covers the stream, want it to prove nothing")
+	}
+}
+
+func TestDeliveriesAFailedWatchCouldNotJudgeAreJudgedAgain(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	stored := ciPosition{stored: true, epoch: 7, fetchedSeq: 4, lastAppliedSeq: 4, lastAppliedPublishedAt: at, consumerCreated: 7,
+		deliveredSeq: 4, deliveredConsumerSeq: 40, deliveredEpoch: 7, deliveredCreated: 7, deliveredKnown: true}
+	lane := &CIIntake{}
+	lane.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 7, proveLoss: true, filterCovers: true},
+		[]bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	again := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+		firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute),
+		deliveries: []ciDelivery{{seq: 6, consumerSeq: 42, published: at, redelivered: true}}}
+	if finding := findCIGaps(stored, again, ciDeliveryFrontier{}, at); len(finding.gaps) != 0 {
+		t.Fatalf("the redelivery alone lost %v, want nothing: it proves nothing on its own", finding.gaps)
+	}
+	carried := lane.withUnjudged(again)
+	if finding := findCIGaps(stored, carried, ciDeliveryFrontier{}, at); len(finding.gaps) != 1 ||
+		finding.gaps[0].firstSeq != 5 || finding.gaps[0].lastSeq != 5 {
+		t.Errorf("the kept first delivery lost %v, want 5..5", finding.gaps)
+	}
+	other := again
+	other.consumerCreated = 8
+	if got := lane.withUnjudged(other); len(got.deliveries) != 1 {
+		t.Errorf("another consumer incarnation took %d kept deliveries, want none of them", len(got.deliveries)-1)
+	}
+	lane.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 8, proveLoss: true, filterCovers: true},
+		[]bus.CIMessage{{StreamSeq: 9, ConsumerSeq: 1, Published: at, NumDelivered: 1}})
+	if got := lane.withUnjudged(again); len(got.deliveries) != 1 {
+		t.Errorf("a watch of the replaced consumer left %d deliveries for the old one, want none", len(got.deliveries)-1)
+	}
+	narrow := &CIIntake{}
+	narrow.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 7, proveLoss: true},
+		[]bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	if got := narrow.withUnjudged(again); len(got.deliveries) != 1 {
+		t.Error("a delivery seen under a narrower consumer was kept, want it dropped")
+	}
+	// The batch came from the consumer the last watch saw. A watch whose own reading names
+	// another one cannot say which delivered it, so it keeps nothing.
+	replaced := &CIIntake{seen: ciDeliveryFrontier{epoch: 7, created: 7}, seenCovers: true}
+	replaced.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 9, proveLoss: true, filterCovers: true},
+		[]bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	for _, reading := range []ciStreamReading{again, {epoch: 7, consumerCreated: 9, metadataOnly: true, proveLoss: true, filterCovers: true}} {
+		if got := replaced.withUnjudged(reading); len(got.deliveries) != len(reading.deliveries) {
+			t.Errorf("a batch whose consumer changed under it was kept for consumer %d", reading.consumerCreated)
+		}
+	}
+	// A pull handed back when the hold is lost reaches no reading at all: the lane keeps it
+	// under the stream and consumer its last watch saw.
+	partial := &CIIntake{seen: ciDeliveryFrontier{epoch: 7, created: 7}, seenCovers: true}
+	partial.keepUnjudged(ciStreamReading{}, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	if finding := findCIGaps(stored, partial.withUnjudged(again), ciDeliveryFrontier{}, at); len(finding.gaps) != 1 ||
+		finding.gaps[0].firstSeq != 5 || finding.gaps[0].lastSeq != 5 {
+		t.Errorf("a pull handed back with the hold lost proved %v, want 5..5", finding.gaps)
+	}
+	uncovered := &CIIntake{seen: ciDeliveryFrontier{epoch: 7, created: 7}}
+	uncovered.keepUnjudged(ciStreamReading{}, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	if got := uncovered.withUnjudged(again); len(got.deliveries) != 1 {
+		t.Error("a pull of a lane whose last watch saw a narrower consumer was kept, want it dropped")
+	}
+}
