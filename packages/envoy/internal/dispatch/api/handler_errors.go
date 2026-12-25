@@ -173,7 +173,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		WriteJSON(w, status, deleted.body(code, s.documentDeleteFlag().Allows(deleted.artifact.Project)))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).

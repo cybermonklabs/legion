@@ -58,15 +58,7 @@ var (
 	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactDeleted refuses a read or a write of a document an earlier build's delete marked, and
-	// an upload under its name or its slug. Which routes that reach the document answer it, and what
-	// each of the others answers, is deletedDocumentAnswers (api's deleted_document_routes_test.go),
-	// which TestEveryRouteKeyedByADocumentHasItsDeletedAnswer holds to the mounted routes. Its body
-	// names who deleted the document and when (deleted_at, deleted_by) beside the code and the
-	// message, which names the document, who deleted it and when, and says that this Dispatch does
-	// not restore documents yet. The answer carries Cache-Control: no-store, since a browser may keep
-	// a 410 that carries no cache header. The document websocket's counterpart is
-	// DOCUMENT_DELETED_CLOSE_CODE (4410).
+	// Cache-Control: no-store keeps a browser from reusing a 410 after a restore.
 	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone)
 	// ArtifactInput refuses malformed multipart syntax in an artifact upload, such as a part header
 	// with a control character, with the parser's reason (api's artifacts.go and body_drain.go
@@ -78,6 +70,7 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	ArtifactNotDeletable = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
 	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
 	// IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
 	// project's key. A route whose path names a document is sightPath on that row, so the sight
@@ -591,10 +584,7 @@ var (
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	TreeNodeTooLarge      = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
-	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
-	// alike, with nothing written, while the restore is withheld: a page of the release before the
-	// delete mark still holding edits typed before a delete would send them into the restored
-	// document (restoreArtifact).
+
 	RestoreNotAvailable      = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
 	ResultCommitUnknown      = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
 	ResultContradicts        = both("RESULT_CONTRADICTS", http.StatusBadRequest)

@@ -2806,6 +2806,17 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 				return !actor.Credential.Holds(scope)
 			})
 		}
+		if err == nil && route.OAuthAlternative == documentDeleteRule {
+			flag := s.documentDeleteFlag()
+			r = r.WithContext(context.WithValue(r.Context(), documentDeleteRequestFlagKey{}, flag))
+			if lacked >= 0 {
+				var allowed bool
+				r, allowed = s.markedDeleteAllowsCaller(r, flag, actor, human)
+				if allowed {
+					lacked = -1
+				}
+			}
+		}
 		timed.stop()
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)

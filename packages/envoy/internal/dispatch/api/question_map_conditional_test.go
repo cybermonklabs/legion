@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1709,4 +1710,64 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	database, handler := srv.database, srv.handler
+	issue := qmCreateIssue(t, handler, database, "DELQ", "A deleted document's question map", "# Spec")
+	doc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "doc.md", documentOf("Doc", askBlockText("q1", "Q?"))).Artifact.ID
+	awaitSettled(t, database, doc)
+	q1 := requireBlockAsk(t, handler, issue.Key, doc, "q1")
+	answerPostgres(t, handler, q1)
+	awaitSettled(t, database, doc)
+	before, answer := requireFreshTag(t, srv, "alice", "artifact", doc, "before delete")
+	if len(answer.Questions) != 1 || answer.Questions[0].BlockID != "q1" || answer.Questions[0].Ask != q1 {
+		t.Fatalf("the map before delete = %+v, want q1 and its ask %s", answer.Questions, q1)
+	}
+
+	asked := askRowTexts(t, database, q1)
+	removedDocument(t, handler, doc)
+	if after := askRowTexts(t, database, q1); !slices.Equal(after, asked) {
+		t.Fatalf("delete rewrote the answered ask: before %v, after %v", asked, after)
+	}
+	for _, tags := range [][]string{{before}, nil} {
+		response, _ := srv.poll(t, "alice", "artifact", doc, tags...)
+		expectRefusal(t, "poll the deleted document", response, http.StatusGone, "ARTIFACT_DELETED")
+		if etag := response.Header().Get("ETag"); etag != "" {
+			t.Errorf("the refusal carries ETag %q, want none", etag)
+		}
+	}
+
+	restoredDocument(t, handler, doc)
+	awaitSettled(t, database, doc)
+	if _, restored := requireFreshTag(t, srv, "alice", "artifact", doc, "after restore"); len(restored.Questions) != 1 ||
+		restored.Questions[0].BlockID != "q1" || restored.Questions[0].Ask != q1 {
+		t.Fatalf("the map after restore = %+v, want q1 and its ask %s", restored.Questions, q1)
+	}
+	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", doc, before, "after restore")
+}
+
+func TestAHiddenDeletedDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	issue := qmCreateIssue(t, srv.handler, srv.database, "HDEL", "Hidden map after delete", "# Spec")
+	doc := qmNewDocument(t, srv.handler, srv.database, issue.Key, "hidden-deleted")
+	qmSetNodeVisibility(t, srv.database, graphstore.KindArtifact, qmArtifactRefKey(t, srv.database, doc), graphstore.VisibilityAuthor,
+		`{"kind":"user","id":"alice"}`)
+	removedDocument(t, srv.handler, doc)
+	missing := uuid.NewString()
+	control, _ := srv.poll(t, "bob", "artifact", missing)
+	if control.Code != http.StatusOK || control.Header().Get("ETag") != "" {
+		t.Fatalf("the missing document control answered %d %s with ETag %q, want an untagged result", control.Code, control.Body.String(), control.Header().Get("ETag"))
+	}
+	actual, _ := srv.poll(t, "bob", "artifact", doc)
+	if actual.Code != control.Code || strings.ReplaceAll(actual.Body.String(), doc, missing) != control.Body.String() ||
+		actual.Header().Get("ETag") != control.Header().Get("ETag") ||
+		actual.Header().Get("Cache-Control") != control.Header().Get("Cache-Control") {
+		t.Fatalf("bob's read of the hidden deleted document: %d %s; missing document: %d %s", actual.Code, actual.Body, control.Code, control.Body)
+	}
+	own, _ := srv.poll(t, "alice", "artifact", doc)
+	expectRefusal(t, "read alice's own deleted document", own, http.StatusGone, "ARTIFACT_DELETED")
 }

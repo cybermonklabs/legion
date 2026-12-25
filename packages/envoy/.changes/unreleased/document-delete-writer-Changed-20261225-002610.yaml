@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  Dispatch can delete and restore written documents in projects allowed by the document-delete flag. A delete keeps the document's history. The response confirms that the delete mark committed without waiting for editing connections to close. A timed-out close can retry between rooms in the listener's reconnect sweep as well as between removal notices. A restore brings back the stored edits. Where the flag is off, only the removal of eligible untouched documents is available. Flag-related refusals name the affected project. A protected document's refusal gives its own reason instead.

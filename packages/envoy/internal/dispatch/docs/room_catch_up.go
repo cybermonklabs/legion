@@ -224,11 +224,16 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if cursor == nil {
 		return false, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LimitTransactionToDeadline(ctx, tx); err != nil {
+		return false, fmt.Errorf("set the replaced history check's transaction bound: %w", err)
+	}
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return false, err
 	}
@@ -365,16 +370,37 @@ func (c *roomCatchUps) noteDecided(room string) {
 	}
 }
 
-func (c *roomCatchUps) sweep(ctx context.Context) {
+func (c *roomCatchUps) sweep(ctx context.Context, done func()) {
 	c.service.hooks.countListenStand()
+	var rooms []string
 	c.service.roomLoads.Range(func(room, _ any) bool {
-		c.catchUpFor(ctx, room.(string), catchUpSwept)
+		rooms = append(rooms, room.(string))
 		return true
 	})
+	if len(rooms) == 0 {
+		if done != nil {
+			done()
+		}
+		return
+	}
+	c.mu.Lock()
+	lane := c.lane
+	c.mu.Unlock()
+	lane.roomTurns(rooms, func(ctx context.Context, room string) {
+		c.catchUpFor(ctx, room, catchUpSwept)
+	}, done)(ctx)
 }
 
 func (c *roomCatchUps) woke(ctx context.Context) {
-	for _, room := range c.dueRooms() {
+	now := c.now()
+	c.mu.Lock()
+	room, at := c.earliestDeferredLocked()
+	due := !at.IsZero() && !at.After(now)
+	if due {
+		delete(c.deferred, room)
+	}
+	c.mu.Unlock()
+	if due {
 		c.catchUpFor(ctx, room, catchUpAsked)
 	}
 }
@@ -470,33 +496,21 @@ func (c *roomCatchUps) closeReplaced(ctx context.Context, room string, live *crd
 }
 
 func (c *roomCatchUps) wakeIn() time.Duration {
-	now := c.now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	var earliest time.Time
-	for _, at := range c.deferred {
-		if earliest.IsZero() || at.Before(earliest) {
-			earliest = at
-		}
-	}
-	if earliest.IsZero() {
-		return 0
-	}
-	return max(earliest.Sub(now), time.Nanosecond)
+	_, earliest := c.earliestDeferredLocked()
+	c.mu.Unlock()
+	return roomSyncDelay(c.now(), earliest)
 }
 
-func (c *roomCatchUps) dueRooms() []string {
-	now := c.now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var due []string
-	for room, at := range c.deferred {
-		if !now.Before(at) {
-			due = append(due, room)
-			delete(c.deferred, room)
+func (c *roomCatchUps) earliestDeferredLocked() (string, time.Time) {
+	var room string
+	var earliest time.Time
+	for id, at := range c.deferred {
+		if earliest.IsZero() || at.Before(earliest) {
+			room, earliest = id, at
 		}
 	}
-	return due
+	return room, earliest
 }
 
 func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {

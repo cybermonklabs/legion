@@ -38,6 +38,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	var closing, choices, choiceSum, copied, invalid, invalidAsk, carried, request, removal, removedAsk, unchanged string
+	var docIssue, deletedDoc string
 	var unchangedBase map[string]string
 	const decided = "DECIDE"
 	const removalText = "# Removal\n\nContext.\n\n:::ask{#" + removedBlock + "}\nWhich block does a person remove?\n:::\n"
@@ -76,6 +77,42 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleAnswerState}: {"ask_opened"},
 			{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
 		},
+	}, {
+		Name: "api/issue_ask_lifecycle.go#withdrawDocumentAsks", Database: r.database,
+		Sites: []string{"api/issue_ask_lifecycle.go#withdrawDocumentAsks", "asks/settle.go#Queue"},
+		Ready: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/projects",
+				map[string]any{"key": writersDeleteProject, "name": "Sizing document deletes"}, "alice", http.StatusCreated)
+			docIssue = decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": writersDeleteProject, "title": "What a document delete withdraws", "force": true,
+			}, "alice", http.StatusCreated)).Key
+			deletedDoc = decoded[struct {
+				Artifact model.Artifact `json:"artifact"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+docIssue+"/artifacts", map[string]any{
+				"name":    "withdrawn.md",
+				"content": ":::ask{#doc-withdraw-ask}\nDoes the delete withdraw this?\n:::\n",
+			}, "alice", http.StatusCreated)).Artifact.ID
+			r.settledAsk(t, deletedDoc, "doc-withdraw-ask")
+			if err := r.documents.SettleIssueDocuments(ctx, docIssue); err != nil {
+				t.Fatalf("settle the documents of %s: %v", docIssue, err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+deletedDoc, nil, "alice", http.StatusNoContent)
+		},
+		Counts: resolutionCounted,
+	}, {
+		Name: "api/issue_ask_lifecycle.go#restoreDocumentAsks", Database: r.database,
+		Sites: []string{"api/issue_ask_lifecycle.go#restoreDocumentAsks", "asks/settle.go#Queue"},
+		Ready: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/artifacts/"+deletedDoc+"/restores", nil, "alice", http.StatusOK)
+			r.request(t, http.MethodPatch, "/api/v1/issues/"+docIssue, map[string]any{"status": "done"}, "alice", http.StatusOK)
+			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+deletedDoc, nil, "alice", http.StatusNoContent)
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/artifacts/"+deletedDoc+"/restores", nil, "alice", http.StatusOK)
+		},
+		Counts: resolutionCounted,
 	}, {
 		Name: "api/decisions.go#keepDecisionNode", Database: r.database,
 		Sites: []string{"api/decisions.go#keepDecisionNode"},

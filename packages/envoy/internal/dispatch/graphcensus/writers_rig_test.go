@@ -38,6 +38,8 @@ import (
 // writersServerURL is the public origin the writers' server serves under.
 const writersServerURL = "https://dispatch.sizing.invalid"
 
+const writersDeleteProject = "SIZEDEL"
+
 // The sessions the stand-in listener knows, each live: the mention whose send it holds until the
 // test lets it go, the mention whose send it refuses, and the message's target, whose send it
 // takes at once.
@@ -140,7 +142,11 @@ func newWritersRig(t *testing.T) *writersRig {
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
+	deleteFlag := filepath.Join(t.TempDir(), "document-delete")
+	if err := os.WriteFile(deleteFlag, []byte("project:"+writersDeleteProject+"\n"), 0o600); err != nil {
+		t.Fatalf("write the document-delete flag: %v", err)
+	}
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour, DocumentDeleteFile: deleteFlag})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -164,6 +170,7 @@ func newWritersRig(t *testing.T) *writersRig {
 		ServerURL:             writersServerURL,
 		EnvoyURL:              listener.URL,
 		EnvoyAccountTokenFile: accountToken,
+		DocumentDeleteFile:    deleteFlag,
 		// The API's timers and the listener client's window run on a held fake clock whose
 		// timers never fire on their own, so the held send waits on the test for as long as the
 		// test holds it. The refused session's stand-in answers 500, which a sender does not

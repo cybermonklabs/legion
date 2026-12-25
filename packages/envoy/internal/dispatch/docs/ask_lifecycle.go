@@ -93,12 +93,58 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	return unindexed, nil
 }
 
+func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return errUnjoined
+	}
+	if len(asks) == 0 {
+		return nil
+	}
+	retired, err := retiredUnderOwnerLock(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read whether document %s is retired: %w", artifactID, err)
+	}
+	if retired {
+		return nil
+	}
+	owner, err := documentOwner(ctx, tx, artifactID)
+	if err != nil {
+		return err
+	}
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	twoBuilds, err := anotherBuildServes(ctx, tx)
+	if err != nil {
+		return err
+	}
+	given := asksByID(asks)
+	if _, err := s.writeDocumentAskStates(withLifecycleWrite(withOwnerVerified(ctx)), tx, artifactID, owner, given, actor, false, twoBuilds); err != nil {
+		return fmt.Errorf("write the ask states of document %s: %w", artifactID, err)
+	}
+	return nil
+}
+
 func asksByID(asks []model.Ask) map[string]model.Ask {
 	given := make(map[string]model.Ask, len(asks))
 	for _, ask := range asks {
 		given[ask.ID] = ask
 	}
 	return given
+}
+
+// Even without an ask-state write, the document may hold stored edits that have not been settled.
+func (s *Service) SettleRestoredDocument(ctx context.Context, artifactID string) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return errUnjoined
+	}
+	if err := markSettlementPending(ctx, tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
+		return err
+	}
+	ledger := ledgerFrom(ctx)
+	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
+	return nil
 }
 
 func (s *Service) writeDocumentAskStates(
