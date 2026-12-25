@@ -109,17 +109,20 @@ func (s *server) requestedTasks(req PlanRegisterRequest) ([]dispatch.WorkflowTas
 			refuse(requested.ID, err.Error())
 			continue
 		}
-		if held, shared := agents[task.Agent]; task.Agent != "" && shared && held.Model != "" && task.Model != "" && held.Model != task.Model {
+		if held, shared := agents[task.Agent]; task.Agent != "" && shared && held.Model != task.Model {
 			refuse(task.ID, fmt.Sprintf("tasks %s and %s name the agent %s on the models %s and %s, and one agent runs on one model",
-				held.ID, task.ID, task.Agent, held.Model, task.Model))
+				held.ID, task.ID, task.Agent, modelName(held.Model), modelName(task.Model)))
 			continue
-		}
-		if task.Agent != "" && task.Model != "" {
+		} else if task.Agent != "" && !shared {
 			agents[task.Agent] = task
 		}
 		tasks = append(tasks, task)
 	}
 	return tasks, refusals
+}
+
+func modelName(model string) string {
+	return cmp.Or(model, "the default model")
 }
 
 func requestedTask(task PlanTaskRequest, roles map[string]plan.RoleDef, prompts map[string]string) (dispatch.WorkflowTask, error) {

@@ -188,29 +188,40 @@ func TestRegisterPlanAnswersDispatchsRefusalOfTheTaskFormToTheArchitect(t *testi
 func TestRegisterPlanRefusesTwoModelsForOneAgent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		second string
-		status int
+		name          string
+		first, second string
+		models        string
 	}{
-		{"two models for one agent", "sonnet", http.StatusConflict},
-		{"control: one model for one agent", "opus", http.StatusOK},
+		{name: "two models for one agent", first: "opus", second: "sonnet", models: "opus and sonnet"},
+		{name: "a model and the default model for one agent", first: "opus", models: "opus and the default model"},
+		{name: "the default model and a model for one agent", second: "sonnet", models: "the default model and sonnet"},
+		{name: "control: one model for one agent", first: "opus", second: "opus"},
+		{name: "control: the default model for both tasks of one agent"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h, plans, architect := taskFormHarness(t)
-			answer := registerTaskForm(h, architect.grant(t), 3, []map[string]any{
-				{"id": "build", "role": "implementer", "agent": "pair", "model": "opus", "needs": []string{}},
-				{"id": "port", "role": "implementer", "agent": "pair", "model": row.second, "needs": []string{}},
-			})
-			if answer.Code != row.status {
-				t.Fatalf("register_plan = %d %s, want %d", answer.Code, answer.Body, row.status)
+			task := func(id, model string) map[string]any {
+				task := map[string]any{"id": id, "role": "implementer", "agent": "pair", "needs": []string{}}
+				if model != "" {
+					task["model"] = model
+				}
+				return task
 			}
-			if row.status != http.StatusConflict {
+			answer := registerTaskForm(h, architect.grant(t), 3, []map[string]any{task("build", row.first), task("port", row.second)})
+			status := http.StatusOK
+			if row.models != "" {
+				status = http.StatusConflict
+			}
+			if answer.Code != status {
+				t.Fatalf("register_plan = %d %s, want %d", answer.Code, answer.Body, status)
+			}
+			if status != http.StatusConflict {
 				return
 			}
 			var refusal PlanRefusal
 			decodeInto(t, answer, &refusal)
-			want := []PlanReason{{Task: "port", Reason: "tasks build and port name the agent pair on the models opus and sonnet, and one agent runs on one model"}}
+			want := []PlanReason{{Task: "port", Reason: "tasks build and port name the agent pair on the models " + row.models + ", and one agent runs on one model"}}
 			if !reflect.DeepEqual(refusal.Reasons, want) || len(plans.writes) != 0 {
 				t.Fatalf("refusal %+v after %d plan writes, want %+v and no write", refusal.Reasons, len(plans.writes), want)
 			}
