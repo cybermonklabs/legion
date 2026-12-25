@@ -829,7 +829,7 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, visibili
             _go_library(
                 name = "%s_%s_%s" % (name, fault, library["name"]),
                 srcs = _patched_pick(name, fault, library["name"] + "_srcs", tree, library["srcs"]),
-                embedsrcs = _patched_pick(name, fault, library["name"] + "_embedsrcs", tree, library.get("embedsrcs")),
+                embedsrcs = [],
                 embed = [_fault_target(name, fault, e) for e in (library.get("embed") or [])],
                 testonly = True,
                 visibility = ["//visibility:private"],
