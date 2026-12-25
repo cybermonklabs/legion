@@ -162,6 +162,16 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+const taskLaunchDeliveredLine = "task launch: the task goes to the live session of its claim"
+
+// taskLaunchCopy names the copy a launch's process works in, for the record of where it ran.
+func taskLaunchCopy(place runtime.Place) string {
+	if place.OwnCopy() {
+		return place.Branch
+	}
+	return string(runtime.PlaceIssue)
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	role := claim.Role(cmp.Or(attempt.Definition.Role, slot.Role))
@@ -327,8 +337,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.PullRequest != 0 && binding.Revision == "" {
 		return nil
 	}
+	// A task the architect or the owner owns takes the architect's claim, whose session is the issue's
+	// own: a live one runs the task in the issue's copy, wherever the launch binding places the task.
+	architects := name == string(claim.RoleArchitect)
 	if c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle) {
-		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere {
+		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere && !architects {
 			if err := w.endReleasedTaskLaunch(ctx, live); err != nil {
 				return err
 			}
@@ -376,8 +389,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
+		runs := runtime.Place{}
+		if !architects {
+			if place, err := taskPlace(*confirmed.Placement, launch.Task, taskLaunchDefinition(snapshot, attempt), issue); err == nil {
+				runs = place
+			}
+		}
+		if w.log != nil {
+			w.log.Info(taskLaunchDeliveredLine, "issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt,
+				"launch", launch.Launch, "session", binding.Session, "placed", confirmed.Placement.Workspace, "copy", taskLaunchCopy(runs))
+		}
 		return m.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-			Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement), PlanTask: slot.Key,
+			Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement, runs), PlanTask: slot.Key,
 			TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof})
 	}
 	if launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero() {

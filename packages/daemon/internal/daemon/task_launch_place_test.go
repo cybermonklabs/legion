@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const placedRevision = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
@@ -168,23 +170,34 @@ func TestSpawnSpecJoinsOnlyALiveClaimInTheIssueCopy(t *testing.T) {
 	}
 }
 
+// The task text of a launch whose process runs in a copy of the task's own names that copy's
+// branch, so the role works on the branch its process starts in; a launch whose process runs in
+// the issue's copy names no such line, wherever its binding places the task.
 func TestATaskInItsOwnCopyIsToldItsBranch(t *testing.T) {
 	t.Parallel()
 	launch := store.SavedTaskLaunch{}
 	launch.Issue, launch.Task, launch.Attempt, launch.Launch = "S1-2", "block-b", "attempt-1", 1
+	own := func(kind runtime.PlaceKind, branch string) runtime.Place {
+		return runtime.Place{Kind: kind, Task: "block-b", Branch: branch, At: placedRevision}
+	}
 	for _, tc := range []struct {
+		name      string
 		workspace string
-		team      string
+		place     runtime.Place
 		line      string
 	}{
-		{"issue", "", ""},
-		{"worktree", "", "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
-		{"pod", "", "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
-		{"worktree", "S1-9", "Working copy: your own, on branch legion/S1-9.b; your process starts in it."},
+		{name: "the issue's copy", workspace: "issue"},
+		{name: "a worktree of its own", workspace: "worktree", place: own(runtime.PlaceWorktree, "legion/S1-2.b"),
+			line: "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
+		{name: "a pod of its own", workspace: "pod", place: own(runtime.PlacePod, "legion/S1-2.b"),
+			line: "Working copy: your own, on branch legion/S1-2.b; your process starts in it."},
+		{name: "the copy of the issue whose team took the task", workspace: "worktree", place: own(runtime.PlaceWorktree, "legion/S1-9.b"),
+			line: "Working copy: your own, on branch legion/S1-9.b; your process starts in it."},
+		{name: "a worktree binding whose process runs in the issue's copy", workspace: "worktree"},
 	} {
-		t.Run(tc.workspace+tc.team, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			placed := placedLaunch(tc.workspace, nil)
-			text := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{Definition: placed.Definition, TeamIssue: tc.team}, launch, placed.Placement)
+			text := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{Definition: placed.Definition}, launch, placed.Placement, tc.place)
 			var lines []string
 			for _, line := range strings.Split(text, "\n") {
 				if strings.HasPrefix(line, "Working copy:") {
@@ -366,7 +379,9 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 				next.PlaceKey += "/build"
 			}
 			client := &placedAttemptsClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}, issue: issue, next: next, sessions: map[string]string{}}
-			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+			logs := &syncBuffer{}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+				outbox: &outbox{supervisor: r.sup}, log: slog.New(slog.NewJSONHandler(logs, nil))}
 			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 			launch := func(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) error {
 				if tc.taken {
@@ -419,6 +434,14 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 				if client.sessions[nextPlacedAttempt] != live.Session {
 					t.Errorf("the next attempt in the same place was bound to session %q, want the live %q", client.sessions[nextPlacedAttempt], live.Session)
 				}
+				branch := starts[0].Spec.Place.Branch
+				line := "Working copy: your own, on branch " + branch + "; your process starts in it."
+				if pending := m.View().Claim.Pending; pending == nil || !strings.Contains(pending.Task, line) {
+					t.Errorf("the next attempt's task text is %+v, want the line %q of the copy its session runs in", pending, line)
+				}
+				if recorded := logs.String(); !strings.Contains(recorded, `"copy":"`+branch+`"`) {
+					t.Errorf("the daemon's record of the launch is %q, want the copy %s it ran in", recorded, branch)
+				}
 				return
 			}
 			if got := starts[1].Spec.Place; got.Kind != runtime.PlaceIssue {
@@ -433,6 +456,155 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			}
 			if tc.taken && (len(proved) != 1 || proved[0] != live.Generation) {
 				t.Errorf("the taken task's process scope was proved ended for generations %v, want once for %d", proved, live.Generation)
+			}
+		})
+	}
+}
+
+const earlierArchitectAttempt = "1c9a8f3b-2d47-4a16-8f0e-7b5c3d9a1e60"
+
+type architectPlacedClient struct {
+	taskConfirmationTestClient
+	dispatch.RunReports
+	placement report.Placement
+	sessions  map[string]string
+}
+
+func (c *architectPlacedClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || binding.TeamRun != c.team || binding.BindingID == "" {
+		return report.Confirmation{}, &dispatch.Error{Status: 409}
+	}
+	c.sessions[attempt] = binding.Session
+	placement := c.placement
+	return report.Confirmation{Placement: &placement}, nil
+}
+
+func (*architectPlacedClient) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	return report.Retirement{}, nil
+}
+
+// A task the owner or an architect owns takes the architect's claim, so a binding that places it in
+// a copy of its own does not move it: with that claim's session live the task runs in it, in the
+// issue's copy, whether or not that session already carries a task launch of its own. Its text
+// names no working copy of the task's own, and the daemon's record names the copy it ran in.
+func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		earlier bool
+	}{
+		{name: "a session carrying no task launch"},
+		{name: "a session carrying an earlier task of the architect's", earlier: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatalf("compose the shipped prompts: %v", err)
+			}
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim = st.HasTaskClaim
+			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
+			owner, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue,
+				Tree: custodyTestIssue, TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.conns.Register(owner, fake.NewConn())
+			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: owner}); err != nil {
+				t.Fatal(err)
+			}
+			r.sayReady(owner, m)
+			live := m.View().Claim
+			if live.State != supervise.StateReady || live.Session == "" {
+				t.Fatalf("the architect is %s in session %q, want a ready live session", live.State, live.Session)
+			}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			worktree := "worktree"
+			attempts := []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Workspace: &worktree}}}
+			if tc.earlier {
+				earlier, err := st.ReserveTaskTake(ctx, custodyTestIssue, "plan", 4)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskTake(ctx, earlier, earlierArchitectAttempt); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "plan",
+					Attempt: earlierArchitectAttempt, Launch: 1}, earlier.TeamRun, owner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, saved, live.Session); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.BindTaskProcess(ctx, saved, live.Generation); err != nil {
+					t.Fatal(err)
+				}
+				attempts = append(attempts, dispatch.WorkflowAttempt{ID: earlierArchitectAttempt, TaskKey: "plan", TeamRun: earlier.TeamRun, Current: true,
+					Definition: dispatch.WorkflowTask{ID: "plan", Role: "architect"},
+					Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: live.Session,
+						Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}}},
+					Report: &report.Receipt{ID: "plan-report", Issue: custodyTestIssue, Run: earlierArchitectAttempt, Launch: 1,
+						Session: live.Session, Status: report.Accepted}})
+			}
+			client := &architectPlacedClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun},
+				placement: report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/build",
+					Repository: "acme/widgets", Revision: placedRevision}, sessions: map[string]string{}}
+			logs := &syncBuffer{}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+				outbox: &outbox{supervisor: r.sup}, log: slog.New(slog.NewJSONHandler(logs, nil))}
+			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			if err := w.launchSelectedTask(ctx, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: attempts}, slot); err != nil {
+				t.Fatal(err)
+			}
+			launched, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+			if err != nil || !found || launched.Claim != owner || launched.Session != live.Session {
+				t.Fatalf("the launch = %+v, %t, %v, want the architect's claim %s bound to its live session %s",
+					launched, found, err, owner, live.Session)
+			}
+			if starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...); len(starts) != 1 {
+				t.Fatalf("the placed task started %d processes in all, want only the architect's own", len(starts))
+			}
+			now := m.View().Claim
+			if now.Generation != live.Generation || !now.ProcessEndedAt().IsZero() {
+				t.Fatalf("the architect's process is generation %d ended at %s, want its live generation %d running",
+					now.Generation, now.ProcessEndedAt(), live.Generation)
+			}
+			if client.sessions[custodyTestAttempt] != live.Session {
+				t.Errorf("the launch was bound to session %q, want the architect's live %q", client.sessions[custodyTestAttempt], live.Session)
+			}
+			pending := now.Pending
+			if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != launched.TaskLaunch {
+				t.Fatalf("the architect's claim holds the delivery %+v, want the task's own", pending)
+			}
+			for _, line := range strings.Split(pending.Task, "\n") {
+				if strings.HasPrefix(line, "Working copy:") {
+					t.Errorf("the task text names %q, want no copy of the task's own: the task runs in the issue's copy", line)
+				}
+			}
+			if recorded := logs.String(); !strings.Contains(recorded, taskLaunchDeliveredLine) ||
+				!strings.Contains(recorded, `"copy":"issue"`) || !strings.Contains(recorded, `"session":"`+live.Session+`"`) {
+				t.Errorf("the daemon's record of the launch is %q, want a line naming the issue's copy and the session %s", recorded, live.Session)
 			}
 		})
 	}
