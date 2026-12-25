@@ -855,8 +855,8 @@ func TestGhRefusalShowsMatch(t *testing.T) {
 	if got.code != 2 || got.stderr != want {
 		t.Errorf("legion gh %q = exit %d, stderr %q; want exit 2 and %q", args, got.code, got.stderr, want)
 	}
-	if want := ghGuardRun(args); got.checked != want {
-		t.Errorf("the shared check recorded %q, want its one run of the call, %q", got.checked, want)
+	if !ghCheckedTheKeptCall(got.checked, args) {
+		t.Errorf("the shared check recorded %q, want its one run of the call, %q, with each file it sends at its kept copy", got.checked, ghGuardRun(args))
 	}
 	if want := "visibility " + strings.Join(leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), " ") + "\n"; got.gh != want {
 		t.Errorf("gh recorded %q, want the guard's visibility read alone, %q", got.gh, want)
