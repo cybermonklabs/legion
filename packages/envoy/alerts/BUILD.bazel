@@ -54,7 +54,11 @@ harness_test(
         "@promtool_linux_amd64//:promtool",
     ],
     env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
+    # Each rule-test target reserves two CPUs: promtool evaluates every 30-second step of a group's
+    # span in one process, and beside other tests on one runner it took three times its time alone,
+    # past a small target's 60 s.
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -81,7 +85,10 @@ harness_test(
             "@promtool_linux_amd64//:promtool",
         ],
         env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
-        tags = ["x86_64"],
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
         target_compatible_with = [
             "@platforms//cpu:x86_64",
             "@platforms//os:linux",
