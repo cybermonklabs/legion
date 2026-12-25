@@ -85,6 +85,7 @@ type Event struct {
 	Recovering                                                      bool
 	Window, NewWindow                                               time.Duration
 	Remembered                                                      int
+	At                                                              time.Time
 }
 
 func (e Event) String() string {
@@ -265,6 +266,7 @@ func (h *Hooks) report(me *natsserver.MeasureEvent) {
 	var released []*Hold
 	h.mu.Lock()
 	e.N = len(h.events) + 1
+	e.At = time.Now()
 	for _, fail := range h.fails {
 		if fail.fired || !accepts(e, fail.point, fail.match) {
 			continue

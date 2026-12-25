@@ -197,8 +197,10 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		return wctx, cancel
 	}
 	finish := func(who *entrant, wctx context.Context) {
-		who.answer = who.Write(wctx)
-		who.answeredAt = time.Now()
+		var once sync.Once
+		answered := func() { once.Do(func() { who.answeredAt = time.Now() }) }
+		who.answer = who.Write(wctx, answered)
+		answered()
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
@@ -295,6 +297,19 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		acked = rig.Hooks.Mark()
 		rig.Cluster.AwaitMemberApplied(t, c.Stream, leaderMember)
 	}
+	requireOwnAnswer := func(check testnats.Event) {
+		gaveUp := second.sendDeadline.Sub(second.start).Round(time.Millisecond)
+		switch {
+		case second.ranOut() && !check.At.Before(second.sendDeadline):
+			t.Fatalf("the second writer's send gave up %s after the write's start, before its write's last-sequence check ran %s after it, so the fault cannot be shown to have met the write while it waited, and its answer is Envoy's read-back: %s",
+				gaveUp, check.At.Sub(second.start).Round(time.Millisecond), answerText(second))
+		case second.ranOut() && second.answer == nil:
+			if owners := rig.leaderRecordOwners(t, c, first.Contender, second.Contender); !slices.Equal(owners, []string{second.Name}) {
+				t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of %s is owned by %s, not by that writer alone, so the read-back does not show that writer's own write landed",
+					gaveUp, c.Subject, ownersText(owners))
+			}
+		}
+	}
 	release := func() {
 		if wroteNothing {
 			return
@@ -307,23 +322,28 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 				second.sendDeadline.Sub(second.start).Round(time.Millisecond), releaseDone.Sub(second.start).Round(time.Millisecond), releaseMargin)
 		}
 		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
-		checkSeenAt := time.Now()
 		rig.requireFaultedCheck(t, run, check)
 		testwait.Receive(t, "the second writer's answer", done)
 		if second.answeredAt.Before(releasedAt) {
 			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
 		}
-		gaveUp := second.sendDeadline.Sub(second.start).Round(time.Millisecond)
-		switch {
-		case second.ranOut() && !checkSeenAt.Before(second.sendDeadline):
-			t.Fatalf("the second writer's send gave up %s after the write's start, before the released write's check was seen %s after it, so the fault cannot be shown to have met the write while it waited, and its answer is Envoy's read-back: %s",
-				gaveUp, checkSeenAt.Sub(second.start).Round(time.Millisecond), answerText(second))
-		case second.ranOut() && second.answer == nil:
-			if owners := rig.leaderRecordOwners(t, c, first, second); !slices.Equal(owners, []string{second.Name}) {
-				t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of %s is owned by %s, not by that writer alone, so the read-back does not show that writer's own write landed",
-					gaveUp, c.Subject, ownersText(owners))
+		requireOwnAnswer(check)
+	}
+	unheld := func() {
+		published := rig.Hooks.Events(testnats.ClientPublish, testnats.After(started), testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
+		if len(published) == 0 {
+			switch {
+			case second.ranOut():
+				t.Fatalf("the second writer's send gave up before its write published, so its answer shows neither a write nor a choice not to write: %s", answerText(second))
+			case !second.MayDecline:
+				t.Fatalf("the second writer answered and no publish of its write reached a server, and its write always publishes, so the answer is not the write's: %s", answerText(second))
 			}
+			wroteNothing = true
+			return
 		}
+		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(started), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+		rig.requireFaultedCheck(t, run, check)
+		requireOwnAnswer(check)
 	}
 	switch {
 	case run.Placement == BeforeReads:
@@ -332,6 +352,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		started = rig.Hooks.Mark()
 		write(second)
 		close(done)
+		unheld()
 	case c.Shape == AfterLanding:
 		land()
 		startSecond()
@@ -543,18 +564,19 @@ func (r *Rig) clear(t *testing.T, c Case) {
 	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), last)
 }
 
-// leaderRecordOwners answers which contenders own the record of c.Subject that the stream's leader
-// answers now, read as Envoy's own read-back reads it: a $JS.API.STREAM.MSG.GET of the subject's
-// last message, which only the leader answers.
-func (r *Rig) leaderRecordOwners(t *testing.T, c Case, contenders ...*entrant) []string {
+func (r *Rig) leaderRecordOwners(t *testing.T, c Case, contenders ...*Contender) []string {
 	t.Helper()
 	msg, err := r.Cluster.JetStream(t).GetLastMsg(c.Stream, c.Subject)
 	if err != nil {
 		t.Fatalf("read the stream leader's current record of %s: %v", c.Subject, err)
 	}
+	return ownersOf(msg.Data, contenders...)
+}
+
+func ownersOf(data []byte, contenders ...*Contender) []string {
 	var owners []string
 	for _, who := range contenders {
-		if who.Owns(msg.Data) {
+		if who.Owns(data) {
 			owners = append(owners, who.Name)
 		}
 	}
@@ -563,9 +585,9 @@ func (r *Rig) leaderRecordOwners(t *testing.T, c Case, contenders ...*entrant) [
 
 func ownersText(owners []string) string {
 	if len(owners) == 0 {
-		return "neither writer"
+		return "neither"
 	}
-	return strings.Join(owners, " and ")
+	return strings.Join(owners, "+")
 }
 
 // stored is the copies of c's subject each member's own store holds, each "<seq>:<owners>", the
@@ -585,17 +607,7 @@ func (r *Rig) stored(t *testing.T, c Case, contenders ...*Contender) map[string]
 		}
 		copies := []string{}
 		for _, m := range msgs {
-			var owners []string
-			for _, who := range contenders {
-				if who.Owns(m.Data) {
-					owners = append(owners, who.Name)
-				}
-			}
-			owner := "neither"
-			if len(owners) > 0 {
-				owner = strings.Join(owners, "+")
-			}
-			copies = append(copies, fmt.Sprintf("%d:%s", m.Seq, owner))
+			copies = append(copies, fmt.Sprintf("%d:%s", m.Seq, ownersText(ownersOf(m.Data, contenders...))))
 		}
 		held[srv.Name()] = copies
 	}

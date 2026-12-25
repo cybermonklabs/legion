@@ -339,10 +339,14 @@ type Contender struct {
 	// Name is the name of the contender's connection: the seam holds the publish of the
 	// connection so named.
 	Name string
-	// Write makes the contender's write through Envoy's own code and answers its error.
-	Write func(ctx context.Context) error
+	// Write makes the contender's write through Envoy's own code and answers its error. Where the
+	// write goes on after its send has its answer (a claim's handover), it calls answered at that
+	// answer; otherwise the trial takes Write's return as the moment of the send's answer.
+	Write func(ctx context.Context, answered func()) error
 	// Owns reports whether data, a message stored on the case's subject, is this contender's
-	// write.
+	// write. For a writer that can answer success after its send gave up, Owns accepts exactly the
+	// records that writer's read-back accepts as its own: the trial holds such a late success to
+	// the record the stream's leader answers then.
 	Owns func(data []byte) bool
 	// SendDeadline answers when the contender's send gives up and Envoy answers from a read-back
 	// of the record in place of the write, given the write's start and its context's deadline, as

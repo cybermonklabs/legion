@@ -140,7 +140,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 			race.planted = lastSeqPlanted(trial)
 			first := &lastseqfault.Contender{
 				Name:  lastSeqFirstListener,
-				Write: race.walkFirst,
+				Write: func(ctx context.Context, _ func()) error { return race.walkFirst(ctx) },
 				Owns: func(data []byte) bool {
 					return slices.ContainsFunc(race.firstBodies, func(body []byte) bool { return bytes.Equal(body, data) })
 				},
@@ -149,7 +149,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 				SendDeadline: publishGivesUp,
 				MayDecline:   true,
 				Name:         lastSeqSecondListener,
-				Write:        race.walkSecond,
+				Write:        func(ctx context.Context, _ func()) error { return race.walkSecond(ctx) },
 				Owns: func(data []byte) bool {
 					return slices.ContainsFunc(race.storedSecond(), func(m bus.StoredMessage) bool { return bytes.Equal(m.Data, data) })
 				},

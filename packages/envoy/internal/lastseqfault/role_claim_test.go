@@ -134,8 +134,7 @@ func readClaims(ctx context.Context, registries map[string]*store.Registry, cont
 func sessionOf(name string) string { return name[len("lastseqfault-"):] }
 
 // claimant is session's claim of faultRole, through a registry of its own on a connection to the
-// rig's member for contender n, and that registry. It names a client instance, as the clients'
-// claims through the listener do, so a claim whose own write landed reads back as its own.
+// rig's member for contender n, and that registry.
 func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*lastseqfault.Contender, *store.Registry) {
 	t.Helper()
 	name := "lastseqfault-" + session
@@ -154,7 +153,7 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 			return store.ClaimTriesDeadline(deadline, start).Add(-bus.NoStreamMargin)
 		},
 		MayDecline: true,
-		Write: func(ctx context.Context) error {
+		Write: func(ctx context.Context, _ func()) error {
 			_, _, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:        session,
 				MachineID:        machine,

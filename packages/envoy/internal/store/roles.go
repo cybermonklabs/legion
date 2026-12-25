@@ -51,8 +51,8 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 	return instance != "" && c.ClientInstanceID == instance
 }
 
-// HeldByClaimant answers whether the claim names sessionID and the process instance: what a role
-// claim requires of the record it reads back before it answers the claim as its own.
+// HeldByClaimant reports whether the claim names the session sessionID and the client instance
+// instance (HeldByProcess). An empty instance holds no claim.
 func (c RoleClaim) HeldByClaimant(sessionID, instance string) bool {
 	return c.HolderSessionID == sessionID && c.HeldByProcess(instance)
 }
