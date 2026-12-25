@@ -94,11 +94,24 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	}
 	var workers []siblingWorker
 	var keys []record.RoleRunKey
+	owners := make(map[string]claim.Token)
+	var ownerTokens []claim.Token
 	for _, key := range parallel {
 		issue := issues[key]
 		for _, step := range otherSteps(issue, waiting[key]) {
+			if step.Role == claim.RoleArchitect {
+				if _, found := owners[key]; !found {
+					token, err := record.OwnerClaim(issue)
+					if err != nil {
+						return err
+					}
+					owners[key] = token
+					ownerTokens = append(ownerTokens, token)
+				}
+				continue
+			}
 			run, found := record.RunOfStep(runs, key, step)
-			if !found || run.Ref.Generation() != issue.Generation || step.Role == claim.RoleArchitect {
+			if !found || run.Ref.Generation() != issue.Generation {
 				delete(waiting, key)
 				break
 			}
@@ -109,6 +122,15 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 				workers = append(workers, siblingWorker{issue: issue, root: issues[issue.Tree], step: step, run: run})
 				keys = append(keys, record.RunKey(token, issue, run.Role))
 			}
+		}
+	}
+	ownerClaims, err := store.RoleClaims(ctx, tx, ownerTokens)
+	if err != nil {
+		return err
+	}
+	for key, token := range owners {
+		if !siblingHeld(ownerClaims[token]) {
+			delete(waiting, key)
 		}
 	}
 	roleRuns, err := store.RoleRuns(ctx, tx, keys)
@@ -157,12 +179,16 @@ func removeWorkingIssues(ctx context.Context, tx pgx.Tx, store record.Store, pro
 func (w siblingWorker) canRepair(held record.RoleRun) bool {
 	c := held.Claim
 	return w.run.Entry.Entry > 0 && record.InWorkflow(w.issue) && record.InWorkflow(w.root) && w.root.HandedOver &&
-		(c == nil || c.State != supervise.StateRetired && (c.State != supervise.StateSuspended || !c.SuspendedBy.Holds()))
+		(c == nil || c.State != supervise.StateRetired) && !siblingHeld(c)
+}
+
+func siblingHeld(c *record.RoleClaim) bool {
+	return c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
 func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.Store, held record.RoleRun) (bool, error) {
 	c := held.Claim
-	if c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
+	if siblingHeld(c) {
 		return false, nil
 	}
 	if c != nil && c.Tree == w.issue.Tree && slices.Contains(supervise.LiveStates(), c.State) {
