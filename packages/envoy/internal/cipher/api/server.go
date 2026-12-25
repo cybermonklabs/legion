@@ -357,7 +357,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
-		launcherLimiter:      newLauncherLimiter(limits, address),
+		launcherLimiter:      newLauncherLimiter(limits, address, deps.timers().Now),
 		rereadLimiter:        rereadLimiter,
 		rereadOverall:        rereadBucket,
 		tokenLimiter:         ratelimit.NewKeyed(token),
