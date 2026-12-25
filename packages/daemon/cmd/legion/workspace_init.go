@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]] [--task-branch <name> [--task-revision <commit>]]"
 
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 
@@ -71,9 +71,11 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
 	virtual := cmd.Flags().Bool("virtual", false, "have vwsd mount the issue's workspace as a virtual working copy, checking it out instead where vwsd cannot")
 	listing := cmd.Flags().String("listing", "", "how vwsd lists the mounted commit's tree with --virtual: whole (the default) or lazy")
+	taskBranch := cmd.Flags().String("task-branch", "", "branch of the task to provision")
+	taskRevision := cmd.Flags().String("task-revision", "", "revision at which to make the task's copy")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		mode := provisionMode{virtual: *virtual, listing: *listing}
+		mode := provisionMode{virtual: *virtual, listing: *listing, taskBranch: *taskBranch, taskRevision: *taskRevision}
 		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, mode, stdout), stderr)
 	})
 	return cmd
@@ -126,6 +128,12 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		steps.Fail()
 		return err
 	}
+	if mode.taskBranch != "" {
+		if _, err := workspace.ProvisionTaskAtWithSource(ctx, ctx, run, provisioned.Dir, mode.taskBranch, mode.taskRevision, log, nil,
+			workspace.FromGitHub(inputs.token, ws.tempDir())); err != nil {
+			return fmt.Errorf("provision the task's working copy: %w", err)
+		}
+	}
 	if !mode.virtual {
 		steps.Begin("jj-fsmonitor")
 		if err := workspace.UseWatchman(ctx, run, provisioned.Clone); err != nil {
@@ -138,8 +146,9 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 }
 
 type provisionMode struct {
-	virtual bool
-	listing string
+	virtual                  bool
+	listing                  string
+	taskBranch, taskRevision string
 }
 
 func (m provisionMode) check() error {

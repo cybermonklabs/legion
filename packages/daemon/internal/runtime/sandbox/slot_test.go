@@ -182,10 +182,7 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if handler, _, reason := g.r.LauncherResolver()(hello); handler == nil {
 		t.Errorf("the launcher of the slot implementer-2 was refused: %s", reason)
 	}
-	g.r.launchers.mu.Lock()
-	_, accepted := g.r.launchers.sessions[secondImplementer]
-	g.r.launchers.mu.Unlock()
-	if !accepted {
+	if g.r.launchers.lookup(secondImplementer, loc.Sandbox.PodUID) == nil {
 		t.Errorf("the launcher of the slot implementer-2 is not held as %s", secondImplementer)
 	}
 
