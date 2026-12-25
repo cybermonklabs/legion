@@ -68,7 +68,8 @@ func TestLastSeqFaultTheCreationRecord(t *testing.T) {
 // first through commitWithSlot's first slot record, which expects the slot key empty and goes
 // through the guard, beside the head of context a. The second registers context b once that record
 // stands: it reads the slot record at the leader and commits its own entry conditional on the
-// record's revision, so the fault meets that condition, which it refuses. A slot record written
+// record's revision, so the fault meets that condition, which it refuses, and its transient trial
+// passes only where the check took the fault (CheckTakes). A slot record written
 // over the first loses context a's entry, the harm the row names. The planted-no-gate control
 // sends the second's first slot record, which lists context b alone, expecting the key empty with
 // no guard read before it.
@@ -79,7 +80,8 @@ func TestLastSeqFaultTheFirstSlotRecord(t *testing.T) {
 // Row B4: two replicas each charge one sender's budget (senderbudget.Budget.Reserve, the replica's
 // budget as Start makes it), each for a publication of its own. The first finds no record and
 // writes the sender's first, expecting the key empty, through the guard; the second reads that
-// record at the leader and writes it again with its own charge, conditional on its revision. A
+// record at the leader and writes it again with its own charge, conditional on its revision, so
+// its transient trial passes only where the check took the fault (CheckTakes). A
 // record written over the first loses the first's charge, which gives the sender one extra burst,
 // the effect the row names and Effects reports. The planted-no-gate control sends the record a
 // sender's first charge writes, holding the second's charge alone, expecting the key empty with no
@@ -92,7 +94,8 @@ func TestLastSeqFaultTheBudgetRecord(t *testing.T) {
 // finds no progress key and creates it through the guard, raising the predecessor's sent bound to
 // 4 (raiseSentThrough), then stores progress 3, as a progress report capped by that bound is
 // stored; the second raises the sent bound to 10 once that progress stands, conditional on the
-// key's revision. Progress written over the first's goes back, and the copies it covered are sent
+// key's revision, so its transient trial passes only where the check took the fault (CheckTakes).
+// Progress written over the first's goes back, and the copies it covered are sent
 // again, the effect the row names and Effects reports. The planted-no-gate control sends the
 // progress a replica that read no key creates, sent through 10 at progress 0, expecting the key
 // empty with no guard read before it.
@@ -191,6 +194,7 @@ func firstSlotRecordCase(t *testing.T) lastseqfault.Case {
 		Stream:             contextRecordsStream,
 		Subject:            subject,
 		Shape:              lastseqfault.AfterLanding,
+		CheckTakes:         true,
 		Provision:          provisionContextRecords,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			a, b := newFaultReplica(t, rig, 1, faultFirst), newFaultReplica(t, rig, 2, faultSecond)
@@ -257,6 +261,7 @@ func budgetRecordCase(t *testing.T) lastseqfault.Case {
 		Stream:             budgetStream,
 		Subject:            subject,
 		Shape:              lastseqfault.AfterLanding,
+		CheckTakes:         true,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			provisionStore(t, rig, topology.SenderBudgetFixedSettings())
 		},
@@ -327,6 +332,7 @@ func predecessorProgressCase(t *testing.T) lastseqfault.Case {
 		Stream:             positionsStream,
 		Subject:            subject,
 		Shape:              lastseqfault.AfterLanding,
+		CheckTakes:         true,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			provisionStore(t, rig, topology.SessionPositionsFixedSettings())
 		},

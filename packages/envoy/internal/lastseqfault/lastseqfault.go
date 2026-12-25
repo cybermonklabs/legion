@@ -29,8 +29,9 @@ import (
 // Envoy's code and the faulted read and harm from each planted control; harm of Envoy's code as
 // asks.Declared declares it; and each control's outcome as Case.Expect states it. The transient
 // fault's subtest of Envoy's code also fails unless the check took the fault or the second writer
-// wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
-// case its expectations refuse (Case.expectations). It skips t where no report is named
+// wrote nothing, which a case with Case.CheckTakes does not allow, and the faulted read's unless
+// the check did not. It fails t at once where c is a case its expectations refuse
+// (Case.expectations). It skips t where no report is named
 // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
 // set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
 // the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
