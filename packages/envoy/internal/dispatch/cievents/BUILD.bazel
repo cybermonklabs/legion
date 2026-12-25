@@ -55,6 +55,7 @@ go_test(
         "copy_token_test.go",
         "delivery_repo_test.go",
         "helpers_test.go",
+        "lane_backfill_test.go",
         "lanestart_test.go",
         "lock_test.go",
         "lock_waits_test.go",
