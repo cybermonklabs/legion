@@ -73,28 +73,26 @@ describe("a relay socket", () => {
     expect(server.malformed).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("closed 4401 reopens at once with a fresh token, and takes its subject again", async () => {
     const server = standIn();
     const logs: string[] = [];
-    const relay = await opened(server, "ses_a", { logs });
-    relay.subscribe(standInDeliverSubject("ses_a"));
-    await relay.flush();
-    server.close(4401, "credential_expired");
-    await until(
-      () => opens(server).length === 2,
-      () => `no reopen after a 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
-    );
-    expect(logs.filter((line) => line.includes(" closed ("))).toEqual([
+    const logged = () => logs.filter((line) => line.includes(" closed ("));
+    await onFakeClock(async () => {
+      const relay = await opened(server, "ses_a", { logs });
+      relay.subscribe(standInDeliverSubject("ses_a"));
+      await turnsUntil("the first subscription", () => server.subs.length === 1);
+      server.close(4401, "credential_expired");
+      await turnsUntil("the 4401 close", () => logged().length === 1);
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2);
+      await turnsUntil("the subject taken again", () => server.subs.length === 2);
+    });
+    expect(logged()).toEqual([
       "the listener's relay socket for ses_a closed (4401 credential_expired); it opens again in 0 ms",
     ]);
     const [before, after] = opens(server);
     expect(after?.token).not.toBe(before?.token);
     expect(server.minted.map((one) => one.session)).toEqual(["ses_a", "ses_a"]);
-    await until(
-      () => server.subs.length === 2,
-      () => `the reopened socket took no subject again; it took ${JSON.stringify(server.subs)}`
-    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -295,21 +293,6 @@ describe("a relay socket", () => {
       "the listener's relay socket for ses_a closed (1001 going_away); it opens again in 0 ms",
       "the listener's relay socket for ses_a closed (1001 going_away); it opens again in 1000 ms",
     ]);
-  });
-
-  test("closed 4401 opens again and takes its subject again with the clock moved 1 ms", async () => {
-    const server = standIn();
-    const logs: string[] = [];
-    await onFakeClock(async () => {
-      const relay = await opened(server, "ses_a", { logs });
-      relay.subscribe(standInDeliverSubject("ses_a"));
-      await turnsUntil("the first subscription", () => server.subs.length === 1);
-      server.close(4401, "credential_expired");
-      await turnsUntil("the 4401 close", () => logs.some((line) => line.includes("4401")));
-      jest.advanceTimersByTime(1);
-      await turnsUntil("the reopen after the 4401 close", () => opens(server).length === 2);
-      await turnsUntil("the subject taken again", () => server.subs.length === 2);
-    });
   });
 
   // If this test fails because it is brittle, delete it.
