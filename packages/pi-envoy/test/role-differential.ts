@@ -353,6 +353,7 @@ interface Moment {
   readonly leftOpen: (session: string) => ReadonlySet<string>;
   readonly closed: (session: string) => ReadonlySet<string>;
   readonly roleClosed: (session: string) => ReadonlySet<string>;
+  readonly late: ReadonlySet<string>;
   readonly facts: readonly Facts[];
   readonly visitStart: number;
 }
@@ -410,9 +411,10 @@ const chainOf = (continues: ReadonlyMap<string, string>, session: string): strin
  * The model each step is judged against: each session's own tool topics, decided by the session's replay
  * and by each subscribe, unsubscribe, removal and deciding answer the head's listener gave; each session's
  * task subagent topics; the role facts main's listener and transcripts held; an unheld opening a
- * session left open, until it closes, is replaced or is claimed again; and a held role's subjects main
+ * session left open, until it closes, is replaced or is claimed again; a held role's subjects main
  * took out of another session's row, which stop being the holder's own until it claims the role, is
- * granted it, or comes back while holder reads are answered.
+ * granted it, or comes back while holder reads are answered; and each grant that landed while the host
+ * was not on its holder's session, until the role's next answer on the host's session.
  */
 function model(scenario: Scenario, head: readonly Step[], main: readonly Step[]): Moment[] {
   const roleSubjects = roleSubjectsOf(scenario);
@@ -427,6 +429,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
   const everChildren: Record<string, Set<string>> = perSession();
   const closed: Record<string, Set<string>> = perSession();
   const roleClosed: Record<string, Set<string>> = perSession();
+  const late = new Set<string>();
   let holderRead = "known";
   const leftOpen = new Map<string, Set<string>>();
   const continues = new Map<string, string>();
@@ -555,9 +558,15 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
         .find((each) => each.startsWith(`${role}:`))
         ?.split(":")[1];
     for (const { kind, session, tokens, entry } of (main[at]?.listener ?? []).map(requestOf)) {
-      if (kind === "claimed" && entry.endsWith("= grant")) {
-        const [, holder = "", role = ""] = entry.split(" ");
-        for (const subject of roleSubjects[role] ?? []) roleClosed[holder]?.delete(subject);
+      if (kind === "claimed") {
+        const [, holder = "", role = "", , answer = ""] = entry.split(" ");
+        if (answer === "grant") {
+          for (const subject of roleSubjects[role] ?? []) roleClosed[holder]?.delete(subject);
+        }
+        if (answer === "grant" || answer === "409self") {
+          for (const each of [...late]) if (each.startsWith(`${role}:`)) late.delete(each);
+          if (answer === "grant" && holder !== active) late.add(`${role}:${holder}`);
+        }
       }
       if (kind !== "unsubscribe") continue;
       for (const [role, subjects] of Object.entries(roleSubjects)) {
@@ -650,6 +659,7 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
       leftOpen: (session) => snapshot.leftOpen.get(session) ?? new Set(),
       closed: (session) => snapshot.closed[session] ?? new Set(),
       roleClosed: (session) => snapshot.roleClosed[session] ?? new Set(),
+      late: new Set(late),
       facts,
       visitStart,
     };
@@ -671,8 +681,9 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  * - main's missing restored token: a U, T, P or O the session's own tool calls made its own, which
  *   this head follows or registers, never unsubscribes, after the host returned to the session and
  *   main does not.
- * - main taking a foreign token back: main's unsubscribe of only foreign tokens, or its refusal of a
- *   foreign token, and the next registration of that session
+ * - main taking a foreign token back: main's unsubscribe of only foreign tokens, when this head sent no
+ *   unsubscribe of the session sharing a token with it in the step, or its refusal of a foreign token,
+ *   and the next registration of that session
  *   it sends after it, in that step or a later one (with that registration's answer and, if accepted,
  *   the inbound-restored notices it brings, which this head may give later), when that registration is
  *   no retry of a 503 or lost answer and its other tokens equal this head's previous registration.
@@ -681,13 +692,19 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  *   surplus is taken back.
  * - main's earlier carry: a token main registered for the session in an earlier step as foreign, which
  *   the session does not own now, and which main follows or registers again from that row.
+ * - another session's own: a T, V, U or P that another session owns by tool and this session does
+ *   not, missing here where main has it, when both builds' listeners name the same role holders and
+ *   both builds' transcripts record the same roles at the step, and this session's recorded role does
+ *   not name the token; f09d4197's goal holds even where the listener names this session as the holder
+ *   of a role naming the token.
  * - this head catching up: a registration main did not need because main's row for the session, or
- *   its carry in the visit, already held every token of it, whose new tokens other than the session's
+ *   its carry in the visit, already held every token of it, whose new tokens (new to the session's row,
+ *   or to this head's previous registration of the session in the step) other than the session's
  *   agent subject are the session's own now and main carried as foreign earlier in the visit (with its
  *   answer, and, if accepted, the inbound-restored notices of that step); and an unsubscribe of tokens
  *   the session does not own, which main carried as foreign in the visit or which only another
  *   session owns by tool. Each is taken out only while this head's step holds more requests than
- *   main's.
+ *   main's, unsubscribes before registrations.
  * - a token carried apart: one main carried as foreign, or this head carried as restored, in the
  *   visit so far. A tool answer may differ only by moving one such token (a subscribe answers it
  *   `already` in the build that carried it and `added` in the other, or lists it `already` in the build
@@ -695,18 +712,27 @@ function model(scenario: Scenario, head: readonly Step[], main: readonly Step[])
  *   that carried it), every other field equal, landing in the same step or not; a notice only by a
  *   refusal of such a token that the build's listener made in that step; and a frame of its topic only
  *   as `shown, received` in the build that carried it and `not shown, received,done` in the other.
- * A request is judged with the role holders, grants and transcript role records as of its place in the
- * log, and a token the session is entitled to there is never excused by an earlier moment. A
+ * A request, a take-back and each registration main sends for a returned session are judged with the
+ * role holders, grants and transcript role records as of its place in the log, and a token the session
+ * is entitled to there is never excused by an earlier moment. A
  * registration's role subject counts as the session's own only if the registration carries the
- * role's other subjects too and the listener named the session as the role's holder before it; and a
+ * role's other subjects too and the listener named the session as the role's holder before it; a held
+ * role's subject counts as the holder's own on its visit only while main follows the role's other
+ * subjects too; and a
  * holder's role subject stops being its own once main takes it out of another session's row, until the
- * holder claims the role, is granted it, or comes back while holder reads are answered. Follows
+ * holder claims the role, is granted it, or comes back while holder reads are answered. A grant that
+ * lands while the host is not on its holder's session is the holder's alone: a session continuing the
+ * holder takes it on only once a claim of the role is answered on that session. Follows
  * are judged as the session each build's plugin is bound to (`envoy_whoami`), which after a move with
  * no session event stays the left one until a pass applies the move; both builds must be bound alike.
+ * They are judged with the model as it stood when the host was last on that session, and with the
+ * role grants and holders as they stand at the step.
  * A tool call's fate follows the registrations of the session its plugin was bound to at the call,
  * and a call never sent before the host left owns nothing. A difference on a token whose outcome main
  * left undecided (a 503 or a lost answer, never sent before the host left, or answered after the host
- * left) is named with that outcome. The listener's log, each request and each answer, is compared in
+ * left) is named with that outcome, and so is a different `role_set` answer to a claim whose host left
+ * its session while the claim ran (the tool-aba answer). The listener's log, each request and each
+ * answer, is compared in
  * order with nothing grouped or merged; so are the tool answers, each with its details and paired with
  * its call, the UI notifications and the agent's notices. So are the frame's fate (shown, and its
  * reply), the held requests and an answer event that found nothing to answer. A sequence must end
@@ -726,12 +752,24 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       const grantedHere = facts.granted.some((each) => each.endsWith(`:${session}`));
       const heldHere = facts.holders.some((each) => {
         const [role = "", holder = ""] = each.split(":");
+        const subjects = roleSubjects[role] ?? [];
+        const others = subjects.filter(
+          (other) =>
+            other !== subject &&
+            !moment.closed(session).has(other) &&
+            !moment.roleClosed(session).has(other)
+        );
         return (
           !grantedHere &&
           holder === session &&
-          (roleSubjects[role] ?? []).includes(subject) &&
+          subjects.includes(subject) &&
           !moment.closed(session).has(subject) &&
-          !moment.roleClosed(session).has(subject)
+          !moment.roleClosed(session).has(subject) &&
+          !(
+            session === moment.active &&
+            others.length > 0 &&
+            !others.some((other) => facts.follows.includes(other))
+          )
         );
       });
       if (heldHere) return true;
@@ -743,7 +781,8 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         if (
           session === moment.active &&
           moment.lineage.includes(holder) &&
-          (recorded === undefined || recorded === role)
+          (recorded === undefined || recorded === role) &&
+          !moment.late.has(each)
         ) {
           return true;
         }
@@ -816,7 +855,8 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
             !(
               session === moment.active &&
               moment.lineage.includes(holder) &&
-              (recorded === undefined || recorded === role)
+              (recorded === undefined || recorded === role) &&
+              !moment.late.has(each)
             )
           );
         })
@@ -1124,10 +1164,67 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     };
 
     const previous = moments[at - 1] ?? moment;
-    const foreignHere = (who: string, token: string): boolean =>
-      foreign(who, token, moment) || foreign(who, token, previous);
+    const sorted = (list: readonly string[]) => JSON.stringify([...list].sort());
+    const alike =
+      sorted(ours.holders) === sorted(theirs.holders) &&
+      sorted(Object.entries(ours.recorded).map(String)) ===
+        sorted(Object.entries(theirs.recorded).map(String));
+    const withOwnedElsewhere = (who: string, base: ReadonlySet<string>): ReadonlySet<string> =>
+      alike
+        ? new Set([
+            ...base,
+            ...["T", "V", "U", "P"].filter(
+              (subject) =>
+                !owns(moment.tool(who, subject)) &&
+                !(roleSubjects[ours.recorded[who] ?? ""] ?? []).includes(subject) &&
+                othersOf(who).some((another) => owns(moment.tool(another, subject)))
+            ),
+          ])
+        : base;
     const ourRequests = ours.listener.map(requestOf);
     const theirAll = theirs.listener.map(requestOf);
+    const rolesAt = (place: number) => {
+      const holders = new Map(
+        (main[at - 1]?.holders ?? []).map((each) => each.split(":") as [string, string])
+      );
+      const granted = new Map(
+        (main[at - 1]?.granted ?? []).map((each) => each.split(":") as [string, string])
+      );
+      const recorded: Record<string, string> = { ...(main[at - 1]?.recorded ?? {}) };
+      for (const claim of theirAll.slice(0, place)) {
+        if (claim.kind !== "claimed") continue;
+        const [, who = "", role = "", , answer = ""] = claim.entry.split(" ");
+        if (answer === "grant" || answer === "409self") {
+          holders.set(role, who);
+          recorded[who] = role;
+        }
+        if (answer === "grant") granted.set(role, who);
+        else if (answer !== "409") granted.delete(role);
+      }
+      const listed = (roles: ReadonlyMap<string, string>) =>
+        [...roles].map(([role, holder]) => `${role}:${holder}`);
+      return { holders: listed(holders), granted: listed(granted), recorded };
+    };
+    const lateAt = (place: number): ReadonlySet<string> => {
+      const late = new Set(previous.late);
+      for (const claim of theirAll.slice(0, place)) {
+        if (claim.kind !== "claimed") continue;
+        const [, who = "", role = "", , answer = ""] = claim.entry.split(" ");
+        if (answer !== "grant" && answer !== "409self") continue;
+        for (const each of [...late]) if (each.startsWith(`${role}:`)) late.delete(each);
+        if (answer === "grant" && who !== moment.active) late.add(`${role}:${who}`);
+      }
+      return late;
+    };
+    const asOf = (place: number): Moment => ({
+      ...moment,
+      late: lateAt(place),
+      facts: moment.facts.map((facts) => ({ ...facts, ...rolesAt(place) })),
+    });
+    const foreignHere = (who: string, token: string, place?: number): boolean =>
+      foreign(who, token, moment) ||
+      foreign(who, token, previous) ||
+      (place !== undefined && foreign(who, token, asOf(place)));
     const lastRegistered = (who: string): readonly string[] | undefined => {
       for (let back = at - 1; back >= 0; back -= 1) {
         const found = (head[back]?.listener ?? [])
@@ -1137,8 +1234,8 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       }
       return undefined;
     };
-    const kept = (who: string, tokens: readonly string[]) =>
-      JSON.stringify(tokens.filter((token) => !foreignHere(who, token)));
+    const kept = (who: string, tokens: readonly string[], place?: number) =>
+      JSON.stringify(tokens.filter((token) => !foreignHere(who, token, place)));
     const retryAt = (requests: readonly Request[], index: number): boolean => {
       const request = requests[index];
       const previous = requests[index - 1];
@@ -1158,12 +1255,12 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       if (request.kind === "unsubscribe") {
         if (
           request.tokens.length > 0 &&
-          request.tokens.every((token) => foreignHere(request.session, token)) &&
+          request.tokens.every((token) => foreignHere(request.session, token, index)) &&
           !ourRequests.some(
             (each) =>
               each.kind === "unsubscribe" &&
               each.session === request.session &&
-              request.tokens.every((token) => each.tokens.includes(token))
+              request.tokens.some((token) => each.tokens.includes(token))
           )
         ) {
           takenBack.add(index);
@@ -1183,19 +1280,19 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         if (
           refusedToken !== undefined &&
           request.tokens.includes(refusedToken) &&
-          foreignHere(request.session, refusedToken) &&
+          foreignHere(request.session, refusedToken, index) &&
           !ours.listener.includes(request.entry)
         ) {
           owe(request.session, 1);
         }
       } else if (request.kind === "register") {
         const before = lastRegistered(request.session);
-        const sameKept = kept(request.session, request.tokens);
+        const sameKept = kept(request.session, request.tokens, index);
         if (
           retryAt(theirAll, index) ||
           (owed.get(request.session) ?? 0) <= 0 ||
           before === undefined ||
-          sameKept !== kept(request.session, before)
+          sameKept !== kept(request.session, before, index)
         ) {
           return;
         }
@@ -1206,7 +1303,7 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
             (each, at) =>
               each.kind === "register" &&
               each.session === request.session &&
-              kept(each.session, each.tokens) === sameKept &&
+              kept(each.session, each.tokens, index) === sameKept &&
               !retryAt(ourRequests, at)
           ).length;
         if (ours > 0) {
@@ -1223,7 +1320,7 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     const caughtUpOrReleased = new Set<number>();
     let caughtUp = false;
     let excess = ourRequests.length - theirRequests.length;
-    ourRequests.forEach((request, index) => {
+    const takeOut = (request: Request, index: number): void => {
       if (excess <= 0) return;
       const line = `${request.session}: ${request.tokens.join(" ")}`;
       if (request.kind === "answer") {
@@ -1236,7 +1333,18 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         return;
       }
       if (request.kind !== "register" && request.kind !== "unsubscribe") return;
-      const carriedByMain = carriedApart(request.session, moment.visitStart, at).foreign;
+      const apart = carriedApart(request.session, moment.visitStart, at).foreign;
+      const carriedByMain = {
+        has: (subject: string) =>
+          apart.has(subject) ||
+          theirAll.some(
+            (each, place) =>
+              each.kind === "register" &&
+              each.session === request.session &&
+              each.tokens.some((token) => subjectOf(token) === subject) &&
+              foreign(request.session, subject, asOf(place))
+          ),
+      };
       if (request.kind === "unsubscribe") {
         const ownedElsewhere = (token: string) =>
           !owns(moment.tool(request.session, subjectOf(token))) &&
@@ -1256,8 +1364,14 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
       }
       const before = rowOf(head, request.session, at, index);
       const mainRow = rowOf(main, request.session, at, Number.POSITIVE_INFINITY);
+      const previousHere = ourRequests
+        .slice(0, index)
+        .findLast((each) => each.kind === "register" && each.session === request.session);
       const fresh = request.tokens.filter(
-        (token) => !before.has(token) && token !== `agent(${request.session})`
+        (token) =>
+          (!before.has(token) ||
+            (previousHere !== undefined && !previousHere.tokens.includes(token))) &&
+          token !== `agent(${request.session})`
       );
       if (
         fresh.length > 0 &&
@@ -1275,6 +1389,12 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         excess -= 1;
         caughtUpAnswers.push(line);
       }
+    };
+    ourRequests.forEach((request, index) => {
+      if (request.kind === "unsubscribe") takeOut(request, index);
+    });
+    ourRequests.forEach((request, index) => {
+      if (request.kind !== "unsubscribe") takeOut(request, index);
     });
     const ourKept = ourRequests.filter((_, index) => !caughtUpOrReleased.has(index));
     {
@@ -1307,25 +1427,6 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         const positive = request.kind !== "unsubscribe";
         const place = theirAll.indexOf(base);
         const sentAt = request.kind === "answer" ? (mainSentAt.get(`${at}:${place}`) ?? -1) : -1;
-        const holders = new Map(
-          (main[at - 1]?.holders ?? []).map((each) => each.split(":") as [string, string])
-        );
-        const granted = new Map(
-          (main[at - 1]?.granted ?? []).map((each) => each.split(":") as [string, string])
-        );
-        const recorded: Record<string, string> = { ...(main[at - 1]?.recorded ?? {}) };
-        for (const claim of theirAll.slice(0, place)) {
-          if (claim.kind !== "claimed") continue;
-          const [, who = "", role = "", , answer = ""] = claim.entry.split(" ");
-          if (answer === "grant" || answer === "409self") {
-            holders.set(role, who);
-            recorded[who] = role;
-          }
-          if (answer === "grant") granted.set(role, who);
-          else granted.delete(role);
-        }
-        const listed = (roles: ReadonlyMap<string, string>) =>
-          [...roles].map(([role, holder]) => `${role}:${holder}`);
         const shown = (then: Moment, roles = {}): Moment => ({
           ...then,
           facts: then.facts.map((facts) => ({ ...facts, follows: base.tokens, ...roles })),
@@ -1334,15 +1435,15 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
           request.session,
           request.tokens,
           base.tokens,
-          positive
-            ? shown(moment, { holders: listed(holders), granted: listed(granted), recorded })
-            : moment,
+          positive ? shown({ ...moment, late: lateAt(place) }, rolesAt(place)) : moment,
           positive,
           (sentAt === -1
             ? [previous]
             : [moments[sentAt], moments[sentAt - 1]].filter((each) => each !== undefined)
           ).map((then) => (positive ? shown(then) : then)),
-          positive ? earlierCarry(request.session, at, moment) : undefined
+          positive
+            ? withOwnedElsewhere(request.session, earlierCarry(request.session, at, moment))
+            : undefined
         );
         outcomes.push(...judged.outcomes);
         const spared = (token: string) => {
@@ -1365,9 +1466,16 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     {
       const outcomes: string[] = [];
       let left = false;
+      const hostLeft = (answer: ToolAnswer) =>
+        moments.slice(answer.call, at + 1).some((each) => each.active !== answer.session);
       const differ = (answer: ToolAnswer): void => {
         const token = callToken(answer);
-        const outcome = token === undefined ? undefined : outcomeOf(answer.session, token, moment);
+        const outcome =
+          token !== undefined
+            ? outcomeOf(answer.session, token, moment)
+            : answer.tool === "role_set" && hostLeft(answer)
+              ? OUTCOMES.leftCall
+              : undefined;
         if (outcome !== undefined) outcomes.push(outcome);
         else left = true;
       };
@@ -1427,7 +1535,16 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
     } else {
       const view =
         moments.findLast((each, back) => back <= at && each.active === ours.bound) ?? moment;
-      const unchilded: Moment = { ...view, child: () => new Set<string>() };
+      const unchilded: Moment = {
+        ...view,
+        child: () => new Set<string>(),
+        late: moment.late,
+        facts: moment.facts.map((current, index) => ({
+          ...(view.facts[index] ?? current),
+          granted: current.granted,
+          holders: current.holders,
+        })),
+      };
       const follows = judgeTokens(
         ours.bound,
         ours.follows,
@@ -1435,7 +1552,7 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         unchilded,
         true,
         [],
-        earlierCarry(ours.bound, at, unchilded)
+        withOwnedElsewhere(ours.bound, earlierCarry(ours.bound, at, unchilded))
       );
       if (follows.left.length > 0 || follows.outcomes.length > 0) {
         report("follows", follows.outcomes, follows.left.length > 0);
@@ -1467,7 +1584,9 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
               (token) =>
                 !ours.follows.includes(token) &&
                 !foreign(session, token, moment) &&
-                !earlierCarry(session, at, moment).has(subjectOf(token))
+                !withOwnedElsewhere(session, earlierCarry(session, at, moment)).has(
+                  subjectOf(token)
+                )
             )
           : [];
       if (missing.length > 0) {
@@ -1480,16 +1599,16 @@ export function compare(scenario: Scenario, head: readonly Step[], main: readonl
         });
       }
       const registrationsOf = (requests: readonly Request[]) =>
-        requests
-          .filter((request) => request.kind === "register" && request.session === session)
-          .map((request) => request.tokens);
-      const mine = registrationsOf(ourKept);
-      registrationsOf(theirRequests).forEach((tokens, index) => {
+        requests.filter((request) => request.kind === "register" && request.session === session);
+      const mine = registrationsOf(ourKept).map((request) => request.tokens);
+      registrationsOf(theirRequests).forEach(({ tokens }, index, registrations) => {
+        const place = theirAll.indexOf(registrations[index] as Request);
         const lost = tokens.filter(
           (token) =>
             !(mine[index] ?? []).includes(token) &&
             !foreign(session, token, moment) &&
-            !earlierCarry(session, at, moment).has(subjectOf(token))
+            !foreign(session, token, asOf(place)) &&
+            !withOwnedElsewhere(session, earlierCarry(session, at, moment)).has(subjectOf(token))
         );
         if (lost.length > 0) {
           unexplainedFound.push({

@@ -110,10 +110,10 @@ const SEED_3_172: Scenario = {
   bRole: false,
   sharedT: false,
   events: [
-    { kind: "switch", reason: "none" },
+    { kind: "switch", reason: "none", to: "B" },
     { kind: "child", topic: "T" },
-    { kind: "switch", reason: "fork" },
-    { kind: "switch", reason: "fork" },
+    { kind: "switch", reason: "resume", to: "A" },
+    { kind: "switch", reason: "resume", to: "B" },
     { kind: "heartbeat" },
     { kind: "heartbeat" },
   ],
@@ -127,6 +127,61 @@ const SEED_3_393: Scenario = {
     { kind: "switch", reason: "resume" },
     { kind: "switch", reason: "none" },
     { kind: "claim", role: "R" },
+  ],
+};
+const SEED_3_95: Scenario = {
+  start: "opened",
+  bRole: false,
+  sharedT: true,
+  events: [
+    { kind: "subscribe" },
+    { kind: "claim", role: "S" },
+    { kind: "subscribe", topic: "O" },
+    { kind: "switch", reason: "new", to: "B" },
+    { kind: "claimed", answer: "grant" },
+    { kind: "switch", reason: "resume", to: "A" },
+    { kind: "childRemoval", topic: "T" },
+    { kind: "switch", reason: "none", to: "B" },
+  ],
+};
+const CLAIM_ABA: Scenario = {
+  start: "opened",
+  bRole: false,
+  events: [
+    { kind: "switch", reason: "resume", to: "B" },
+    { kind: "claim", role: "R" },
+    { kind: "switch", reason: "resume", to: "A" },
+    { kind: "switch", reason: "resume", to: "B" },
+  ],
+};
+const nothingClaimed = (answer: ToolAnswer): ToolAnswer => ({
+  ...answer,
+  text: `the session moved from ${answer.session} to ${answer.session} while its claim of role R ran; nothing was claimed`,
+  details: {},
+  error: "isError",
+});
+const SEED_1_16: Scenario = {
+  start: "plain",
+  bRole: false,
+  sharedT: true,
+  events: [
+    { kind: "claim", role: "S" },
+    { kind: "reads", interest: "held", holder: "known" },
+    { kind: "unsubscribe" },
+    { kind: "switch", reason: "new", to: "B" },
+    { kind: "switch", reason: "none", to: "C" },
+    { kind: "switch", reason: "resume", to: "B" },
+    { kind: "claim", role: "R" },
+  ],
+};
+const OWN_AGAIN: Scenario = {
+  start: "own",
+  bRole: false,
+  events: [
+    { kind: "hold" },
+    { kind: "subscribe" },
+    { kind: "switch", reason: "new", to: "B" },
+    { kind: "answer", answer: "200" },
   ],
 };
 const SEED_2_135: Scenario = {
@@ -143,6 +198,51 @@ const SEED_2_135: Scenario = {
     { kind: "reads", interest: "known", holder: "known" },
     { kind: "answer", answer: "403U" },
     { kind: "claimed", answer: "409self" },
+  ],
+};
+const DISOWNED: Scenario = {
+  start: "plain",
+  bRole: false,
+  events: [
+    { kind: "switch", reason: "new", to: "C" },
+    { kind: "drop" },
+    { kind: "subscribe" },
+    { kind: "switch", reason: "resume", to: "A" },
+    { kind: "drop" },
+    { kind: "subscribe" },
+    { kind: "move", to: "C" },
+    { kind: "unsubscribe" },
+    { kind: "reads", interest: "unknown", holder: "known" },
+    { kind: "heartbeat" },
+    { kind: "switch", reason: "resume", to: "A" },
+    { kind: "switch", reason: "resume", to: "C" },
+  ],
+};
+const disownedFollows = (steps: readonly Step[]) => ({
+  visit: steps[10]?.follows,
+  back: steps[11]?.follows,
+  returned: steps[13]?.follows,
+});
+const DISOWNED_WANT = {
+  visit: ["agent(C)"],
+  back: ["U", "agent(A)"],
+  returned: ["agent(C)"],
+};
+const SEED_2_62: Scenario = {
+  start: "clock",
+  bRole: false,
+  sharedT: false,
+  events: [
+    { kind: "claim", role: "R" },
+    { kind: "childRemoval", topic: "T" },
+    { kind: "switch", reason: "resume", to: "C" },
+    { kind: "subscribe", topic: "T" },
+    { kind: "reads", interest: "known", holder: "known" },
+    { kind: "reads", interest: "unknown", holder: "held" },
+    { kind: "unsubscribe" },
+    { kind: "claim", role: "R" },
+    { kind: "unsubscribe" },
+    { kind: "switch", reason: "fork", to: "B" },
   ],
 };
 const SEED_2_313: Scenario = {
@@ -499,7 +599,7 @@ const REVIEWED: readonly (readonly [string, Scenario])[] = [
   ["32, seed 3's #136: the window after a silent move back to A", SEED_3_136],
   ["33, seed 3's #144: B's grant of R after main carried A's own T into B", SEED_3_144],
   ["34, seed 3's #156: the windows after two silent moves", SEED_3_156],
-  ["35, seed 3's #172: B's release of its former child T on a fork back", SEED_3_172],
+  ["35, seed 3's #172, as resumes: B's release of its former child T on a return", SEED_3_172],
   ["36, seed 3's #393: the window after a silent move back to A", SEED_3_393],
   [
     "37, seed 2's #313: a return to R's holder after B's own T, with holder reads failing",
@@ -540,21 +640,7 @@ const REVIEWED: readonly (readonly [string, Scenario])[] = [
   ],
   [
     "42, seed 3's #95: a registration main sends after taking a foreign T back, beside this head's equal one",
-    {
-      start: "opened",
-      bRole: false,
-      sharedT: true,
-      events: [
-        { kind: "subscribe" },
-        { kind: "claim", role: "S" },
-        { kind: "subscribe", topic: "O" },
-        { kind: "switch", reason: "new", to: "B" },
-        { kind: "claimed", answer: "grant" },
-        { kind: "switch", reason: "resume", to: "A" },
-        { kind: "childRemoval", topic: "T" },
-        { kind: "switch", reason: "none", to: "B" },
-      ],
-    },
+    SEED_3_95,
   ],
   [
     "43, seed 2's #11: a repeated subscribe of the session's own U before a switch",
@@ -597,6 +683,43 @@ const REVIEWED: readonly (readonly [string, Scenario])[] = [
         { kind: "heartbeat" },
       ],
     },
+  ],
+  [
+    "46, seed 2's #237 at the candidate: U subscribed on the host during a silent move, answered already, then the move applies",
+    {
+      start: "plain",
+      bRole: false,
+      events: [
+        { kind: "subscribe" },
+        { kind: "move", to: "B" },
+        { kind: "subscribe" },
+        { kind: "heartbeat" },
+      ],
+    },
+  ],
+  [
+    "47, seed 3's #240 at the candidate: a held role's T registered only after R's own claim, where neither build follows the held role's V",
+    {
+      start: "clock",
+      bRole: true,
+      sharedT: true,
+      events: [
+        { kind: "unsubscribe" },
+        { kind: "switch", reason: "resume", to: "C" },
+        { kind: "child", topic: "T" },
+        { kind: "switch", reason: "fork", to: "B" },
+        { kind: "switch", reason: "resume", to: "C" },
+        { kind: "claim", role: "R" },
+        { kind: "move", to: "A" },
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "claim", role: "S" },
+        { kind: "heartbeat" },
+      ],
+    },
+  ],
+  [
+    "48, seed 2's #62: C's own T not carried into the fork B, whose listener hold of R the plugin does not hold after the queued role_set's 409",
+    SEED_2_62,
   ],
 ];
 
@@ -677,9 +800,9 @@ const FIXED: readonly (readonly [
         { kind: "hold" },
         { kind: "switch", reason: "new" },
         { kind: "switch", reason: "resume" },
-        { kind: "switch", reason: "new" },
+        { kind: "switch", reason: "resume" },
         { kind: "answer", answer: "403T" },
-        { kind: "switch", reason: "new" },
+        { kind: "switch", reason: "resume" },
       ],
     },
     (steps) => steps[6]?.follows,
@@ -725,6 +848,43 @@ describe("orders where this build matched main's only after this change", () => 
   )("%s build: %s", (build, _name, scenario, pick, want) =>
     inRow(async () => expect(pick(await seen(build, scenario))).toEqual(want))()
   );
+});
+
+describe("an owed follow's scope: orders main itself fails, checked on this build only", () => {
+  test("this build: an unsubscribe after a silent move to C is C's call, so C's own owed U goes and A's own owed U survives to A's return", () =>
+    inRow(async () =>
+      expect(disownedFollows(await seen("head", DISOWNED))).toEqual(DISOWNED_WANT)
+    )());
+
+  test("the disown-scope row catches a scope that clears A's owed U or keeps C's", () =>
+    inRow(async () => {
+      const main = await seen("main", DISOWNED);
+      const scoped = changed(main, (steps) => {
+        const back = steps[11];
+        if (back !== undefined && !back.follows.includes("U"))
+          back.follows = ["U", ...back.follows];
+      });
+      const keptForC = changed(scoped, (steps) => {
+        for (const step of steps.slice(10)) {
+          if (step.bound === "C" && !step.follows.includes("U")) {
+            step.follows = ["U", ...step.follows];
+          }
+        }
+      });
+      expect({
+        scoped: disownedFollows(scoped),
+        clearedForA: disownedFollows(main),
+        keptForC: disownedFollows(keptForC),
+      }).toEqual({
+        scoped: DISOWNED_WANT,
+        clearedForA: { visit: ["agent(C)"], back: ["agent(A)"], returned: ["agent(C)"] },
+        keptForC: {
+          visit: ["U", "agent(C)"],
+          back: ["U", "agent(A)"],
+          returned: ["U", "agent(C)"],
+        },
+      });
+    })());
 });
 
 const changed = (steps: readonly Step[], change: (copy: Step[]) => void): Step[] => {
@@ -849,7 +1009,7 @@ const ROW_CARRIED: Scenario = {
     { kind: "subscribe", topic: "P" },
     { kind: "switch", reason: "resume", to: "B" },
     { kind: "reads", interest: "known", holder: "held" },
-    { kind: "switch", reason: "new", to: "A" },
+    { kind: "switch", reason: "resume", to: "A" },
     { kind: "unsubscribe" },
     { kind: "switch", reason: "none", to: "B" },
   ],
@@ -1221,6 +1381,70 @@ const JUDGED: readonly (readonly [
     (steps) => dropFrom(steps, 3, "T"),
     { reported: ["3 requests", "3 follows", "3 carried", "4 follows", "4 carried"], named: [] },
   ],
+  [
+    "a different role_set answer to a claim whose host left and came back is named as the tool-aba answer",
+    CLAIM_ABA,
+    "head",
+    (steps) => answerOf(steps[5], "role_set", nothingClaimed),
+    { reported: [], named: [OUTCOMES.leftCall] },
+  ],
+  [
+    "a different role_set answer to a claim whose host stayed is reported",
+    {
+      start: "plain",
+      bRole: false,
+      events: [
+        { kind: "claim", role: "R" },
+        { kind: "claimed", answer: "grant" },
+      ],
+    },
+    "head",
+    (steps) => answerOf(steps[2], "role_set", nothingClaimed),
+    { reported: ["2 answered"], named: [] },
+  ],
+  [
+    "a fork that registers a grant's role topic only after its own claim, where the grant landed for the left session after the fork, is f09d4197's class",
+    {
+      start: "clock",
+      bRole: false,
+      sharedT: false,
+      events: [
+        { kind: "heartbeat" },
+        { kind: "reads", interest: "held", holder: "known" },
+        { kind: "claim", role: "S" },
+        { kind: "switch", reason: "fork", to: "B" },
+        { kind: "reads", interest: "held", holder: "held" },
+      ],
+    },
+    "head",
+    (steps) => {
+      const listener = steps[6]?.listener ?? [];
+      replaced(steps, 6, "register B: V agent(B)", ["register B: agent(B)"]);
+      replaced(steps, 6, "answer B: V agent(B) = 200", ["answer B: agent(B) = 200"]);
+      listener.splice(
+        listener.indexOf("claimed B S = 409self") + 1,
+        0,
+        "register B: V agent(B)",
+        "answer B: V agent(B) = 200"
+      );
+    },
+    { reported: [], named: [] },
+  ],
+  [
+    "a fork without the role topic of a grant that landed before the fork is reported",
+    {
+      start: "plain",
+      bRole: false,
+      events: [
+        { kind: "claim", role: "R" },
+        { kind: "claimed", answer: "grant" },
+        { kind: "switch", reason: "fork", to: "B" },
+      ],
+    },
+    "head",
+    (steps) => dropFrom(steps, 3, "T"),
+    { reported: ["3 requests", "3 follows", "4 follows"], named: [] },
+  ],
 ];
 
 describe("the comparison judges a build that differs from main's as f09d4197's class decides", () => {
@@ -1254,6 +1478,145 @@ describe("the comparison judges a build that differs from main's as f09d4197's c
         restored: reported(compare(UNSUBSCRIBED_AWAY, main, lost).unexplained),
         noticed: reported(compare(UNSUBSCRIBED_AWAY, noticed, lost).unexplained),
       }).toEqual({ restored: [], noticed: ["3 notices"] });
+    })());
+
+  test("the take-back pairing control: main's registrations of a session beyond this head's and beyond main's debt are reported", () =>
+    inRow(async () => {
+      const main = await seen("main", SEED_3_95);
+      const left = changed(main, (steps) => {
+        for (const token of ["T", "U"]) {
+          dropFrom(steps, 4, token, 5);
+          dropFrom(steps, 8, token);
+        }
+        const step = steps[5];
+        if (step !== undefined) {
+          step.listener = step.listener.filter((entry) => entry !== "unsubscribe B: T");
+        }
+      });
+      const surplus = changed(main, (steps) => {
+        const listener = steps[8]?.listener ?? [];
+        const sent = ["register B: T U agent(B)", "answer B: T U agent(B) = 200"];
+        listener.splice(listener.indexOf(sent[1] ?? "") + 1, 0, ...sent, ...sent);
+      });
+      expect({
+        paired: reported(compare(SEED_3_95, left, main).unexplained),
+        surplus: reported(compare(SEED_3_95, left, surplus).unexplained),
+      }).toEqual({ paired: [], surplus: ["8 requests", "8 carried"] });
+    })());
+
+  test("the owned-fate control: a repeated subscribe keeps the session's U only while the session owns it", () =>
+    inRow(async () => {
+      const main = await seen("main", OWN_AGAIN);
+      const left = changed(main, (steps) => {
+        for (const step of steps.slice(3)) {
+          step.listener = step.listener.map((entry) =>
+            /^(register|answer) B: /.test(entry) ? without("U")(entry) : entry
+          );
+          step.follows = step.follows.filter((each) => each !== "U");
+        }
+      });
+      const refusedAtStart = (steps: Step[]): void => {
+        replaced(steps, 0, "answer A: U agent(A) = 200", ["answer A: U agent(A) = 403U"]);
+      };
+      expect({
+        owned: reported(compare(OWN_AGAIN, left, main).unexplained),
+        refused: reported(
+          compare(OWN_AGAIN, changed(left, refusedAtStart), changed(main, refusedAtStart))
+            .unexplained
+        ),
+      }).toEqual({ owned: [], refused: ["3 follows"] });
+    })());
+
+  test("the bound-session control: a session the plugin is still bound to may lack a role topic only while the step's grants give it to another session", () =>
+    inRow(async () => {
+      const main = await seen("main", SEED_3_156);
+      const settled = changed(main, (steps) => {
+        const step = steps[7];
+        if (step !== undefined) step.follows = step.follows.filter((each) => each !== "T");
+      });
+      const ungranted = changed(main, (steps) => {
+        const step = steps[7];
+        if (step !== undefined) {
+          step.granted = [];
+          step.holders = [];
+        }
+      });
+      expect({
+        granted: reported(compare(SEED_3_156, settled, main).unexplained),
+        ungranted: reported(compare(SEED_3_156, settled, ungranted).unexplained),
+      }).toEqual({ granted: [], ungranted: ["7 follows"] });
+    })());
+
+  test("the as-of-place control: main's take-back of a late grant's topic is judged as of its place in the log", () =>
+    inRow(async () => {
+      const main = await seen("main", SEED_1_16);
+      const left = changed(main, (steps) => {
+        const step = steps[8];
+        if (step === undefined) return;
+        step.listener = step.listener
+          .filter((entry) => entry !== "unsubscribe B: V")
+          .map((entry) => entry.replace(/^(register|answer) B: T V agent\(B\)/, "$1 B: agent(B)"));
+      });
+      const early = changed(main, (steps) => {
+        const listener = steps[8]?.listener ?? [];
+        listener.splice(listener.indexOf("unsubscribe B: V"), 1);
+        listener.unshift("unsubscribe B: V");
+      });
+      expect({
+        inPlace: reported(compare(SEED_1_16, left, main).unexplained),
+        beforeTheGrant: reported(compare(SEED_1_16, left, early).unexplained),
+      }).toEqual({ inPlace: [], beforeTheGrant: ["8 requests"] });
+    })());
+
+  test("the holder control: a held role's subject is the holder's own while main follows the role's other subjects", () =>
+    inRow(async () => {
+      const held: Scenario = {
+        start: "plain",
+        bRole: false,
+        sharedT: true,
+        events: [
+          { kind: "claim", role: "S" },
+          { kind: "claimed", answer: "grant" },
+          { kind: "heartbeat" },
+        ],
+      };
+      const main = await seen("main", held);
+      const lost = changed(main, (steps) => dropFrom(steps, 3, "T"));
+      expect(reported(compare(held, lost, main).unexplained)).toEqual([
+        "3 requests",
+        "3 follows",
+        "4 follows",
+      ]);
+    })());
+
+  test("the goal control: another session's own T may be missing here only while both builds name the same holders and records, and the session records no role naming T", () =>
+    inRow(async () => {
+      const main = await seen("main", SEED_2_62);
+      const left = changed(main, (steps) => {
+        replaced(steps, 11, "register B: T agent(B)", ["register B: agent(B)"]);
+        replaced(steps, 11, "answer B: T agent(B) = 200", ["answer B: agent(B) = 200"]);
+        const step = steps[11];
+        if (step !== undefined) step.follows = step.follows.filter((each) => each !== "T");
+      });
+      const heldElsewhere = changed(left, (steps) => {
+        const step = steps[11];
+        if (step !== undefined) step.holders = [];
+      });
+      const recordedHere = (steps: Step[]) => {
+        const step = steps[11];
+        if (step !== undefined) step.recorded = { ...step.recorded, B: "R" };
+      };
+      expect({
+        alike: reported(compare(SEED_2_62, left, main).unexplained),
+        unlike: reported(compare(SEED_2_62, heldElsewhere, main).unexplained),
+        recordedHere: reported(
+          compare(SEED_2_62, changed(left, recordedHere), changed(main, recordedHere)).unexplained
+        ),
+      }).toEqual({
+        alike: [],
+        unlike: ["11 requests", "11 follows"],
+        recordedHere: ["11 requests", "11 follows"],
+      });
     })());
 
   test("the listener logs the answer it returned: a 403 label naming no token of the registration is a 200", () =>
