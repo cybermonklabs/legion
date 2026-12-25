@@ -51,15 +51,17 @@ func rdWith(change func(*rdImpl)) rdImpl {
 }
 
 type rdWorld struct {
-	impl        rdImpl
-	bucket      *leasetest.Bucket
-	executor    *leasetest.Executor
-	service     func(ctx context.Context) ([]byte, error)
-	requests    []native.RoleLeaseReadRequest
-	listener    rolelease.ListenerAnswer
-	listenerErr error
-	asked       []string
-	pause       func()
+	impl           rdImpl
+	bucket         *leasetest.Bucket
+	executor       *leasetest.Executor
+	service        func(ctx context.Context) ([]byte, error)
+	serviceSilent  int
+	requests       []native.RoleLeaseReadRequest
+	listener       rolelease.ListenerAnswer
+	listenerErr    error
+	listenerSilent int
+	asked          []string
+	pause          func()
 }
 
 func newRDWorld(impl rdImpl) *rdWorld {
@@ -85,6 +87,11 @@ func (w *rdWorld) serviceRead(ctx context.Context, request []byte) ([]byte, erro
 		return nil, fmt.Errorf("the role service refuses the request %s: %w", request, err)
 	}
 	w.requests = append(w.requests, req)
+	if w.serviceSilent > 0 {
+		w.serviceSilent--
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if w.service != nil {
 		return w.service(ctx)
 	}
@@ -112,6 +119,11 @@ func (w *rdWorld) listenerRead(ctx context.Context, role string) (rolelease.List
 	if pause := w.pause; pause != nil {
 		w.pause = nil
 		pause()
+	}
+	if w.listenerSilent > 0 {
+		w.listenerSilent--
+		<-ctx.Done()
+		return rolelease.ListenerAnswer{}, ctx.Err()
 	}
 	return w.listener, w.listenerErr
 }
@@ -330,6 +342,26 @@ func rdAnswersNoService(ctx context.Context, r rolelease.Reader, role string) (r
 		return rolelease.RoleRead{}, errNoRoleService
 	}
 	return read, err
+}
+
+func rdOneTry(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	service, listener := r.ServiceRead, r.ListenerRead
+	r.ServiceRead = func(_ context.Context, request []byte) ([]byte, error) { return service(ctx, request) }
+	r.ListenerRead = func(_ context.Context, role string) (rolelease.ListenerAnswer, error) { return listener(ctx, role) }
+	return r.Read(ctx, role)
+}
+
+func rdAsksAgainAfterNoResponders(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	service := r.ServiceRead
+	r.ServiceRead = func(try context.Context, request []byte) ([]byte, error) {
+		answer, err := service(try, request)
+		if errors.Is(err, errGuardNoResponders) {
+			<-try.Done()
+			return nil, try.Err()
+		}
+		return answer, err
+	}
+	return r.Read(ctx, role)
 }
 
 func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
@@ -630,6 +662,83 @@ func TestAReaderOnAStackWithNoRoleServiceAnswersUnavailable(t *testing.T) {
 		{"call ListenerRead", "no-responders", fallback},
 		{"answer no service", "unanswered", noService},
 		{"answer no service", "no-responders", noService},
+	}
+	recRunRows(t, rdReal(), rows, faults)
+}
+
+func TestAReaderAsksAgainAfterASilentTry(t *testing.T) {
+	read := func(w *rdWorld) (rolelease.RoleRead, time.Duration, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		start := time.Now()
+		got, err := w.read(ctx)
+		return got, time.Since(start), err
+	}
+	took := func(what string, took, want time.Duration) error {
+		if took != want {
+			return fmt.Errorf("%s answered after %s, want %s", what, took, want)
+		}
+		return nil
+	}
+	holder := &native.RoleLeaseHolder{Session: recSession, ClientInstanceID: "proc-1", HolderState: native.HolderLive}
+	rows := []recRow[rdImpl]{
+		{"silent-then-lease", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			if err := rdPut(w.bucket, rdLease(nil, rdHeld(6, rolelease.SideRoleService))); err != nil {
+				return err
+			}
+			w.serviceSilent = 1
+			got, after, err := read(w)
+			const what = "a read whose first role-service try gets no answer"
+			return errors.Join(
+				rdWant(what, got, err, rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: rdGeneration, Count: 6}, ServingSide: native.ServingRoleService}),
+				w.reads(2, 0),
+				took(what, after, rolelease.ReadTryLimit),
+			)
+		}},
+		{"listener-silent-then-claim", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.listenerSilent = 1
+			got, after, err := read(w)
+			const what = "a no_lease read whose first listener try gets no answer"
+			return errors.Join(rdWant(what, got, err, rdLegacy(native.HolderLive)), w.reads(1, 2), took(what, after, rolelease.ReadTryLimit))
+		}},
+		{"always-silent", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.service = func(ctx context.Context) ([]byte, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			got, after, err := read(w)
+			const what = "a read the role service never answers"
+			if err := rdUnavailable(what, got, err); err != nil {
+				return err
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("%s reads %v, which does not carry the caller's deadline", what, err)
+			}
+			return errors.Join(w.reads(15, 0), took(what, after, 30*time.Second))
+		}},
+		{"no-responders-once", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.service = func(context.Context) ([]byte, error) { return nil, errGuardNoResponders }
+			got, after, err := read(w)
+			const what = "a read with NATS's no-responders answer"
+			if err := rdUnavailable(what, got, err); err != nil {
+				return err
+			}
+			if !errors.Is(err, errGuardNoResponders) {
+				return fmt.Errorf("%s reads %v, which does not carry its cause", what, err)
+			}
+			return errors.Join(w.reads(1, 0), took(what, after, 0))
+		}},
+	}
+	oneTry := rdWith(func(i *rdImpl) { i.read = rdOneTry })
+	faults := []recFault[rdImpl]{
+		{"a one-try Reader", "silent-then-lease", oneTry},
+		{"a one-try Reader", "listener-silent-then-claim", oneTry},
+		{"a one-try Reader", "always-silent", oneTry},
+		{"asking again after no-responders", "no-responders-once", rdWith(func(i *rdImpl) { i.read = rdAsksAgainAfterNoResponders })},
 	}
 	recRunRows(t, rdReal(), rows, faults)
 }

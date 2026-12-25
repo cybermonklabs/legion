@@ -4,12 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
+
+// ReadTryLimit bounds one try of ServiceRead or ListenerRead, or the caller's remaining deadline
+// where that is shorter. A request to a server that still points to a dead leader can get no
+// answer at all, so a try that gets none within its limit is asked again at once under a new
+// limit while the caller's context lives, and one silent try never waits out the caller's whole
+// deadline.
+const ReadTryLimit = 2 * time.Second
 
 // ErrReadUnavailable is a role read that tells nothing of the role: ServiceRead or ListenerRead
 // failed, a request that got no answer and NATS's no-responders answer among the failures; an
@@ -56,11 +64,13 @@ type ListenerAnswer struct {
 type Reader struct {
 	// ServiceRead sends a lease read's request, the text that native.EncodeRoleLeaseReadRequest
 	// writes, to the role service's read endpoint envoy.roles.v1.read.<kind>.<caller> on the
-	// caller's own connection, and returns the answer's bytes. A request that gets no answer,
-	// NATS's no-responders answer and every other error make the read unavailable.
+	// caller's own connection, and returns the answer's bytes. Each try runs under its own
+	// ReadTryLimit; a try that gets no answer within it is asked again, and NATS's no-responders
+	// answer and every other error make the read unavailable at once.
 	ServiceRead func(ctx context.Context, request []byte) ([]byte, error)
-	// ListenerRead is the caller's reader of the listener's role route for role. Every error makes
-	// the read unavailable.
+	// ListenerRead is the caller's reader of the listener's role route for role. Each try runs
+	// under its own ReadTryLimit as ServiceRead's does, and every other error makes the read
+	// unavailable.
 	ListenerRead func(ctx context.Context, role string) (ListenerAnswer, error)
 }
 
@@ -69,8 +79,8 @@ type Reader struct {
 // Read call ListenerRead: a listener answer that carries holder_generation shows that the role's
 // lease was acquired between the reads, so Read reads the role service again and answers its
 // lease, and any other listener answer gives today's claim. Every other outcome is
-// ErrReadUnavailable, wrapping its cause. A role that names no role mailbox is ErrInvalidRequest,
-// and Read sends nothing for it.
+// ErrReadUnavailable, wrapping its cause, and so is a read whose caller's deadline ends with no
+// answer. A role that names no role mailbox is ErrInvalidRequest, and Read sends nothing for it.
 func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	claim, err := contracts.RoleClaimOf(role)
 	if err != nil {
@@ -87,7 +97,7 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	case lease.Result == native.LeaseResultLease:
 		return leasedRead(lease), nil
 	}
-	answer, err := r.ListenerRead(ctx, role)
+	answer, err := askAgain(ctx, func(try context.Context) (ListenerAnswer, error) { return r.ListenerRead(try, role) })
 	if err != nil {
 		return RoleRead{}, fmt.Errorf("%w: the listener's role route: %w", ErrReadUnavailable, err)
 	}
@@ -106,7 +116,7 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 }
 
 func (r Reader) serviceRead(ctx context.Context, request []byte) (native.RoleLeaseRead, error) {
-	answer, err := r.ServiceRead(ctx, request)
+	answer, err := askAgain(ctx, func(try context.Context) ([]byte, error) { return r.ServiceRead(try, request) })
 	if err != nil {
 		return native.RoleLeaseRead{}, fmt.Errorf("%w: the role service's lease read: %w", ErrReadUnavailable, err)
 	}
@@ -115,6 +125,20 @@ func (r Reader) serviceRead(ctx context.Context, request []byte) (native.RoleLea
 		return native.RoleLeaseRead{}, fmt.Errorf("%w: the role service's answer: %w", ErrReadUnavailable, err)
 	}
 	return read, nil
+}
+
+func askAgain[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
+	for {
+		deadline, bounded := ctx.Deadline()
+		last := bounded && time.Until(deadline) <= ReadTryLimit
+		try, cancel := context.WithTimeout(ctx, ReadTryLimit)
+		answer, err := ask(try)
+		silent := !last && err != nil && errors.Is(try.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		cancel()
+		if !silent {
+			return answer, err
+		}
+	}
 }
 
 func leasedRead(lease native.RoleLeaseRead) RoleRead {
