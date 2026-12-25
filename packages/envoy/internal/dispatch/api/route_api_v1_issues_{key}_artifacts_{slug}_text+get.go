@@ -13,6 +13,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).getArtifactText,
 	Successor:   deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}&include=text"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: docsCompactionNote},
+	Judge:       &JudgeAdmission{Slug: "spec"},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: artifactText{}, Params: artifactTextQuery{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: outsideSchemaText{}}},

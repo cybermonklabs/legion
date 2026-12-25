@@ -6,7 +6,7 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
-	Pattern: goingCataloguePath,
+	Pattern: "/api/v1/going/catalogue",
 	Auth:    authAny,
 	Sight:   sightDeployment,
 	Description: goingCatalogueDescription() +

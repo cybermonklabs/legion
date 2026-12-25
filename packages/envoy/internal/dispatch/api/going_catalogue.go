@@ -44,6 +44,20 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
 }
 
+const (
+	goingWriteNoToolYet       = "no dispatch tool performs it yet"
+	goingWriteProjectAccess   = "who may see a project, and its members, is an owner's or an administrator's own decision"
+	goingWriteArchitecture    = "dispatch_config's write of which repositories' architecture model a project holds"
+	goingWriteProvenSessions  = "dispatch_config's write, which turns a check of a project on or off"
+	goingWriteSpecSources     = "dispatch_config's write of which repositories' approved spec a project holds"
+	goingWriteReview          = "a review records an approval or a changes request in a person's name"
+	goingWriteReadAsPost      = "a read sent as a POST, which writes nothing"
+	goingWriteLegionRecord    = "the Legion daemon's record of the issue's workflow, which its session alone writes"
+	goingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
+	goingWritePushDevice      = "a signed-in browser's own push subscription, which it makes and ends itself and no agent's command does"
+	goingWritePrivacyAck      = "a listed store acknowledges the project's privacy revision itself, which no agent's command does"
+)
+
 func goingToolsLeftOutNames() string {
 	tools := make([]string, len(goingToolsLeftOut))
 	for index, left := range goingToolsLeftOut {
@@ -73,233 +87,241 @@ func goingToolsLeftOutReasons() string {
 	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
 }
 
-var goingToolRoutes = map[string][]goingtools.Route{
+type goingToolRoute struct {
+	Route        RouteRef
+	Path         map[string]string
+	WhenArgument string
+	WhenValue    any
+	Relations    []string
+}
+
+var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_issue": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues", Path: map[string]string{},
+		Route: routePostV1Issues, Path: map[string]string{},
 		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
 	}},
 	"dispatch_issue_update": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change",
-			Path: map[string]string{"key": "issue"}, WhenArgument: optionIncludeChildren, WhenValue: true,
+			Route: routePostV1IssuesKeyStatusChange,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: optionIncludeChildren, WhenValue: true,
 			Relations: []string{"child_of"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change",
-			Path: map[string]string{"key": "issue"}, WhenArgument: optionUnlinkChildren, WhenValue: true,
+			Route: routePostV1IssuesKeyStatusChange,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: optionUnlinkChildren, WhenValue: true,
 			Relations: []string{"child_of"},
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
+			Route:     routePatchV1IssuesKey,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"child_of", "affects"},
 		},
 	},
 	"dispatch_claim": {
 		{
-			Method: http.MethodDelete, Pattern: "/api/v1/issues/{key}/claim",
-			Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
+			Route: routeDeleteV1IssuesKeyClaim,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/claim",
-			Path: map[string]string{"key": "issue"},
+			Route: routePostV1IssuesKeyClaim,
+			Path:  map[string]string{"key": "issue"},
 		},
 	},
 	"dispatch_ask": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/asks",
+			Route:     routePostV1IssuesKeyAsks,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/asks",
+			Route:     routePostV1ArtifactsIdAsks,
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
 		},
 	},
 	"dispatch_edit_ask": {{
-		Method: http.MethodPatch, Pattern: "/api/v1/asks/{id}",
-		Path: map[string]string{"id": "ask"}, Relations: []string{"mentions"},
+		Route: routePatchV1AsksId,
+		Path:  map[string]string{"id": "ask"}, Relations: []string{"mentions"},
 	}},
 	"dispatch_resolve_ask": {{
-		Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve",
-		Path: map[string]string{"id": "ask"},
+		Route: routePostV1AsksIdResolve,
+		Path:  map[string]string{"id": "ask"},
 	}},
 	"dispatch_resolve_comment": {{
-		Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
-		Path: map[string]string{"id": "comment"},
+		Route: routePostV1CommentsIdResolve,
+		Path:  map[string]string{"id": "comment"},
 	}},
 	"dispatch_follow": {
 		{
-			Method: http.MethodPut, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			Route:     routePutV1AsksIdFollowersSessionId,
 			Path:      map[string]string{"id": "ask", "session_id": goingtools.CallerSession},
 			Relations: []string{"followed_by"},
 		},
 		{
-			Method: http.MethodPut, Pattern: "/api/v1/comments/{id}/followers/{session_id}",
-			Path: map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
+			Route: routePutV1CommentsIdFollowersSessionId,
+			Path:  map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
 		},
 	},
 	"dispatch_unfollow": {
 		{
-			Method: http.MethodDelete, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
+			Route:     routeDeleteV1AsksIdFollowersSessionId,
 			Path:      map[string]string{"id": "ask", "session_id": goingtools.CallerSession},
 			Relations: []string{"followed_by"},
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}/followers/{session_id}",
-			Path: map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
+			Route: routeDeleteV1CommentsIdFollowersSessionId,
+			Path:  map[string]string{"id": "comment", "session_id": goingtools.CallerSession},
 		},
 	},
 	"dispatch_comment": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/comments",
+			Route:     routePostV1IssuesKeyComments,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/comments",
+			Route:     routePostV1ArtifactsIdComments,
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 		},
 	},
 	"dispatch_suggest": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/comments",
+			Route:     routePostV1IssuesKeyComments,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"owned_by", "anchored_to", "mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/comments",
+			Route:     routePostV1ArtifactsIdComments,
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "mentions"},
 		},
 	},
 	"dispatch_edit_comment": {{
-		Method: http.MethodPatch, Pattern: "/api/v1/comments/{id}",
-		Path: map[string]string{"id": "comment"}, Relations: []string{"mentions"},
+		Route: routePatchV1CommentsId,
+		Path:  map[string]string{"id": "comment"}, Relations: []string{"mentions"},
 	}},
 	"dispatch_delete_comment": {{
-		Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}",
-		Path: map[string]string{"id": "comment"},
+		Route: routeDeleteV1CommentsId,
+		Path:  map[string]string{"id": "comment"},
 	}},
 	"dispatch_message": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/messages",
+			Route:     routePostV1IssuesKeyMessages,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"replies_to", "mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/messages/{id}/reply",
+			Route:     routePostV1MessagesIdReply,
 			Path:      map[string]string{"id": "in_reply_to"},
 			Relations: []string{"replies_to", "mentions"},
 		},
 	},
 	"dispatch_edit_message": {{
-		Method: http.MethodPatch, Pattern: "/api/v1/messages/{id}",
-		Path: map[string]string{"id": "message"}, Relations: []string{"mentions"},
+		Route: routePatchV1MessagesId,
+		Path:  map[string]string{"id": "message"}, Relations: []string{"mentions"},
 	}},
 	"dispatch_delete_message": {{
-		Method: http.MethodDelete, Pattern: "/api/v1/messages/{id}",
-		Path: map[string]string{"id": "message"},
+		Route: routeDeleteV1MessagesId,
+		Path:  map[string]string{"id": "message"},
 	}},
 	"dispatch_send_to_agent": {{
-		Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/messages",
-		Path: map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
+		Route: routePostV1AgentsSessionIdMessages,
+		Path:  map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
 	}},
 	"dispatch_doc_edit": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/artifacts/{slug}/edits",
+			Route:     routePostV1IssuesKeyArtifactsSlugEdits,
 			Path:      map[string]string{"key": "issue", "slug": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/artifacts/{slug}/edits",
+			Route:     routePostV1ProjectsKeyArtifactsSlugEdits,
 			Path:      map[string]string{"key": "project", "slug": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/edits",
+			Route:     routePostV1ArtifactsIdEdits,
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},
 		},
 	},
 	"dispatch_request_approval": {{
-		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/approval-requests",
-		Path: map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
+		Route: routePostV1ArtifactsIdApprovalRequests,
+		Path:  map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
 	}},
 	"dispatch_plan_approve": {{
-		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/plan-reviews",
-		Path: map[string]string{"id": "artifact"},
+		Route: routePostV1ArtifactsIdPlanReviews,
+		Path:  map[string]string{"id": "artifact"},
 	}},
 	"dispatch_result": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract",
-			Path: map[string]string{"id": "retract"},
+			Route: routePostV1ResultsIdRetract,
+			Path:  map[string]string{"id": "retract"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/results",
-			Path: map[string]string{"key": "issue"},
+			Route: routePostV1IssuesKeyResults,
+			Path:  map[string]string{"key": "issue"},
 		},
 	},
-	"dispatch_deploy": {{Method: http.MethodPost, Pattern: "/api/v1/deploys"}},
+	"dispatch_deploy": {{Route: routePostV1Deploys}},
 	"dispatch_artifact": {
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/artifacts",
+			Route:     routePostV1IssuesKeyArtifacts,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"attached_to", "mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/artifacts",
+			Route:     routePostV1ProjectsKeyArtifacts,
 			Path:      map[string]string{"key": "project"},
 			Relations: []string{"mentions"},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/api/v1/agents/{session_id}/artifacts",
-			Path: map[string]string{"session_id": goingtools.CallerSession},
+			Route: routePostV1AgentsSessionIdArtifacts,
+			Path:  map[string]string{"session_id": goingtools.CallerSession},
 		},
 	},
 	"dispatch_artifact_delete": {{
-		Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}",
-		Path: map[string]string{"id": "artifact"},
+		Route: routeDeleteV1ArtifactsId,
+		Path:  map[string]string{"id": "artifact"},
 	}},
 	"dispatch_artifact_restore": {{
-		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/restores",
-		Path: map[string]string{"id": "artifact"},
+		Route: routePostArtifactsIdRestores,
+		Path:  map[string]string{"id": "artifact"},
 	}},
 	"dispatch_project": {{
-		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
+		Route: routePostV1Projects, Path: map[string]string{},
 	}},
 	"dispatch_architecture_sync": {{
-		Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/architecture-sources/sync",
-		Path: map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
+		Route: routePostV1ProjectsKeyArchitectureSourcesSync,
+		Path:  map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
 	}},
 	"dispatch_handoff_write": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/handoffs/{phase}",
-		Path: map[string]string{"key": "issue", "phase": "phase"},
+		Route: routePostV1IssuesKeyHandoffsPhase,
+		Path:  map[string]string{"key": "issue", "phase": "phase"},
 	}},
 	"dispatch_lens": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/lenses",
+		Route:     routePostV1IssuesKeyLenses,
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
 	}},
 	"dispatch_finding": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings",
+		Route:     routePostV1IssuesKeyNodesIdFindings,
 		Path:      map[string]string{"key": "issue", "id": "lens"},
 		Relations: []string{"part_of", "authored_by"},
 	}},
 	"dispatch_risk": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/risks",
+		Route:     routePostV1IssuesKeyRisks,
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"part_of", "prevented_by", "authored_by"},
 	}},
 	"dispatch_constraint": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/constraints",
+		Route:     routePostV1IssuesKeyConstraints,
 		Path:      map[string]string{"key": "issue"},
 		Relations: []string{"part_of", "authored_by"},
 	}},
 	"dispatch_pointer": {{
-		Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/pointers",
+		Route:     routePostV1IssuesKeyNodesIdPointers,
 		Path:      map[string]string{"key": "issue", "id": "node"},
 		Relations: graphstore.PointerKinds(),
 	}},
@@ -390,14 +412,45 @@ func BuildGoingCatalogue() (GoingCatalogue, error) {
 }
 
 func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue, error) {
-	table := goingToolRoutes
 	if version == apiV2 {
-		table = goingtools.WritesV2()
+		return buildGoingCatalogueFrom(routes, version, goingtools.WritesV2())
 	}
-	return buildGoingCatalogueFrom(routes, version, table)
+	table, refusals := resolveGoingToolRoutes(routes, version, goingToolRoutes)
+	return buildGoingCatalogueWith(routes, version, table, refusals)
+}
+
+func resolveGoingToolRoutes(routes []apiRoute, version apiVersion, table map[string][]goingToolRoute) (map[string][]goingtools.Route, []string) {
+	served := make(map[RouteRef]apiRoute, len(routes))
+	for _, route := range routes {
+		if route.Version == version {
+			served[route.ref] = route
+		}
+	}
+	resolved := make(map[string][]goingtools.Route, len(table))
+	var refusals []string
+	for tool, rows := range table {
+		bound := make([]goingtools.Route, 0, len(rows))
+		for index, row := range rows {
+			route, held := served[row.Route]
+			if !held {
+				refusals = append(refusals, fmt.Sprintf("%s: its row %d names no route the table serves at %s", tool, index+1, versionPrefix(version)))
+				continue
+			}
+			bound = append(bound, goingtools.Route{
+				Method: route.Method, Pattern: route.Pattern, Path: row.Path,
+				WhenArgument: row.WhenArgument, WhenValue: row.WhenValue, Relations: row.Relations,
+			})
+		}
+		resolved[tool] = bound
+	}
+	return resolved, refusals
 }
 
 func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route) (GoingCatalogue, error) {
+	return buildGoingCatalogueWith(routes, version, table, nil)
+}
+
+func buildGoingCatalogueWith(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route, refusals []string) (GoingCatalogue, error) {
 	mutating := mutatingRoutes(routes, version)
 	served := make(map[string]bool, len(routes))
 	for _, route := range routes {
@@ -411,7 +464,6 @@ func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[st
 		byAction: make(map[string]int, len(table)),
 		version:  version,
 	}
-	var refusals []string
 	awaiting := map[string]bool{}
 	for _, tool := range toolspec.DispatchTools {
 		rows, writes := table[tool.Name]

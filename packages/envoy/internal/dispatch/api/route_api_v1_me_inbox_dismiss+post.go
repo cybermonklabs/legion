@@ -30,6 +30,7 @@ var _ = declareRoute(routeDecl{
 		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
 		"write by somebody else brings a dismissed thread back unread.",
 	Handler:     (*server).dismissInbox,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  scopeSession,
 	OAuthScopes: routeScopeSet{model.ScopePerson},

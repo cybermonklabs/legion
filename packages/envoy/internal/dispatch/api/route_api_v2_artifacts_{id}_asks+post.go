@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostArtifactsIdAsks = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
@@ -28,5 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Refusals: askOpenRefusals(projectDocumentRefusals()...),
+
+		DecisionBlockExempt: askExemption,
 	}
 })

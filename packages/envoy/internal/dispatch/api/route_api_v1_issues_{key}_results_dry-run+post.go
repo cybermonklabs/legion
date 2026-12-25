@@ -21,6 +21,7 @@ var _ = declareRoute(routeDecl{
 		"Dry run has its own path. A server that does not serve it returns 404. Do not send an unknown flag " +
 		"to the record route, which could ignore the flag and record the result.",
 	Handler:        (*server).dryRunCheckResult,
+	GoingExempt:    "a dry run writes nothing; dispatch_result's record row is the write",
 	Successor:      successorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
 	WriteClass:     scopeProject,
 	DelegationRead: true,

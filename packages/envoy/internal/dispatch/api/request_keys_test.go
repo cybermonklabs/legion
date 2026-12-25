@@ -78,11 +78,20 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+		v1Route(served, keyedRigRoute(pattern)),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
 	)))
 	rig.handler = mux
 	return rig
+}
+
+func keyedRigRoute(pattern string) routeDecl {
+	route := routeDecl{Method: http.MethodPost, Pattern: pattern}
+	if declared, held := declaredRoute(http.MethodPost + " " + pattern); held {
+		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
+		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
+	}
+	return route
 }
 
 func (rig *keyedRig) send(t *testing.T, thing string, body any, login, key string) *httptest.ResponseRecorder {
@@ -884,7 +893,6 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -1027,8 +1035,11 @@ func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
 func requestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
-	limit, _ := routeBody(request.Method, pattern)
-	writeRequestFields(digest, request, request.Method, pattern, patternWildcards(pattern))
+	limit := jsonBodyLimit.Bytes
+	if declaration, declared := declaredRoute(request.Method + " " + pattern); declared {
+		limit = declaration.bodyLimit().Bytes
+	}
+	writeRequestFields(digest, request, request.Method, pattern, PatternWildcards(pattern))
 	body, err := readKeyedBody(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer body.close()
 	if err != nil {

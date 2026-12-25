@@ -19,6 +19,7 @@ var _ = declareRoute(routeDecl{
 		"A token with the person scope acts as its person, but for a token the secrets broker minted for a person's " +
 		"pod, which acts for its person and is not the person: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:     (*server).putAskAskedOf,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPatch, "/asks/{id}"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},

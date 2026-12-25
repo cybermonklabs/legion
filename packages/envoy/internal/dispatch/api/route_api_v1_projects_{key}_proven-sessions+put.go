@@ -33,6 +33,7 @@ var _ = declareRoute(routeDecl{
 		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
 	Handler:          (*server).putProjectProvenSessions,
+	GoingExempt:      goingWriteProvenSessions,
 	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass:       scopeProject,
 	OAuthScopes:      settingsScope,

@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 		" A token that does not exist or belongs to a different person returns 404 NOT_FOUND. The " +
 		"BROWSER_SIGN_IN_REQUIRED refusal for a confirmed box sign-in token does not apply to revocation.",
 	Handler:     (*server).revokeAgentToken,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodDelete, "/me/agent-tokens/{id}"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Reason: "a personal agent token id"},
