@@ -124,6 +124,7 @@ patches = {
     "old-gnu-ctime": {357: b"%011o\0" % 1},
     "ustar-0": {257: b"ustar 0\0", 345: b"%011o\0" % 1},
     "sparse": {156: b"S"},
+    "bad-size": {124: b"00000000009\0"},
 }
 written = io.BytesIO()
 with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
@@ -146,7 +147,7 @@ with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
     elif shape == "climbing":
         add(tar, "./jj", data)
         add(tar, "../jj", b"another binary\n")
-    elif shape in ("bad-checksum", "old-gnu-atime", "old-gnu-ctime", "ustar-0"):
+    elif shape in ("bad-checksum", "bad-size", "old-gnu-atime", "old-gnu-ctime", "ustar-0"):
         add(tar, "./jj", data)
         second = add(tar, "./jj", b"another binary\n")
     elif shape == "sparse":
@@ -166,6 +167,9 @@ with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
         add(tar, "./jj", kind=tarfile.DIRTYPE)
     elif shape == "no-member":
         add(tar, "./jj-real", data)
+    elif shape == "no-end":
+        add(tar, "./jj", data)
+        end = tar.offset
     else:
         add(tar, "./jj", data)
         if shape not in ("released", "after-end"):
@@ -180,6 +184,8 @@ elif shape in patches:
     stream[second + 148:second + 155] = b"%06o\0" % sum(stream[second:second + tarfile.BLOCKSIZE])
 elif shape == "after-end":
     stream += one_entry_tar("./jj", b"another binary\n")
+elif shape == "no-end":
+    del stream[end:]
 with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
     packed.write(stream)
 PY
@@ -492,7 +498,7 @@ run_case member-directory genuine "${old[@]}" cli/cli 2.98.0 directory "${cli_fr
 member_refused "./jj a directory" \
   "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a directory, not a regular file"
 
-echo "case: a verified archive that holds anything but the old-GNU headers of regular files and directories the publisher writes, or whose headers Python's tar reader lists otherwise, is refused by name, after the archive verifies"
+echo "case: a verified archive that holds anything but the old-GNU headers of regular files and directories the publisher writes, that ends before its end-of-archive block, or whose headers Python's tar reader lists otherwise, is refused by name, after the archive verifies"
 shape_refused() {
   run_case "member-$1" genuine "${old[@]}" cli/cli 2.98.0 "$1" "${cli_from[@]}"
   member_refused "$2" "$3"
@@ -514,6 +520,10 @@ for field in atime ctime; do
 done
 shape_refused bad-checksum "a second ./jj behind a header with a bad checksum" \
   "the header of ./jj at byte 1024 of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz's tar stream, the archive the attestation verifies, has a bad checksum, where Python's tar reader stops its listing"
+shape_refused bad-size "a second ./jj whose size field is no octal number" \
+  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has a size field that is no octal number"
+shape_refused no-end "./jj with no end-of-archive block after it" \
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, ends at byte 1024 of its tar stream, before an end-of-archive block"
 shape_refused after-end "a second ./jj after the end-of-archive blocks" \
   "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds data after its end-of-archive block at byte 1024 of its tar stream, which Python's tar reader does not list"
 shape_refused directory-data "a directory whose data holds the header of a second ./jj" \
@@ -751,4 +761,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified, with names read as Bazel extracts them, and refuses a moved digest, a missing, doubled or directory ./jj, a name outside the archive's directory, any header but the old-GNU headers of regular files and directories the publisher writes, a bad checksum, data after the end-of-archive block and a listing Python's tar reader reads otherwise than the headers, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified, with names read as Bazel extracts them, and refuses a moved digest, a missing, doubled or directory ./jj, a name outside the archive's directory, any header but the old-GNU headers of regular files and directories the publisher writes, a bad checksum, a size field that is no octal number, a stream that ends before its end-of-archive block, data after the end-of-archive block and a listing Python's tar reader reads otherwise than the headers, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
