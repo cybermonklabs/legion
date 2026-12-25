@@ -200,7 +200,7 @@ go_test(
         ],
         deadline = 60,
         services = [service],
-        shared = True,
+        shared = service == "postgres",
         tags = ["cpu:3"],
     )
     for service, (name, tests) in RANKERS.items()
