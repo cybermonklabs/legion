@@ -18,12 +18,14 @@ bun run build:server -- ./dist/server
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
-- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service.
+- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service. Put it on a memory-backed path, such as a directory in `/dev/shm`: reads need its pages in memory, and the kernel can evict a disk file's pages. A box restart empties such a path; the service then creates the file again, and its writer fills it on the first refresh.
 - `ACTIVITY_TRANSCRIPT_STORE_URL`: URL of the read-only store endpoint. The service also accepts the deployment's `TRANSCRIPT_STORE_URL`.
 - `TRANSCRIPT_STORE_TOKEN_FILE`: file that holds the store credential, when the endpoint requires one. A Google metadata deployment can set `ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL` instead.
 - `ACTIVITY_PORT`: loopback port. The default is 8788. Set it to 0 to use a port the operating system selects.
 - `ACTIVITY_REVISION`: revision of the deployed artifact. The preview route reports `unversioned` if no revision is set.
-- `ACTIVITY_DISPATCH_URL`: Dispatch web origin for issue links, for example `https://dispatch.example.com`.
+- `ACTIVITY_DISPATCH_URL`: Dispatch web origin for issue links, for example `https://dispatch.example.com`. Change effect also uses it to recognize a Dispatch link to a change's record.
+- `ACTIVITY_CHANGE_EFFECT_REPOSITORIES`: comma-separated `owner/name` repositories that Change effect mirrors, beside the repositories of its configured cases. Each refresh fetches a treeless mirror of each one into `change-effect-mirrors/` next to `ACTIVITY_DB_PATH`.
+- `ACTIVITY_GIT_TOKEN_FILE`: file that holds a GitHub token that can read those repositories' contents. The refresh reads it at each git call and passes it to git over HTTPS. Without it, git uses the host's own credentials.
 - `ACTIVITY_REFRESH_HOURS`: number of hours retained in the read model. The default is 192.
 - `ACTIVITY_REFRESH_SECONDS`: delay between refreshes. The default is 300.
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.

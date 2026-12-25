@@ -770,11 +770,16 @@ processRow(
       createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href })
     ).openWriter(database);
     const to = Date.now();
-    const saved = await writer.refresh(
-      empty,
-      { from: to - 3_600_000, to },
-      new AbortController().signal
-    );
+    // A surface reads its refresh settings from the writer's environment, as the service's
+    // writer process has them.
+    const before = process.env.ACTIVITY_DB_PATH;
+    process.env.ACTIVITY_DB_PATH = database;
+    const saved = await writer
+      .refresh(empty, { from: to - 3_600_000, to }, new AbortController().signal)
+      .finally(() => {
+        if (before === undefined) delete process.env.ACTIVITY_DB_PATH;
+        else process.env.ACTIVITY_DB_PATH = before;
+      });
     writer.close();
     const service = await start({
       ACTIVITY_WEB_DIST: web,

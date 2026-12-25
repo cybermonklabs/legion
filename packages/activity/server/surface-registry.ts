@@ -11,7 +11,11 @@ import type {
 export function registerSurfaces(surfaces: readonly SurfaceModule[], store: StoreReader) {
   if (surfaces.length === 0) throw new Error("The Activity build has no registered surfaces.");
   const migrations = surfaces.flatMap((surface) => surface.migrations ?? []);
-  const steps = surfaces.flatMap((surface) => surface.refresh?.(store) ?? []);
+  // Built at the first refresh, in the writer process: a surface may read its settings from the
+  // writer's environment, which the service process need not have.
+  let steps: ReturnType<NonNullable<SurfaceModule["refresh"]>>[number][] | undefined;
+  const refreshSteps = () =>
+    (steps ??= surfaces.flatMap((surface) => surface.refresh?.(store) ?? []));
   const processes = new Map<string, SurfaceProcess>();
   for (const { surfaceProcess } of surfaces) {
     if (!surfaceProcess) continue;
@@ -36,7 +40,7 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
       return {
         ...model,
         refresh(sources: Sources, range: TimeRange, signal: AbortSignal) {
-          return model.refresh(sources, range, signal, steps);
+          return model.refresh(sources, range, signal, refreshSteps());
         },
       };
     },
