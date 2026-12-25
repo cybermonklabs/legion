@@ -508,7 +508,7 @@ test("deferred native repairs keep old cells across foreground refreshes and rep
       (params.sessions as string[] | undefined)?.includes(resetSession)
     ) {
       repairReads.push({ from: params.from, to: params.to, sessions: params.sessions });
-      if (deferRepair) now += 53_000;
+      if (deferRepair) now += 59_000;
     }
     yield* fixture(sql, params, decode, readSignal, seconds);
   };
@@ -748,7 +748,7 @@ test("a deferred reset of the latest and older quarters keeps both ready for rea
       [newest, 4, sessionId],
     ],
     spend(from) {
-      if (slow && from < newest) now += 53_000;
+      if (slow && from < newest) now += 59_000;
     },
   });
   const model = registerSurfaces([agentWork, timeline], store).openWriter(
@@ -783,10 +783,17 @@ test("a deferred reset of the latest and older quarters keeps both ready for rea
   }
 });
 
-test("idle coalesces six missing hours and keeps the hourly coverage ledger", async () => {
+const toolCallKeyProbe =
+  "SELECT DISTINCT host, session_id AS sessionId FROM transcripts.tool_calls";
+
+test("idle grows completed ranges within its cap and keeps the hourly coverage ledger", async () => {
   const from = newest - 6 * 3_600_000;
   const captures: [number, number][] = [];
-  const store = commandStore({ spend: (start, end) => captures.push([start, end]) });
+  const fixture = commandStore();
+  const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+    if (sql.includes(toolCallKeyProbe)) captures.push([Number(params.from), Number(params.to)]);
+    yield* fixture(sql, params, decode, readSignal, seconds);
+  };
   const model = registerSurfaces([agentWork, timeline], store).openWriter(
     join(directories(), "activity.sqlite")
   );
@@ -796,7 +803,18 @@ test("idle coalesces six missing hours and keeps the hourly coverage ledger", as
     captures.length = 0;
     await model.fillHistory(Date.now() + 280_000, signal);
     expect(model.current()?.id).toBe(id);
-    expect(captures).toEqual([[from, newest]]);
+    expect(captures.length).toBeGreaterThan(1);
+    expect(captures[0]?.[1]).toBe(newest);
+    expect(captures.at(-1)?.[0]).toBe(from);
+    for (let i = 1; i < captures.length; i++) {
+      const earlier = captures[i - 1];
+      const current = captures[i];
+      if (!earlier || !current) throw new Error("Expected both completed history ranges.");
+      expect(current[1]).toBe(earlier[0]);
+      const priorQuarters = (earlier[1] - earlier[0]) / 900_000;
+      const quarters = (current[1] - current[0]) / 900_000;
+      expect(quarters).toBeLessThanOrEqual(Math.round(priorQuarters * 1.5));
+    }
     expect(
       model.db
         .query("SELECT count(*) AS parts, max(to_at - from_at) AS width FROM agent_work_fill_parts")
@@ -851,13 +869,14 @@ test("keeps the newest UTC hour within budget and resumes older hours after rest
   let now = Date.now();
   const clock = spyOn(Date, "now").mockImplementation(() => now);
   const reads: number[] = [];
-  const store = commandStore({
-    withMessagesAndLaunch: true,
-    spend(from) {
-      reads.push(from);
+  const fixture = commandStore({ withMessagesAndLaunch: true });
+  const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+    if (sql.includes(toolCallKeyProbe)) {
+      reads.push(Number(params.from));
       now += 41_000;
-    },
-  });
+    }
+    yield* fixture(sql, params, decode, readSignal, seconds);
+  };
   const open = () => registerSurfaces([agentWork, timeline], store).openWriter(path);
   let model = open();
   try {
@@ -889,11 +908,19 @@ test("keeps the newest UTC hour within budget and resumes older hours after rest
 
     model.close();
     model = open();
+    expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
+      generation: first.id,
+      completeFrom: newest,
+    });
     await model.fillHistory(Date.now() + 60_000, signal);
     expect(surfacePreparation(model.db, "agent-work")?.completeFrom).toBe(middle);
     expect(await summary(model, older, to)).toMatchObject({
       receipt: { surfaceData: { completeFrom: stamp(middle), reason: null } },
       totals: { commands: 12, messages: 1 },
+    });
+    expect(await summary(model, older, middle)).toMatchObject({
+      totals: { commands: 0 },
+      availability: { window: "unavailable" },
     });
 
     await model.fillHistory(Date.now() + 60_000, signal);
@@ -1083,82 +1110,221 @@ test("defers an older reset while newer quarters and unaffected rows stay readab
   }
 });
 
-test("an observation timeout keeps the last good Agent work checkpoint", async () => {
+test("a timed-out discovery keeps the newest quarter, earlier facts, and the pending queue", async () => {
   const edge = to + 900_000;
-  let stallDiscovery = false;
-  const fixture = commandStore({ commands: () => [...commandCounts, [to, 11, sessionId]] });
-  const shortDiscovery = {
-    ...agentWork,
-    refresh(reader: StoreReader) {
-      const [step] = agentWork.refresh(reader);
-      return [
-        {
-          ...step,
-          prepare(...[cut, readSignal, context]: Parameters<typeof step.prepare>) {
-            return step.prepare(
-              cut,
-              readSignal,
-              stallDiscovery ? { ...context, budgetEndsAt: Date.now() + 20_100 } : context
-            );
-          },
-        },
-      ] as const;
-    },
-  };
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  let phase: "initial" | "queue" | "timeout" | "idle" = "initial";
+  const trace: string[] = [];
+  const retryStarts: number[] = [];
+  const fixture = commandStore({
+    reviseAt: to,
+    commands: () => [
+      [older, phase === "idle" ? 4 : 3, sessionId],
+      [middle, phase !== "initial" ? 9 : 5, resetSession],
+      [newest, 7, sessionId],
+      [to, 11, sessionId],
+    ],
+  });
   const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
-    if (stallDiscovery && sql.includes("FROM events.session_batches AS b")) {
-      readSignal.throwIfAborted();
-      const { promise, reject } = Promise.withResolvers<never>();
-      readSignal.addEventListener("abort", () => reject(readSignal.reason), { once: true });
-      await promise;
+    if (sql.includes("sumOrNull(f.durationMs)")) {
+      if (phase === "queue") now += 59_000;
+      if (phase === "timeout" && Number(params.bucketFrom) === to) trace.push("newest quarter");
+    }
+    if (sql.includes("FROM events.session_batches AS b")) {
+      if (phase === "timeout") {
+        trace.push("changed sessions");
+        now += 53_000;
+        return;
+      }
+      if (phase === "idle") {
+        const previous = Number(params.previous);
+        retryStarts.push(previous);
+        if (previous <= to + 2 && to + 2 < Number(params.observedAt))
+          yield decode({ host, sessionId });
+        return;
+      }
+    }
+    if (phase === "idle" && sql.includes("minOrNull(changedAt)") && sql.includes("AS partAt")) {
+      yield decode({
+        host,
+        sessionId,
+        partAt: older,
+        earliestAt: older + 1,
+        wholeSession: 0,
+        launchTouched: 0,
+        replayTouched: 0,
+        launchEvidenceTouched: 0,
+      });
+      return;
     }
     yield* fixture(sql, params, decode, readSignal, seconds);
   };
-  const model = registerSurfaces([shortDiscovery, timeline], store).openWriter(
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
     join(directories(), "activity.sqlite")
   );
   try {
-    const first = await model.refresh(sources, cut, signal);
+    await model.refresh(sources, cut, signal);
     await model.fillHistory(Date.now() + 60_000, signal);
     expect((await summary(model, older, to)).totals.commands).toBe(15);
-    const parts = model.db.query("SELECT * FROM agent_work_fill_parts ORDER BY part_at");
-    const keptParts = parts.all();
+    phase = "queue";
+    await model.refresh(sources, { ...cut, observedAt: to + 1 }, signal);
+    expect((await summary(model, older, to)).pendingRepairSessions).toBe(1);
 
-    stallDiscovery = true;
-    const failed = await model.refresh(sources, { ...cut, observedAt: to + 1 }, signal);
-    expect(failed.id).not.toBe(first.id);
+    phase = "timeout";
+    const current = await model.refresh(sources, { ...cut, to: edge, observedAt: edge }, signal);
+    expect(trace).toEqual(["newest quarter", "changed sessions"]);
     expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
-      generation: first.id,
-      observedAt: to,
-      completeFrom: null,
-      failedAt: to + 1,
-    });
-    expect(parts.all()).toEqual(keptParts);
-    expect(model.db.query("SELECT sum(count) AS n FROM agent_work_activity").get()).toEqual({
-      n: 15,
-    });
-    expect(await summary(model, older, to)).toMatchObject({
-      receipt: {
-        generation: failed.id,
-        surfaceData: { dataFrom: stamp(to), reason: expect.any(String) },
-      },
-      availability: { window: "unavailable" },
-      totals: { commands: 0 },
-    });
-
-    stallDiscovery = false;
-    const next = await model.refresh(sources, { ...cut, to: edge, observedAt: edge + 1 }, signal);
-    expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
-      generation: next.id,
+      generation: current.id,
       completeFrom: null,
       failedAt: null,
     });
     expect(await summary(model, older, edge)).toMatchObject({
       totals: { commands: 26 },
+      pendingRepairSessions: 1,
+      checkingForChangedSessions: true,
       availability: { window: "complete", uncertain: [] },
     });
+
+    phase = "idle";
+    await model.fillHistory(Date.now() + 60_000, signal);
+    expect(model.current()?.id).toBe(current.id);
+    expect(retryStarts.some((previous) => previous <= to + 1)).toBe(true);
+    const completed = await summary(model, older, edge);
+    expect(completed.totals.commands).toBe(31);
+    expect(completed.pendingRepairSessions).toBeUndefined();
+    expect(completed).not.toHaveProperty("checkingForChangedSessions");
   } finally {
     model.close();
+    clock.mockRestore();
+  }
+});
+
+test.each([
+  [2, 1],
+  [5, 3],
+])("idle recovers a stale Agent work publication with %i× revisions", async (multiplier, waits) => {
+  const edge = to + 900_000;
+  const keys = Array.from({ length: multiplier * 4 }, (_, index) => `revision-${index}`);
+  const introduced = "published-by-core";
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  let revised = false;
+  let timeOutOnce = true;
+  let timeouts = 0;
+  const keyedBatches: string[][] = [];
+  const liveKeys = () => (revised ? [...keys, introduced] : keys);
+  const fixture = commandStore({
+    commands: () => [
+      ...commandCounts,
+      ...keys.map((key): Command => [newest, revised ? 3 : 1, key]),
+      ...(revised ? [[to, 11, introduced] as const] : []),
+    ],
+  });
+  const liveSources: Sources = {
+    ...sources,
+    async *memberships(readCut, readSignal) {
+      yield* sources.memberships(readCut, readSignal);
+      for (const key of liveKeys())
+        yield {
+          issueKey: "DEMO-1",
+          host,
+          sessionId: key,
+          title: null,
+          role: null,
+          startedAt: key === introduced ? to : newest,
+          endedAt: edge,
+          evidence: ["title"],
+        };
+    },
+    async *transcriptSpans(readCut, readSignal) {
+      yield* sources.transcriptSpans?.(readCut, readSignal) ?? [];
+      for (const key of liveKeys())
+        yield { host, sessionId: key, from: key === introduced ? to : newest, to: edge };
+    },
+  };
+  const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+    if (revised && sql.includes("FROM events.session_batches AS b")) {
+      if (Number(params.previous) <= to + 1 && to + 1 < Number(params.observedAt))
+        for (const key of keys) yield decode({ host, sessionId: key });
+      return;
+    }
+    if (revised && sql.includes("minOrNull(changedAt)") && sql.includes("AS partAt")) {
+      for (const key of params.sessions as string[])
+        if (keys.includes(key))
+          yield decode({
+            host,
+            sessionId: key,
+            partAt: newest,
+            earliestAt: newest + 1,
+            wholeSession: 0,
+            launchTouched: 0,
+            replayTouched: 0,
+            launchEvidenceTouched: 0,
+          });
+      return;
+    }
+    if (revised && sql.includes("sumOrNull(f.durationMs)")) {
+      if (Number(params.bucketFrom) === to && timeOutOnce) {
+        timeOutOnce = false;
+        timeouts++;
+        now += 59_000;
+      }
+      if (Number(params.bucketFrom) === newest) {
+        const batch = (params.sessions as string[]).filter((key) => keys.includes(key));
+        if (batch.length > 0) {
+          keyedBatches.push(batch);
+          now += batch.length * 4_000;
+        }
+      }
+    }
+    yield* fixture(sql, params, decode, readSignal, seconds);
+  };
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+    join(directories(), "activity.sqlite")
+  );
+  try {
+    const first = await model.refresh(liveSources, cut, signal);
+    const baseline = 7 + keys.length;
+    expect((await summary(model, newest, to)).totals.commands).toBe(baseline);
+    expect(surfacePreparation(model.db, "agent-work")?.completeFrom).toBe(newest);
+    model.db.run(`CREATE TRIGGER fail_just_this_publication BEFORE UPDATE ON agent_work_fill_state
+      BEGIN SELECT raise(ABORT, 'timeout recovery fixture'); END`);
+
+    revised = true;
+    const current = await model.refresh(
+      liveSources,
+      { ...cut, to: edge, observedAt: edge },
+      signal
+    );
+    model.db.run("DROP TRIGGER fail_just_this_publication");
+    expect(current.id).not.toBe(first.id);
+    expect(timeouts).toBe(1);
+    expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
+      generation: first.id,
+      completeFrom: newest,
+    });
+    expect(model.db.query("SELECT sum(count) AS n FROM agent_work_activity").get()).toEqual({
+      n: baseline,
+    });
+
+    for (let wait = 0; wait < waits; wait++) {
+      await model.fillHistory(Date.now() + 60_000, signal);
+      expect(model.current()?.id).toBe(current.id);
+      const checkpoint = surfacePreparation(model.db, "agent-work")?.completeFrom;
+      expect(checkpoint === null || Number(checkpoint) <= newest).toBe(true);
+    }
+    expect(await summary(model, newest, edge)).toMatchObject({
+      receipt: { generation: current.id },
+      totals: { commands: 18 + keys.length * 3 },
+      availability: { window: "complete", uncertain: [] },
+    });
+    expect(surfacePreparation(model.db, "agent-work")?.generation).toBe(current.id);
+    expect((await summary(model, newest, edge)).pendingRepairSessions).toBeUndefined();
+    expect(new Set(keyedBatches.flat())).toEqual(new Set(keys));
+  } finally {
+    model.close();
+    clock.mockRestore();
   }
 });
 
@@ -1173,7 +1339,7 @@ test("idle completes the newest-quarter gap after the foreground read times out"
     spend(from) {
       if (late && from === to) {
         order.push("newest");
-        now += 53_000;
+        now += 59_000;
       }
     },
   });
@@ -1201,7 +1367,7 @@ test("idle completes the newest-quarter gap after the foreground read times out"
     });
     expect(foregroundSummary.receipt.surfaceData).toBeUndefined();
     expect(foregroundSummary.availability.uncertain).toContain("commands");
-    expect(order).toEqual(["discovery", "newest"]);
+    expect(order[0]).toBe("newest");
     expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
       generation: foreground.id,
       observedAt: edge,

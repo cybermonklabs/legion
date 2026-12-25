@@ -16,7 +16,10 @@ export interface PartialWrite {
 }
 
 /** A part that extends the checkpoint, a write that completes it, or a repair that leaves it in place. */
-export type HistoryWrite = WriteGeneration | PartialWrite | { repair: WriteGeneration };
+export type HistoryWrite =
+  | WriteGeneration
+  | PartialWrite
+  | { repair: WriteGeneration; progressed?: false };
 
 /** A surface's last good preparation and its last failure. */
 export interface SurfacePreparation {
@@ -45,10 +48,12 @@ export interface RefreshInputs {
 export interface SurfaceStepContext {
   /** The read model. The core sets `PRAGMA query_only` while steps prepare: read your own tables. */
   db: Database;
-  /** The surface's last good preparation, or null if it has none. */
+  /** The surface's last preparation and failure, or null if neither is recorded. */
   last: SurfacePreparation | null;
   /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
   budgetEndsAt: number;
+  /** The core generation whose published cut `prepareHistory` reads. */
+  historyGeneration?: string;
   /** Candidate membership and change keys. Native recovery uses the surface's own observation. */
   inputs?: RefreshInputs;
 }
@@ -72,9 +77,17 @@ export interface RefreshStep {
     context: SurfaceStepContext
   ): Promise<WriteGeneration | PartialWrite>;
   /**
+   * Lets `prepareHistory` recover a stale or missing preparation using the current core.
+   * The write must make its rows safe to join to that core and report pending work or gaps while
+   * coverage is partial.
+   */
+  recoverHistory?: true;
+  /**
    * Extends or repairs the surface during the writer's wait using the published cut.
    * Pass `signal` to each short read and let an abort throw.
+   * `context.last` can be stale or null when `recoverHistory` is set.
    * Return a synchronous write that finishes within a few seconds, or null if no work is ready.
+   * Set `progressed: false` for a write that only adjusts the next attempt's read size.
    */
   prepareHistory?(
     cut: ReadCut,

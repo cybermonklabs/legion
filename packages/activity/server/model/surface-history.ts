@@ -21,47 +21,62 @@ function publishHistory(
   model: Writer,
   generation: Generation,
   surface: string,
-  before: SurfacePreparation,
+  before: SurfacePreparation | null,
   result: HistoryWrite,
   signal: AbortSignal,
   budgetEndsAt: number
 ) {
   const repair = typeof result !== "function" && "repair" in result;
+  const tuningOnly = repair && result.progressed === false;
   const write = typeof result === "function" ? result : repair ? result.repair : result.write;
-  const completeFrom = typeof result === "function" || repair ? null : result.completeFrom;
+  const previousCompleteFrom = before?.completeFrom ?? null;
+  const completeFrom =
+    typeof result === "function" ? null : repair ? previousCompleteFrom : result.completeFrom;
+  const adopting = before?.generation !== generation.id;
   return model.db
     .transaction(() => {
       const current = surfacePreparation(model.db, surface);
       if (
         model.current()?.id !== generation.id ||
-        current?.generation !== generation.id ||
-        current.completeFrom !== before.completeFrom ||
-        current.observedAt !== before.observedAt
+        current?.generation !== before?.generation ||
+        current?.completeFrom !== before?.completeFrom ||
+        current?.observedAt !== before?.observedAt
       )
         return false;
       if (
+        !repair &&
         completeFrom !== null &&
         (!Number.isSafeInteger(completeFrom) ||
-          before.completeFrom === null ||
-          completeFrom >= before.completeFrom)
+          (previousCompleteFrom === null
+            ? before?.generation != null
+            : completeFrom >= previousCompleteFrom))
       )
         throw new Error("A history checkpoint must move earlier or complete.");
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) return false;
       if (write(model.db, generation.id) !== undefined)
         throw new Error("A history step must write synchronously.");
+      if (!tuningOnly) {
+        if (adopting)
+          model.db.run(
+            `INSERT INTO surface_preparations VALUES (?1, ?2, ?3, ?4, NULL, NULL)
+            ON CONFLICT (surface) DO UPDATE SET generation_id = ?2, observed_at = ?3,
+              complete_from = ?4, failed_at = NULL, reason = NULL`,
+            [surface, generation.id, generation.observedAt, completeFrom]
+          );
+        else if (!repair)
+          model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
+            completeFrom,
+            surface,
+          ]);
+        model.db.run(
+          "UPDATE surface_history_status SET failed_waits = 0, last_failed_at = NULL, reason = NULL WHERE surface = ?",
+          [surface]
+        );
+      }
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) throw new Error("The history write passed its budget.");
-      if (!repair)
-        model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
-          completeFrom,
-          surface,
-        ]);
-      model.db.run(
-        "UPDATE surface_history_status SET failed_waits = 0, last_failed_at = NULL, reason = NULL WHERE surface = ?",
-        [surface]
-      );
-      return true;
+      return tuningOnly ? "tuned" : "published";
     })
     .immediate();
 }
@@ -77,7 +92,7 @@ function saveTurn(db: Database, surface: string, startedAt: number, reason: stri
   );
 }
 
-/** Extends and repairs already published surfaces during the wait before the next core refresh. */
+/** Extends and repairs surfaces during the wait before the next core refresh. */
 export async function fillSurfaceHistory(
   model: Writer,
   path: string,
@@ -93,15 +108,12 @@ export async function fillSurfaceHistory(
   const lastAttempt = model.db.query<{ lastAttempt: number | null }, [string]>(
     "SELECT last_attempt_at AS lastAttempt FROM surface_history_status WHERE surface = ?"
   );
-  const currentHistory = (step: RefreshStep) => {
-    const preparation = surfacePreparation(model.db, step.surface);
-    return preparation?.generation === generation.id &&
-      (preparation.completeFrom !== null || step.hasHistoryRepairs?.(model.db, generation.id))
-      ? preparation
-      : null;
+  const canFill = (step: RefreshStep, preparation: SurfacePreparation | null) => {
+    if (preparation?.generation !== generation.id) return step.recoverHistory === true;
+    return preparation.completeFrom !== null || step.hasHistoryRepairs?.(model.db, generation.id);
   };
   const eligible = steps.flatMap((step) =>
-    step.prepareHistory && currentHistory(step)
+    step.prepareHistory && canFill(step, surfacePreparation(model.db, step.surface))
       ? [
           {
             step,
@@ -133,16 +145,21 @@ export async function fillSurfaceHistory(
       let progressed = false;
       let completed = false;
       let reason = noProgress;
-      while (!stop.aborted && Date.now() < budgetEndsAt) {
-        const last = currentHistory(step);
-        if (!last) {
+      while (!stop.aborted && Date.now() < budgetEndsAt && model.current()?.id === generation.id) {
+        const last = surfacePreparation(model.db, step.surface);
+        if (!canFill(step, last)) {
           completed = progressed;
           break;
         }
         let ready: HistoryWrite | null;
         try {
           ready = await Promise.race([
-            prepare(cut, stop, { db: reader.db, last, budgetEndsAt }),
+            prepare(cut, stop, {
+              db: reader.db,
+              last: last && { ...last },
+              budgetEndsAt,
+              historyGeneration: generation.id,
+            }),
             stopped,
           ]);
         } catch (error) {
@@ -157,13 +174,23 @@ export async function fillSurfaceHistory(
         }
         if (ready === null) break;
         try {
-          if (!publishHistory(model, generation, step.surface, last, ready, stop, budgetEndsAt)) {
+          const published = publishHistory(
+            model,
+            generation,
+            step.surface,
+            last,
+            ready,
+            stop,
+            budgetEndsAt
+          );
+          if (!published) {
             reason =
               Date.now() >= budgetEndsAt
                 ? timeoutReason
                 : "its prepared checkpoint changed before it could publish";
             break;
           }
+          if (published === "tuned") break;
         } catch (error) {
           reason = Date.now() >= budgetEndsAt ? timeoutReason : "its history write failed";
           console.error(`Activity could not write ${step.surface} history.`, error);

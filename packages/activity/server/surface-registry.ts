@@ -17,8 +17,12 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
     if (steps) return steps;
     const configured = surfaces.flatMap((surface) => surface.refresh?.(store) ?? []);
     const history = new Set<string>();
-    for (const { surface, prepareHistory } of configured) {
-      if (!prepareHistory) continue;
+    for (const { surface, prepareHistory, recoverHistory } of configured) {
+      if (!prepareHistory) {
+        if (recoverHistory === true)
+          throw new Error(`Activity history recovery for ${surface} requires a history callback.`);
+        continue;
+      }
       if (history.has(surface))
         throw new Error(`Duplicate Activity history callback for ${surface}.`);
       history.add(surface);

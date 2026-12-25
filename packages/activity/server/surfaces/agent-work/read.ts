@@ -15,7 +15,11 @@ import {
 } from "../../selection";
 import { type TargetKind, targetWork } from "../timeline/target-work";
 import type { Section, WorkEvent, WorkMeasure, WorkSummary } from "./contract";
-import { agentWorkSurface, readAgentWorkFillCoverage } from "./fill";
+import {
+  agentWorkCheckingForChangedSessions,
+  agentWorkSurface,
+  readAgentWorkFillCoverage,
+} from "./fill";
 import { readLaunchKindUsage } from "./launch-kinds";
 import { sessionKey } from "./source";
 import { hasCurrentSummaryCells } from "./summary-cell-read";
@@ -48,7 +52,13 @@ import {
 export type Focus = Omit<WorkSummary["focus"], "label">;
 export type EventSummary = Omit<
   WorkSummary,
-  "receipt" | "checkpoint" | "pendingRepairSessions" | "focus" | "modelClock" | "availability"
+  | "receipt"
+  | "checkpoint"
+  | "pendingRepairSessions"
+  | "checkingForChangedSessions"
+  | "focus"
+  | "modelClock"
+  | "availability"
 > &
   Required<
     Pick<WorkSummary, "waitingCommands" | "commandGroups" | "subagentUsage" | "compactionUsage">
@@ -690,6 +700,11 @@ export class AgentWorkRead {
       receipt: { ...this.receipt, coverage },
       checkpoint: this.checkpoint ?? undefined,
       pendingRepairSessions: this.pendingRepairSessions(),
+      checkingForChangedSessions:
+        this.checkpoint !== null &&
+        agentWorkCheckingForChangedSessions(this.db, this.receipt.generation)
+          ? true
+          : undefined,
       focus: this.focus,
       ...summary,
       messageBuckets,

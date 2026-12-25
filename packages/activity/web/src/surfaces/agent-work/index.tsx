@@ -577,6 +577,12 @@ function Summary({
     .filter((value, index, values) => value !== null && values.indexOf(value) === index)
     .join(" · ");
   const pendingRepairs = summary.pendingRepairSessions ?? 0;
+  const repairNotices: string[] = [];
+  if (pendingRepairs)
+    repairNotices.push(
+      `Older hours are being updated for ${measureLabel(pendingRepairs, "complete", "changed session")}.`
+    );
+  if (summary.checkingForChangedSessions) repairNotices.push("Checking for changed sessions.");
 
   function focusSession(event: WorkEvent) {
     const next = new URLSearchParams(queryParameters);
@@ -656,13 +662,7 @@ function Summary({
             .join(" "),
         }}
         selectionIncomplete={!available || measurementIncomplete || scopeIncomplete}
-        notices={
-          pendingRepairs
-            ? [
-                `Older hours are being updated for ${measureLabel(pendingRepairs, "complete", "changed session")}.`,
-              ]
-            : undefined
-        }
+        notices={repairNotices}
       />
     </div>
   );
@@ -829,6 +829,7 @@ function AgentWorkView({
     refetchInterval: ({ state: { data } }) =>
       data?.checkpoint &&
       ((data.pendingRepairSessions ?? 0) > 0 ||
+        data.checkingForChangedSessions ||
         data.receipt.surfaceData?.completeFrom != null ||
         data.availability.window !== "complete")
         ? 30_000

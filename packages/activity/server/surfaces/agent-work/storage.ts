@@ -239,6 +239,62 @@ export interface AgentWorkPartData {
   rowCount: number;
 }
 
+/** Keeps a prefix of complete sessions or quarters within the learned write size. */
+export function trimAgentWorkPart<T extends number | string>(
+  data: AgentWorkPartData,
+  order: readonly T[],
+  rowLimit: number,
+  unit: "session" | "quarter"
+) {
+  if (data.rowCount <= rowLimit || order.length <= 1) return { data, kept: order.length };
+  const decoder = new TextDecoder();
+  const decoded = data.chunks.map(({ table, rows }) => ({
+    table,
+    rows: JSON.parse(decoder.decode(Bun.gunzipSync(rows))) as SQLQueryBindings[][],
+  }));
+  const launchTimes = new Map<string, number>();
+  if (unit === "quarter") {
+    for (const chunk of decoded) {
+      if (chunk.table !== 2) continue;
+      for (const [host, session, child, at] of chunk.rows)
+        launchTimes.set(JSON.stringify([host, session, child]), Number(at));
+    }
+  }
+  const identify = (table: number, [host, session, third, fourth]: SQLQueryBindings[]) => {
+    if (unit === "session") return sessionKey(String(host), String(session));
+    const at =
+      table < 2
+        ? Number(third)
+        : table === 2
+          ? Number(fourth)
+          : launchTimes.get(JSON.stringify([host, session, third]));
+    if (at === undefined) throw new Error("Agent work launch metadata is missing its launch.");
+    return Math.floor(at / agentWorkQuarterMs) * agentWorkQuarterMs;
+  };
+  const counts = new Map<number | string, number>();
+  for (const { table, rows } of decoded) {
+    for (const row of rows) {
+      const key = identify(table, row);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  let kept = 0;
+  let rowCount = 0;
+  for (const key of order) {
+    const next = rowCount + (counts.get(key) ?? 0);
+    if (kept > 0 && next > rowLimit) break;
+    kept++;
+    rowCount = next;
+  }
+  if (kept === order.length) return { data, kept };
+  const selected = new Set<number | string>(order.slice(0, kept));
+  const chunks = decoded.flatMap(({ table, rows }) => {
+    const retained = rows.filter((row) => selected.has(identify(table, row)));
+    return retained.length === 0 ? [] : [{ table, rows: Bun.gzipSync(JSON.stringify(retained)) }];
+  });
+  return { data: { ...data, chunks, rowCount }, kept };
+}
+
 async function collectRows(
   partitions: Iterator<AsyncIterable<QuarterRow>>,
   sessions: ReadonlyMap<string, AgentWorkSession>,

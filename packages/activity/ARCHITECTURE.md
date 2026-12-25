@@ -59,9 +59,10 @@ A first fill larger than the budget goes in parts, newest first.
 Surfaces with a history step fill older data and repair prepared data during the writer's wait, leaving 20 seconds before the next refresh.
 The eligible surface that has waited longest for a full turn starts first.
 It keeps the wait until its work completes or it stops making progress. A completion can leave time for the next surface.
-History reads use the committed cut. A short write commits with the earlier checkpoint while the generation and previous checkpoint still match.
-A repair changes the prepared records and leaves that checkpoint in place.
-History failure keeps current data and its age.
+History reads use the committed cut.
+Each write checks the core generation and prior surface checkpoint inside the transaction.
+A repair updates prepared records and keeps the checkpoint.
+A history failure keeps the data and its age.
 Coverage shows the last history error after three full turns without progress.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
@@ -220,6 +221,9 @@ A session's inspector starts reading the first transcript page when it opens, an
    The step receives the current published cut and makes one checkpoint of earlier work or returns `null` when no work is ready.
    A surface with queued repairs may provide `hasHistoryRepairs(db, generation)`, a short read of its committed queue.
    The scheduler can then call its history step for a complete surface. Return `{ repair }` to commit a repair without changing the coverage checkpoint.
+   A repair may save a smaller retry size with `progressed: false`, keeping the checkpoint and failure count.
+   Set `recoverHistory: true` to let that step run when foreground preparation is missing or stale.
+   The recovery write adopts the published generation only when its rows are safe to join to that generation's core data and any pending work or gaps are visible.
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache pages by the checkpoint as well as the generation. A surface that repairs published data can supply a version to `withPage` so old cursors also expire when its rows change at the same checkpoint.
@@ -242,10 +246,11 @@ A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 Agent work publishes its own summary cells from the core membership periods and prepared session rows.
-Its foreground step closes the newest quarter and queues older changes by host and session.
-The page keeps the last prepared counts and lists the number of affected sessions in the coverage notice.
+Its foreground step closes the newest quarter before looking for older changes by host and session.
+It records how far it has checked for changes separately from the published observation, so a deferred read can resume where it stopped.
+The page keeps the last prepared counts and shows the number of known affected sessions and whether a check for further changes is pending.
 Agent work rereads each queued session across its prepared span and replaces its old cells in one write.
-The writer repairs queued sessions before extending history. It can capture up to six contiguous missing hours at a time and records coverage per UTC hour.
+The writer sizes repair and history batches from measured read and write time and records which intervals have complete coverage.
 It uses the same shell command classification for grouped counts and transcript evidence.
 A shell call contributes its duration to the first identifiable command in the recorded line.
 Waiting calls have separate totals, and durations in either group can overlap.

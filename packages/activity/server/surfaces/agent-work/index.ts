@@ -16,6 +16,7 @@ import { detailSchema, evidenceSchema, sections, summarySchema } from "./contrac
 import {
   agentWorkFillMigration,
   agentWorkRepairsMigration,
+  agentWorkRevisionMigration,
   agentWorkSurface,
   hasAgentWorkRepairs,
   prepareAgentWorkFill,
@@ -54,6 +55,7 @@ export const migrations = [
   summaryDaysMigration,
   agentWorkFillMigration,
   agentWorkRepairsMigration,
+  agentWorkRevisionMigration,
   launchKindsMigration,
 ].sort((a, b) => a.id.localeCompare(b.id));
 
@@ -63,6 +65,7 @@ export function refresh(store: StoreReader) {
     {
       surface: agentWorkSurface,
       hasHistoryRepairs: hasAgentWorkRepairs,
+      recoverHistory: true,
       prepare: (cut: ReadCut, signal: AbortSignal, context: SurfaceStepContext) =>
         prepareAgentWorkFill(store, cut, signal, context),
       prepareHistory: (cut: ReadCut, signal: AbortSignal, context: SurfaceStepContext) =>
