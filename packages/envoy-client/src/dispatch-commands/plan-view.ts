@@ -15,7 +15,7 @@ function planLines(
   );
   return nodes.map((node) => {
     if (node.kind === "issue") {
-      const status = node.attributes.status ?? "";
+      const { status = "" } = node.attributes;
       if (node.plan_start == null) {
         return `${node.id} [${status}] is closed: ${node.text}; its tasks hold no position`;
       }

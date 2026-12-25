@@ -1147,6 +1147,14 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
+A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
+person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
+value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
+names, and the source stays served by its own name. The profiles file is refused when an alias
+names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
+`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
+source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
+another profile holds the source's name or is served in its place.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -1441,8 +1449,18 @@ roster drops the person the pod acts for nobody until the roster lists them agai
 named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
 other pod, of any person, holds that session, though every person's pod of the namespace runs as
 one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
-person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
-person's.
+person again for each human-tier secret. The exception is a pod whose cluster proves the session it
+runs: in a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, a pod created after that namespace's
+cutoff, whose one controller is a live Sandbox on which the session watch recorded an Oh My Pi
+session id (`agent-session/recorded-omp-session`), enrolls under that session id, and its grants
+follow its person, as the person's own session's grants do. So a session the person moved from a
+dev box into a pod, and a replacement pod of the same Sandbox, take the live grants the session
+holds, with no second approval. The pod states no session itself. The broker reads the record when
+the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
+and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
+its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
+takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
+bound to no pod, is no person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -2009,7 +2027,8 @@ The session name, with the principal beside it, is what decides which enrollment
 The principal is what the enrolling box proved, never anything its launcher states: the person, for
 a box of theirs and for their sign-in on a machine; the fleet's Google account, for a machine's own
 session; for a pod, the service account its projected token proved, paired with the account the
-token login that enrolled it proved
+token login that enrolled it proved; for a person's pod, that account, its pod's UID and its person,
+or its person alone where its cluster proves the session it runs
 (`packages/envoy/internal/cipher/enroll/enroll.go`, `carryPrincipal`).
 A pod's grants follow that pair because the pods of several daemons can run as one account, and each
 daemon logs in as an account of its own: a pod one daemon enrolled under another daemon's session
@@ -2018,8 +2037,10 @@ carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
 under its service account alone. A listed pod's own token exchange claims the name under that same
-account; a person's pod's claims it under its person, and the two never meet, because its
-enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
+account; a person's pod's claims it under its person. A person's pod named for its UID never meets
+that claim, because its `pod/<UID>` name is one the exchange refuses a trade; a person's pod whose
+cluster proves the session it runs holds that session's name under its person, the principal its
+own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
@@ -2542,17 +2563,18 @@ the list holds (`github-app-by-name`), and a profile named as one of a GitHub Ap
 [access words](#github-app-access-words) (`name-is-access-word`, which the name alone decides, so
 the check refuses it without the list too); the load refuses these two for the profile's name
 before it reads the profile's source, so the check reports one of them alone for that profile,
-whatever its source and kind. It refuses the name, namespace and word rules of the load the same
-way, in the load's words: a secret in another person's namespace (`namespace-owner-mismatch`), or
-a secret of no person's (`shared`, a service or a `group:`) in a namespace the file does not
+whatever its source and kind. It refuses the owner, name, namespace and word rules of the load the
+same way, in the load's words: a secret with no `owner` tag (`owner-tag-missing`), a secret in
+another person's namespace (`namespace-owner-mismatch`), or a secret of no person's (`shared`, a
+service or a `group:`) in a namespace the file does not
 declare (`namespace-undeclared`), a secret named as an access word (`name-is-access-word`), a
 dotted secret whose first label is not the kind its `proxy` tag names (`name-kind-mismatch`), and
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
 `namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
 for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
-the load names the narrowed rule alone. It reads a secret's owner from
-its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
-it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
+the load names the narrowed rule alone. It reads a secret's owner from its `owner` tag through the
+load's own reader, and reads an owner that is neither a person, `shared` nor a group as a service,
+which it cannot list. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still
 stands in it, exits 1 and names that secret. It exits 1 when a name behind the proxy under the old
 file is behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a

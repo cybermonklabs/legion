@@ -110,7 +110,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - A suite that needs a program this host may not have skips with that program's name.
   Call `skipWithout("docker")` once, at the file's module scope, and hand the answer to every `describe.skipIf` and `test.skipIf` of the file:
   it prints one line naming the missing programs and the file whose tests did not run (`@legion/test-fixtures/host-tools`), and a call per test would print that line per test.
-  A suite that needs a service gates on the variable that names it with `hostGate`'s `reason`, and makes a database of its own rather than reading the one it finds (`LEGION_TEST_PG_DSN`):
+  A suite that needs a service makes its own database rather than reading the one it finds.
+  It uses `hostGate` from `@legion/test-fixtures/host-gate` and names the service's variable (such as `LEGION_TEST_PG_DSN`) in `reason`:
   outside CI its rows skip, and under `GITHUB_ACTIONS` they fail naming the variable, since the CI target that runs them starts the server (`services`, `bazel/go/services.bzl`) and a skip there would be a pass the remote cache keeps.
   One that needs a program too, such as psql, keeps `skipWithout` for the program and `hostGate` for the service.
 

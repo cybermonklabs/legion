@@ -436,9 +436,10 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 }
 
 type applyOrderSeedEntry struct {
-	meets   string
-	rows    []map[string]string
-	literal string
+	meets      string
+	rows       []map[string]string
+	literal    string
+	statements []string
 }
 
 const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
@@ -591,12 +592,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
-	"going_run_grants.kind": {meets: "going_run_grants_kind_check", literal: "'header'"},
-	"going_runs.kind":       {meets: "going_runs_kind_check", literal: "'new_issue'"},
-	"going_runs.level":      {meets: "going_runs_level_check", literal: "'fast'"},
-	"going_runs.line":       {meets: "going_runs_line_check", literal: "'ask'"},
-	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
-	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
+	"going_run_grants.kind":       {meets: "going_run_grants_kind_check", literal: "'header'"},
+	"going_runs.kind":             {meets: "going_runs_kind_check", literal: "'new_issue'"},
+	"going_runs.level":            {meets: "going_runs_level_check", literal: "'fast'"},
+	"going_runs.line":             {meets: "going_runs_line_check", literal: "'ask'"},
+	"going_runs.mode":             {meets: "going_runs_mode_check", literal: "'ask'"},
+	"going_runs.state":            {meets: "going_runs_state_check", literal: "'queued'"},
+	"graph_node_heads.locked_xid": {meets: "the type xid8, which the seed has no value for: a head no graph transaction holds", literal: "null"},
+	"graph_transactions": {
+		meets: "graph_transactions_close, the deferred trigger that refuses a row the protocol did not seal in the top-level " +
+			"transaction that wrote it, so no savepoint's row passes: one service writer's transaction, opened and sealed with no node",
+		statements: []string{
+			`select public.graph_tx_open('{"kind": "service", "service": "apply-order-seed"}'::jsonb, '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[])`,
+			`select public.graph_tx_seal()`,
+		},
+	},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
 	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
 	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
@@ -1047,6 +1057,9 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 		logf("seed: %s already holds %d row(s), which its migration or a trigger wrote: the seed writes it none", table.name, held)
 		return nil
 	}
+	if entry, ok := applyOrderSeedValues[table.name]; ok && entry.statements != nil {
+		return seedStatementRows(ctx, conn, table, entry.statements, logf)
+	}
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
 		rows = []map[string]string{nil, nil}
@@ -1111,6 +1124,31 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 		return fmt.Errorf("%s refuses the seed %s: %w%s", table.name, at, err, named)
 	}
 	return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
+}
+
+func seedStatementRows(ctx context.Context, conn *pgx.Conn, table *seedTable, statements []string, logf func(format string, args ...any)) error {
+	at := "at its commit"
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for i, statement := range statements {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				at = fmt.Sprintf("in its entry's statement %d", i+1)
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
+	}
+	var held int
+	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
+		return fmt.Errorf("seed %s: count the rows its entry's statements wrote: %w", table.name, err)
+	}
+	if held == 0 {
+		return fmt.Errorf("%s holds no row after its entry's %d statement(s)", table.name, len(statements))
+	}
+	logf("seed: %s holds %d row(s), which its entry's statements wrote through its protocol", table.name, held)
+	return nil
 }
 
 func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]string, error) {

@@ -16,7 +16,7 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
 import {
@@ -220,11 +220,10 @@ async function deleteIfThere(manager: JetStreamManager, name: string): Promise<v
 }
 
 const OWN_STREAM_TRIES = 5;
-const OWN_STREAM_ROW_GUARD_MS = 60_000;
+const OWN_STREAM_ROW_GUARD_MS = 5_000;
 
-jetStream.test(
-  "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
-  async () => {
+jetStream.describe("JetStream relay streams", () => {
+  test("two cases that delete the same stream on the relay subjects at once both go on, and none is left", async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
@@ -281,13 +280,9 @@ jetStream.test(
     const left: string[] = [];
     for await (const name of manager.streams.names(stream.subjects[0])) left.push(name);
     expect(left).toEqual([]);
-  },
-  OWN_STREAM_ROW_GUARD_MS
-);
+  }, 5_000);
 
-jetStream.test(
-  "a stream on the relay subjects made again after its delete fails the call, naming it",
-  async () => {
+  test("a stream on the relay subjects made again after its delete fails the call, naming it", async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
@@ -325,9 +320,8 @@ jetStream.test(
         );
       }
     }
-  },
-  OWN_STREAM_ROW_GUARD_MS
-);
+  }, 5_000);
+});
 
 test.skipIf(skip)(
   "the start message starts the first turn, once",
