@@ -56,5 +56,7 @@ def activity_preview_targets():
         data = app + native.glob(["perf/*.ts"]) + [":preview"],
         env = _PREVIEW_RUNFILE,
         env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"],
+        # Give the wall-clock budget a runner without other local test actions.
+        tags = ["exclusive-if-local", "cpu:16"],
         size = "small",
     )
