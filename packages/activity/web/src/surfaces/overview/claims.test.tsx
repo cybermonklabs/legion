@@ -48,6 +48,9 @@ const pages = await (async () => {
       overviewBehind: await flipped(() => f.flip.overviewBehind(fixtureCut.to - hour / 2)),
       overviewMissing: await flipped(f.flip.overviewMissing),
       pullsMissing: await flipped(f.flip.pullsMissing),
+      pullsLoading: await flipped(() =>
+        f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"))
+      ),
       refreshFailed: await flipped(f.flip.refreshFailed),
       experiments: await read({ root: null, experiment: "case-one" }, null),
       empty: await read({ root: "DEMO-6" }),
@@ -662,4 +665,37 @@ test("the chart's values give each point's time to the minute with its full time
   );
   expect(list.map((time) => time?.getAttribute("dateTime"))).toEqual(points.map(({ at }) => at));
   for (const time of list) expect(time?.getAttribute("title")).toMatch(/\d\d:\d\d:\d\d UTC$/);
+});
+
+test("each gap of a partial figure appears once on the page, in the line under the figures, unless an unknown figure gives it as its reason", () => {
+  const sentence = /(?<=[.!?])\s+(?=[A-Z0-9])/;
+  const seen: string[] = [];
+  for (const [name, page] of Object.entries(pages)) {
+    const container = show(page);
+    for (const panel of container.querySelectorAll(".coverage")) panel.remove();
+    const text = container.textContent ?? "";
+    const gaps = container.querySelector("[data-gaps]")?.textContent ?? "";
+    const shown = Object.entries(claimsOf(page))
+      .filter(([figure]) => rendered(container, figure) > 0)
+      .map(([, claim]) => claim);
+    const reasons = shown.flatMap(({ state, detail }) =>
+      state === "unknown" && detail ? [detail] : []
+    );
+    for (const { state, detail } of shown)
+      for (const gap of state === "partial" && detail ? detail.split(sentence) : []) {
+        if (reasons.some((reason) => reason.includes(gap))) continue;
+        seen.push(gap);
+        expect([name, gap, text.split(gap).length - 1]).toEqual([name, gap, 1]);
+        expect([name, gap, gaps.includes(gap)]).toEqual([name, gap, true]);
+      }
+  }
+  const loading = pages.pullsLoading.checkin.claims;
+  const shared = loading.merged.detail ?? expect.unreachable();
+  expect(
+    [loading.openPulls, loading.doneThrough, loading.notMergedThrough].map(({ detail }) =>
+      detail?.includes(shared)
+    )
+  ).toEqual([true, true, true]);
+  expect(seen).toContain(shared);
+  expect(new Set(seen).size).toBeGreaterThan(3);
 });

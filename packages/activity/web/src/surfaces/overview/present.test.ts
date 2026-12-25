@@ -7,7 +7,14 @@ import type {
 import { type Coverage, type Selection, selectionFrom } from "../../../../shared/contract";
 import { readEffectRoute } from "../change-effect/form";
 import { changeEffectHref } from "../change-effect/link";
-import { changeLink, checkpointFromInput, holdSources, holdView, laggingHosts } from "./present";
+import {
+  changeLink,
+  checkpointFromInput,
+  holdSources,
+  holdView,
+  laggingHosts,
+  pageGaps,
+} from "./present";
 
 const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1", "DEMO-2"] },
@@ -146,4 +153,24 @@ test("times read in UTC to the minute, with the full time to the second for a ti
   expect(full).toMatch(/\b23\b/);
   expect(date).toMatch(/\b23\b/);
   expect(date).not.toMatch(/\b24\b/);
+});
+
+test("the page's gaps are each partial claim's sentences once, in order, without one an unknown figure already gives as its reason", () => {
+  const claim = (state: Coverage["state"], detail: string | null): Coverage => ({
+    source: "example",
+    host: null,
+    through: state === "unknown" ? null : "2026-12-23T21:00:00.000Z",
+    state,
+    detail,
+  });
+  expect(
+    pageGaps([
+      claim("partial", "First gap. Second gap."),
+      claim("complete", null),
+      claim("partial", "Second gap. Third gap."),
+      claim("unknown", "Third gap."),
+      claim("partial", "First gap."),
+    ])
+  ).toEqual(["First gap.", "Second gap."]);
+  expect(pageGaps([claim("complete", null), claim("unknown", "Only a reason.")])).toEqual([]);
 });
