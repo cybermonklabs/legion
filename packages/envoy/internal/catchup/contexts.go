@@ -156,16 +156,15 @@ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string
 	}
 }
 
-// changePosition is where h's newest change took effect on its head subject: the change's own record,
-// the first record of it from the registration in force's position on (ownRecordOf), 0 when the
-// stream holds none of it. h's own landing is no answer: after a restore of ENVOY_NOTIFICATIONS the
-// new epoch's source lands h again, later than the first copy that the stream still holds.
+// changePosition is where h's newest change took effect on its head subject: the change's first
+// own record (ownRecordOf), or 0 when the stream holds none. After a restore, neither the
+// registration's old sequence nor the head's later landing bounds that first retained copy.
 func (s *Service) changePosition(ctx context.Context, conn *bus.Client, h head) (uint64, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return 0, err
 	}
-	record, found, err := s.ownRecordOf(ctx, conn, h, subject, h.value.Change.ID, recordSearchStart(h))
+	record, found, err := s.ownRecordOf(ctx, conn, h, subject, h.value.Change.ID, 1)
 	if err != nil || !found {
 		return 0, err
 	}
@@ -1313,21 +1312,13 @@ func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid,
 	}, nil
 }
 
-// firstWatermark is the first watermark of reg, a registration of context cid of session sid whose
-// resolved pair's sequence is seq: the lowest accounted_seq and the oldest accounted_at over reg's
-// captured triple and the watermark of each earlier context of the session, read from each one's
-// position key, each under the mailbox identity reg's triple was captured under. The session's
-// contexts are enumerated (sessionContexts) at anchor, the revision at which the caller read or
-// wrote a head that holds reg, so at or above reg's acknowledged commit wherever that commit is of
-// the bucket's stream as it stands. A context is earlier when its head key holds a registration
-// identity before reg's, a lower revision under reg's origin or any revision under another origin,
-// which only lowers the first watermark, so a context whose records expired still counts; or when
-// its head subject holds a head record stored before seq, the context's own earlier registration
-// included. When one of them has none under that identity, whose numeric tails are not comparable
-// with reg's, the first watermark is accounted_seq 0 with no accounted_at, which the first read takes
-// as expired. So is an activation's under floor_unknown, whose start is a retained start that mail
-// before it may have expired from, so its first read reports one retention gap before its first
-// copy.
+// firstWatermark is the minimum sequence and oldest time of reg's captured triple, the context's
+// own saved position and each earlier context's position, all under the captured mailbox identity.
+// The head enumeration is anchored at the revision that held reg. A sibling is earlier by its
+// registration identity or by a retained head record before seq. An own position is read even when
+// the context's earlier records have expired; without a usable one, an earlier record or this
+// registration's nonunknown status_before requires a zero watermark. An activation whose floor is
+// unknown also requires a zero watermark, so its first read reports a retention gap.
 func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, anchor, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
 	if reg.Transfer != nil && reg.Transfer.FloorUnknown {
 		return 0, time.Time{}, nil
@@ -1344,8 +1335,26 @@ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid
 	}
 	revision := contextstate.Revision(reg.Identity, physical)
 	accountedSeq, at := reg.Watermark.Seq, reg.Watermark.At
+	own, ownHeld, err := s.position(ctx, conn, sid, cid)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("read the position of context %s: %w", cid, err)
+	}
+	ownHeld = ownHeld && own.MailboxStreamID == reg.Watermark.MailboxStreamID && !own.AccountedAt.IsZero()
+	if ownHeld {
+		accountedSeq = min(accountedSeq, own.AccountedSeq)
+		if own.AccountedAt.Before(at) {
+			at = own.AccountedAt
+		}
+	}
 	for _, h := range heads {
 		earlier := h.cid != cid && h.value != nil && identityBefore(h.value.Registration.Identity, h.revision, reg.Identity.Origin, revision)
+		if h.cid == cid {
+			if ownHeld {
+				continue
+			}
+			earlier = h.value != nil && h.value.Change.Kind == listenerwire.CatchupChangeRegistration &&
+				h.value.Change.ID == reg.ID && h.value.StatusBefore != listenerwire.CatchupStatusUnknown
+		}
 		if !earlier {
 			if earlier, err = s.headBefore(ctx, conn, h, seq); err != nil {
 				return 0, time.Time{}, err
@@ -1353,6 +1362,9 @@ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid
 		}
 		if !earlier {
 			continue
+		}
+		if h.cid == cid {
+			return 0, time.Time{}, nil
 		}
 		position, held, err := s.position(ctx, conn, sid, h.cid)
 		if err != nil {
@@ -1377,10 +1389,9 @@ func identityBefore(id listenerwire.CatchupHeadIdentity, physical uint64, origin
 	return id.Origin != origin || contextstate.Revision(id, physical) < revision
 }
 
-// A scan ends on a miss only under the identity it began with. A miss below the stream's first
-// sequence can only hide an earlier context, so it cannot raise the first watermark. Any other miss
-// needs positive reads of the subject's end (recordsEnded): other subjects' traffic can carry seq far
-// past the subject's last record, and a miss alone may be a load error.
+// headBefore finds a retained head record before seq under the stream identity it began with.
+// A first sequence at or above seq rules out retained records below it; any other miss needs
+// positive reads of the subject's end (recordsEnded).
 func (s *Service) headBefore(ctx context.Context, conn *bus.Client, h head, seq uint64) (bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
@@ -1504,6 +1515,8 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 	if err != nil || landed.stale {
 		return step2{again: landed.stale}, err
 	}
+	h.anchor = landed.anchor
+	h.minNotificationSeq = max(h.minNotificationSeq, landed.last)
 	commit, found, err := s.committedChange(ctx, conn, h, change, nil)
 	if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
 		return step2{again: true}, nil
@@ -1748,6 +1761,8 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 	if landed.stale {
 		return native.ContextCommitAnswer{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 	}
+	h.anchor = landed.anchor
+	h.minNotificationSeq = max(h.minNotificationSeq, landed.last)
 	position, err := s.changePosition(ctx, conn, h)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err

@@ -45,7 +45,8 @@ type head struct {
 	// body is the value's bytes as read, which a challenge's binding hashes.
 	body []byte
 	// anchor is positive source progress read under this head revision and recovery epoch.
-	anchor landingAnchor
+	anchor             landingAnchor
+	minNotificationSeq uint64
 }
 
 // registered reports whether the head holds a registration in force: a value whose status is
@@ -436,16 +437,6 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head,
 		return r, true, false, nil
 	}
 	return headRecord{}, false, false, indexErr
-}
-
-// recordSearchStart is where a search of h's head subject for a change begins: the registration in
-// force's position, before which no record of a change under it stands, or the stream's first
-// message for a head that names no confirmed registration.
-func recordSearchStart(h head) uint64 {
-	if h.value != nil && h.value.Registration.ContextRetirementPair != nil {
-		return h.value.Registration.Seq
-	}
-	return 1
 }
 
 // listSessionHeads lists the head keys of session sid at the leader of the bucket's stream on conn,
