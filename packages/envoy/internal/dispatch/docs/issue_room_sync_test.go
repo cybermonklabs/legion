@@ -25,6 +25,7 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 func TestAQueuedIssueCloseDoesNotUndoANewerAdmission(t *testing.T) {
 	t.Parallel()
 	service, room := newTestService(t)
+	seedServiceText(t, service, room, "Before the issue closes.")
 	liveTree(t, service, room)
 	live := service.srv.GetDoc(room)
 	if live == nil {
