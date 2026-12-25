@@ -40,10 +40,10 @@ func openAnswersMeasurement(t *testing.T) *store.Store {
 	f.commentCreated(f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Use the latest reading.", at: since}), agentTopic(measurementFewest))
 	f.send()
 
-	// With only the measured deliveries, the planner can choose the time-only index for
-	// both texts. Keep the scale-one density of person events in and out of the window.
-	seedMeasurementBackground(t, database, start, since, 1_319_000, 247_945)
-	seedMeasurementBackground(t, database, since, end, 11_000, 2_055)
+	// Model an active three days without increasing the corpus or the deliveries to any
+	// session. The time-only scan must contend with the other traffic in the window.
+	seedMeasurementBackground(t, database, start, since, 1_230_000, 232_000)
+	seedMeasurementBackground(t, database, since, end, 100_000, 18_000)
 	oldEnd := since.Add(-96 * time.Hour)
 	seedMeasurementDeliveries(t, database, oldEnd.AddDate(0, 0, -60), oldEnd, 10_000, 0, true)
 	seedMeasurementDeliveries(t, database, since, end, 1_959, 10_000, false)
