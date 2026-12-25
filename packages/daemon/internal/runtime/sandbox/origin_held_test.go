@@ -795,7 +795,7 @@ func TestARecordedSHA256MergedHeadGoesOnlyToAPodMadeAtTheSHA256ReviewHeadsEntry(
 	t.Parallel()
 	sha1Head, sha256Head := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
 	recorded := []string{sha1Head, sha256Head}
-	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 235, SHA256ReviewHeads: 245}
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
 	for _, tc := range []struct {
 		name     string
 		contract string
