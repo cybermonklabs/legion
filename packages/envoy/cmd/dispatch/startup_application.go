@@ -24,7 +24,6 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := boot.loopPeriods().ciReconcile
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
@@ -45,6 +44,7 @@ func (startup *startupState) buildAppContext() bool {
 		},
 	}
 	built.Notices = listenerHub
+	built.IntentRetryMax = startup.periods.retryMax
 	startup.listenerHub = listenerHub
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
@@ -71,7 +71,6 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
-	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords

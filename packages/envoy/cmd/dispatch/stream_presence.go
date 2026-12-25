@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"sync/atomic"
@@ -49,8 +48,6 @@ func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk cl
 		return streamUnknown, nil
 	}
 	if !exists {
-		// StreamExists answers false only for the server's not-found answer, which nats.go's
-		// stream read returns as nats.ErrStreamNotFound.
 		return streamMissing, natsgo.ErrStreamNotFound
 	}
 	return streamPresent, nil
@@ -65,7 +62,6 @@ type streamPresenceReader interface {
 type streamPresence struct {
 	current atomic.Uint32
 	missing error
-	every   time.Duration
 }
 
 func newStreamPresence(state streamState, missing error) *streamPresence {
@@ -81,7 +77,7 @@ func (p *streamPresence) state() streamState {
 	return streamState(p.current.Load())
 }
 
-func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
+func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, every time.Duration, log *slog.Logger) {
 	var timer clock.Timer
 	for ctx.Err() == nil {
 		changed := publisher.ConnectionChanged()
@@ -93,9 +89,9 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 			continue
 		}
 		if timer == nil {
-			timer = clk.NewTimer(cmp.Or(p.every, streamFollowEvery))
+			timer = clk.NewTimer(every)
 		} else {
-			timer.Reset(cmp.Or(p.every, streamFollowEvery))
+			timer.Reset(every)
 		}
 		p.followRead(ctx, changed, publisher, clk, log)
 		select {
@@ -142,7 +138,6 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 	p.current.Store(uint32(next))
 	switch {
 	case next == streamMissing:
-		// Dispatch's client (bus.Connect) owns no stream, so Dispatch never makes it.
 		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until the stream is made again", "stream", notificationStreamName, "error", p.missing)
 	case next == streamPresent && previous == streamMissing:
 		log.Info("dispatch: the NATS stream is back", "stream", notificationStreamName)

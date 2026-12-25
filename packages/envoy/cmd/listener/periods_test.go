@@ -1,16 +1,25 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testing.T) {
@@ -46,18 +55,30 @@ func TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the CI store's expiry sweep", cistore.ExpirySweep, func(p listenerPeriods) time.Duration { return p.ciExpirySweep }},
 		{"the relay's longest redelivery delay", relayNakDelayMax, func(p listenerPeriods) time.Duration { return p.relayNakDelayMax }},
 	}
-	if fields := reflect.TypeFor[listenerPeriods]().NumField(); fields != len(loops) {
-		t.Fatalf("listenerPeriods holds %d periods and this table %d: give each period a row", fields, len(loops))
+	bounds := []struct {
+		name       string
+		production time.Duration
+		of         func(listenerPeriods) time.Duration
+	}{
+		{"the period the self-health monitor's failure thresholds count in", listenerSelfHealthInterval, func(p listenerPeriods) time.Duration { return p.selfHealthWindow }},
+	}
+	if fields := reflect.TypeFor[listenerPeriods]().NumField(); fields != len(loops)+len(bounds) {
+		t.Fatalf("listenerPeriods holds %d periods and this test %d: give each period a row", fields, len(loops)+len(bounds))
 	}
 	defaults := listenerIntervals{sessionReap: defaultSessionReapInterval, roleClaimReap: defaultRoleClaimReapInterval, sessionConsumerSweep: defaultSessionConsumerSweepInterval}
 	unset := listenerPeriodsUnder(0, defaults)
-	for _, loop := range loops {
+	for _, loop := range append(loops, bounds...) {
 		if got := loop.of(unset); got != loop.production {
 			t.Errorf("%s runs at %s with no cap, want production's %s", loop.name, got, loop.production)
 		}
 	}
 	for _, limit := range []time.Duration{3 * time.Second, 5 * time.Second} {
 		set := listenerPeriodsUnder(limit, defaults)
+		for _, bound := range bounds {
+			if got := bound.of(set); got != bound.production {
+				t.Errorf("%s is %s under a %s cap, want production's %s: a cap moves no deadline, window or threshold", bound.name, got, limit, bound.production)
+			}
+		}
 		var longer, shorter int
 		for _, loop := range loops {
 			if got, want := loop.of(set), min(loop.production, limit); got != want {
@@ -83,21 +104,66 @@ func TestTheCapShortensOnlyTheConfiguredIntervalsLongerThanIt(t *testing.T) {
 	}
 }
 
-func TestReadPeriodCapTakesAPositiveDurationOrNothing(t *testing.T) {
+func TestReadPeriodCapTakesADurationOfAtLeastOneSecondOrNothing(t *testing.T) {
 	t.Parallel()
-	for value, want := range map[string]time.Duration{"": 0, " ": 0, "5s": 5 * time.Second, " 250ms ": 250 * time.Millisecond} {
-		got, err := readPeriodCap(func(name string) (string, bool) { return value, name == periodCapEnvVar })
+	for value, want := range map[string]time.Duration{"": 0, " ": 0, "5s": 5 * time.Second, " 1s ": time.Second} {
+		var logged bytes.Buffer
+		got, err := readPeriodCap(slog.New(slog.NewTextHandler(&logged, nil)), func(name string) (string, bool) { return value, name == periodCapEnvVar })
 		if err != nil || got != want {
 			t.Errorf("%s=%q reads %s, %v; want %s", periodCapEnvVar, value, got, err, want)
 		}
+		warnings := strings.Count(logged.String(), "level=WARN msg=\""+periodCapEnvVar+" is set")
+		if wantWarnings := min(int(want/time.Second), 1); warnings != wantWarnings || (want > 0 && !strings.Contains(logged.String(), "cap="+want.String())) {
+			t.Errorf("%s=%q logged %q, want %d warning naming it and its value", periodCapEnvVar, value, logged.String(), wantWarnings)
+		}
 	}
-	if got, err := readPeriodCap(func(string) (string, bool) { return "", false }); err != nil || got != 0 {
+	if got, err := readPeriodCap(slog.New(slog.DiscardHandler), func(string) (string, bool) { return "", false }); err != nil || got != 0 {
 		t.Errorf("an unset %s reads %s, %v; want no cap", periodCapEnvVar, got, err)
 	}
-	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds"} {
-		_, err := readPeriodCap(func(string) (string, bool) { return value, true })
-		if err == nil || !strings.Contains(err.Error(), periodCapEnvVar) {
-			t.Errorf("%s=%q: err = %v, want a refusal naming %s", periodCapEnvVar, value, err, periodCapEnvVar)
+	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds", "999ms", "250ms", "1ns"} {
+		var logged bytes.Buffer
+		_, err := readPeriodCap(slog.New(slog.NewTextHandler(&logged, nil)), func(string) (string, bool) { return value, true })
+		if err == nil || !strings.Contains(err.Error(), periodCapEnvVar) || logged.Len() != 0 {
+			t.Errorf("%s=%q: err = %v, logged %q; want a refusal naming %s and no warning", periodCapEnvVar, value, err, logged.String(), periodCapEnvVar)
 		}
+	}
+}
+
+func TestACapLeavesTheSelfHealthMonitorItsProductionFailureWindow(t *testing.T) {
+	t.Parallel()
+	const window, capped = 3 * time.Second, 300 * time.Millisecond
+	for _, row := range []struct {
+		name      string
+		connected bool
+		want      int32
+	}{
+		{"three failures it cannot rebuild from", true, 3 * int32(window/capped)},
+		{"twenty probes while disconnected", false, disconnectedFailureThreshold * int32(window/capped)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				failed := errors.New("the probe failed")
+				var probes atomic.Int32
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				terminatedAt := make(chan int32, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", io.Discard),
+						func() error { probes.Add(1); return failed },
+						func(error) bool { return true },
+						func() bool { return row.connected },
+						func() error { return failed },
+						func() { terminatedAt <- probes.Load() }, capped, window, 3)
+				}()
+				if got := testwait.Receive(t, "the monitor to terminate after "+row.name, terminatedAt); got != row.want {
+					t.Fatalf("probing every %s, the monitor terminated after %d failed probes, want %d: the failures production's %s period allows",
+						capped, got, row.want, window)
+				}
+				testwait.Receive(t, "the monitor to return after terminating", done)
+			})
+		})
 	}
 }

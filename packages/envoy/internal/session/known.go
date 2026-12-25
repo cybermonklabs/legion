@@ -210,17 +210,10 @@ func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
 }
 
 // WithKnownSessionPeriods sets how often the store sweeps its records (KnownSessionSweepInterval
-// by default) and purges its chunk markers (kvchunk.MarkerGrace by default); a period that is not
-// positive keeps its default. A marker is still purged only once it is kvchunk.MarkerGrace old.
+// by default) and purges its chunk markers (kvchunk.MarkerGrace by default), each a positive
+// period. A marker is still purged only once it is kvchunk.MarkerGrace old.
 func WithKnownSessionPeriods(sweep, markerPurge time.Duration) KnownSessionsOption {
-	return func(o *knownSessionsOpts) {
-		if sweep > 0 {
-			o.sweepEvery = sweep
-		}
-		if markerPurge > 0 {
-			o.purgeEvery = markerPurge
-		}
-	}
+	return func(o *knownSessionsOpts) { o.sweepEvery, o.purgeEvery = sweep, markerPurge }
 }
 
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
@@ -924,9 +917,9 @@ func (s *KnownSessions) cutoff() int64 {
 
 func (s *KnownSessions) sweepUntilStopped() {
 	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
-	ticker := envoyclock.NewTicker(clk, cmp.Or(s.sweepEvery, KnownSessionSweepInterval), false)
+	ticker := envoyclock.NewTicker(clk, s.sweepEvery, false)
 	defer ticker.Stop()
-	markerTicker := envoyclock.NewTicker(clk, cmp.Or(s.purgeEvery, kvchunk.MarkerGrace), false)
+	markerTicker := envoyclock.NewTicker(clk, s.purgeEvery, false)
 	defer markerTicker.Stop()
 	ctx, cancel := s.untilStopped()
 	defer cancel()

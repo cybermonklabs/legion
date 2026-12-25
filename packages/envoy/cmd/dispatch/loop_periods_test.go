@@ -38,17 +38,25 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the merge-state reader", mergestate.PassInterval, func(p dispatchPeriods) time.Duration { return p.mergeStateReader }},
 		{"the CI record watch's longest retry", delivery.RecordWatchLastRetry, func(p dispatchPeriods) time.Duration { return p.recordWatchLastRetry }},
 		{"the outbox's kept-copy expiry pass", outbox.KeptExpiryReadEvery, func(p dispatchPeriods) time.Duration { return p.keptExpiry }},
-		{"the outbox's longest retry", retry.MaxDelay, func(p dispatchPeriods) time.Duration { return p.outboxRetryMax }},
+		{"the outbox's and the delivery relay's longest retry", retry.MaxDelay, func(p dispatchPeriods) time.Duration { return p.retryMax }},
 	}
-	if fields := reflect.TypeFor[dispatchPeriods]().NumField(); fields != len(loops) {
-		t.Fatalf("dispatchPeriods holds %d periods and this table %d: give each period a row", fields, len(loops))
+	bounds := []struct {
+		name       string
+		production time.Duration
+		of         func(dispatchPeriods) time.Duration
+	}{
+		{"the legacy CI reconcile's pass bound", cireconcile.Interval, func(p dispatchPeriods) time.Duration { return p.ciReconcileBound }},
+		{"the delivery reconcile's pass bound", delivery.ReconcileInterval, func(p dispatchPeriods) time.Duration { return p.deliveryReconcileBound }},
+	}
+	if fields := reflect.TypeFor[dispatchPeriods]().NumField(); fields != len(loops)+len(bounds) {
+		t.Fatalf("dispatchPeriods holds %d periods and this test %d: give each period a row", fields, len(loops)+len(bounds))
 	}
 	unset := resolveWith(t, nil)
 	if unset.PeriodCap != 0 {
 		t.Fatalf("%s reads %s unset, want no cap", periodCapSetting, unset.PeriodCap)
 	}
 	unsetPeriods := unset.loopPeriods()
-	for _, loop := range loops {
+	for _, loop := range append(loops, bounds...) {
 		if got := loop.of(unsetPeriods); got != loop.production {
 			t.Errorf("%s runs at %s with no cap, want production's %s", loop.name, got, loop.production)
 		}
@@ -70,8 +78,10 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 				shorter++
 			}
 		}
-		if got := set.ciReconcilePassTimeout(); got != cireconcile.Interval {
-			t.Errorf("one legacy CI reconcile pass is bounded at %s under a %s cap, want production's %s: the cap moves no deadline", got, limit, cireconcile.Interval)
+		for _, bound := range bounds {
+			if got := bound.of(setPeriods); got != bound.production {
+				t.Errorf("%s is %s under a %s cap, want production's %s: the cap moves no deadline", bound.name, got, limit, bound.production)
+			}
 		}
 	}
 	if longer == 0 || shorter == 0 {
@@ -82,16 +92,23 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 func TestTheCapShortensATestHooksPeriodOnlyWhereItIsLonger(t *testing.T) {
 	t.Parallel()
 	boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", periodCapSetting: "5s",
-		"DISPATCH_TEST_REDELIVERY_INTERVAL": "10s", "DISPATCH_TEST_STREAM_KEEP_PERIOD": "2s"})
-	if periods := boot.loopPeriods(); periods.redelivery != 5*time.Second || periods.keep != 2*time.Second {
+		"DISPATCH_TEST_REDELIVERY_INTERVAL": "10s", "DISPATCH_TEST_STREAM_KEEP_PERIOD": "2s", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "10s"})
+	periods := boot.loopPeriods()
+	if periods.redelivery != 5*time.Second || periods.keep != 2*time.Second {
 		t.Fatalf("under a 5s cap the redelivery sweep runs at %s and the keeper at %s, want 5s and the test hook's 2s", periods.redelivery, periods.keep)
+	}
+	if periods.deliveryReconcile != 5*time.Second || periods.deliveryReconcileBound != 10*time.Second {
+		t.Fatalf("under a 5s cap the delivery reconcile runs at %s with passes bound at %s, want 5s and the test hook's 10s", periods.deliveryReconcile, periods.deliveryReconcileBound)
 	}
 }
 
-func TestDispatchPeriodCapRefusesAnythingButAPositiveDuration(t *testing.T) {
+func TestDispatchPeriodCapRefusesADurationUnderOneSecond(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds"} {
+	for _, value := range []string{"0", "0s", "-5s", "5", "five seconds", "999ms", "250ms", "1ns"} {
 		refusedWith(t, map[string]string{periodCapSetting: value}, periodCapSetting)
+	}
+	if boot := resolveWith(t, map[string]string{periodCapSetting: "1s"}); boot.PeriodCap != time.Second {
+		t.Errorf("%s=1s reads %s, want 1s", periodCapSetting, boot.PeriodCap)
 	}
 	if boot := resolveWith(t, map[string]string{periodCapSetting: " "}); boot.PeriodCap != 0 {
 		t.Errorf("a blank %s reads %s, want no cap", periodCapSetting, boot.PeriodCap)

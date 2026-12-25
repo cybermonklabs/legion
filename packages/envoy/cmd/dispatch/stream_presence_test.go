@@ -199,7 +199,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, slog.New(&logtest.Recorder{}))
+			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, streamFollowEvery, slog.New(&logtest.Recorder{}))
 		}()
 		wantReadAt := func(at time.Time) {
 			t.Helper()

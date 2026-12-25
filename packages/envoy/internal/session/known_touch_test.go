@@ -226,6 +226,8 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 			Sessions: heartbeatingAt(clk, id),
 			Ready:    func(context.Context) error { return nil },
 		},
+		sweepEvery: KnownSessionSweepInterval,
+		purgeEvery: kvchunk.MarkerGrace,
 	}
 	known := newKnownSessions(client.Conn, opts)
 	t.Cleanup(known.StopWatch)
@@ -550,14 +552,13 @@ func TestTheKnownSessionSweepAndMarkerPurgeRunAtThePeriodsTheOptionSets(t *testi
 		{name: "the default periods", sweep: KnownSessionSweepInterval, purge: kvchunk.MarkerGrace},
 		{name: "the periods WithKnownSessionPeriods sets", options: []KnownSessionsOption{WithKnownSessionPeriods(5*time.Second, 3*time.Second)},
 			sweep: 5 * time.Second, purge: 3 * time.Second},
-		{name: "the defaults in place of periods that are not positive", options: []KnownSessionsOption{WithKnownSessionPeriods(0, -time.Second)},
-			sweep: KnownSessionSweepInterval, purge: kvchunk.MarkerGrace},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			start := time.Unix(0, 0)
 			timers := clocktest.New(start)
-			opts := knownSessionsOpts{now: timers.Now}
+			opts := knownSessionsDefaults()
+			opts.now = timers.Now
 			for _, option := range append([]KnownSessionsOption{WithKnownSessionTimers(timers)}, row.options...) {
 				option(&opts)
 			}

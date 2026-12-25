@@ -56,7 +56,7 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	followed := make(chan struct{})
 	go func() {
 		defer close(followed)
-		presence.follow(followCtx, publisher, clock.Real(), slog.New(&logtest.Recorder{}))
+		presence.follow(followCtx, publisher, clock.Real(), streamFollowEvery, slog.New(&logtest.Recorder{}))
 	}()
 	t.Cleanup(func() {
 		stop()

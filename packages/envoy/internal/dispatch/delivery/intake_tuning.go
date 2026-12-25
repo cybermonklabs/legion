@@ -93,13 +93,9 @@ func WithTestStandbyReports(enabled bool) IntakeOption {
 }
 
 // WithRecordWatchLastRetry sets the longest the CI record watch waits before it tries again to
-// attach (RecordWatchLastRetry by default); a wait that is not positive keeps the default.
+// attach, a positive wait (RecordWatchLastRetry by default).
 func WithRecordWatchLastRetry(wait time.Duration) IntakeOption {
-	return func(tuning *intakeTuning) {
-		if wait > 0 {
-			tuning.recordWatchLastRetry = wait
-		}
-	}
+	return func(tuning *intakeTuning) { tuning.recordWatchLastRetry = wait }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

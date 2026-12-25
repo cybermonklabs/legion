@@ -78,7 +78,7 @@ type WindowReconcile struct {
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci cievents.Reader, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(),
-		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
+		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow, period: WindowReconcileInterval}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -96,12 +96,10 @@ func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	return r
 }
 
-// WithPeriod sets the period of the bounded repair pass (WindowReconcileInterval by default); a
-// period that is not positive keeps the default. It changes no pass's own bounds.
+// WithPeriod sets the period of the bounded repair pass, a positive period
+// (WindowReconcileInterval by default). It changes no pass's own bounds.
 func (r *WindowReconcile) WithPeriod(period time.Duration) *WindowReconcile {
-	if period > 0 {
-		r.period = period
-	}
+	r.period = period
 	return r
 }
 
@@ -307,18 +305,18 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(cmp.Or(r.period, WindowReconcileInterval))
+					due = due.Add(r.period)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, cmp.Or(r.period, WindowReconcileInterval), pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, r.period, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, cmp.Or(r.period, WindowReconcileInterval)); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, r.period); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}

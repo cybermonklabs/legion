@@ -629,7 +629,6 @@ func TestTheRecordWatchWaitsAtMostTheLastRetryTheOptionSets(t *testing.T) {
 	}{
 		{name: "the default", last: RecordWatchLastRetry},
 		{name: "WithRecordWatchLastRetry", options: []IntakeOption{WithRecordWatchLastRetry(5 * time.Second)}, last: 5 * time.Second},
-		{name: "a wait that is not positive", options: []IntakeOption{WithRecordWatchLastRetry(0)}, last: RecordWatchLastRetry},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

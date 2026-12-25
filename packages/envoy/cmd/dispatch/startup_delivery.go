@@ -23,7 +23,7 @@ import (
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
-	broker, attributor, boot := state.broker, state.attributor, state.boot
+	broker, attributor, boot, periods := state.broker, state.attributor, state.boot, state.periods
 	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes := state.leases, state.wakes
@@ -47,8 +47,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
 	}
-	periods := boot.loopPeriods()
-	reconcile.TickEvery(periods.deliveryReconcile)
+	periods.timeDeliveryReconcile(reconcile)
 	if boot.ParentPullRequestReadEvery > 0 {
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 	}

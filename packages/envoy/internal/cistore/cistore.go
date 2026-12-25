@@ -563,17 +563,9 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 
 // WithExpiryPeriods sets how long the summary loop's expiry pass waits after a pass that read no
 // maximum age of the bucket (ExpiryRetry by default) and after one that did (ExpirySweep by
-// default); a period that is not positive keeps its default. A row still expires at the
-// bucket's own maximum age.
+// default), each a positive period. A row still expires at the bucket's own maximum age.
 func WithExpiryPeriods(retry, sweep time.Duration) Option {
-	return func(o *openOpts) {
-		if retry > 0 {
-			o.expiryRetry = retry
-		}
-		if sweep > 0 {
-			o.expirySweep = sweep
-		}
-	}
+	return func(o *openOpts) { o.expiryRetry, o.expirySweep = retry, sweep }
 }
 
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a

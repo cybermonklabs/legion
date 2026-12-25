@@ -19,29 +19,26 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
-// dispatchPeriods is the period of each periodic loop of the server that can send a NATS
-// JetStream request, the ceiling of the CI record watch's retry and the ceiling of the outbox's
-// retries. Every loop and retry reads its period here and nowhere else.
 type dispatchPeriods struct {
-	keep                 time.Duration
-	streamSubjects       time.Duration
-	streamPresence       time.Duration
-	ciReconcile          time.Duration
-	ciVerify             time.Duration
-	redelivery           time.Duration
-	deliveryReconcile    time.Duration
-	windowReconcile      time.Duration
-	settlementResume     time.Duration
-	gitHubRatePublish    time.Duration
-	privateProjects      time.Duration
-	mergeStateReader     time.Duration
-	recordWatchLastRetry time.Duration
-	keptExpiry           time.Duration
-	outboxRetryMax       time.Duration
+	keep                   time.Duration
+	streamSubjects         time.Duration
+	streamPresence         time.Duration
+	ciReconcile            time.Duration
+	ciVerify               time.Duration
+	redelivery             time.Duration
+	deliveryReconcile      time.Duration
+	windowReconcile        time.Duration
+	settlementResume       time.Duration
+	gitHubRatePublish      time.Duration
+	privateProjects        time.Duration
+	mergeStateReader       time.Duration
+	recordWatchLastRetry   time.Duration
+	keptExpiry             time.Duration
+	retryMax               time.Duration
+	ciReconcileBound       time.Duration
+	deliveryReconcileBound time.Duration
 }
 
-// loopPeriods is each period of dispatchPeriods: production's or the test hook's that replaces
-// it, or PeriodCap where that is longer. A PeriodCap of zero changes none.
 func (boot *bootConfig) loopPeriods() dispatchPeriods {
 	capped := func(period time.Duration) time.Duration {
 		if boot.PeriodCap > 0 && period > boot.PeriodCap {
@@ -49,35 +46,36 @@ func (boot *bootConfig) loopPeriods() dispatchPeriods {
 		}
 		return period
 	}
+	ciReconcile := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
+	deliveryReconcile := cmp.Or(boot.DeliveryReconcileInterval, delivery.ReconcileInterval)
 	return dispatchPeriods{
-		keep:                 capped(cmp.Or(boot.StreamKeepPeriod, bus.DefaultKeepInterval)),
-		streamSubjects:       capped(bus.StreamSubjectsRefresh),
-		streamPresence:       capped(streamFollowEvery),
-		ciReconcile:          capped(cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)),
-		ciVerify:             capped(cireconcile.VerifyInterval),
-		redelivery:           capped(cmp.Or(boot.RedeliveryInterval, redeliver.Interval)),
-		deliveryReconcile:    capped(cmp.Or(boot.DeliveryReconcileInterval, delivery.ReconcileInterval)),
-		windowReconcile:      capped(delivery.WindowReconcileInterval),
-		settlementResume:     capped(cmp.Or(boot.SettlementResumePeriod, docs.SettlementResumeInterval)),
-		gitHubRatePublish:    capped(cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)),
-		privateProjects:      capped(privateprojects.Interval),
-		mergeStateReader:     capped(mergestate.PassInterval),
-		recordWatchLastRetry: capped(delivery.RecordWatchLastRetry),
-		keptExpiry:           capped(outbox.KeptExpiryReadEvery),
-		outboxRetryMax:       capped(retry.MaxDelay),
+		keep:                   capped(cmp.Or(boot.StreamKeepPeriod, bus.DefaultKeepInterval)),
+		streamSubjects:         capped(bus.StreamSubjectsRefresh),
+		streamPresence:         capped(streamFollowEvery),
+		ciReconcile:            capped(ciReconcile),
+		ciVerify:               capped(cireconcile.VerifyInterval),
+		redelivery:             capped(cmp.Or(boot.RedeliveryInterval, redeliver.Interval)),
+		deliveryReconcile:      capped(deliveryReconcile),
+		windowReconcile:        capped(delivery.WindowReconcileInterval),
+		settlementResume:       capped(cmp.Or(boot.SettlementResumePeriod, docs.SettlementResumeInterval)),
+		gitHubRatePublish:      capped(cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)),
+		privateProjects:        capped(privateprojects.Interval),
+		mergeStateReader:       capped(mergestate.PassInterval),
+		recordWatchLastRetry:   capped(delivery.RecordWatchLastRetry),
+		keptExpiry:             capped(outbox.KeptExpiryReadEvery),
+		retryMax:               capped(retry.MaxDelay),
+		ciReconcileBound:       ciReconcile,
+		deliveryReconcileBound: deliveryReconcile,
 	}
 }
 
-// ciReconcilePassTimeout bounds one pass of the legacy CI reconcile: the loop's production period
-// or the test hook's that replaces it, never PeriodCap, which changes when loops run and no
-// deadline.
-func (boot *bootConfig) ciReconcilePassTimeout() time.Duration {
-	return cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
+func (periods dispatchPeriods) timeDeliveryReconcile(reconcile *delivery.Reconcile) *delivery.Reconcile {
+	reconcile.PassTimeout = periods.deliveryReconcileBound
+	return reconcile.TickEvery(periods.deliveryReconcile)
 }
 
-// logPeriodCap warns once at start that periodCapSetting is set, since only a test sets it.
-func logPeriodCap(limit time.Duration) {
+func logPeriodCap(logger *slog.Logger, limit time.Duration) {
 	if limit > 0 {
-		slog.Warn("dispatch: "+periodCapSetting+" is set, a test setting that no deployment sets: each periodic loop that can send a NATS JetStream request and each outbox retry runs at most this long apart", "cap", limit.String())
+		logger.Warn("dispatch: "+periodCapSetting+" is set, a test setting that no deployment sets: each periodic loop that can send a NATS JetStream request and each retry of the outbox and the delivery relay runs at most this long apart", "cap", limit.String())
 	}
 }

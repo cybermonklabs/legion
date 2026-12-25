@@ -16,7 +16,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
 	}
-	periods := state.boot.loopPeriods()
+	periods := state.periods
 	bucket, err := envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, periods.streamSubjects)
 	if err != nil {
 		slog.Error("dispatch: connect the private-projects bucket's writer", "error", err)

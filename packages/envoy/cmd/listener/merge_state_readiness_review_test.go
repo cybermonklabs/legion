@@ -74,7 +74,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := &mergeStateReadiness{}
+			gate := &mergeStateReadiness{retryMax: mergeStateRetryMax}
 			start := func() {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
