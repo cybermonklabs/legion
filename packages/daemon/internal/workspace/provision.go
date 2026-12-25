@@ -17,6 +17,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const TaskBranchesEnv = "LEGION_WORKSPACE_TASK_BRANCHES"
+
 func Provision(ctx context.Context, run Runner, request Request) (Workspace, error) {
 	workspace, err := Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -434,11 +436,51 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 	return copies, nil
 }
 
+func RestoreTaskCopies(ctx context.Context, run Runner, request Request, issue Workspace, branches []string) (err error) {
+	onDisk, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return err
+	}
+	if issue.Dir != onDisk.Dir {
+		credential, openErr := request.Source.open(issue.Repo, issue.Bookmark, issue.DefaultBranch)
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { err = errors.Join(err, credential.remove()) }()
+		env := merge(request.Origin.trust(credential.env), isolatedGitConfig)
+		run = taskRestoreRunner{Runner: run, credential: credential, env: env}
+	}
+	for _, branch := range branches {
+		if _, err := provisionTask(ctx, ctx, run, onDisk, branch, request.Log, true); err != nil {
+			return fmt.Errorf("restore the working copy of %s: %w", branch, err)
+		}
+	}
+	return nil
+}
+
+type taskRestoreRunner struct {
+	Runner
+	credential remote
+	env        []string
+}
+
+func (r taskRestoreRunner) Run(ctx context.Context, command Command) (Result, error) {
+	command.Env = merge(command.Env, r.env)
+	result, err := r.Runner.Run(ctx, command)
+	result.Stdout = r.credential.scrub(result.Stdout)
+	result.Stderr = r.credential.scrub(result.Stderr)
+	return result, err
+}
+
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
 	}
+	return provisionTask(ctx, checkout, run, issue, branch, log, false)
+}
+
+func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, branch string, log func(string), restore bool) (Workspace, error) {
 	task, err := taskLocation(issue, branch)
 	if err != nil {
 		return Workspace{}, err
@@ -463,11 +505,20 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, err
 	}
 	defer unlockCopy()
-	if err := clearStaleAside(task.Dir, nil); err != nil {
-		return Workspace{}, err
-	}
 	exists, err := pathExists(task.Dir)
 	if err != nil {
+		return Workspace{}, err
+	}
+	if restore && exists {
+		pending, err := HasCheckoutMarker(task.Dir)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if !pending {
+			return task, nil
+		}
+	}
+	if err := clearStaleAside(task.Dir, nil); err != nil {
 		return Workspace{}, err
 	}
 	if exists {
@@ -485,6 +536,15 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
+	if restore {
+		rows, err := readBookmark(ctx, run, task, task.Bookmark)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if !rows.origin.present {
+			return Workspace{}, nil
+		}
+	}
 	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
 	if err != nil {
 		return Workspace{}, err
@@ -497,8 +557,10 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 			return Workspace{}, err
 		}
 	} else {
-		if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", exactName(task.Bookmark)); err != nil {
-			return Workspace{}, err
+		if !restore {
+			if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", exactName(task.Bookmark)); err != nil {
+				return Workspace{}, err
+			}
 		}
 		if err := createWorkspace(ctx, run, task, log); err != nil {
 			return Workspace{}, err

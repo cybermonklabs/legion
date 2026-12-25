@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
@@ -1085,8 +1084,9 @@ func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
 		if err := fileHolds(filepath.Join(copy.dir, copy.file), copy.file+"\n"); err != nil {
 			t.Errorf("replacement checkout: %v", err)
 		}
-		if _, marked, err := workspace.Created(copy.dir); !marked || err != nil {
-			t.Errorf("replacement working copy %s has creation marker %t, error %v", copy.dir, marked, err)
+		marker := filepath.Join(copy.dir, ".jj", "legion-created")
+		if info, err := os.Stat(marker); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("replacement working copy has no creation marker at %s: info %v, error %v", marker, info, err)
 		}
 		top := agent.Run(copy.dir, git, "rev-parse", "--show-toplevel")
 		if !locked[top] {

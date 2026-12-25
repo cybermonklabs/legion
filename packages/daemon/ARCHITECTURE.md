@@ -198,6 +198,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The daemon's delivery of a task changes no working copy.
   The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
   Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
+  A replacement issue pod restores the working copy of each running task with a branch on origin before its role starts.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 

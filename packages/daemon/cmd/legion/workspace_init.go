@@ -115,15 +115,23 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	if inputs.gitCache.URL != "" {
 		source = workspace.ForIssuePodFromGitCache(inputs.token, ws.tempDir(), inputs.gitCache, ws.clock, ws.fetchBound, log)
 	}
-	provisioned, err := mode.provisioner(ws)(ctx, run, workspace.Request{
+	request := workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
 		Source: source, Log: log,
 		Origin: inputs.origin,
 		Steps:  steps,
-	})
+	}
+	provisioned, err := mode.provisioner(ws)(ctx, run, request)
 	if err != nil {
 		steps.Fail()
 		return err
+	}
+	if branches := ws.getenv(workspace.TaskBranchesEnv); branches != "" {
+		steps.Begin("task-working-copies")
+		if err := workspace.RestoreTaskCopies(ctx, run, request, provisioned, strings.Split(branches, "\n")); err != nil {
+			steps.Fail()
+			return err
+		}
 	}
 	if !mode.virtual {
 		steps.Begin("jj-fsmonitor")
