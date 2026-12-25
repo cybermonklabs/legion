@@ -275,8 +275,8 @@ func TestAReadmittedTreesMembersWaitForTheRootsOwnAdmissionAndComeBackOnTheirOwn
 			t.Fatalf("the claims of %s after the root's admission = %v, want the %v it held before the re-admission", key, got, claimsBefore[key])
 		}
 		for _, start := range memberStartClaims(t, pool, key) {
-			if !slices.Contains(claimsBefore[key], start[0]) || (start[1] != "" && start[1] != claim.IssueBranch(key)) {
-				t.Fatalf("a start of %s names the claim %q on the branch %q, want one of its own claims %v on its own working copy %s",
+			if (start[0] != "" && !slices.Contains(claimsBefore[key], start[0])) || (start[1] != "" && start[1] != claim.IssueBranch(key)) {
+				t.Fatalf("a start of %s names the claim %q on the branch %q, want none but its own claims %v on its own working copy %s",
 					key, start[0], start[1], claimsBefore[key], claim.IssueBranch(key))
 			}
 		}

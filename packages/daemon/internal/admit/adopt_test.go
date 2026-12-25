@@ -330,7 +330,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 				Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
-			applyAsTheDaemon(t, pool, admission, "dispatch", "child-eligible", intake.DispatchEligibility{Key: child, Seq: 6}, engineStub{})
+			applyAsTheDaemon(t, pool, admission, "dispatch", "child-eligible", intake.DispatchEligibility{Key: child, Seq: 6, Eligible: true}, engineStub{})
 			if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 				t.Fatalf("%s = %#v once %s is done, want it promoted as its own root", child, got, blocker)
 			}

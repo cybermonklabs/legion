@@ -901,7 +901,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 }
 
 func ran(issue Issue, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && issue.Readmitted() == nil
+	gateSaysRan := gate.EverOpened() && issue.Readmitted() == nil && !OnNextChange(issue)
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 

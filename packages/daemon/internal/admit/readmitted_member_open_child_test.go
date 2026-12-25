@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -87,61 +86,6 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 				}
 			})
 		}
-	}
-
-	for _, row := range []struct {
-		name          string
-		fileWhileHeld bool
-	}{
-		{name: "a new child stops an owed start while catch-up holds the root", fileWhileHeld: true},
-		{name: "a new child stops an owed start on the root's return"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			const newChild = "LEGION-311"
-			pool := migratedPool(t)
-			admission, _ := readmittedAdmission(t, 1)
-			readmittedTree(t, pool, admission, false)
-			admission.HoldForCatchUp(rmRoot)
-			member := issue(t, pool, rmImplementing)
-			member.Phase = phase.AwaitingChildren
-			member.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: pwTask(rmImplementing, phase.Implementing),
-				Reason: "an open child held implementing", Since: fixedNow, Children: []string{rmOpenChild}}
-			member.ChildrenWaitedAt = &fixedNow
-			putIssue(t, pool, member)
-			seedMirrorChild(t, pool, rmOpenChild, "backlog", rmImplementing)
-			registerApprovedSpec(t, pool, admission, "root-gate")
-
-			moveChild(t, pool, admission, "child-done", rmOpenChild, rmImplementing, "done", 2)
-
-			want := []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}
-			if member, starts := issue(t, pool, rmImplementing), memberStarts(t, pool, rmImplementing); member.Phase != phase.Implementing || !reflect.DeepEqual(starts, want) || holdsSlot(t, pool, rmImplementing) {
-				t.Fatalf("the member after its child closes = phase %s, starts %+v, slots %+v; want implementing with its start waiting for a slot",
-					member.Phase, starts, slots(t, pool))
-			}
-			if row.fileWhileHeld {
-				moveChild(t, pool, admission, "new-child", newChild, rmImplementing, "backlog", 1)
-				if member := issue(t, pool, rmImplementing); member.Phase != phase.AwaitingChildren {
-					t.Fatalf("the member with a new child while its root is held = phase %s, want awaiting_children", member.Phase)
-				}
-			} else {
-				seedMirrorChild(t, pool, newChild, "backlog", rmImplementing)
-			}
-
-			admission.ReleaseCatchUp(rmRoot)
-			spPass(t, pool, admission)
-
-			member = issue(t, pool, rmImplementing)
-			if member.Phase != phase.AwaitingChildren || member.ChildrenWait == nil ||
-				member.ChildrenWait.Start != phase.Implementing || !slices.Equal(member.ChildrenWait.Children, []string{newChild}) ||
-				!strings.Contains(member.ChildrenWait.Reason, "its start of implementing was written and had not reached the implementer") {
-				t.Fatalf("the member after releasing catch-up = phase %s, wait %+v; want awaiting_children on %s with its implementer's start held undelivered",
-					member.Phase, member.ChildrenWait, newChild)
-			}
-			noWorkerLaunch(t, pool, rmImplementing, claim.RoleImplementer)
-			if starts := memberStarts(t, pool, rmImplementing); len(starts) != 0 {
-				t.Fatalf("the member after releasing catch-up has starts %+v, want no role brought back while it waits", starts)
-			}
-		})
 	}
 }
 

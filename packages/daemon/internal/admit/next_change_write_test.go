@@ -360,7 +360,7 @@ func requestedChange(key string, seq, request int64) changeMoveOutcome {
 		readmitted: "0@0", queued: []string{
 			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
 			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
-			superviseRow(key, "start", claim.RoleArchitect, "", 1, true),
+			superviseRow(key, "start", claim.RoleArchitect, "", 1, false),
 			key + " plan_record",
 			noticeRow(key, record.Notice{Kind: "phase-finished"}),
 			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
