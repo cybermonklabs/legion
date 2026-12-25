@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { lstat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import {
+  handedConfigFile,
+  sessionConfigFile,
+  sessionEnvoySettings,
+} from "@legion/envoy-client/session-settings";
+import { createEnvoyClient, holderStateOf } from "@legion/envoy-client/transport";
 import { databaseAddress, splitDatabaseUrl } from "../pg-url";
 import {
   digest,
@@ -24,10 +31,18 @@ import {
   sqlFor,
   UnknownEvidence,
 } from "./production-read-evidence";
-import { controllerReadRecipe, exportPsqlArgs, exportPsqlOptions } from "./production-read-fence";
+import {
+  controllerConnectionGuard,
+  controllerReadRecipe,
+  exportPsqlArgs,
+  exportPsqlOptions,
+} from "./production-read-fence";
+import { type ProductionRoute, productionRouteIn } from "./production-route";
 
 const waitMs = 15 * 60_000;
 const callMs = 25_000;
+const lastAttempt = 4;
+const connectionCooldownMs = 30_000;
 const maxArtifactBytes = Math.ceil(maxEvidenceBytes / 3) * 4 + 16_384;
 
 interface Captured {
@@ -37,38 +52,22 @@ interface Captured {
 }
 interface Coordination {
   env: NodeJS.ProcessEnv;
-  controller: string;
   issue: string;
-  origin: string;
+  route: ProductionRoute;
 }
 
-function coordination(scenario: Scenario): Coordination {
-  const { DISPATCH_CHECK_READ_ISSUE: issue, DISPATCH_CHECK_READ_CONTROLLER: controller } =
-    process.env;
+async function coordination(scenario: Scenario): Promise<Coordination> {
+  const route = await productionRouteIn(process.env);
+  requireEvidence(
+    scenario.origin === route.origin,
+    "the recorded origin does not match the approved production route"
+  );
+  const issue = process.env.DISPATCH_CHECK_READ_ISSUE;
   requireEvidence(
     issue && issueKey.test(issue),
     "DISPATCH_CHECK_READ_ISSUE must name the coordination issue"
   );
-  requireEvidence(
-    controller && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(controller),
-    "DISPATCH_CHECK_READ_CONTROLLER must name one controller session"
-  );
-  requireEvidence(
-    readOrigin(process.env.DISPATCH_CHECK_READ_ORIGIN, scenario.mode) === scenario.origin,
-    "DISPATCH_CHECK_READ_ORIGIN does not match the deployment whose documents were edited"
-  );
-  requireEvidence(
-    process.env.DISPATCH_CHECK_DATABASE_URL === undefined,
-    "DISPATCH_CHECK_DATABASE_URL is allowed only in test mode"
-  );
-  const coordinationUrl =
-    process.env.DISPATCH_CHECK_COORDINATION_URL ?? process.env.DISPATCH_PUBLIC_URL;
-  requireEvidence(
-    coordinationUrl,
-    "set DISPATCH_CHECK_COORDINATION_URL for the coordination Dispatch"
-  );
-  const origin = readOrigin(coordinationUrl, "deployment");
-  const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: origin };
+  const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: route.origin };
   for (const name of [
     "DISPATCH_CHECK_BEARER",
     "DISPATCH_TOKEN",
@@ -77,14 +76,70 @@ function coordination(scenario: Scenario): Coordination {
   ]) {
     delete env[name];
   }
-  return { controller, issue, origin, env };
+  return { issue, route, env };
 }
 
-function dispatch(config: Coordination, args: string[], timeout = callMs) {
+function remaining(deadline: number) {
+  return Math.floor(deadline - performance.now());
+}
+
+function callTimeout(deadline: number) {
+  const timeout = Math.min(callMs, remaining(deadline));
+  requireEvidence(timeout > 0, "the wait deadline left no time for the coordination command");
+  return timeout;
+}
+
+async function controllerFor(config: Coordination, deadline = Infinity) {
+  const env = config.env;
+  const host = env.DISPATCH_HOST;
+  requireEvidence(
+    host === "omp" || host === "claude" || host === "codex",
+    "run the production read from a Dispatch session"
+  );
+  const session =
+    host === "claude"
+      ? (env.ENVOY_SESSION_ID ?? env.CLAUDE_CODE_SESSION_ID)
+      : host === "codex"
+        ? env.CODEX_THREAD_ID
+        : env.DISPATCH_SESSION_ID;
+  requireEvidence(session, "run the production read from a named Dispatch session");
+  const file = handedConfigFile(env) ?? sessionConfigFile(host, env);
+  const settings = await sessionEnvoySettings(file, env, {
+    cwd: process.cwd(),
+    nats: false,
+    session,
+  });
+  requireEvidence(
+    settings.enabled && settings.credential,
+    "the session has no Envoy credential for the production read"
+  );
+  const envoy = createEnvoyClient({
+    baseUrl: settings.url,
+    credential: settings.credential,
+    fetch,
+    retry: false,
+    timeoutMs: callTimeout(deadline),
+  });
+  const roleName = config.route.controller.role;
+  const role = await envoy.getRole(roleName).catch(() => {
+    throw new UnknownEvidence("could not read the current holder of the approved controller role");
+  });
+  requireEvidence(
+    role.role === roleName &&
+      /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(role.holder) &&
+      holderStateOf(role) !== "gone" &&
+      role.handed_back !== true,
+    "Envoy did not name a current holder of the approved controller role"
+  );
+  return role.holder;
+}
+
+function dispatch(config: Coordination, args: string[], deadline: number) {
   const child = spawnSync("dispatch", args, {
     env: config.env,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout,
+    timeout: callTimeout(deadline),
+    killSignal: "SIGKILL",
     maxBuffer: maxArtifactBytes,
   });
   requireEvidence(
@@ -99,23 +154,33 @@ async function send(
   directory: string,
   request: Request,
   attempt: number,
-  timeout = callMs
+  controller: string,
+  deadline = Infinity
 ) {
   const { requestName, requestSlug, requestRef, outputName, outputRef } = namesFor(
     request,
     attempt
   );
-  const body = `${config.issue}: read the stored safe-delete test documents from the database serving ${request.readOrigin}, not the database serving the coordination issue unless it is also the database for this origin.
+  const {
+    origin,
+    controller: { podAccount },
+    database,
+  } = config.route;
+  const body = `${config.issue}: in the approved controller pod running as ${podAccount}, read the stored safe-delete test documents from the production Dispatch database serving ${request.readOrigin}. Never substitute another database, login or credential.
 
-The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Use only the approved connection serving ${request.readOrigin}; if no read route serves that origin, do not run the query. Set connection to the verified connection string.
+The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the Bash wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Run this guard at the top of the wrapper, before the guide's credential setup:
 
-Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the whole SQL file's SHA-256 and runs that file once in a read-only psql invocation: the before bound, the unchanged export SELECT, and the after bound. Save all three results as one stdout file; never reconstruct the bounds or reuse another invocation's results.
+\`\`\`bash
+${controllerConnectionGuard(database)}
+\`\`\`
+
+Keep the guide's password-file credential setup and cleanup for ${database.login}. Replace its final psql invocation and query here-document with the block below. It checks the whole SQL file's SHA-256 and runs that file once in a read-only psql invocation: the before bound, the unchanged export SELECT, and the after bound. Save all three results as one stdout file; never reconstruct the bounds or reuse another invocation's results.
 
 \`\`\`bash
 ${controllerReadRecipe(request.sqlSha256)}
 \`\`\`
 
-Upload ${outputName} as a new file on ${config.issue} on ${config.origin} using dispatch artifact --issue ${config.issue} --name ${outputName} --path <receipt-file>. Do not force or replace a version. The JSON file must have these fields:
+Upload ${outputName} as a new file on ${config.issue} on ${origin} using dispatch artifact --issue ${config.issue} --name ${outputName} --path <receipt-file>. Do not force or replace a version. The JSON file must have these fields:
 
 ${JSON.stringify({ schema, runId: request.runId, readOrigin: request.readOrigin, requestRef, outputRef, sqlSha256: request.sqlSha256 }, null, 2)}
 
@@ -133,22 +198,22 @@ Add psqlStatus from psql_status. Use the complete $d/stdout for stdoutBytes (wc 
     );
   const sent = dispatch(
     config,
-    ["send-to-agent", "--session", config.controller, "--delivery", "btw", "--body-file", path],
-    timeout
+    ["send-to-agent", "--session", controller, "--delivery", "btw", "--body-file", path],
+    deadline
   );
   requireEvidence(
-    sent.status === 0 && sent.stdout.toString("utf8").includes(`to session ${config.controller};`),
+    sent.status === 0 && sent.stdout.toString("utf8").includes(`to session ${controller};`),
     "the controller message was not accepted for the named session"
   );
 }
 
-async function publish(
+async function publishSql(
   config: Coordination,
   directory: string,
   request: Request,
   sql: string | Buffer,
   attempt: number,
-  timeout = callMs
+  deadline = Infinity
 ) {
   const names = namesFor(request, attempt);
   const path = join(directory, names.requestName);
@@ -166,7 +231,7 @@ async function publish(
       "--summary",
       `SHA-256 ${request.sqlSha256}; database origin ${request.readOrigin}`,
     ],
-    timeout
+    deadline
   );
   const stdout = uploaded.stdout.toString("utf8");
   requireEvidence(
@@ -177,7 +242,6 @@ async function publish(
       ),
     "Dispatch did not confirm version 1 of the requested SQL artifact"
   );
-  await send(config, directory, request, attempt, timeout);
 }
 
 async function readLocal(request: Request, sql: Buffer): Promise<Captured> {
@@ -258,13 +322,13 @@ function remoteOutput(
   config: Coordination,
   request: Request,
   attempt: number,
-  timeout: number
+  deadline: number
 ): Captured | undefined {
   const { outputSlug, outputName } = namesFor(request, attempt);
   const response = dispatch(
     config,
     ["doc-read", "--issue", config.issue, "--artifact", outputSlug, "--version", "1"],
-    timeout
+    deadline
   );
   if (response.status !== 0) {
     requireEvidence(
@@ -324,35 +388,186 @@ function remoteOutput(
   return { receipt, raw, artifactSha256: hash };
 }
 
-async function waitRemote(config: Coordination, directory: string, request: Request, sql: Buffer) {
-  const start = performance.now();
-  let resent = false;
-  let attempt = 1;
-  while (performance.now() - start < waitMs) {
-    const remaining = waitMs - (performance.now() - start);
-    const captured = remoteOutput(config, request, attempt, Math.min(callMs, Math.ceil(remaining)));
+interface Progress {
+  binding: string;
+  attempt: number;
+  phase: "publishing" | "sending" | "polling" | "unanswered" | "finished";
+  resent: boolean;
+}
+
+async function lockProgress(directory: string) {
+  const file = await open(
+    join(directory, "read-progress.lock"),
+    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    0o600
+  ).catch(() => {
+    throw new UnknownEvidence("could not open the private read progress lock");
+  });
+  try {
+    const stat = await file.stat();
+    requireEvidence(
+      stat.isFile() && (stat.mode & 0o077) === 0 && stat.uid === process.getuid?.(),
+      "the read progress lock is not a private regular file owned by this user"
+    );
+    const conflictExit = 3;
+    const result = spawnSync("flock", ["-n", "-E", String(conflictExit), "3"], {
+      stdio: ["ignore", "ignore", "ignore", file.fd],
+    });
+    requireEvidence(result.status !== conflictExit, "another read command holds this request");
+    requireEvidence(result.status === 0 && !result.error, "could not lock the read request");
+    return file;
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
+async function saveProgress(directory: string, progress: Progress) {
+  const pending = join(directory, `read-progress.${crypto.randomUUID()}.json`);
+  await putJson(pending, progress);
+  await rename(pending, join(directory, "read-progress.json"));
+}
+
+async function sendAttempt(
+  config: Coordination,
+  directory: string,
+  request: Request,
+  progress: Progress,
+  controller: string,
+  deadline = Infinity
+) {
+  progress.phase = "sending";
+  await saveProgress(directory, progress);
+  try {
+    await send(config, directory, request, progress.attempt, controller, deadline);
+  } catch {
+    throw new UnknownEvidence("controller delivery was not confirmed; run production-read-wait.sh");
+  }
+  progress.phase = "polling";
+  await saveProgress(directory, progress);
+}
+
+async function publishAttempt(
+  config: Coordination,
+  directory: string,
+  request: Request,
+  sql: string | Buffer,
+  progress: Progress,
+  controller: string,
+  deadline = Infinity
+) {
+  progress.phase = "publishing";
+  await saveProgress(directory, progress);
+  await publishSql(config, directory, request, sql, progress.attempt, deadline);
+  await sendAttempt(config, directory, request, progress, controller, deadline);
+}
+
+async function readProgress(directory: string, binding: string): Promise<Progress> {
+  const value: unknown = JSON.parse(
+    (await readPrivateFile(join(directory, "read-progress.json"))).toString("utf8")
+  );
+  requireEvidence(
+    record(value) &&
+      value.binding === binding &&
+      typeof value.attempt === "number" &&
+      Number.isInteger(value.attempt) &&
+      value.attempt >= 1 &&
+      value.attempt <= lastAttempt &&
+      (value.phase === "publishing" ||
+        value.phase === "polling" ||
+        value.phase === "unanswered" ||
+        value.phase === "sending" ||
+        value.phase === "finished") &&
+      typeof value.resent === "boolean",
+    "the saved wait state does not belong to this request"
+  );
+  return { binding, attempt: value.attempt, phase: value.phase, resent: value.resent };
+}
+
+async function waitRemote(
+  config: Coordination,
+  directory: string,
+  request: Request,
+  sql: Buffer,
+  progress: Progress,
+  deadline: number
+) {
+  requireEvidence(
+    progress.phase !== "publishing",
+    "SQL publication was not confirmed; start a new run directory"
+  );
+  requireEvidence(
+    progress.phase === "polling" || progress.phase === "sending",
+    "there is no controller answer pending for this request"
+  );
+  let sawMissing = false;
+  while (remaining(deadline) > 0) {
+    const { attempt } = progress;
+    const captured = remoteOutput(config, request, attempt, deadline);
     if (captured !== undefined) {
-      if (captured.receipt.retry === null || attempt === 4) return { captured, attempt };
-      if (remaining < 2 * callMs) break;
-      console.error(
-        `psql reported ${captured.receipt.retry}; requesting another read (${attempt} of 3 retries)`
+      const { retry } = captured.receipt;
+      if (retry === null || attempt === lastAttempt) return { captured, attempt };
+      const cooldown = retry === "connection_limit" ? connectionCooldownMs : 0;
+      requireEvidence(
+        remaining(deadline) > cooldown + 3 * callMs,
+        `not enough time to retry ${retry}; run production-read-wait.sh again`
       );
-      await publish(config, directory, request, sql, ++attempt);
-    } else if (!resent && remaining <= waitMs / 2 && remaining > callMs) {
-      await send(config, directory, request, attempt);
-      resent = true;
+      if (cooldown > 0) await Bun.sleep(cooldown);
+      const controller = await controllerFor(config, deadline);
+      requireEvidence(
+        remaining(deadline) > 2 * callMs,
+        `not enough time to retry ${retry}; run production-read-wait.sh again`
+      );
+      console.error(
+        `psql reported ${retry}; requesting another read (${attempt} of ${lastAttempt - 1} retries)`
+      );
+      progress.attempt += 1;
+      await publishAttempt(config, directory, request, sql, progress, controller, deadline);
+      sawMissing = false;
+      continue;
     }
-    const delay = Math.min(5_000, waitMs - (performance.now() - start));
+    sawMissing = true;
+    const delay = Math.min(5_000, remaining(deadline));
     if (delay > 0) await Bun.sleep(delay);
   }
-  throw new UnknownEvidence("the controller did not answer with a usable read within 15 minutes");
+  requireEvidence(sawMissing, "the wait expired without checking the current attempt's output");
+  requireEvidence(
+    progress.phase !== "sending",
+    "controller delivery was not confirmed and no answer arrived; run production-read-wait.sh again"
+  );
+  progress.phase = "unanswered";
+  await saveProgress(directory, progress);
+  throw new UnknownEvidence("the controller did not answer");
+}
+
+async function saveCaptured(
+  directory: string,
+  outputSlug: string,
+  request: Request,
+  captured: Captured,
+  attempt: number
+) {
+  const receipt = readReceipt(captured.receipt, request, attempt);
+  await writeFile(join(directory, `${outputSlug}.stdout`), captured.raw, {
+    flag: "wx",
+    mode: 0o600,
+  });
+  await putJson(join(directory, `${outputSlug}.receipt.json`), {
+    attempt,
+    receipt,
+    artifactSha256: captured.artifactSha256,
+  });
+  return receipt;
 }
 
 async function main() {
-  const [command, arg, extra] = process.argv.slice(2);
+  const deadline = performance.now() + waitMs;
+  const [command, ...argv] = process.argv.slice(2);
+  const resend = command === "request" && argv[0] === "--resend";
+  const [arg, extra] = resend ? argv.slice(1) : argv;
   requireEvidence(
     extra === undefined && (command === "request" || command === "wait"),
-    "use production-read-request.sh [scenario.json] or production-read-wait.sh [output-slug]"
+    "use production-read-request.sh [--resend] [scenario.json] or production-read-wait.sh [output-slug]"
   );
   requireEvidence(
     process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
@@ -370,45 +585,98 @@ async function main() {
       scenario.origin === readOrigin(process.env.DISPATCH_URL, scenario.mode),
     "the recorded scenario mode or origin differs from the read environment"
   );
-  const config = scenario.mode === "test" ? undefined : coordination(scenario);
-  if (command === "request") {
+  const config = scenario.mode === "deployment" ? await coordination(scenario) : undefined;
+  if (command === "request" && !resend) {
+    const controller = config === undefined ? undefined : await controllerFor(config);
     const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
     const sql = sqlFor(scenario);
-    await writeFile(join(directory, "doc-updates-read.sql"), sql, { flag: "wx", mode: 0o600 });
-    if (config !== undefined) await publish(config, directory, request, sql, 1);
-    await putJson(join(directory, "read-request.json"), {
-      ...request,
-      coordinationOrigin: config?.origin ?? null,
-    });
+    const lock = config !== undefined ? await lockProgress(directory) : undefined;
+    try {
+      await writeFile(join(directory, "doc-updates-read.sql"), sql, { flag: "wx", mode: 0o600 });
+      const coordinationOrigin = config?.route.origin ?? null;
+      await putJson(join(directory, "read-request.json"), { ...request, coordinationOrigin });
+      if (config !== undefined && controller !== undefined) {
+        await publishAttempt(
+          config,
+          directory,
+          request,
+          sql,
+          {
+            binding: digest(JSON.stringify({ request, coordinationOrigin })),
+            attempt: 1,
+            phase: "publishing",
+            resent: false,
+          },
+          controller
+        );
+      }
+    } finally {
+      await lock?.close();
+    }
     console.log(namesFor(request, 1).outputSlug);
     return;
   }
 
+  requireEvidence(
+    !resend || config !== undefined,
+    "only a production controller request can be resent"
+  );
   const { request, coordinationOrigin, outputSlug, sql } = await requestIn(
     directory,
     scenario,
     scenarioSha256,
-    arg
+    command === "wait" ? arg : undefined
   );
   requireEvidence(
-    request.issue === (config?.issue ?? null) && coordinationOrigin === (config?.origin ?? null),
+    request.issue === (config?.issue ?? null) &&
+      coordinationOrigin === (config?.route.origin ?? null),
     "the coordination issue or origin changed after the read request"
   );
-  const { captured, attempt } =
-    config === undefined
-      ? { captured: await readLocal(request, sql), attempt: 1 }
-      : await waitRemote(config, directory, request, sql);
-  const receipt = readReceipt(captured.receipt, request, attempt);
-  await writeFile(join(directory, `${outputSlug}.stdout`), captured.raw, {
-    flag: "wx",
-    mode: 0o600,
-  });
-  await putJson(join(directory, `${outputSlug}.receipt.json`), {
-    attempt,
-    receipt,
-    artifactSha256: captured.artifactSha256,
-  });
-  requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
+  if (config === undefined) {
+    const receipt = await saveCaptured(
+      directory,
+      outputSlug,
+      request,
+      await readLocal(request, sql),
+      1
+    );
+    requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
+    return;
+  }
+
+  const lock = await lockProgress(directory);
+  try {
+    const progress = await readProgress(
+      directory,
+      digest(JSON.stringify({ request, coordinationOrigin }))
+    );
+    if (resend) {
+      requireEvidence(!progress.resent, "the controller resend has already been used");
+      requireEvidence(
+        progress.phase === "unanswered",
+        "there is no unanswered wait for this request"
+      );
+      const controller = await controllerFor(config);
+      progress.resent = true;
+      await sendAttempt(config, directory, request, progress, controller);
+      console.log(outputSlug);
+      return;
+    }
+    const { captured, attempt } = await waitRemote(
+      config,
+      directory,
+      request,
+      sql,
+      progress,
+      deadline
+    );
+    const receipt = await saveCaptured(directory, outputSlug, request, captured, attempt);
+    progress.phase = "finished";
+    await saveProgress(directory, progress);
+    requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
+  } finally {
+    await lock.close();
+  }
 }
 
 try {

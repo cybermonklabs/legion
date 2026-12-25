@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { hostname } from "node:os";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { devSignInPath, sessionCookieFrom } from "../api";
 import {
@@ -14,6 +15,7 @@ import {
   releaseCommitPattern,
   type Scenario,
 } from "./production-read-evidence";
+import { type ProductionRoute, productionRouteIn } from "./production-route";
 
 const controls: readonly Control[] = [
   "none",
@@ -26,13 +28,6 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const timeout = 15_000;
 
 type Release = { tag: string; digest: string };
-type Kubernetes = {
-  context: string;
-  namespace: string;
-  deployment: string;
-  selector: string;
-  container: string;
-};
 type Preflight = {
   context: SafeDeleteScenarioContext;
   mode: Scenario["mode"];
@@ -62,6 +57,9 @@ async function checkHealth(origin: string, project: string, mode: Scenario["mode
       "/healthz does not report an allowed delete flag for this mode and project"
     );
   }
+  if (mode === "deployment" && (!Array.isArray(body.fleet_pods) || body.fleet_pods.length === 0)) {
+    throw new ScenarioSetupError("UNKNOWN: /healthz reported no production fleet pods");
+  }
   return {
     commit: body.commit,
     document_delete: body.document_delete,
@@ -79,8 +77,19 @@ async function checkHealth(origin: string, project: string, mode: Scenario["mode
   };
 }
 
-function readKubernetes(kube: Kubernetes, env: NodeJS.ProcessEnv) {
-  const command = ["--context", kube.context, "--namespace", kube.namespace, "get"];
+function readKubernetes(env: NodeJS.ProcessEnv, kube: ProductionRoute["kube"]) {
+  const host = hostname();
+  if (host !== kube.host) {
+    throw new ScenarioSetupError("Run the production pod read from the approved host");
+  }
+  const {
+    context,
+    namespace,
+    deployment: deploymentName,
+    selector,
+    container: containerName,
+  } = kube;
+  const command = ["--context", context, "--namespace", namespace];
   const childEnv = { ...env };
   delete childEnv.DISPATCH_CHECK_BEARER;
   function kubectl<T>(args: string[]): T {
@@ -94,10 +103,19 @@ function readKubernetes(kube: Kubernetes, env: NodeJS.ProcessEnv) {
         })
       ) as T;
     } catch {
-      throw new ScenarioSetupError("kubectl could not read the selected deployment or pods");
+      throw new ScenarioSetupError("kubectl could not read the production identity or pod roster");
     }
   }
-  const deployment = kubectl<{ spec?: { replicas: number } }>(["deployment", kube.deployment]);
+  const identity = kubectl<{ status?: { userInfo?: { username?: string } } }>(["auth", "whoami"])
+    .status?.userInfo?.username;
+  if (identity !== kube.identity) {
+    throw new ScenarioSetupError("kubectl must authenticate as the approved production identity");
+  }
+  const deployment = kubectl<{ spec?: { replicas: number } }>([
+    "get",
+    "deployment",
+    deploymentName,
+  ]);
   type Pod = {
     metadata: { name: string; deletionTimestamp?: string };
     status?: {
@@ -105,15 +123,28 @@ function readKubernetes(kube: Kubernetes, env: NodeJS.ProcessEnv) {
       containerStatuses?: { name: string; imageID: string; ready: boolean }[];
     };
   };
-  const { items } = kubectl<{ items?: Pod[] }>(["pods", "-l", kube.selector]);
+  const { items } = kubectl<{ items?: Pod[] }>(["get", "pods", "-l", selector]);
   const pods = items
     ?.filter((pod) => pod.metadata.deletionTimestamp === undefined)
     .map((pod) => {
-      const container = pod.status?.containerStatuses?.find(({ name }) => name === kube.container);
+      const container = pod.status?.containerStatuses?.find(({ name }) => name === containerName);
       const digest = /(?:^|@)(sha256:[0-9a-f]{64})$/u.exec(container?.imageID ?? "")?.[1];
       return { name: pod.metadata.name, phase: pod.status?.phase, digest, ready: container?.ready };
     });
-  return { ...kube, replicas: deployment.spec?.replicas, pods };
+  if (!pods?.length) {
+    throw new ScenarioSetupError("UNKNOWN: the production selector matched no live pods");
+  }
+  return {
+    host,
+    identity,
+    context,
+    namespace,
+    deployment: deploymentName,
+    selector,
+    container: containerName,
+    replicas: deployment.spec?.replicas,
+    pods,
+  };
 }
 
 function answerLine(response: Response | undefined): string {
@@ -271,19 +302,12 @@ export async function prepareSafeDeleteRun(
       s1: release("S1"),
       s2: { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) },
     };
-    const name = /^[a-z0-9][a-z0-9.-]*$/u;
-    const kubernetes = staging
-      ? { context: "none", skipped: true }
-      : readKubernetes(
-          {
-            context: take("DISPATCH_CHECK_KUBE_CONTEXT", /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]*$/u),
-            namespace: take("DISPATCH_CHECK_KUBE_NAMESPACE", name),
-            deployment: take("DISPATCH_CHECK_KUBE_DEPLOYMENT", name),
-            selector: take("DISPATCH_CHECK_KUBE_SELECTOR", /^[a-zA-Z0-9][a-zA-Z0-9._/=,()! -]*$/u),
-            container: take("DISPATCH_CHECK_KUBE_CONTAINER", name),
-          },
-          env
-        );
+    const route = staging ? undefined : await productionRouteIn(env);
+    if (route !== undefined && origin !== route.origin) {
+      throw new ScenarioSetupError("DISPATCH_URL must match the approved production route");
+    }
+    const kubernetes =
+      route === undefined ? { context: "none", skipped: true } : readKubernetes(env, route.kube);
     const health = await checkHealth(origin, project, mode);
     deployment = {
       health,

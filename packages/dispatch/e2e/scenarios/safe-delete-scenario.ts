@@ -69,6 +69,9 @@ type DocumentEvidence = {
   writeReceipts: string[];
   storage: "PENDING";
 };
+type IneligibleDocument = Pick<DocumentEvidence, "path" | "artifactId" | "issueKey" | "checks"> & {
+  storage: "NOT_RUN";
+};
 
 function responseCode(body: { code?: unknown } | undefined): string | undefined {
   const code = body?.code;
@@ -474,13 +477,40 @@ async function clickWrite(
 async function runSurface(
   browser: Browser,
   site: SafeDeleteScenarioContext,
-  path: "page" | "cli"
-): Promise<DocumentEvidence> {
+  path: "page" | "cli",
+  staging: boolean
+): Promise<DocumentEvidence | IneligibleDocument> {
   const name = `Delete check ${path} ${site.runId}`;
   const target = await prepare(site, name);
   const { artifactId, issueKey, address } = target;
   const route = `/api/v1/artifacts/${artifactId}`;
   const textRoute = `${route}/text`;
+  const checks: Check[] = [];
+  const mark = (name: string, passed: boolean, observed: string) =>
+    checks.push({ name, passed, observed });
+  const reading = () => api<LiveText>(site, textRoute);
+  const original = await reading();
+  if (original.status !== 200 || original.body?.delete_count !== 0) {
+    throw new ScenarioSetupError(
+      `${path}: initial scratch document read did not show count 0 (${answerLine(original)})`
+    );
+  }
+  if (original.body.document_delete !== true) {
+    if (
+      staging &&
+      original.body.document_delete === false &&
+      typeof original.body.markdown === "string"
+    ) {
+      mark(
+        "selected document permits delete",
+        false,
+        `${answerLine(original)}; count ${original.body.delete_count}; document_delete: ${original.body.document_delete}`
+      );
+      return { path, artifactId, issueKey, checks, storage: "NOT_RUN" };
+    }
+    throw new ScenarioSetupError(`${path}: scratch document did not report delete enabled`);
+  }
+
   const texts = {
     A: `A-${artifactId}`,
     B: `B-${artifactId}`,
@@ -488,21 +518,6 @@ async function runSurface(
     D: `D-${artifactId}`,
     E: `E-${artifactId}`,
   };
-  const checks: Check[] = [];
-  const mark = (name: string, passed: boolean, observed: string) =>
-    checks.push({ name, passed, observed });
-  const reading = () => api<LiveText>(site, textRoute);
-  const original = await reading();
-  if (
-    original.status !== 200 ||
-    original.body?.delete_count !== 0 ||
-    original.body.document_delete !== true
-  ) {
-    throw new ScenarioSetupError(
-      `${path}: scratch document is not live with count 0 and delete enabled`
-    );
-  }
-
   const writer = await openBearerContext(browser, {
     origin: site.origin,
     bearer: site.bearer,
@@ -825,10 +840,18 @@ async function runSurface(
 export async function runSafeDeleteScenario<T>(
   browser: Browser,
   site: SafeDeleteScenarioContext,
+  staging: boolean,
   observe: (document: DocumentEvidence) => Promise<T>
-): Promise<[T, T]> {
-  const page = await observe(await runSurface(browser, site, "page"));
-  return [page, await observe(await runSurface(browser, site, "cli"))];
+): Promise<
+  | { documents: [T, T]; ineligible?: never }
+  | { documents: [IneligibleDocument] | [T, IneligibleDocument]; ineligible: true }
+> {
+  const page = await runSurface(browser, site, "page", staging);
+  if (page.storage === "NOT_RUN") return { documents: [page], ineligible: true };
+  const observedPage = await observe(page);
+  const cli = await runSurface(browser, site, "cli", staging);
+  if (cli.storage === "NOT_RUN") return { documents: [observedPage, cli], ineligible: true };
+  return { documents: [observedPage, await observe(cli)] };
 }
 
 export async function probeStagingSmokeProject(

@@ -26,11 +26,9 @@ Revoke the bearer when the check ends.
 The first command records the releases named by `DISPATCH_CHECK_S1_TAG`, `DISPATCH_CHECK_S1_DIGEST`, `DISPATCH_CHECK_S2_TAG`, and `DISPATCH_CHECK_S2_DIGEST`.
 Set `DISPATCH_CHECK_S2_COMMIT` to the full commit from the same release record as `DISPATCH_CHECK_S2_DIGEST`, not to a commit read from `/healthz`.
 The run stops unless the reported server and fleet commits, each pod's reported commit, and each ready pod's image digest match that release.
-It reads the live fleet using `DISPATCH_CHECK_KUBE_CONTEXT`, `DISPATCH_CHECK_KUBE_NAMESPACE`, `DISPATCH_CHECK_KUBE_SELECTOR`, `DISPATCH_CHECK_KUBE_DEPLOYMENT`, and `DISPATCH_CHECK_KUBE_CONTAINER`.
-Set those inputs for the chosen deployment, not for a different fleet.
-Set `DISPATCH_CHECK_READ_ORIGIN` to the same deployment origin, `DISPATCH_CHECK_READ_CONTROLLER` to the session that can read that deployment's database, and `DISPATCH_CHECK_READ_ISSUE` to the issue that will hold the request and answer.
-Commands 2 and 3 use the operator's regular Dispatch and Envoy credentials for coordination, not the check bearer.
-If coordination uses a different Dispatch deployment, set `DISPATCH_CHECK_COORDINATION_URL` to that origin.
+For production, download the [version 1 route profile](dispatch://INFRA-9179/artifact/i8-production-route-json@v1) for the [approved I8 route](dispatch://INFRA-9179/artifact/plan-md@v98#b-i8-production-read). Preserve its bytes, set its permissions to 600, and set `DISPATCH_CHECK_PRODUCTION_ROUTE_FILE` to its absolute path. Commands 1 through 3 verify its SHA-256 before using the route. `DISPATCH_URL` must match the profile.
+Run command 1 from the host named in the profile. It checks the authenticated Kubernetes user with `kubectl auth whoami` before reading pods. Command 2 asks the current Envoy holder of the profile's controller role to read with the PostgreSQL login in the profile. Neither command accepts per-field route overrides.
+Set `DISPATCH_CHECK_READ_ISSUE` to the issue that will hold the request and answer. Commands 2 and 3 use the operator's Dispatch and Envoy credentials, not the check bearer.
 
 From `packages/dispatch`, run the following four commands in order:
 
@@ -42,8 +40,19 @@ test "$status" -eq 4 && bash e2e/acceptance/production-read-request.sh &&
 ```
 
 The first command does not run a database query itself.
-Exit 4 means the scenario finished and the PostgreSQL read is pending.
-Exit 2 means setup or the scenario failed; do not run the other commands.
+Exit 4 means the production scenario passed and the PostgreSQL read is pending.
+Exit 2 means setup or the scenario failed; do not run the other commands. A completed scenario with a failed check still saves `scenario.json`. When no production pods match, the first command prints `UNKNOWN` and exits 2.
+In production, command 3 waits up to 15 minutes without resending. Only after it exits 3 with `UNKNOWN: the controller did not answer`, run this once with the same private directory:
+
+```bash
+bash e2e/acceptance/production-read-request.sh --resend "$DISPATCH_CHECK_DIR/scenario.json" &&
+  bash e2e/acceptance/production-read-wait.sh &&
+  bun e2e/acceptance/decode-updates.ts --from-artifact
+```
+
+A nonzero PostgreSQL receipt that reports a connection limit or statement timeout can start a fresh read, up to three retries across the run. A connection-limit retry waits at least 30 seconds. If a retryable receipt arrives too late for another attempt, rerun command 3 without `--resend`. Other failures do not start another read.
+Production read commands use `flock` to serialize access to the saved request. An interrupted command releases the lock when its process exits.
+If message delivery was not confirmed, run command 3 again. It can recover the reply for that attempt without sending another message. If SQL publication was not confirmed, start a new run directory.
 The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.
 The export reads a checkpoint's position, never its contents.
 The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.
@@ -56,10 +65,12 @@ A retained fold that contains garbage-collected content gives `UNKNOWN`: Postgre
 For a staging smoke, set `DISPATCH_URL` to staging and set `DISPATCH_CHECK_PROJECT` to the selected scratch project.
 Set `DISPATCH_CHECK_OTHER_PROJECT` to a different project in which the staging personal bearer can write.
 Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to select staging mode. It verifies the release against `/healthz` and the fleet, and records that it did not read Kubernetes.
+Staging does not read the production route profile.
 Run only `production-delete-check.sh`, once with the staging flag `project:<DISPATCH_CHECK_PROJECT>` and once with `on`, each in a new private directory.
 The page delete returns 204; the CLI requests a recipients envelope and gets 200. Each then reads 410, restores with 200, and reads the exact pre-delete text.
 The document in the other project must refuse delete and restore with 409 when the flag excludes it. When the flag is `on`, the CLI deletes and restores it and checks the exact text.
 The command writes `staging-smoke.json` with `PASS` and exits 0 if all checks hold, or writes `FAIL` and the reasons and exits 1 if a behavior check fails. Setup errors exit 2.
+If a selected document's successful initial read reports `document_delete: false`, that is a behavior failure, not a setup error.
 Staging makes no database request. Commands 2 through 4 refuse staging mode and staging records.
 On the private stack, `//packages/dispatch:e2e_safe_delete_staging_project` and `//packages/dispatch:e2e_safe_delete_staging_on` exercise both settings in Chromium.
 

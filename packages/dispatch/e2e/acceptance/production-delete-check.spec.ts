@@ -16,6 +16,8 @@ import {
   UnknownEvidence,
 } from "./production-read-evidence";
 
+class ScenarioCheckError extends Error {}
+
 async function compactDocument(origin: string, bearer: string, artifactId: string) {
   const response = await fetch(new URL(`/api/v1/artifacts/${artifactId}/_test/compact`, origin), {
     method: "POST",
@@ -56,26 +58,31 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     );
     let revoked: number | undefined;
     const run = async () => {
-      const documents = await runSafeDeleteScenario(browser, context, async (document) => {
-        if (compact) {
-          if (document.writeReceipts.length < 2) {
-            throw new ScenarioSetupError("The compaction case did not write multiple updates");
+      const surfaces = await runSafeDeleteScenario(
+        browser,
+        context,
+        mode === "staging",
+        async (document) => {
+          if (compact) {
+            if (document.writeReceipts.length < 2) {
+              throw new ScenarioSetupError("The compaction case did not write multiple updates");
+            }
+            await compactDocument(context.origin, context.bearer, document.artifactId);
+            document.checks.push({
+              name: "compaction hook accepted",
+              passed: true,
+              observed: "HTTP 204",
+            });
           }
-          await compactDocument(context.origin, context.bearer, document.artifactId);
-          document.checks.push({
-            name: "compaction hook accepted",
-            passed: true,
-            observed: "HTTP 204",
-          });
+          return {
+            ...document,
+            storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage,
+          };
         }
-        return {
-          ...document,
-          storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage,
-        };
-      });
+      );
       const { health } = deployment;
       const smoke =
-        otherProject === undefined
+        otherProject === undefined || surfaces.ineligible
           ? undefined
           : {
               project: otherProject,
@@ -85,9 +92,9 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
                 otherProject
               ),
             };
-      return { documents, smoke };
+      return { ...surfaces, smoke };
     };
-    const { documents, smoke } = await run().finally(async () => {
+    const { documents, ineligible, smoke } = await run().finally(async () => {
       revoked = await revoke?.();
     });
     if (revoked !== undefined) {
@@ -111,17 +118,39 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
       documents,
     };
     const recordPath = join(directory, mode === "staging" ? "staging-smoke.json" : "scenario.json");
-    const result =
-      smoke === undefined
+    const result = ineligible
+      ? {
+          ...scenario,
+          otherProject,
+          verdict: "FAIL",
+          reasons: documents.flatMap(({ path, checks }) =>
+            checks
+              .filter(({ passed }) => !passed)
+              .map(({ name, observed }) => `${path}: ${name} (${observed})`)
+          ),
+        }
+      : smoke === undefined
         ? readScenario(scenario)
         : stagingSmokeRecord(scenario, smoke.observation, smoke.project);
     await writeFile(recordPath, `${JSON.stringify(result, null, 2)}\n`, {
       flag: "wx",
       mode: 0o600,
     });
+    if (mode === "deployment" || (mode === "test" && control === "none")) {
+      for (const { path, checks } of result.documents) {
+        const failed = checks.find(({ passed }) => !passed);
+        if (failed !== undefined) {
+          throw new ScenarioCheckError(
+            `Scenario check failed: ${path}: ${failed.name}. See scenario.json.`
+          );
+        }
+      }
+    }
   } catch (error) {
     const message =
-      error instanceof ScenarioSetupError || error instanceof UnknownEvidence
+      error instanceof ScenarioSetupError ||
+      error instanceof UnknownEvidence ||
+      error instanceof ScenarioCheckError
         ? error.message
         : "Scenario could not finish";
     await writeFile(join(directory, "scenario-error.txt"), `${message}\n`, {
