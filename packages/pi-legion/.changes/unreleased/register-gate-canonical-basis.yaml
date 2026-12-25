@@ -1,3 +1,5 @@
 kind: Fixed
 body: |-
   `register_gate` resolves a `dispatch://` basis by its document slug, even when the slug looks like a full document ID.
+  Gate and plan registrations verify a full document ID against its issue. A gate basis must be owned by a Dispatch ancestor of the issue being registered.
+  Registration requires a connection to Dispatch to verify the document owner.

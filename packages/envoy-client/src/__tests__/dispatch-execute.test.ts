@@ -14237,6 +14237,12 @@ describe("executeDispatchTool", () => {
         requests.push(`${init?.method ?? "GET"} ${pathname}`);
         const preflight = uploadPreflight(url, init);
         if (preflight !== undefined) return preflight;
+        if (
+          (init?.method ?? "GET") === "GET" &&
+          pathname.startsWith("/api/v1/issues/DSP-42/artifacts/")
+        ) {
+          return response({ code: "ARTIFACT_NOT_FOUND", error: "No artifact has this slug." }, 404);
+        }
         if (pathname !== "/api/v1/issues/DSP-42/artifacts") {
           throw new Error(`unexpected request: ${pathname}`);
         }
@@ -17385,6 +17391,9 @@ describe("executeDispatchTool", () => {
     const bodies: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
+      if (target.pathname === `/api/v1/comments/${parent}`) {
+        return response({ comment: { id: parent, issue_key: "DSP-1" }, replies: [] });
+      }
       if (target.pathname !== "/api/v1/issues/DSP-1/comments") {
         throw new Error(`unexpected request: ${target.pathname}`);
       }
@@ -17418,6 +17427,9 @@ describe("executeDispatchTool", () => {
     const bodies: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
+      if (target.pathname === `/api/v1/asks/${askID}`) {
+        return response({ ask: { id: askID, issue_key: "DSP-1" }, replies: [] });
+      }
       if (target.pathname !== "/api/v1/issues/DSP-1/comments") {
         throw new Error(`unexpected request: ${target.pathname}`);
       }
@@ -23313,7 +23325,7 @@ test("an issue document reference resolves to the document's id as the Dispatch 
     ["notes-md", id, true],
     ["notes.md", id, true],
   ] as const) {
-    expect(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(expected);
+    expect<string>(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(expected);
     expect(requests.splice(0)).toEqual([
       "/api/v1/issues/DSP-42?referenced_by_count=none",
       ...(inventory ? [issueDocumentInventory] : []),
@@ -23325,7 +23337,6 @@ test("an issue document reference resolves to the document's id as the Dispatch 
   expect(requests).toEqual([
     "/api/v1/issues/DSP-42?referenced_by_count=none",
     issueDocumentInventory,
-    "/api/v1/issues/DSP-42/artifacts/plan.md",
   ]);
 });
 
@@ -23363,7 +23374,7 @@ test("the issue document helper distinguishes a bare collision from an exact can
   ]);
   const canonical = parseDispatchRef("dispatch://DSP-42/artifact/spec-v2");
   if (canonical === null) throw new Error("the fixture's canonical document reference is invalid");
-  expect(await resolveIssueDocumentId(client, "DSP-42", canonical)).toBe("artifact-v2");
+  expect<string>(await resolveIssueDocumentId(client, "DSP-42", canonical)).toBe("artifact-v2");
   expect(requests.splice(0)).toEqual(["/api/v1/issues/DSP-42?referenced_by_count=none"]);
   for (const [reference, expected] of [
     ["spec v2", "artifact-v2"],
@@ -23371,7 +23382,7 @@ test("the issue document helper distinguishes a bare collision from an exact can
     [id, id],
     ["spec", "artifact-spec"],
   ] as const) {
-    expect(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(expected);
+    expect<string>(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(expected);
   }
   await expect(resolveIssueDocumentId(client, "DSP-42", "draft.md")).rejects.toThrow(
     '"draft.md" names 2 documents on issue DSP-42: draft.md (artifact-draft), draft.md (artifact-draft-2). Use a full document ID or a dispatch:// document reference.'
@@ -23438,7 +23449,7 @@ test("the open ask block test refuses another caller in that caller's own words"
   const open = clientWith("open");
   const resolved = await resolveIssueDocument(open, "DSP-42", "spec");
   expect(resolved.issue?.key).toBe("DSP-42");
-  expect(resolved.artifact.id).toBe("artifact-42");
+  expect<string>(resolved.artifact.id).toBe("artifact-42");
   const refusal = await refuseOpenDecisionBlocks(open, resolved, words).then(
     () => "",
     (error: Error) => error.message

@@ -39,6 +39,8 @@ function fixture(
   const metadata: string[] = [];
   const payloads: string[] = [];
   const writes: { path: string; document?: string | undefined }[] = [];
+  const replies: unknown[] = [];
+  const anchors: unknown[] = [];
   const questions: string[] = [];
   const data = (row: Row) => ({
     ...artifactBody(row.name),
@@ -68,7 +70,9 @@ function fixture(
     if (req.method === "POST" || req.method === "DELETE" || req.method === "PATCH") {
       const body = req.method === "DELETE" ? undefined : await req.json();
       writes.push({ path, document: body?.anchor?.artifact });
+      if (body?.anchor !== undefined) anchors.push(body.anchor);
       if (typeof body?.question === "string") questions.push(body.question);
+      if (body?.reply_to !== undefined || body?.ask_id !== undefined) replies.push(body);
       if (req.method === "DELETE") return new Response(null, { status: 204 });
       const ask = path.endsWith("/asks");
       const row = rows.find((item) => item.id === path.split("/")[4]);
@@ -192,7 +196,7 @@ function fixture(
     }
     return json({ code: "NOT_FOUND", error: "Unknown fixture route." }, 404);
   }) as typeof fetch;
-  return { fetchImpl, metadata, payloads, writes, questions };
+  return { fetchImpl, metadata, payloads, writes, questions, replies, anchors };
 }
 
 const context = { cwd: "/", env: {}, serverUrls: [url] };
@@ -259,7 +263,7 @@ function expectNoPayload(subject: ReturnType<typeof fixture>) {
 for (const owner of ["DSP-1", "DSP"]) {
   describe(`document selectors on ${owner}`, () => {
     for (const entry of entries) {
-      test.each(["live", "marked", "removed", "alias", "foreign"] as const)(
+      test.each(["live", "marked", "retired", "removed", "alias", "foreign"] as const)(
         `%s through ${entry}`,
         async (state) => {
           const foreign = owner === "DSP-1" ? "DSP-2" : "ALT";
@@ -268,7 +272,7 @@ for (const owner of ["DSP-1", "DSP"]) {
             id,
             slug: "brief-md",
             name: "Brief.md",
-            state: state === "marked" ? "marked" : "live",
+            state: state === "marked" || state === "retired" ? state : "live",
           };
           const slug = state === "alias" && entry !== "owner plus slug" ? id : row.slug;
           const other: Row =
@@ -300,7 +304,16 @@ for (const owner of ["DSP-1", "DSP"]) {
           );
           if (state === "marked") {
             await expect(result).rejects.toThrow("Brief.md is marked deleted");
-            expect(subject.writes).toEqual([]);
+            expectNoPayload(subject);
+          } else if (state === "retired") {
+            if (entry === "ref" || entry === "artifact") {
+              await result;
+              expect(subject.payloads).toEqual([`/api/v1/artifacts/${id}/text`]);
+              expect(subject.writes).toEqual([]);
+            } else {
+              await expect(result).rejects.toThrow(`Dispatch retired Brief.md (${id})`);
+              expectNoPayload(subject);
+            }
           } else if (state === "removed") {
             if (entry === "exported reader") await expect(result).resolves.toBe("not-found");
             else await expect(result).rejects.toThrow(/not found|no document/i);
@@ -377,8 +390,164 @@ describe("mixed selectors", () => {
       (failure: Error) => failure.message
     );
     expect(subject.writes).toEqual([]);
-    expect(refusal).toContain("anchor.artifact");
+    expect(refusal).toContain(`anchor.artifact ${id} names Live.md (${id})`);
+    expect(refusal).toContain(`--ref ${ref("DSP", id)} names Alias.md (${alias})`);
     expectNoPayload(subject);
+  });
+
+  test.each(["DSP-1", "DSP"])(
+    "a retired slug and a live title are ambiguous before deletion on %s",
+    async (owner) => {
+      const subject = fixture([
+        { owner, id, slug: "retired-slug", name: "Retired report.md", state: "retired" },
+        { owner, id: alias, slug: "live-slug", name: "retired-slug", state: "live" },
+      ]);
+      const message = await run(subject, "dispatch_artifact_delete", {
+        ...on(owner),
+        artifact: "retired-slug",
+      }).then(
+        () => "",
+        (failure: Error) => failure.message
+      );
+      expectNoPayload(subject);
+      expect(message).toContain(`Retired report.md (${id})`);
+      expect(message).toContain(`retired-slug (${alias})`);
+      expect(message).toContain(ref(owner, "retired-slug"));
+      expect(message).toContain(ref(owner, "live-slug"));
+    }
+  );
+
+  test.each([
+    ["reply_to", "comment", "reply_to"],
+    ["reply_to_ask", "ask", "ask_id"],
+  ] as const)(
+    "a %s link selects a document and verifies the item's parent",
+    async (field, kind, sentField) => {
+      const rows: readonly Row[] = [
+        { owner: "DSP", id, slug: "one", name: "One.md", state: "live" },
+        { owner: "DSP", id: alias, slug: "two", name: "Two.md", state: "live" },
+        {
+          owner: "ALT",
+          id: alias.toUpperCase(),
+          slug: "foreign",
+          name: "Foreign.md",
+          state: "live",
+        },
+      ];
+      const link = (owner: string, slug: string) => `${ref(owner, slug)}/${kind}/${third}#b-line-1`;
+      const reply = { project: "DSP", artifact: alias, body: "Reply to the named part." };
+      for (const [owner, slug] of [
+        ["DSP", "one"],
+        ["ALT", "foreign"],
+      ] as const) {
+        const conflict = fixture(rows, undefined, alias);
+        const outcome = await run(conflict, "dispatch_comment", {
+          ...reply,
+          [field]: link(owner, slug),
+        }).then(
+          () => "",
+          (failure: Error) => failure.message
+        );
+        expectNoPayload(conflict);
+        expect(outcome).toContain(link(owner, slug));
+      }
+      const wrong = fixture(rows, undefined, id);
+      const mismatch = await run(wrong, "dispatch_comment", {
+        ...reply,
+        [field]: link("DSP", "two"),
+      }).then(
+        () => "",
+        (failure: Error) => failure.message
+      );
+      expect(wrong.writes).toEqual([]);
+      expect(mismatch).toContain("another document");
+      const correct = fixture(rows, undefined, alias);
+      await run(correct, "dispatch_comment", { ...reply, [field]: link("DSP", "two") });
+      expect(correct.writes).toEqual([
+        { path: `/api/v1/artifacts/${alias}/comments`, document: undefined },
+      ]);
+      expect(correct.replies).toEqual([
+        expect.objectContaining({ [sentField]: third, reply_to_block: "line-1" }),
+      ]);
+      expect(correct.payloads).toContain(`/api/v1/${kind}s/${third}`);
+      const linkOnly = fixture(rows, undefined, alias);
+      await run(linkOnly, "dispatch_comment", {
+        body: reply.body,
+        [field]: link("DSP", "two").split("#")[0],
+      });
+      expect(linkOnly.writes).toEqual([
+        { path: `/api/v1/artifacts/${alias}/comments`, document: undefined },
+      ]);
+    }
+  );
+
+  test("an issue document ref without an anchor resolves metadata and sends no ask", async () => {
+    const subject = fixture([
+      { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "live" },
+    ]);
+    const document = ref("DSP-1", "brief-md");
+    const message = await run(subject, "dispatch_ask", {
+      ref: document,
+      question: "Can this proceed?",
+    }).then(
+      () => "",
+      (failure: Error) => failure.message
+    );
+    expectNoPayload(subject);
+    expect(subject.metadata.some((path) => path.startsWith("/api/v1/issues/DSP-1?"))).toBe(true);
+    expect(message).toContain(id);
+    expect(message).toContain("--anchor-json");
+    expect(message).toContain("--issue");
+  });
+
+  test.each([{ quote }, { mark_id: "known-ask-mark" }])(
+    "an issue document ref binds its explicit anchor to the resolved ID (%j)",
+    async (passage) => {
+      const subject = fixture([
+        { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "live" },
+      ]);
+      const result = await run(subject, "dispatch_ask", {
+        ref: ref("DSP-1", "brief-md"),
+        question: "Can this proceed?",
+        anchor: passage,
+      }).then(
+        () => undefined,
+        (failure: Error) => failure.message
+      );
+      expect(subject.writes).toEqual([{ path: "/api/v1/issues/DSP-1/asks", document: id }]);
+      expect(subject.anchors).toEqual([{ artifact: id, ...passage }]);
+      expect(result).toBeUndefined();
+    }
+  );
+
+  test("an explicit project ask anchor is not silently discarded", async () => {
+    const subject = fixture([
+      { owner: "DSP", id, slug: "brief-md", name: "Brief.md", state: "live" },
+    ]);
+    const message = await run(subject, "dispatch_ask", {
+      project: "DSP",
+      artifact: id,
+      question: "Can this proceed?",
+      anchor: { artifact: id },
+    }).then(
+      () => "",
+      (failure: Error) => failure.message
+    );
+    expectNoPayload(subject);
+    expect(message).toContain("quote");
+  });
+
+  test("an explicit issue keeps a separate document ref as a citation", async () => {
+    const subject = fixture([]);
+    const document = ref("DSP-2", "citation");
+    await run(subject, "dispatch_ask", {
+      issue: "DSP-1",
+      ref: document,
+      question: "Can this proceed?",
+    });
+    expect(subject.writes).toEqual([{ path: "/api/v1/issues/DSP-1/asks", document: undefined }]);
+    expect(subject.questions).toEqual([expect.stringContaining(document)]);
+    expect(subject.metadata).toEqual([]);
   });
 
   test("the block reader refuses an external issue and a ref into a different issue", async () => {

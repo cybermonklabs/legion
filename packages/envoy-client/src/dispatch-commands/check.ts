@@ -38,6 +38,7 @@ import {
   commentIdProblem,
   innerRefProblem,
   itemRefProblem,
+  itemReplyTo,
   messageArgumentId,
   messageArgumentProblem,
   messageIdOf,
@@ -181,6 +182,16 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       const message = optionalString(args, "message");
       if (message !== undefined && messageArgumentId(message) === undefined) {
         problems.push(messageArgumentProblem("message"));
+      }
+      break;
+    }
+    case "dispatch_ask": {
+      const anchor = asObject(args.anchor);
+      if (
+        anchor?.mark_id !== undefined &&
+        (anchor.quote !== undefined || anchor.occurrence !== undefined)
+      ) {
+        problems.push("anchor mark_id cannot be combined with quote or occurrence");
       }
       break;
     }
@@ -371,7 +382,10 @@ export function ownerConflictProblems(
     }
     if (
       ref.version !== undefined &&
-      (tool === "dispatch_comment" || tool === "dispatch_suggest" || tool === "dispatch_doc_edit")
+      (tool === "dispatch_comment" ||
+        tool === "dispatch_suggest" ||
+        tool === "dispatch_doc_edit" ||
+        (tool === "dispatch_ask" && refDocument !== undefined))
     ) {
       problems.push(
         `${command} acts on the live document, so the version ref ${refText} names would be dropped: drop its @v${ref.version}`
@@ -383,7 +397,12 @@ export function ownerConflictProblems(
       );
     }
   }
-  const projectOwned = project !== undefined || ref?.owner.kind === "project";
+  const projectOwned =
+    project !== undefined ||
+    ref?.owner.kind === "project" ||
+    (tool === "dispatch_comment" &&
+      (itemReplyTo(args, "reply_to")?.ref?.owner.kind === "project" ||
+        itemReplyTo(args, "reply_to_ask")?.ref?.owner.kind === "project"));
   if (tool === "dispatch_comment" && !projectOwned && optionalString(args, "quote") === undefined) {
     const document = artifact ?? (ref?.kind === "block" ? undefined : refDocument);
     if (document !== undefined) {
@@ -394,7 +413,7 @@ export function ownerConflictProblems(
   }
   if (tool === "dispatch_ask") {
     const anchor = asObject(args.anchor);
-    if (!projectOwned && artifact !== undefined && anchor === null) {
+    if (!projectOwned && artifact !== undefined && refDocument === undefined && anchor === null) {
       problems.push(
         `${command} opens the ask on the issue unless anchor quotes a document, so artifact ${artifact} would be dropped: add --anchor-json '${JSON.stringify({ artifact, quote: "<exact text>" })}' to ask about a passage of it, or drop --artifact`
       );
@@ -493,7 +512,11 @@ export async function resolveOwnerArguments(
   const versionFromRef =
     tool === "dispatch_doc_read" && args.version === undefined ? ref?.version : undefined;
   const refVersion = versionFromRef === undefined ? {} : { version: versionFromRef };
-  const ownerRef = refForOwner(tool, args, ref);
+  const ownerRef =
+    refForOwner(tool, args, ref) ??
+    (tool === "dispatch_comment"
+      ? (itemReplyTo(input, "reply_to")?.ref ?? itemReplyTo(input, "reply_to_ask")?.ref ?? null)
+      : null);
 
   if (issueArgument !== undefined && projectArgument !== undefined) {
     problems.push("exactly one of issue and project is required");
@@ -506,7 +529,7 @@ export async function resolveOwnerArguments(
       ownerRef?.owner.kind === "project" ? (ownerRef.artifact ?? ownerRef.id) : undefined;
     if (ownerRef?.owner.kind === "project" && ownerRef.owner.project !== projectArgument) {
       problems.push(
-        `project ${projectArgument} and ref ${optionalString(args, "ref")} name two owners; the ref acts on ${ownerRef.owner.project}`
+        `project ${projectArgument} and ref ${optionalString(args, "ref") ?? optionalString(args, "reply_to") ?? optionalString(args, "reply_to_ask")} name two owners; the ref acts on ${ownerRef.owner.project}`
       );
     }
     return {
@@ -537,8 +560,8 @@ export async function resolveOwnerArguments(
     const issue =
       typeof issueArgument === "string"
         ? canonicalExternalIssueRef(issueArgument)
-        : ref?.owner.kind === "issue"
-          ? ref.owner.issue
+        : ownerRef?.owner.kind === "issue"
+          ? ownerRef.owner.issue
           : undefined;
     return {
       args: {

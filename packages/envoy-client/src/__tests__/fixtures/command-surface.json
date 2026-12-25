@@ -271,7 +271,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2559,6 +2559,26 @@
         "preview": true
       },
       "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts/premortem-md",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
         {
           "method": "POST",
           "path": "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert",

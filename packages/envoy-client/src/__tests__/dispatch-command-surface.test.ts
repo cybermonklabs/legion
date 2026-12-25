@@ -102,6 +102,7 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
 }
 
 function answerFor(
+  tool: string,
   method: string,
   pathname: string,
   body?: unknown,
@@ -269,6 +270,7 @@ function answerFor(
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
     if (rest === "artifacts" && query.get("include_deleted") === "true") {
+      if (tool === "dispatch_artifact") return response(issueBody(segments[3]).artifacts);
       return response([
         ...issueBody(segments[3]).artifacts,
         { ...artifactBody("design.md"), id: OTHER_UUID, deleted_at: AT, deleted_by: actor },
@@ -297,6 +299,9 @@ function answerFor(
       return response(nodeStateBody("proposed", "settled"));
     }
     if (rest === "proposed") return response(proposedBody());
+    if (rest === "artifacts/premortem-md" && method === "GET") {
+      return response(artifactBody("premortem.md"));
+    }
     if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
       return response(premortemReportBody());
     }
@@ -646,7 +651,7 @@ test("every write reports recipients", async () => {
         const method = init?.method ?? "GET";
         const target = new URL(String(url));
         const pathname = target.pathname;
-        const answer = answerFor(method, pathname, init?.body, target.searchParams);
+        const answer = answerFor(call.tool, method, pathname, init?.body, target.searchParams);
         const records =
           method !== "GET" &&
           !pathname.includes("/markdown/") &&
@@ -710,7 +715,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
   const fetchImpl = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(String(url));
     requests.push(recordRequest(String(url), init));
-    return answerFor(init?.method ?? "GET", target.pathname, init?.body, target.searchParams);
+    return answerFor(tool, init?.method ?? "GET", target.pathname, init?.body, target.searchParams);
   });
   const run = await executeDispatchTool({
     tool,

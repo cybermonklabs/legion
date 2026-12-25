@@ -431,6 +431,15 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+filegroup(
+    name = "document_selection_sources",
+    srcs = glob(
+        ["extensions/**/*.ts", "src/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],

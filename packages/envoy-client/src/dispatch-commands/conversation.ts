@@ -410,23 +410,53 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
 }
 
 export async function commentCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input, documentOwner, resolveDocument, writePictures, issue } =
-    context;
-  const artifactReference = optionalString(args, "artifact");
+  const {
+    args,
+    client,
+    actor,
+    input,
+    documentOwner,
+    resolveDocument,
+    hasDocumentSelector,
+    writePictures,
+    issue,
+  } = context;
   const owner = documentOwner();
-  const resolved =
-    owner.kind === "project" || artifactReference === undefined
-      ? owner.kind === "project"
-        ? await resolveDocument(owner, artifactReference)
-        : undefined
-      : await resolveDocument(owner, artifactReference);
+  const resolved = hasDocumentSelector
+    ? await resolveDocument(owner, optionalString(args, "artifact"))
+    : undefined;
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
   const replyTo = itemReplyTo(args, "reply_to");
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
+  const commentID =
+    replyTo?.ref === undefined
+      ? replyTo?.id
+      : await resolveIdPrefix(input.tool, "comment", replyTo.id, refOwnerName(replyTo.ref), () =>
+          resolved?.owner.kind === "project"
+            ? client.getArtifactComments(resolved.artifact.id)
+            : client.getComments(issue())
+        );
   const replyToAsk =
     replyToAskTarget === undefined
       ? undefined
       : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
+  const replyLink = replyTo?.ref ?? replyToAskTarget?.ref;
+  if (replyLink !== undefined && commentID !== undefined) {
+    const { comment } = await client.getComment(commentID);
+    await refuseItemOffRef(
+      input.tool,
+      "comment",
+      replyLink,
+      stringArg(args, "reply_to"),
+      comment,
+      () => Promise.resolve(resolved?.artifact.id ?? "")
+    );
+  } else if (replyLink !== undefined && replyToAsk !== undefined) {
+    const { ask } = await client.getAsk(replyToAsk);
+    await refuseItemOffRef(input.tool, "ask", replyLink, stringArg(args, "reply_to_ask"), ask, () =>
+      Promise.resolve(resolved?.artifact.id ?? "")
+    );
+  }
   const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
   const mentions = optionalStringArray(args, "mentions");
@@ -434,7 +464,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const commentInput: CreateCommentInput = {
     body,
     ...(anchored === undefined ? {} : { anchor: anchored }),
-    ...(replyTo === undefined ? {} : { reply_to: replyTo.id }),
+    ...(commentID === undefined ? {} : { reply_to: commentID }),
     ...(replyToBlock === undefined ? {} : { reply_to_block: replyToBlock }),
     ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),

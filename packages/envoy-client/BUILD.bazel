@@ -51,12 +51,26 @@ _RUNTIME_READS = {
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
+    ":document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
+    "//packages/pi-legion:document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
     "test/candidate-start.ts": "test/dispatch-stack-ready.test.ts",
     "test/ci-results-stack.ts": "test/dispatch-stack-ready.test.ts",
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
 }
+
+filegroup(
+    name = "document_selection_sources",
+    srcs = glob(
+        ["src/dispatch-commands/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "src/dispatch-execute.ts",
+        "src/dispatch-http.ts",
+        "src/dispatch-picture-tools.ts",
+    ],
+)
 
 filegroup(
     name = "ci_report_fixtures",

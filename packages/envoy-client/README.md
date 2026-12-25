@@ -2645,6 +2645,9 @@ A full ID the issue list does not carry uses `GET /api/v1/artifacts/{id}` and ch
 A project ID uses that exact route and must belong directly to the project, not to one of its issues.
 When an ID or slug can name a marked document, the command checks the owner's list with deleted documents included.
 If you give multiple document selectors, each must resolve to the same owner and ID.
+For `dispatch comment`, a link in `--reply-to` or `--reply-to-ask` also names the parent. The command checks the linked ask or comment before it sends a reply.
+For `dispatch ask`, a document link without a separate `--issue` or `--project` selects the document. An issue document ask needs `--anchor-json` with an exact `quote` or an existing ask `mark_id`; a separate `--issue` keeps the link as a citation.
+With `dispatch artifact --force`, a full `--name` ID selects the existing upload by ID. If there is no such ID on the owner, the command does not replace a file or document whose name happens to match it.
 `--dry-run` checks the argument form without resolving document identities.
 
 Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
@@ -2662,10 +2665,10 @@ answers) reads as any other. At a cut before the retirement the document is in i
 and reads as it stood then.
 
 The CLI refuses edits to retired issue or project documents after identifying them.
-The exported `readDocumentBlocks` helper reports a retired document as a refusal, not `not-found`.
+The exported `readDocumentBlocks` helper reports a retired document or a partial match as a refusal, not `not-found`.
 `artifact-rename` can still change a retired project document's title without changing its text or slug.
 Canonical item links still identify an existing comment or ask on a retired project document without allowing edits to its text.
-An upload under a retired document's name also reaches Dispatch, which refuses it.
+The upload command refuses a retired document it can identify. If Dispatch hides a retired document from a title lookup, its upload route still refuses the replacement.
 
 ### `dispatch proxy`
 

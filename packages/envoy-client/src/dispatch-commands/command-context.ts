@@ -29,12 +29,8 @@ export async function commandContext(
     session
   );
   const client = session.newClient();
-  const { owner, documentOwner, resolveDocument, checkDocumentSelectors } = await documentTargets(
-    client,
-    ownerArguments,
-    input,
-    reading
-  );
+  const { owner, documentOwner, resolveDocument, hasDocumentSelector, checkDocumentSelectors } =
+    await documentTargets(client, ownerArguments, input, reading);
   const issue = () => {
     if (owner?.kind !== "issue") throw new Error("issue is required");
     return owner.issue;
@@ -74,6 +70,7 @@ export async function commandContext(
     owner,
     documentOwner,
     resolveDocument,
+    hasDocumentSelector,
     checkDocumentSelectors,
     issue,
     postWithPictures,

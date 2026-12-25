@@ -155,7 +155,6 @@ describe("readDocumentBlocks", () => {
     expect(requests).toEqual([
       ISSUE_READ,
       "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "/api/v1/issues/DSP-1/artifacts/new.md",
     ]);
   });
 
@@ -177,7 +176,7 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { project: "CORE", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual([inventory, "/api/v1/projects/CORE/artifacts/new.md"]);
+    expect(requests).toEqual([inventory]);
   });
 
   test("a failed project inventory preserves the service error instead of reporting a first upload", async () => {
