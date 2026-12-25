@@ -4,12 +4,16 @@ body: |-
   acceptance step, in a UTC day: the node, `plan` or `acceptance`, the issue and the time Dispatch
   stamped the write with. Such a write appends no event. `GET /api/v2/merge-bot/staging` takes
   `by=ended` to read the stagings that ended on the day, whatever day they started. The operator
-  check `merge-bot-check verdict-time --day` reads each event of a day that can change a pull
-  request's merge-window verdict from GitHub and from Dispatch, joins each to its row of
-  `GET /api/v2/merge-window/decisions`, and fails a day whose 95th percentile from event to
-  decision is over 30 seconds, an event with no decided row, a Dispatch row timed by GitHub's
-  clock, or, while the CI gate writes labels, a changed verdict with no label write of
-  Dispatch's after it. Every `merge-bot-check` subcommand now names a Dispatch read in its errors
+  check `merge-bot-check verdict-time --day --source-manifest` reads each event of a day that can
+  change a pull request's merge-window verdict from GitHub and from Dispatch. It requires a
+  separate full-day source capture and joins each event to its row of
+  `GET /api/v2/merge-window/decisions`. Each page of an issue's credited pull requests carries
+  the same opaque revision while the list stays the same. The check reports UNKNOWN when it
+  cannot read the complete capture or all pages at the same revision. It fails on a captured
+  event missing from the timing inputs, a 95th percentile over 30 seconds, an event with no
+  decided row, a Dispatch row timed by GitHub's clock, or, while the CI gate writes labels, a
+  changed verdict with no label write of Dispatch's after it. Every `merge-bot-check` subcommand
+  now names a Dispatch read in its errors
   by the read's path below `/api/v2/`, such as `Dispatch merge-bot/journal: HTTP 404`.
 time: 2026-12-20T07:19:42Z
 custom:
