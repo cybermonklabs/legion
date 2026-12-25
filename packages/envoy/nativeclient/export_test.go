@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -125,35 +126,48 @@ func (m *Machine) RoleView(ctx, project, role string) (RoleView, bool) {
 	return v, true
 }
 
-func ActivationPoint(m *Machine, cid string) (uint64, bool) {
-	c := m.contexts[cid]
-	if c == nil {
-		return 0, false
-	}
-	return c.act.point, c.act.known
+// SetActivated sets context cid's activated, in memory alone: true stands for a machine that
+// activates where no rule lets a marker, false for one that passes its point and does not take it.
+func SetActivated(m *Machine, cid string, activated bool) {
+	m.contexts[cid].pos.Activated = activated
 }
 
-// SetActivationPoint makes context cid's activation point known at point, in memory alone: it
-// stands for a machine that activates where no rule lets a marker.
-func SetActivationPoint(m *Machine, cid string, point uint64) {
-	m.contexts[cid].setActivation(activation{known: true, point: point})
-}
-
-// ForgetActivationPoint makes context cid's activation point unknown, in memory alone: it stands
-// for a machine that passes its point and does not take it.
-func ForgetActivationPoint(m *Machine, cid string) {
-	c := m.contexts[cid]
-	next := c.act
-	next.known, next.point = false, 0
-	c.setActivation(next)
-}
-
-// LoseMailboxSeq sets context cid's mailbox_seq, and the activation floor taken from it, to 0 in
-// memory alone: it stands for a machine that loses the mailbox_seq its last position write kept.
+// LoseMailboxSeq sets context cid's mailbox_seq to 0 in memory alone: it stands for a machine that
+// loses the mailbox_seq its last position write kept.
 func LoseMailboxSeq(m *Machine, cid string) {
-	c := m.contexts[cid]
-	c.pos.MailboxSeq = 0
-	c.setActivation(activation{})
+	m.contexts[cid].pos.MailboxSeq = 0
+}
+
+// CloneQuiet is a machine that goes on from where m stands and shares nothing with it that a step
+// changes, so a test steps one machine in two directions. It panics unless each context of m is
+// quiet: with no role, no change, no challenge, no predecessor mail, no host call and no position
+// write in progress.
+func CloneQuiet(m *Machine) *Machine {
+	n := *m
+	n.armed = maps.Clone(m.armed)
+	n.contexts = make(map[string]*contextState, len(m.contexts))
+	for id, c := range m.contexts {
+		if len(c.roles)+len(c.released)+len(c.changes)+len(c.notices) > 0 || c.reg != nil || c.challenge != nil || c.retiring != nil ||
+			c.item != nil || c.overlap != nil || c.writing != nil || c.writeQueued || c.inherited.attempt != nil || c.successor != nil || c.predecessor != nil {
+			panic(fmt.Sprintf("nativeclient: context %s has work in progress that CloneQuiet does not copy", id))
+		}
+		d := *c
+		d.buf = make([]*entry, len(c.buf))
+		for i, e := range c.buf {
+			d.buf[i] = copied(e)
+		}
+		d.pairMarker, d.tail, d.attempt = copied(c.pairMarker), copied(c.tail), copied(c.attempt)
+		n.contexts[id] = &d
+	}
+	return &n
+}
+
+func copied[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // DropRoleReceipts drops each receipt context cid's role mailboxes owe, pending or queued, in
@@ -265,27 +279,6 @@ func PendingWithheld(m *Machine, cid string) (request string, count uint64, live
 		live = append(live, a.request.Request)
 	}
 	return c.withheld.request, c.withheld.count, live
-}
-
-// Reading directly from the test would race the session's owner loop.
-func SessionActivationPoint(s *Session, cid string) (uint64, bool) {
-	type point struct {
-		seq   uint64
-		known bool
-	}
-	read := make(chan point, 1)
-	if !s.post(func() {
-		seq, known := ActivationPoint(s.m, cid)
-		read <- point{seq, known}
-	}) {
-		return 0, false
-	}
-	select {
-	case got := <-read:
-		return got.seq, got.known
-	case <-s.done:
-		return 0, false
-	}
 }
 
 // SessionRoleView is the session's machine's RoleView, read on the session's owner loop.

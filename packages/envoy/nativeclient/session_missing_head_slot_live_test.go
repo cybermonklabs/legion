@@ -89,7 +89,7 @@ func TestGoVMissingHeadCase4TwoRegistrationsOfOneSessionRefuseEachOtherAtItsSlot
 			h.gate = make(chan struct{})
 			tap := newWireTap()
 			s := r.startWith(r.cluster.URLs(), "nativeclient-first-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-				cfg.Host, cfg.Activated = h, false
+				cfg.Host = h
 				tap.on(cfg)
 			})
 			var challenge native.ContextChallenge
@@ -112,7 +112,7 @@ func TestGoVMissingHeadCase4TwoRegistrationsOfOneSessionRefuseEachOtherAtItsSlot
 			second := contextOf(t, "DOCS")
 			name := "nativeclient-second-" + t.Name()
 			other := r.startWith(r.cluster.URLs(), name, func(cfg *nativeclient.SessionConfig) {
-				cfg.Token, cfg.Host, cfg.Activated = tokenOf("DOCS"), h, false
+				cfg.Token, cfg.Host = tokenOf("DOCS"), h
 				cfg.NATS = append(r.cluster.Session(t, liveSession, second).Options(t), nats.Name(name))
 			})
 			r.awaitView(other, "the second context's registration in force", func(v nativeclient.ContextView) bool { return v.Registered })
@@ -129,7 +129,7 @@ func TestGoVMissingHeadCase4TwoRegistrationsOfOneSessionRefuseEachOtherAtItsSlot
 				h.mu.Unlock()
 				again := newWireTap()
 				s = r.startWith(r.cluster.URLs(), "nativeclient-again-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-					cfg.Host, cfg.Activated, cfg.HostAnswer = h, false, reportHostAnswer
+					cfg.Host, cfg.HostAnswer = h, reportHostAnswer
 					again.on(cfg)
 				})
 				var key string

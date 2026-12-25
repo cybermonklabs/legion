@@ -362,18 +362,15 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 	}
 	c.held = id
 	m.decideRoles(c, id, sentAt)
+	if restored != nil {
+		c.restored = restoreBound{stream: id, through: *restored}
+	}
 	switch c.pos.MailboxStreamID {
 	case "", id:
 		// A context with no position starts under the current identity, and the identity the view
 		// is bound to stands: no replacement is owed.
 		c.pos.MailboxStreamID = id
-		c.replacing, c.restoredThrough = "", nil
-		if restored != nil {
-			through := *restored
-			next := c.act
-			next.through, next.stream = &through, id
-			c.setActivation(next)
-		}
+		c.replacing = ""
 	default:
 		c.pairMarker = nil
 		c.formatWaiting = false
@@ -393,15 +390,6 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 			m.disarm(c, TimerDeadLetter)
 		}
 		m.dropGapEntries(c)
-		if c.replacing != id || restored != nil {
-			// A later answer naming the same new identity but no restored_through keeps the one an
-			// earlier answer named.
-			c.restoredThrough = nil
-			if restored != nil {
-				through := *restored
-				c.restoredThrough = &through
-			}
-		}
 		c.replacing = id
 		if !c.replaceQueued {
 			c.replaceQueued = true

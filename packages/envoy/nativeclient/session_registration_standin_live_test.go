@@ -61,7 +61,6 @@ func TestLibsVMergedViewTheRegistrationAnswerOwnsThePairOnAStandInCatchup(t *tes
 
 			firstTap := newWireTap()
 			first := r.startWith(r.cluster.URLs(), "nativeclient-first-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-				cfg.Activated = false
 				firstTap.on(cfg)
 			})
 			before := standIn.view(t, r, first, "the first registration and its read", func(v nativeclient.ContextView) bool {
@@ -108,7 +107,6 @@ func TestLibsVMergedViewTheRegistrationAnswerOwnsThePairOnAStandInCatchup(t *tes
 			}
 			tap := newWireTap()
 			again := r.startWith([]string{proxy.URL()}, "nativeclient-again-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-				cfg.Activated = false
 				tap.on(cfg)
 			})
 			registered := standIn.view(t, r, again, "the registration again", func(v nativeclient.ContextView) bool {
@@ -140,7 +138,7 @@ func TestLibsVMergedViewTheRegistrationAnswerOwnsThePairOnAStandInCatchup(t *tes
 				return v.Activated && v.ReadSeq >= stored && !v.Reading
 			})
 			admittedPair(t, r, tap, after, reanswer)
-			if point, known := nativeclient.SessionActivationPoint(again, r.ctx); !known || point != correct {
+			if point, known := r.activation(again); !known || point != correct {
 				t.Fatalf("the session activated at (%d,%t), want marker %d of the answered pair %d/%s, none of the markers %v", point, known, correct, reanswer.RegistrationSeq, reanswer.RegistrationStream, others)
 			}
 			r.hostShown(0, copyLine(stored, 1))

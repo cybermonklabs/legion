@@ -138,7 +138,7 @@ func (m *Machine) takeChained(c *contextState, i int) {
 		return
 	}
 	f := &e.frame
-	if f.Subject != c.mailbox && c.activated() {
+	if f.Subject != c.mailbox && c.pos.Activated {
 		c.remove(i)
 		m.count(c, CountNotInView, f.Subject)
 		return
@@ -160,7 +160,7 @@ func (m *Machine) takeLive(c *contextState, i int) {
 	e := c.buf[i]
 	f := &e.frame
 	switch {
-	case !c.activated():
+	case !c.pos.Activated:
 		m.startRead(c)
 	case f.Subject != c.mailbox:
 		c.remove(i)
@@ -317,15 +317,15 @@ func (c *contextState) reloadableIssueState() []IssueState {
 }
 
 // pass moves the position past frame f: read_seq always, and mailbox_seq for the context's own
-// mailbox. A marker that is the context's activation point sets it.
+// mailbox. The context's activation point sets activated.
 func (m *Machine) pass(c *contextState, f *native.Frame) {
 	own := f.Subject == c.mailbox
+	if own && c.activatesAt(f) {
+		c.pos.Activated = true
+	}
 	c.pos.ReadSeq = max(c.pos.ReadSeq, f.Sequence)
 	if own {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
-	}
-	if own && !c.act.known && c.activatesAt(f) {
-		c.setActivation(activation{known: true, point: f.Sequence})
 	}
 }
 
@@ -342,18 +342,31 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 	}
 }
 
-// A kept marker cannot prove that fan-out has rebuilt the view. An absent boundary instead
-// certifies that no recorded restore kept a copy of this stream (activation).
+// activatesAt says frame f, which the position has not passed, is the context's activation point: a
+// registration marker of the position's pair, stored above mailbox_seq and, where a restore made
+// the position's identity, above its restored_through. While the context reads its view again from
+// 0, mailbox_seq stands at the last frame of its own mailbox that it passed before, and a marker at
+// or below it is one it passed under an earlier registration, since a resolved pair can come back.
+// A marker at or below restored_through is one the restore kept, which cannot show that fan-out has
+// rebuilt the view. No rebuild_complete is a point: fan-out's rebuild stores the marker of the
+// registration in force before each one.
 func (c *contextState) activatesAt(f *native.Frame) bool {
-	if f.Item.Type != native.ItemTypeMarker || f.Sequence <= c.act.floor || c.act.through != nil && f.Sequence <= *c.act.through {
+	if f.Sequence <= c.pos.MailboxSeq || c.restored.stream == c.pos.MailboxStreamID && f.Sequence <= c.restored.through {
 		return false
 	}
+	pair, ok := markedPair(f)
+	return ok && pair == c.pair()
+}
+
+// markedPair is the registration pair that registration marker f names, and false for any other
+// frame.
+func markedPair(f *native.Frame) (native.ContextRetirementPair, bool) {
 	src := f.Item.MarkerSource
-	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
-		return false
+	if f.Item.Marker != native.MarkerRegistration || src == nil {
+		return native.ContextRetirementPair{}, false
 	}
 	stream, err := native.RegistrationStream(src.StreamID)
-	return err == nil && stream == c.pos.RegistrationStream
+	return native.ContextRetirementPair{Seq: src.Seq, Stream: stream}, err == nil
 }
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
@@ -421,10 +434,9 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 }
 
 // replace restarts the view under the new identity once the host holds the stream_replaced gap:
-// mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark and the source
-// pair void, since a context keeps its own values only while its mailbox_stream_id is current, and
-// the activation point the stream_replaced path's rule finds through the restored_through the tail
-// answer named (activation).
+// mailbox_seq and read_seq at 0, from the new stream's first copy, and the watermark, the source
+// pair and activated void, since a context keeps its own values only while its mailbox_stream_id is
+// current.
 func (m *Machine) replace(c *contextState) bool {
 	id := c.replacing
 	if id == "" {
@@ -435,8 +447,7 @@ func (m *Machine) replace(c *contextState) bool {
 	c.pos.MailboxSeq, c.pos.ReadSeq = 0, 0
 	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
 	c.pos.SourceStreamID, c.pos.SourceSeq = "", 0
-	c.setActivation(activation{through: c.restoredThrough, stream: id})
-	c.restoredThrough = nil
+	c.pos.Activated = false
 	m.startRead(c)
 	return true
 }
@@ -512,8 +523,7 @@ func (m *Machine) duplicate(c *contextState, now time.Time) {
 
 // A first-write conflict takes the stored record as a confirmed start. Only a registration
 // already in force may replace its pair, with the watermark the position held, bound to the
-// position's identity; another mailbox identity goes through a fresh tail. A record of the
-// identity a restore bounds keeps that bound (setActivation).
+// position's identity; another mailbox identity goes through a fresh tail.
 func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	if c.writing == nil || c.writing.id != in.Write {
 		m.count(c, CountStaleAnswer, "position")
@@ -529,18 +539,13 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	c.writeHold, c.writeQueued = false, false
 	m.disarm(c, TimerWrite)
 	c.pos, c.written = stored, stored
-	next := activation{floor: stored.MailboxSeq}
 	if c.replacing != "" && c.replacing == stored.MailboxStreamID {
-		next.through, next.stream = c.restoredThrough, c.replacing
-		c.replacing, c.restoredThrough, c.replaceQueued = "", nil, false
+		c.replacing, c.replaceQueued = "", false
 		c.notices = slices.DeleteFunc(c.notices, func(n notice) bool { return n.kind == noticeReplaced })
 	}
-	c.setActivation(next)
 	same := stored.MailboxStreamID == inForce.MailboxStreamID
 	if pair := (native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}); c.registered && pair != c.pair() {
 		m.takePair(c, pair, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
-	} else if same && c.startActivated {
-		c.setActivation(activation{known: true, through: c.act.through, stream: c.act.stream})
 	}
 	if !same {
 		c.held = ""

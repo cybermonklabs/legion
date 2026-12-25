@@ -410,7 +410,7 @@ func (r *liveRig) readsEnded() {
 }
 
 // libs-v-frame-identity case 3 on real NATS: ENVOY_MAILBOXES is replaced under the session's live
-// connection once the session has handled copies 1 and 2, so its position is 2, and no
+// connection once the session has handled the copy after its marker, so its position is 2, and no
 // stream_replaced marker is stored; the new stream then stores copy 1, at a reused sequence below
 // that position, copy 2, and copy 3, whose Nats-Last-Sequence is the old position. The new
 // identity's frame starts a tail read, which the proxy holds until the three are stored, so the
@@ -423,12 +423,12 @@ func TestLibsVFrameIdentityCase3ANewIdentityTakesTheStreamReplacedPathAndKeepsSt
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
-	old := []uint64{r.store(1), r.store(2)}
+	old := r.store(1)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
-	r.hostShown(0, copyLine(old[0], 1), copyLine(old[1], 2))
-	handled := r.awaitView(s, "the old stream's copies handled", func(v nativeclient.ContextView) bool {
-		return v.MailboxSeq == old[1] && !v.Reading
+	r.hostShown(0, copyLine(old, 1))
+	handled := r.awaitView(s, "the old stream's copy handled", func(v nativeclient.ContextView) bool {
+		return v.MailboxSeq == old && !v.Reading
 	})
 	r.readsEnded()
 	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
@@ -441,7 +441,7 @@ func TestLibsVFrameIdentityCase3ANewIdentityTakesTheStreamReplacedPathAndKeepsSt
 	}
 	testwait.Until(t, "the new identity's frame to start a tail read", func() ([]string, bool) {
 		calls := shown(r.host.calls.all())
-		if len(calls) > len(old) {
+		if len(calls) > 1 {
 			t.Fatalf("the host was shown %q before a tail answer named the new identity", calls)
 		}
 		select {
@@ -452,12 +452,12 @@ func TestLibsVFrameIdentityCase3ANewIdentityTakesTheStreamReplacedPathAndKeepsSt
 		}
 	})
 	identityRead.Release()
-	r.hostShown(len(old), "gap "+native.GapKindStreamReplaced+" "+identity, "gap "+native.GapKindRetention+" "+identity,
+	r.hostShown(1, "gap "+native.GapKindStreamReplaced+" "+identity, "gap "+native.GapKindRetention+" "+identity,
 		copyLine(reused, 11), copyLine(middle, 12), copyLine(later, 13))
 	if v := r.view(s, "the view under the new identity", func(v nativeclient.ContextView) bool { return v.MailboxStreamID == identity }); v.Held != identity {
 		t.Fatalf("the session's view is %+v, want it holding the new identity %s", v, identity)
 	}
-	if calls := shown(r.host.calls.all()); len(calls) != 7 {
+	if calls := shown(r.host.calls.all()); len(calls) != 6 {
 		t.Fatalf("the host was shown %q, want each copy once and the two gaps once each", calls)
 	}
 	if n := publishedOf(proxy.TakeSubjects(t), tail); n != 2 {
@@ -653,7 +653,7 @@ func TestLibsVFrameIdentityCase4AMissingLastFrameReadsAgainFromTheDurableCursor(
 
 	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2), copyLine(seqs[2], 3))
 	for _, q := range tap.requestsSent(t, read) {
-		if q.MailboxSeq == nil || (*q.MailboxSeq != 0 && *q.MailboxSeq != seqs[1]) {
+		if q.MailboxSeq == nil || (*q.MailboxSeq != r.marker && *q.MailboxSeq != seqs[1]) {
 			t.Fatalf("the session sent %q, want reads from the start cursor and then from the durable cursor, mailbox_seq %d", requestLines(tap.requestsSent(t, read)), seqs[1])
 		}
 	}
@@ -839,8 +839,8 @@ func TestLibsVClocksALostCatchupReadIsAskedAgainOnlyOnceTheHeldClockReachesR(t *
 	if want := []string{first.RequestID, first.RequestID}; len(unmatched()) != 1 || !slices.Equal(stale, want) {
 		t.Fatalf("the session counted the replies %q under its prefix as naming no request and the frames of requests %q as stale, want the late answer once and both frames of %s", unmatched(), stale, first.RequestID)
 	}
-	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); !v.Reading || v.MailboxSeq != 0 || v.ReadSeq != 0 {
-		t.Fatalf("after the ended attempt's late answer the session's view is %+v, want the second read in flight from mailbox_seq 0", v)
+	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); !v.Reading || v.MailboxSeq != r.marker || v.ReadSeq != r.marker {
+		t.Fatalf("after the ended attempt's late answer the session's view is %+v, want the second read in flight from mailbox_seq %d", v, r.marker)
 	}
 	again.Release()
 	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2))

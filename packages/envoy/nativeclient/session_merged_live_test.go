@@ -149,7 +149,6 @@ func TestLibsVMergedViewMailOneContextLeftUnreadReachesTheHostAfterTwoMoves(t *t
 	token.Projects = []string{"DOCS", "INFRA"}
 	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		cfg.Token = token
-		cfg.Activated = false
 		cfg.Host = gatedHost{standIn: host.run(nil), gates: map[string]chan struct{}{"live-event-1": holding}}
 	})
 	r.hostShown(0, copyLine(firstSeq, 1))
@@ -626,10 +625,7 @@ func TestLibsVMergedViewTheWatermarkTakesTheServicesTimeAndMovesAtMostOnceAnHour
 	})
 	r.position()
 	old := r.clock.Now().Add(-2 * time.Hour).UTC().Truncate(time.Millisecond)
-	r.writer.Position(liveSession, r.ctx, native.NativePosition{
-		MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: r.registration, SourceStreamID: "source-stream", SourceSeq: 1,
-		AccountedAt: old, Outcome: native.OutcomeRegistered,
-	})
+	r.storePosition(native.NativePosition{MailboxSeq: r.marker, ReadSeq: r.marker, AccountedAt: old, Outcome: native.OutcomeAccounted, Activated: true})
 	first := r.store(1)
 	tap := newWireTap()
 	before := r.clock.Now()
@@ -704,18 +700,13 @@ func TestLibsVMergedViewTwoFullyAccountedCatchupReadsWithinAnHourWriteTheWaterma
 	catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) {
 		cfg.Now = func() time.Time { return r.clock.Now().Add(serviceAhead) }
 	})
-	r.position()
+	r.registeredPosition()
 	old := r.clock.Now().Add(-2 * time.Hour).UTC().Truncate(time.Millisecond)
-	revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
-		MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: r.registration, RegistrationStream: r.writer.RegistrationStream(),
-		SourceStreamID: "source-stream", SourceSeq: 1, AccountedAt: old, Outcome: native.OutcomeRegistered,
-	})
-	r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
+	r.storePosition(native.NativePosition{AccountedAt: old, Outcome: native.OutcomeRegistered})
 	seqs := []uint64{r.store(1)}
 	tap := newWireTap()
 	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 		cfg.Periods.Heartbeat = recordsBeat
 		cfg.PresencePeriod = recordsPresence
 	})
@@ -800,11 +791,8 @@ func TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelow
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.position()
-	r.writer.Position(liveSession, r.ctx, native.NativePosition{
-		MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: r.registration, SourceStreamID: "source-stream", SourceSeq: 1,
-		AccountedAt: time.Now().Add(-2 * time.Hour).UTC(), Outcome: native.OutcomeRegistered,
-	})
+	r.registeredPosition()
+	r.storePosition(native.NativePosition{AccountedAt: time.Now().Add(-2 * time.Hour).UTC(), Outcome: native.OutcomeRegistered})
 	payload := strings.Repeat("x", int(budget)*6/10)
 	large := func(n int) uint64 {
 		p := newPublication(n)
@@ -818,7 +806,6 @@ func TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelow
 	before := r.clock.Now()
 	r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 		cfg.Host = heldHost{fakeHost: r.host, gates: map[string]chan struct{}{"live-event-1": holding}}
 	})
 	r.hostShown(0, copyLine(seqs[0], 1))
@@ -1085,7 +1072,6 @@ func TestLibsVMergedViewARegistrationAnswerWithNoWatermarkMakesTheFirstReadRepor
 		tap := newWireTap()
 		s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 			tap.on(cfg)
-			cfg.Activated = false
 		})
 		r.until("the host shown its first item", func() bool { return len(r.host.calls.all()) > 0 })
 		if g := r.host.calls.all()[0].gap; g == nil || g.Kind != native.GapKindRetention || g.FirstSeq != seqs[0] {
@@ -1121,7 +1107,6 @@ func TestLibsVMergedViewARegistrationAnswerWithNoWatermarkMakesTheFirstReadRepor
 		tap := newWireTap()
 		r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 			tap.on(cfg)
-			cfg.Activated = false
 		})
 		_, _, prefix := r.subjects()
 		_, _, read := r.readResult(tap, serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), prefix, 0)
@@ -1168,7 +1153,6 @@ func TestLibsVMergedViewTheNextReadAfterALostFrameReportsTheRetentionGapAgain(t 
 	tap := newWireTap()
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 	})
 	var broken string
 	r.until("the session to count a chain break", func() bool {

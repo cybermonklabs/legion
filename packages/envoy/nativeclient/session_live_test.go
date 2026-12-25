@@ -80,8 +80,9 @@ type liveRig struct {
 	// conns is each connection a session of the rig opened, for flushed.
 	conns *recorded[*nats.Conn]
 	rules *liveRules
-	// registration is the sequence of the context's registration record position stored.
-	registration uint64
+	// registration is the sequence of the context's registration record position stored, and marker
+	// the sequence of that registration's marker in the context's mailbox.
+	registration, marker uint64
 }
 
 // newLiveRig starts the cluster and its stores, and the real catch-up service, with settings
@@ -169,14 +170,22 @@ func liveRepublish(store topology.Store) topology.Store {
 	return store
 }
 
-// position stores what a context registered at the session's start has: its registration record
-// in force on its context subject (recordRegistration), and its position at mailbox_seq 0 under
-// that registration and the mailbox stream's identity now, with a watermark of now. It returns the
-// position key's revision.
+// position stores what a context that has passed its registration's marker has: its registration
+// record in force on its context subject (recordRegistration), that registration's marker in its
+// mailbox and its position activated there (positionAt). It returns the position key's revision.
 func (r *liveRig) position() uint64 {
 	r.t.Helper()
 	r.registration = r.recordRegistration(r.ctx, liveToken)
 	return r.positionAt()
+}
+
+// registeredPosition stores what a context that has registered and read nothing has: its
+// registration record as position stores it, and its position at read_seq 0, not activated, with no
+// marker in its mailbox. It returns the position key's revision.
+func (r *liveRig) registeredPosition() uint64 {
+	r.t.Helper()
+	r.registration = r.recordRegistration(r.ctx, liveToken)
+	return r.storePosition(native.NativePosition{Outcome: native.OutcomeRegistered})
 }
 
 // recordRegistration stores the registration of the session's context ctx, of token's scope and
@@ -209,23 +218,52 @@ func (r *liveRig) unrecordedPosition() uint64 {
 	return r.positionAt()
 }
 
-// positionAt writes the context's position under r.registration, whose pair is that sequence
-// under the current ENVOY_NOTIFICATIONS identity's registration_stream, and returns its revision.
-// The host's record holds the context's begun registration from then on.
+// positionAt stores in the context's mailbox the marker of r.registration, as the record at that
+// sequence of ENVOY_NOTIFICATIONS under its identity now, and the context's position activated at
+// that marker, and returns the position's revision.
 func (r *liveRig) positionAt() uint64 {
 	r.t.Helper()
-	revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
-		MailboxStreamID:    r.writer.MailboxIdentity(),
-		RegistrationSeq:    r.registration,
-		RegistrationStream: r.writer.RegistrationStream(),
-		SourceStreamID:     "source-stream",
-		SourceSeq:          1,
-		AccountedAt:        time.Now().UTC(),
-		Outcome:            native.OutcomeRegistered,
-	})
+	r.marker = storeRegistrationMarkerUnder(r.t, r, r.writer.NotificationsIdentity(), r.registration)
+	return r.storePosition(native.NativePosition{MailboxSeq: r.marker, ReadSeq: r.marker, Outcome: native.OutcomeAccounted, Activated: true})
+}
+
+// storePosition writes p as the context's position under r.registration, whose pair is that
+// sequence under the current ENVOY_NOTIFICATIONS identity's registration_stream, and the mailbox
+// stream's identity now, with a watermark of now where p names none, and returns its revision. The
+// host's record holds the context's begun registration from then on.
+func (r *liveRig) storePosition(p native.NativePosition) uint64 {
+	r.t.Helper()
+	p.MailboxStreamID = r.writer.MailboxIdentity()
+	p.RegistrationSeq, p.RegistrationStream = r.registration, r.writer.RegistrationStream()
+	p.SourceStreamID, p.SourceSeq = "source-stream", 1
+	if p.AccountedAt.IsZero() {
+		p.AccountedAt = time.Now().UTC()
+	}
+	revision := r.writer.Position(liveSession, r.ctx, p)
 	r.cluster.AwaitStreamStored(r.t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
 	r.host.begin(r.ctx)
 	return revision
+}
+
+// activation is the marker the rig's context is activated at, as the positions its sessions wrote
+// show it, since the write that reaches the activation point moves mailbox_seq to it, and whether
+// it is activated. It waits until the last of those positions is the one session s holds.
+func (r *liveRig) activation(s *nativeclient.Session) (uint64, bool) {
+	r.t.Helper()
+	var point uint64
+	activated := false
+	r.awaitView(s, "the position the session holds on its wire", func(v nativeclient.ContextView) bool {
+		written := positionsWritten(r.t, r.rules.tap.carried.all(), r.ctx)
+		point, activated = 0, false
+		for _, p := range written {
+			if p.Activated && !activated {
+				point = p.MailboxSeq
+			}
+			activated = p.Activated
+		}
+		return len(written) > 0 && positionOfView(written[len(written)-1], v)
+	})
+	return point, activated
 }
 
 // store stores a session copy in the context's mailbox and returns its sequence.
@@ -290,7 +328,6 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 		Session:         liveSession,
 		Token:           liveToken,
 		Topics:          []string{liveSendSubject},
-		Activated:       true,
 		Servers:         servers,
 		Plan:            natsdial.Plan{DialBound: 10 * time.Second, PassBudget: 30 * time.Second, RedialWait: time.Second},
 		NATS:            append(user.Options(r.t), nats.Name(name)),
@@ -2005,7 +2042,11 @@ func (g *liveRules) enrichedEvents() []liveHostEvent {
 		}
 		run.wireMu.Unlock()
 	}
-	registrations := map[string]string{}
+	// A traversal is one read of the view: it ends where the context's view starts again, with a
+	// registered position at read_seq 0, which can keep the pair. That record sent again ends none.
+	traversals := map[string]string{}
+	starts := map[string]int{}
+	written := map[string]native.NativePosition{}
 	roles := map[string]string{}
 	calls := map[uint64]string{}
 	at := 0
@@ -2026,8 +2067,12 @@ func (g *liveRules) enrichedEvents() []liveHostEvent {
 			}
 			if p, err := native.DecodeNativePosition(msg.body); err == nil {
 				if run := connections[msg.conn]; run != nil {
-					cid := run.wireContexts[msg.conn]
-					registrations[fmt.Sprintf("%d/%s", msg.run, cid)] = fmt.Sprintf("%s/%d", p.RegistrationStream, p.RegistrationSeq)
+					view := fmt.Sprintf("%d/%s", msg.run, run.wireContexts[msg.conn])
+					if p.Outcome == native.OutcomeRegistered && p.ReadSeq == 0 && p != written[view] {
+						starts[view]++
+					}
+					written[view] = p
+					traversals[view] = fmt.Sprintf("%s/%d/%d", p.RegistrationStream, p.RegistrationSeq, starts[view])
 				}
 			}
 		}
@@ -2037,7 +2082,7 @@ func (g *liveRules) enrichedEvents() []liveHostEvent {
 		if e.Kind == "handled" {
 			e.Traversal = calls[e.Call]
 		} else {
-			e.Traversal = registrations[fmt.Sprintf("%d/%s", e.Run, e.Receiver)]
+			e.Traversal = traversals[fmt.Sprintf("%d/%s", e.Run, e.Receiver)]
 			if strings.HasPrefix(e.Copy.MailboxSubject, native.RoleMailboxPrefix) {
 				e.Traversal = roles[fmt.Sprintf("%d/%s/%s", e.Run, e.Receiver, e.Copy.MailboxSubject)]
 			}

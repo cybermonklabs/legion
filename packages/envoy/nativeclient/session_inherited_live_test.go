@@ -108,7 +108,7 @@ func inheritedProgress(t *testing.T, r *liveRig, pred string) listenerwire.Catch
 func inheritedNoNativeReceipts(t *testing.T, r *liveRig, tap *wireTap) {
 	t.Helper()
 	for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
-		if p.MailboxSeq != 0 || p.SourceSeq != 1 || p.SourceStreamID != "source-stream" || p.Outcome == native.OutcomeHandled || p.Outcome == native.OutcomeRefused || p.Outcome == native.OutcomeRepeat {
+		if p.MailboxSeq != r.marker || p.SourceSeq != 1 || p.SourceStreamID != "source-stream" || p.Outcome == native.OutcomeHandled || p.Outcome == native.OutcomeRefused || p.Outcome == native.OutcomeRepeat {
 			t.Fatalf("predecessor entered native receipt: %+v", p)
 		}
 	}
@@ -195,7 +195,11 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 			}
 			chains := catchuptest.NewChains()
 			catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) { cfg.Chain = chains })
-			r.position()
+			if late {
+				r.position()
+			} else {
+				r.registeredPosition()
+			}
 			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 			tap, host := newWireTap(), r.durableHost()
 			var own *testnats.Withheld
@@ -223,7 +227,7 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 			if late {
 				r.clock.Advance(sessionPeriods.Heartbeat)
 			} else {
-				s = r.startWith([]string{proxy.URL()}, "inherited-"+t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil); cfg.Activated = false })
+				s = r.startWith([]string{proxy.URL()}, "inherited-"+t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
 			}
 			r.heldBack("own read after every inherited page", own)
 			if got := r.copies(3); !slices.Equal(got, seqs) {
@@ -234,7 +238,7 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				t.Fatalf("page continuation/progress: %+v", requests)
 			}
 			v, err := s.View(testwait.Context(t))
-			if err != nil || v.ReadSeq != 0 || v.MailboxSeq != 0 || v.SourceSeq != 1 || v.Activated != late {
+			if err != nil || v.ReadSeq != r.marker || v.MailboxSeq != r.marker || v.SourceSeq != 1 || v.Activated != late {
 				t.Fatalf("predecessor changed native cursors or activation: %+v (%v)", v, err)
 			}
 			inheritedNoNativeReceipts(t, r, tap)

@@ -38,7 +38,7 @@ import (
 // replies on nats.go's own inbox.
 func TestStartSubscribesItsThreeSubjectsAndConfirmsItsPositionBeforeItsTail(t *testing.T) {
 	t.Parallel()
-	start := positionAt(contextID(t, "scope-o"), 2, 2)
+	start := activatedPosition(contextID(t, "scope-o"), 2)
 	r := startSessionRig(t, start, nil)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	if got, want := r.link().subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".*"}; !slices.Equal(got, want) {
@@ -74,7 +74,7 @@ func TestStartSubscribesItsThreeSubjectsAndConfirmsItsPositionBeforeItsTail(t *t
 // already answered.
 func TestAReplyIsTakenOnlyOnItsRequestsTokenAsTheAnswerItExpects(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	pubAck := []byte(`{"stream":"KV_envoy_presence","seq":3}`)
 
@@ -103,17 +103,18 @@ func TestSessionTailRestoreBoundaryControlsMarkerActivation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, through string
-		first, final  uint64
-		refused       bool
+		// point is the marker that activates the context, of the markers of its pair at 2 and 3.
+		point   uint64
+		refused bool
 	}{
-		{name: "kept marker at boundary", through: "2", final: 3},
-		{name: "refused tail then new identity", through: "2", final: 3, refused: true},
-		{name: "present zero", through: "0", first: 2, final: 2},
-		{name: "absent", first: 2, final: 2},
+		{name: "kept marker at boundary", through: "2", point: 3},
+		{name: "refused tail then new identity", through: "2", point: 3, refused: true},
+		{name: "present zero", through: "0", point: 2},
+		{name: "absent", point: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 7, 7), nil)
+			r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 7), nil)
 			tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 			if tc.refused {
 				wait := uint64(1000)
@@ -137,20 +138,21 @@ func TestSessionTailRestoreBoundaryControlsMarkerActivation(t *testing.T) {
 			if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
 				t.Fatalf("restore read %+v, want read_seq 0 under %s", read, streamB)
 			}
-			for _, step := range []struct {
-				seq, last, point uint64
-			}{{2, 0, tc.first}, {3, 2, tc.final}} {
-				r.frame(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, step.seq, streamB, read.RequestID, step.last, nil))
+			for seq := uint64(2); seq <= tc.point; seq++ {
+				last := seq - 1
+				if seq == 2 {
+					last = 0
+				}
+				r.frame(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, seq, streamB, read.RequestID, last, nil))
 				testwait.Until(t, "the registration marker passed", func() (nativeclient.ContextView, bool) {
 					v, err := r.s.View(testwait.Context(t))
 					if err != nil {
 						t.Fatal(err)
 					}
-					return v, v.ReadSeq >= step.seq
+					return v, v.ReadSeq >= seq
 				})
-				point, known := nativeclient.SessionActivationPoint(r.s, r.ctx)
-				if known != (step.point != 0) || point != step.point {
-					t.Fatalf("restored_through %q after marker %d: activation (%d,%t), want (%d,%t)", tc.through, step.seq, point, known, step.point, step.point != 0)
+				if point, known := r.activation(); known != (seq == tc.point) || known && point != tc.point {
+					t.Fatalf("restored_through %q after marker %d: activation (%d,%t), want it at %d", tc.through, seq, point, known, tc.point)
 				}
 			}
 		})
@@ -162,7 +164,7 @@ func TestSessionTailRestoreRefusesMalformedBoundaryWithoutConsumingTheRequest(t 
 	for _, raw := range []string{"4", "-1", "1.5", "null"} {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
-			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 7, 7), nil)
+			r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 7), nil)
 			tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 			r.inject(&nats.Msg{Subject: tail.msg.Reply, Data: restoredTailJSON(r.tailRequest(tail), raw)})
 			r.answerTail(tail, 7)
@@ -242,7 +244,7 @@ func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 		}
 	}
 
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.host.answer = []byte(`{"history":[]}`)
 	const reply = "_INBOX.dispatch.replay"
 	acknowledgement := []byte(`{"stream":"KV_envoy_presence","seq":3}`)
@@ -308,7 +310,7 @@ func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 // so never writes again.
 func TestAPositionWriteComparesAndSetsOnTheRevisionTheSessionHolds(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.connect(3, 3)
 	first, revision, stores := r.positionAtLeast(3)
 	if revision != 9 || stores != 2 || first.MailboxSeq != 3 || first.Outcome != native.OutcomeHandled {
@@ -344,7 +346,7 @@ func TestAPositionWriteComparesAndSetsOnTheRevisionTheSessionHolds(t *testing.T)
 // place of its own after copy 4.
 func TestARefusedWriteOfAContextThatStartedFromARecordKeepsTheMachinesPosition(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.connect(3, 3)
 	r.positionAtLeast(3)
 	foreign := *positionAt(r.ctx, 2, 2)
@@ -371,7 +373,7 @@ func TestARefusedWriteOfAContextThatStartedFromARecordKeepsTheMachinesPosition(t
 // stalls the context.
 func TestAPositionWriteWhoseAnswerWasLostIsConfirmedByTheReadThatFollows(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.bucket.mu.Lock()
 	r.bucket.loseAnswer = true
 	r.bucket.mu.Unlock()
@@ -398,7 +400,7 @@ func TestAPositionWriteWhoseAnswerWasLostIsConfirmedByTheReadThatFollows(t *test
 // the machine's timers.
 func TestTheTimersAndPeriodsRunOnTheSessionsClock(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.connect(2)
 	r.readDone()
 	if n := len(r.presence.all()); n != 1 {
@@ -440,7 +442,7 @@ func TestRequestIDsAre128RandomBits(t *testing.T) {
 // that skips the tail read after a reconnect, or that takes an answer of the lost connection.
 func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	first := r.link()
 	old := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	first.drop()
@@ -476,7 +478,7 @@ func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
 // the connection open.
 func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
 	ended := endOf(t, r.s)
 	first := r.requestOf(listenerwire.CatchupVerbRetire, 1)
@@ -549,7 +551,6 @@ func TestARegistrationKeepsItsChangeIDAndItsCommitAnswerIsTheFirstWrite(t *testi
 		source[i] = byte(i)
 	}
 	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
-		cfg.Activated = false
 		cfg.Random = bytes.NewReader(source)
 	})
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
@@ -590,7 +591,7 @@ func TestARegistrationKeepsItsChangeIDAndItsCommitAnswerIsTheFirstWrite(t *testi
 // alone, which takes such a registration for a retry of the position's and keeps its watermark.
 func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing.T) {
 	t.Parallel()
-	start := positionAt(contextID(t, "scope-o"), 40, 40)
+	start := activatedPosition(contextID(t, "scope-o"), 40)
 	r := startSessionRig(t, start, nil)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	b := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, t0)
@@ -613,7 +614,8 @@ func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing
 		MailboxStreamID: streamA, AccountedSeq: 35, AccountedAt: accountedAt,
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult])
 	want := *start
-	want.RegistrationStream, want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = restoredStream, 0, 35, accountedAt, native.OutcomeRegistered
+	want.RegistrationStream, want.ReadSeq, want.AccountedSeq, want.AccountedAt = restoredStream, 0, 35, accountedAt
+	want.Outcome, want.Activated = native.OutcomeRegistered, false
 	// The start's confirmation is the first store, the registration's write the second.
 	if p := r.positionStored(2); !samePosition(p, want) {
 		t.Fatalf("the registration again stored %+v, want %+v", p, want)
@@ -624,7 +626,7 @@ func TestARegistrationUnderAnotherStreamTakesNoWatermarkOfThePosition(t *testing
 // registered. Catches: a suspension that sends a retirement.
 func TestSuspendSendsNoRetirementAndClosesTheConnection(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
 	if err := r.s.Suspend(testwait.Context(t)); err != nil {
 		t.Fatalf("Suspend: %v", err)
@@ -652,7 +654,7 @@ func TestSuspendSendsNoRetirementAndClosesTheConnection(t *testing.T) {
 // host calls still run.
 func TestSuspendReturnsOnlyOnceTheSessionsTeardownHasEnded(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.host.hold = make(chan struct{})
 	release := sync.OnceFunc(func() { close(r.host.hold) })
 	t.Cleanup(release)
@@ -708,7 +710,7 @@ func TestStartRefusesAHeldRoleOfAnotherHolder(t *testing.T) {
 // body, or an answer of another request taken.
 func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	request := native.RoleReceiptRequest{Role: "triage", Project: "INFRA", ReceiptSeq: 30, HolderGeneration: 1, HolderEpoch: 2}
 	if !nativeclient.Apply(r.s, nativeclient.SendReceipt{Context: r.ctx, Attempt: 1, Request: request}) {
 		t.Fatal("the session took no effect")
@@ -786,7 +788,7 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 // missing bound as 0, makes one bound of the two, or keeps a mailbox the claim no longer names.
 func TestHoldRoleTakesOnlyTheCanonicalClaimOfThisHolder(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	claim := func(holder, projects string) []byte {
 		return []byte(`{"protocol":1,"holder":` + holder + `,"holder_generation":1,"holder_epoch":7,"projects":` + projects + `}`)
 	}
@@ -894,7 +896,7 @@ func heldTriage(positions map[string]uint64) nativeclient.HeldRole {
 // the machine.
 func TestARoleReadAnswerReachesOnlyItsOwnPendingMailbox(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), func(cfg *nativeclient.SessionConfig) {
 		cfg.Roles = []nativeclient.HeldRole{heldTriage(map[string]uint64{"DOCS": 4, "INFRA": 10, "OPS": 6})}
 	})
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
@@ -975,7 +977,7 @@ func TestARoleReadAnswerReachesOnlyItsOwnPendingMailbox(t *testing.T) {
 // context's own read, or leaves the mailbox unread.
 func TestARoleReadNoResponderTookIsAskedAgainForItsMailboxAlone(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), func(cfg *nativeclient.SessionConfig) {
 		cfg.Roles = []nativeclient.HeldRole{heldTriage(map[string]uint64{"INFRA": 10})}
 	})
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
@@ -1017,7 +1019,7 @@ func TestARoleReadNoResponderTookIsAskedAgainForItsMailboxAlone(t *testing.T) {
 // another's answer, recovers a reconnect as a running session does, or leaves a connection open.
 func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetirement(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
 	token := native.TokenAnswer{Scope: "scope-n", Projects: []string{"INFRA"}}
 	moved, err := r.s.ChangeScope(testwait.Context(t), token, []string{originTopic})
@@ -1186,7 +1188,7 @@ func TestASessionAsksItsHostOverAMissingHeadAgainAfterNoAnswer(t *testing.T) {
 // Catches: a session that keys the report by the bytes as they arrived.
 func TestAChallengesRecordKeyIsTheCanonicalBindings(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 	b := bindingOf(t, r.ctx, native.ContextChallengeRetired, lostState, t0)
 	canonical, err := native.EncodeContextBinding(b)
@@ -1252,7 +1254,7 @@ func reversedMembers(t *testing.T, raw []byte) []byte {
 // drops the effect, or names another session or context.
 func TestASessionHandsItsHostWithheldCounts(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
 	if !nativeclient.Apply(r.s, nativeclient.WithheldCopies{Context: r.ctx, Count: 2}) {
 		t.Fatal("the session took no effect")
@@ -1299,7 +1301,7 @@ func lostLetters(t *testing.T, sid string, counts *recorded[nativeclient.Count],
 func TestASessionLogsTheCopyOfADeadLetterRefusedForGood(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), func(cfg *nativeclient.SessionConfig) {
 		cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	})
 	r.connect(2)

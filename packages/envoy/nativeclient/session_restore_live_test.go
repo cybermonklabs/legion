@@ -698,7 +698,6 @@ func TestLibsVRestoreMoveANewContextsCopyOfAHandledPublicationIsARepeat(t *testi
 		tap.on(cfg)
 		cfg.Token = tokenOf("DOCS", "INFRA")
 		cfg.NATS = append(r.cluster.Session(t, liveSession, moved).Options(t), nats.Name(name))
-		cfg.Activated = false
 		cfg.Host = host.run(nil)
 	})
 	var got *nativeclient.Copy
@@ -774,10 +773,10 @@ func TestLibsVRestoreMoveAnUnavailableAuthorityHoldsHandlingAndThePosition(t *te
 		cfg.Host = host.run(nil)
 	})
 	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[0], 1), copyLine(seqs[0], 1))
-	if v := r.view(s, "the host's wait taken", func(v nativeclient.ContextView) bool { return v.HostWaiting }); v.MailboxSeq != 0 || v.ReadSeq != 0 {
-		t.Fatalf("with the host's authority down, the session's position is %+v, want it at 0", v)
+	if v := r.view(s, "the host's wait taken", func(v nativeclient.ContextView) bool { return v.HostWaiting }); v.MailboxSeq != r.marker || v.ReadSeq != r.marker {
+		t.Fatalf("with the host's authority down, the session's position is %+v, want it at its marker %d", v, r.marker)
 	}
-	if p, _, _ := r.storedPosition(r.ctx); p.MailboxSeq != 0 {
+	if p, _, _ := r.storedPosition(r.ctx); p.MailboxSeq != r.marker {
 		t.Fatalf("with the host's authority down, the position key holds %s", writeLine(p))
 	}
 	if got := receipts(t, tap.carried.all(), r.ctx, true); len(got) != 0 {
@@ -1210,12 +1209,13 @@ func TestLibsVMarkerlessRestoreAnUnavailableTailWaitsForTheRecordedBoundary(t *t
 func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 	t.Helper()
 	r := newLiveRig(t, true)
-	r.position()
 	oldIdentity := r.writer.MailboxIdentity()
-	var kept uint64
 	if keptMarker {
-		kept = r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+		r.position()
+	} else {
+		r.registeredPosition()
 	}
+	kept := r.marker
 	host := r.durableHost()
 	p1, p2, p3, P, U, sibling, further := newPublication(1), newPublication(2), newPublication(3), newPublication(4), newPublication(5), newPublication(6), newPublication(7)
 	first := []uint64{r.copyIn(r.ctx, p1, ""), r.copyIn(r.ctx, p2, "")}
@@ -1226,17 +1226,19 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 		cfg.Host = host.run(nil)
 	})
 	r.hostShown(0, copyLine(first[0], 1), copyLine(first[1], 2))
-	active := r.awaitView(s, "N active under the old identity", func(v nativeclient.ContextView) bool {
+	active := r.awaitView(s, "N's first read under the old identity", func(v nativeclient.ContextView) bool {
 		return v.MailboxSeq == first[1] && !v.Reading
 	})
-	if !active.Activated || active.MailboxStreamID != oldIdentity {
-		t.Fatalf("N before restore: %+v, want active under %s", active, oldIdentity)
+	if active.Activated != keptMarker || active.MailboxStreamID != oldIdentity {
+		t.Fatalf("N before restore: %+v, want it activated %t under %s", active, keptMarker, oldIdentity)
 	}
 	r.positionOf(r.ctx, "the snapshot's last handled copy", func(p native.NativePosition) bool { return p.MailboxSeq == first[1] })
 	through := r.writer.MailboxTail()
 	snap := r.snapshot(native.MailboxStream)
 	if !keptMarker {
 		r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+		// A copy stored during the read that ends at the marker would come in it and live too.
+		r.awaitView(s, "N activated at its marker", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading })
 	}
 	later := []uint64{r.copyIn(r.ctx, p3, ""), r.copyIn(r.ctx, P, "")}
 	r.hostShown(2, copyLine(later[0], 3), copyLine(later[1], 4))
@@ -1358,15 +1360,17 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 	wantCalls := []string{"gap " + native.GapKindStreamReplaced + " " + identity, "gap " + native.GapKindRetention + " " + identity,
 		copyLine(first[0], 1), copyLine(first[1], 2), copyLine(rebuilt[0], 4), copyLine(rebuilt[1], 5), copyLine(rebuilt[2], 3)}
 	wantSeqs := []uint64{first[0], first[1], rebuilt[0], rebuilt[1], rebuilt[2]}
+	// The live frame of a marker that activates N comes again in the read it starts, one repeat.
+	repeats := old.Repeats
 	wantReceipts := []string{
-		receiptLine(first[0], native.OutcomeRepeat, 1), receiptLine(first[1], native.OutcomeRepeat, 2),
-		receiptLine(rebuilt[0], native.OutcomeRepeat, 3), receiptLine(rebuilt[1], native.OutcomeHandled, 3),
-		receiptLine(rebuilt[2], native.OutcomeRepeat, 4),
+		receiptLine(first[0], native.OutcomeRepeat, repeats+1), receiptLine(first[1], native.OutcomeRepeat, repeats+2),
+		receiptLine(rebuilt[0], native.OutcomeRepeat, repeats+3), receiptLine(rebuilt[1], native.OutcomeHandled, repeats+3),
+		receiptLine(rebuilt[2], native.OutcomeRepeat, repeats+4),
 	}
 	if keptMarker {
 		wantCalls = append(wantCalls, copyLine(owed, 6))
 		wantSeqs = append(wantSeqs, owed)
-		wantReceipts = append(wantReceipts, receiptLine(rebuilt[2], native.OutcomeHandled, 4))
+		wantReceipts = append(wantReceipts, receiptLine(rebuilt[2], native.OutcomeHandled, repeats+4))
 	}
 	r.hostShown(4, wantCalls...)
 	r.awaitView(s, "the copied-again registration marker passed", func(v nativeclient.ContextView) bool {
@@ -1467,7 +1471,7 @@ func assertLiveAfterRestore(t *testing.T, r *liveRig, s *nativeclient.Session, t
 	if drops := countDrops(); drops != beforeDrops {
 		t.Fatalf("further copy's live frame was dropped: %d before, %d after", beforeDrops, drops)
 	}
-	if got, known := nativeclient.SessionActivationPoint(s, r.ctx); !known || got != point {
+	if got, known := r.activation(s); !known || got != point {
 		t.Fatalf("activation (%d,%t), want marker %d", got, known, point)
 	}
 }
@@ -1487,13 +1491,12 @@ func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T
 			r := newLiveRig(t, true)
 			r.position()
 			oldIdentity := r.writer.MailboxIdentity()
-			r.store(1)
-			r.store(2)
+			first, second := r.store(1), r.store(2)
 			tap := newWireTap()
 			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), tap.on)
-			r.hostShown(0, copyLine(1, 1), copyLine(2, 2))
-			r.awaitView(s, "old stream read ended", func(v nativeclient.ContextView) bool { return v.MailboxSeq == 2 && !v.Reading })
+			r.hostShown(0, copyLine(first, 1), copyLine(second, 2))
+			r.awaitView(s, "old stream read ended", func(v nativeclient.ContextView) bool { return v.MailboxSeq == second && !v.Reading })
 			r.readsEnded()
 			tailSubject := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 			tailsBefore := len(sentOn(tap.carried.all(), tailSubject))

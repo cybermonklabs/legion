@@ -178,9 +178,6 @@ type SessionConfig struct {
 	Token native.TokenAnswer
 	// Topics are the follows the host holds, which a registration of the context sends.
 	Topics []string
-	// Activated says the context's activation point is 0: it was registered when its session
-	// started and has had no registration since (ContextConfig.Activated).
-	Activated bool
 	// Roles are the role leases the context holds, each the role its claim request named and the
 	// granted claim's answer, whose holder must be this session at Presence.ClientInstanceID.
 	Roles []HeldRole
@@ -374,14 +371,13 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 	s.m, err = NewMachine(Config{
 		Session: s.sid,
 		Contexts: []ContextConfig{{
-			ID:        s.cid,
-			Scope:     cfg.Token.Scope,
-			ReadOnly:  cfg.Token.ReadOnly,
-			Projects:  cfg.Token.Projects,
-			Topics:    cfg.Topics,
-			Position:  read.Position,
-			Activated: cfg.Activated,
-			Roles:     cfg.Roles,
+			ID:       s.cid,
+			Scope:    cfg.Token.Scope,
+			ReadOnly: cfg.Token.ReadOnly,
+			Projects: cfg.Token.Projects,
+			Topics:   cfg.Topics,
+			Position: read.Position,
+			Roles:    cfg.Roles,
 		}},
 		Periods:      cfg.Periods,
 		Retention:    cfg.Retention,

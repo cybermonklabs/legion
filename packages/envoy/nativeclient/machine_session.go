@@ -72,8 +72,8 @@ func (m *Machine) changeScope(in ChangeScope) {
 		why = "context " + in.From + " is already leaving"
 	case m.ending:
 		why = "the session is ending"
-	case in.To.Activated || len(in.To.Roles) > 0:
-		why = "a scope change names no activation or role"
+	case len(in.To.Roles) > 0:
+		why = "a scope change names no role"
 	case m.contexts[in.To.ID] != nil:
 		why = "context " + in.To.ID + " is held already"
 	}

@@ -14,7 +14,7 @@ func TestCell3PositionConfirmationCountsStayOnSessionLoop(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	conflict := make(chan struct{}, 1)
-	r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), func(cfg *nativeclient.SessionConfig) {
+	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), func(cfg *nativeclient.SessionConfig) {
 		cfg.OnCount = func(c nativeclient.Count) {
 			switch c.Reason {
 			case nativeclient.CountControlRefused:

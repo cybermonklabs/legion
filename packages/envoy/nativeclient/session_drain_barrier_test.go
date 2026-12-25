@@ -21,7 +21,7 @@ import (
 // delivers, whose subscriptions may have missed what the server sent while it was away.
 func TestAFailedControlBarrierEndsTheSurvivingConnectionAsLost(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
 	n, err := r.s.ChangeScope(testwait.Context(t), native.TokenAnswer{Scope: "scope-n", Projects: []string{"INFRA"}}, []string{originTopic})
 	if err != nil || n != contextID(t, "scope-n") {

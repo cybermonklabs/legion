@@ -68,7 +68,7 @@ func TestTheFakeHostTakesOnlyTheOutstandingRecoverysReportInTheSessionRig(t *tes
 	var mu sync.Mutex
 	var keys [][]string
 	var probes []string
-	r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil, func(r *sessionRig) {
+	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil, func(r *sessionRig) {
 		r.host.handle = func(ctx context.Context, _ nativeclient.Copy) (nativeclient.HostOutcome, error) {
 			err := r.host.withUnfollowRecovery(r.mailbox, func() error { return r.s.UnfollowInEachContext(ctx, originTopic) })
 			handled <- err
@@ -175,7 +175,7 @@ func TestTheInvariantCheckerTakesOnlyTheChallengesTheMachineTakes(t *testing.T) 
 // passes beside the Handle.
 func TestTheFakeHostTakesNoReportUnderAChallengeTheMachineRefused(t *testing.T) {
 	t.Parallel()
-	r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil, func(r *sessionRig) {
+	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil, func(r *sessionRig) {
 		r.host.handle = func(ctx context.Context, _ nativeclient.Copy) (nativeclient.HostOutcome, error) {
 			return nativeclient.HostApplied, r.host.withUnfollowRecovery(r.mailbox, func() error { return r.s.UnfollowInEachContext(ctx, originTopic) })
 		}
@@ -322,11 +322,11 @@ func TestTheInvariantCheckerComparesAnEndedWithheldCountWithTheEffect(t *testing
 	}
 }
 
-// The activation rule holds on every step, not only the one where the point becomes known: a
-// restore bound or a floor at or above a point known since an earlier step breaks it at the next
-// check. Catches: a checker that looks only at the step where the point becomes known, so a
-// replacement that keeps a known point passes.
-func TestTheInvariantCheckerChecksAKnownActivationPointOnEveryStep(t *testing.T) {
+// The activation rule holds on every step, not only the one that activates the context: a restore
+// bound or a floor at or above a point reached in an earlier step breaks it at the next check.
+// Catches: a checker that looks only at the step that activates the context, so a replacement that
+// keeps the activation passes.
+func TestTheInvariantCheckerChecksAnActivationOnEveryStep(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []string{"restored_through", "floor"} {
 		t.Run(bound, func(t *testing.T) {
@@ -402,12 +402,12 @@ func TestTheInvariantCheckerFindsAFailedWriteWithNoRetry(t *testing.T) {
 // drives a real pair change that a machine fault breaks inside that step. A pair change that
 // writes the kept mailbox_seq 20 and then zeroes it in memory lets the reread's marker of the new
 // pair at 12, above restored_through 10 and one the context passed before the change, activate, at
-// or below the floor 20 the change kept; a pair change that keeps the start's activation at 0 is
-// exempt no more, at or below the floor 3; and one that keeps an activation at 2 breaks the
-// restored_through 5 a tail named for the context's own stream after it activated.
-// Catches: a checker that takes the floor from the machine's position after the step or from the
-// machine's own floor, exempts point 0 of a context that started activated after a pair change, or
-// drops a boundary that comes after the activation.
+// or below the floor 20 the change kept; a pair change that keeps the activation of the start's
+// record is exempt no more, at or below the floor 3; and one that keeps an activation at 2 breaks
+// the restored_through 5 a tail named for the context's own stream after it activated.
+// Catches: a checker that takes the floor from the machine's position after the step, exempts the
+// activation of a start's record after a pair change, or drops a boundary that comes after the
+// activation.
 func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -434,12 +434,12 @@ func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.
 		},
 	}, {
 		name: "a pair change that keeps the start's activation",
-		want: "activated at 0, at or below the floor 3",
+		want: "activated at 3, at or below the floor 3",
 		run: func(t *testing.T) (*rig, func()) {
 			r := newRig(t, activatedAt(3))
 			read := r.connect(3).Request
 			answer := r.pairCheck(read.RequestID, streamA, 4, cursorOf(read))
-			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 0) }) }
+			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivated(r.m, r.ctx, true) }) }
 		},
 	}, {
 		name: "a pair change that keeps an activation a later restore bounds",
@@ -453,7 +453,7 @@ func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.
 			later := uint64(5)
 			read := one[nativeclient.SendCatchup](t, r.tailRestored(r.subscribe(), streamB, 9, &later)).Request
 			answer := r.pairCheck(read.RequestID, streamB, 3, cursorOf(read))
-			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 2) }) }
+			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivated(r.m, r.ctx, true) }) }
 		},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -466,37 +466,134 @@ func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.
 	}
 }
 
-// A first write's found record gives the activation rule its floor and its exemption from the
-// record: each case breaks the step that takes the record with a machine fault that activates. A
-// record of the context's identity and pair at mailbox_seq 20 floors the point at 20, so an
-// activation at 12 breaks it; and a record of another identity, or of another pair than the
-// registered position, ends the exemption of a context that started activated, so its activation
-// at 0 breaks the floor 20. Catches: a checker whose found-record floor is 0, or that exempts every
-// start, so a found record that keeps the start's activation passes.
+// A first write's found record gives the activation rule its floor and its exemption: an activated
+// record of the position's pair breaks no rule. A record at mailbox_seq 20 that is not activated
+// floors the point at 20, so a machine that is activated in the step that takes it breaks the rule,
+// and so does one that keeps the activation of a record of another pair than the registration in
+// force. Catches: a checker whose found-record floor is 0, or that exempts every found record.
 func TestTheInvariantCheckerTakesTheFloorAndTheExemptionOfAFoundRecordFromIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		activated bool
-		stream    string
 		pair      uint64
-		point     uint64
-		want      string
+		fault     bool
 	}{
-		{"the context's identity and pair", false, streamB, registrationSeq, 12, "activated at 12, at or below the floor 20"},
-		{"another identity", true, streamA, registrationSeq, 0, "activated at 0, at or below the floor 20"},
-		{"another pair", true, streamB, 6, 0, "activated at 0, at or below the floor 20"},
+		{"an activated record of the position's pair", true, registrationSeq, false},
+		{"a record not activated", false, registrationSeq, true},
+		{"an activated record of another pair", true, 6, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, _, w := startedWithNoRecord(t, tc.activated)
+			r, _, w := startedWithNoRecord(t)
 			failures := recordFailures(r)
 			found := *positionAt(r.ctx, 20, 20)
-			found.MailboxStreamID, found.RegistrationSeq = tc.stream, tc.pair
-			r.stepBroken(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}, func() { nativeclient.SetActivationPoint(r.m, r.ctx, tc.point) })
+			found.MailboxStreamID, found.RegistrationSeq, found.Activated = streamB, tc.pair, tc.activated
+			in := nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}
+			if !tc.fault {
+				r.step(in)
+				wantNoFailure(t, failures())
+				return
+			}
+			r.stepBroken(in, func() { nativeclient.SetActivated(r.m, r.ctx, true) })
+			wantFailure(t, failures(), "activated at 20, at or below the floor 20")
+		})
+	}
+}
+
+// Each position write is checked against the record before it and the markers the checker has seen.
+// A real step's write is changed on its way to the checker: the write that passes the marker of the
+// pair in force without activated, or with a mailbox_seq below the one before it; the write that
+// passes another marker with activated; and the write of a pair change with activated. Catches: a
+// checker that reads activated from the machine alone, so a stored record that a restart would take
+// wrongly passes, and one that takes any mailbox_seq.
+func TestTheInvariantCheckerChecksTheActivatedAndTheMailboxSeqOfEachWrite(t *testing.T) {
+	t.Parallel()
+	marker := registrationMarkerHeader(streamB, registrationSeq)
+	for _, tc := range []struct {
+		name   string
+		header map[string][]string
+		change func(*native.NativePosition)
+		want   string
+	}{
+		{"the write at the point leaves activated out", marker, func(p *native.NativePosition) { p.Activated = false }, "holds activated false at read_seq 14"},
+		{"the write at the point lowers mailbox_seq", marker, func(p *native.NativePosition) { p.MailboxSeq = 4 }, "lowers mailbox_seq from 5 to 4"},
+		{"a write short of the point holds activated", rebuildMarkerHeader(streamB), func(p *native.NativePosition) { p.Activated = true }, "holds activated true at read_seq 14"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			through := uint64(10)
+			r, read := restartedUnder(t, &through)
+			r.inv.unresolved[r.ctx] = true
+			failures := recordFailures(r)
+			r.restoredMarker(read, marker, 5, 0, false)
+			r.stepWriting(r.restoredMarkerInput(read, tc.header, 14, 5), tc.change)
 			wantFailure(t, failures(), tc.want)
 		})
 	}
+	t.Run("the write of a pair change holds activated", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		read := r.connect(3).Request
+		answer := r.pairCheck(read.RequestID, streamA, 4, cursorOf(read))
+		failures := recordFailures(r)
+		r.stepWriting(answer, func(p *native.NativePosition) { p.Activated = true })
+		wantFailure(t, failures(), "holds activated true at read_seq 0")
+	})
+}
+
+// stepWriting steps in on r and gives the checker the one position write of the step as change
+// leaves it.
+func (r *rig) stepWriting(in nativeclient.Input, change func(*native.NativePosition)) {
+	r.t.Helper()
+	r.record(in)
+	before := r.inv.snapshot()
+	effects := r.m.Step(in)
+	one[nativeclient.WritePosition](r.t, effects)
+	for i, e := range effects {
+		if w, ok := e.(nativeclient.WritePosition); ok {
+			change(&w.Position)
+			effects[i] = w
+		}
+	}
+	r.inv.observe(in, effects, before)
+}
+
+// An activated context that passes a marker of its own pair keeps its view, and a start whose tail
+// answer names another pair than its record's goes on at the record's pair: the checker fails each
+// at the step that does it. Catches: a checker that takes either machine for a correct one, so a
+// sibling's copy that the context passed over is lost unseen.
+func TestTheInvariantCheckerFindsAViewThatIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("a marker of the context's own pair", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		r.settle()
+		failures := recordFailures(r)
+		before := r.inv.snapshot()
+		marker, ok := markerIn(nativeclient.LiveMessage{Context: r.ctx, Header: r.pairMarker("", 4, 3, registrationSeq, sourceStream).header})
+		if !ok {
+			t.Fatal("precondition: the marker's frame does not decode")
+		}
+		r.inv.given[r.ctx] = append(r.inv.given[r.ctx], marker)
+		passed := r.view()
+		passed.ReadSeq, passed.MailboxSeq = 4, 4
+		r.inv.view(r.ctx, before[r.ctx], true, passed)
+		wantFailure(t, failures(), "passed the marker of its own pair")
+	})
+	t.Run("a start whose registration moved", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		failures := recordFailures(r)
+		tail := r.subscribe()
+		before := r.inv.snapshot()
+		r.inv.take(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+			RequestID: tail,
+			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistrationOf(native.ContextRetirementPair{Seq: 6, Stream: registrationStream}, streamA, t0)},
+		}}, before)
+		r.inv.view(r.ctx, before[r.ctx], true, r.view())
+		wantFailure(t, failures(), "but it goes on at pair 5/")
+	})
 }
 
 // restartedUnder is a rig whose context restarts, not activated, at (0, 0) of positionAt's pair
@@ -567,18 +664,18 @@ func (f restoreFault) marker(t *testing.T, r *rig, id string, header map[string]
 // which the pair check passes, then the rebuild_complete at 12, the sibling's copy at 13 and the
 // marker of the pair in force at 14. A machine that activates at 14 breaks no rule. A machine fault
 // that activates at the rebuild_complete fails in that step, with the hook told of 12 taken and no
-// point decided; one that passes the marker at 14 and takes no point fails in that step, with the
+// point decided; one that passes the marker at 14 and does not activate fails in that step, with the
 // hook told of 14 decided while the machine waits. Catches: a checker that takes the first
 // rebuild_complete above restored_through with no marker of the pair in force before it, so the
-// copy at 13 is dropped unseen, and one that checks only a known point.
+// copy at 13 is dropped unseen, and one that checks only an activated context.
 func TestTheInvariantCheckerTakesALateMarkerOfThePairInForceAsThePoint(t *testing.T) {
 	t.Parallel()
 	for _, f := range []restoreFault{
 		{name: "a correct machine"},
-		{name: "an activation at the rebuild_complete", at: 12, fault: func(r *rig) { nativeclient.SetActivationPoint(r.m, r.ctx, 12) },
+		{name: "an activation at the rebuild_complete", at: 12, fault: func(r *rig) { nativeclient.SetActivated(r.m, r.ctx, true) },
 			want: []activationMiss{{took: 12}}, says: "activated at 12, but the markers seen under mbx-b decide no point yet"},
-		{name: "a read past the marker", at: 14, fault: func(r *rig) { nativeclient.ForgetActivationPoint(r.m, r.ctx) },
-			want: []activationMiss{{want: 14, waiting: true}}, says: "knows no activation point at read_seq 14"},
+		{name: "a read past the marker", at: 14, fault: func(r *rig) { nativeclient.SetActivated(r.m, r.ctx, false) },
+			want: []activationMiss{{want: 14, waiting: true}}, says: "is not activated at read_seq 14"},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
@@ -601,41 +698,35 @@ func TestTheInvariantCheckerTakesALateMarkerOfThePairInForceAsThePoint(t *testin
 
 // The marker the rebuild stores again, restore case 1: the context restarts as above, and the rig
 // stores the marker of the pair in force at 5, which the restore kept, the sibling's copy at 11, the
-// same marker stored again at 12, the rebuild_complete at 13, the sibling's copy at 14 and a later
-// marker of the pair at 15. A machine that activates at 12 breaks no rule. A machine fault that
-// passes the marker at 12 and takes no point fails in that step, with the hook told of 12 decided
-// while the machine waits; one that moves its point to the rebuild_complete at 13, or to the later
-// marker at 15, fails in that step, with the hook told of the point taken and 12 decided. Catches: a
-// checker that takes a rebuild_complete or a later marker of the pair as the point, and one that
-// checks only a known point.
+// same marker stored again at 12, the rebuild_complete at 13 and the sibling's copy at 14. A machine
+// that activates at 12 breaks no rule. A machine fault that activates at the kept marker fails in
+// that step, with the hook told of 5 taken and no point decided; one that passes the marker at 12 and
+// does not activate fails in that step, with the hook told of 12 decided while the machine waits.
+// Catches: a checker that takes a marker at or below restored_through as the point, and one that
+// checks only an activated context.
 func TestTheInvariantCheckerTakesTheMarkerTheRebuildStoresAgainAsThePoint(t *testing.T) {
 	t.Parallel()
 	for _, f := range []restoreFault{
 		{name: "a correct machine"},
-		{name: "a read past the marker", at: 12, fault: func(r *rig) { nativeclient.ForgetActivationPoint(r.m, r.ctx) },
-			want: []activationMiss{{want: 12, waiting: true}}, says: "knows no activation point at read_seq 12"},
-		{name: "a point moved to the rebuild_complete", at: 13, fault: func(r *rig) { nativeclient.SetActivationPoint(r.m, r.ctx, 13) },
-			want: []activationMiss{{took: 13, want: 12}}, says: "activated at 13"},
-		{name: "a point moved to the later marker", at: 15, fault: func(r *rig) { nativeclient.SetActivationPoint(r.m, r.ctx, 15) },
-			want: []activationMiss{{took: 15, want: 12}}, says: "activated at 15"},
+		{name: "an activation at the kept marker", at: 5, fault: func(r *rig) { nativeclient.SetActivated(r.m, r.ctx, true) },
+			want: []activationMiss{{took: 5}}, says: "activated at 5, but the markers seen under mbx-b decide no point yet"},
+		{name: "a read past the marker", at: 12, fault: func(r *rig) { nativeclient.SetActivated(r.m, r.ctx, false) },
+			want: []activationMiss{{want: 12, waiting: true}}, says: "is not activated at read_seq 12"},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 			through := uint64(10)
 			r, read := restartedUnder(t, &through)
 			failures, misses := recordMisses(r)
-			r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 5, 0, false)
+			if f.marker(t, r, read, registrationMarkerHeader(streamB, registrationSeq), 5, 0, false, failures, misses) {
+				return
+			}
 			r.restoredSibling(read, 11, 5)
 			if f.marker(t, r, read, registrationMarkerHeader(streamB, registrationSeq), 12, 11, true, failures, misses) {
 				return
 			}
-			if f.marker(t, r, read, rebuildMarkerHeader(streamB), 13, 12, true, failures, misses) {
-				return
-			}
+			r.restoredMarker(read, rebuildMarkerHeader(streamB), 13, 12, true)
 			wantCounts(t, r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 14), r.siblingMailbox, 14, streamB, read, 13, envelopeBody(t, 14))), nativeclient.CountNotInView)
-			if f.marker(t, r, read, registrationMarkerHeader(streamB, registrationSeq), 15, 14, true, failures, misses) {
-				return
-			}
 			wantNoFailure(t, failures())
 		})
 	}
@@ -741,7 +832,7 @@ func TestTheInvariantCheckerFailsAPositionFoundTheSessionCannotSend(t *testing.T
 	})
 	t.Run("after a confirmed write", func(t *testing.T) {
 		t.Parallel()
-		r, _, w := startedWithNoRecord(t, false)
+		r, _, w := startedWithNoRecord(t)
 		r.written(w.Write)
 		found := r.foundRecord()
 		found.RegistrationSeq = 4
@@ -749,7 +840,7 @@ func TestTheInvariantCheckerFailsAPositionFoundTheSessionCannotSend(t *testing.T
 	})
 	t.Run("after a write that met a record", func(t *testing.T) {
 		t.Parallel()
-		r, _, w := startedWithNoRecord(t, false)
+		r, _, w := startedWithNoRecord(t)
 		found := r.foundRecord()
 		found.RegistrationSeq = 4
 		again := one[nativeclient.WritePosition](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}))

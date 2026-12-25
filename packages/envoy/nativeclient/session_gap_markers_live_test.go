@@ -55,22 +55,29 @@ type machineReport struct {
 	gap    nativeclient.Gap
 }
 
-// servedContext is the config of context cid of the live session, of token's scope, whose position
-// is at mailbox_seq 0 under the registration at seq, its activation point 0 when activated, holding
-// follows topics.
+// servedContext is the config of context cid of the live session, of token's scope, holding follows
+// topics, whose position is under the registration at seq: at 0 with no marker, or activated at that
+// registration's marker, which it stores in the context's mailbox.
 func servedContext(t *testing.T, r *liveRig, cid string, token native.TokenAnswer, seq uint64, activated bool, topics ...string) nativeclient.ContextConfig {
 	t.Helper()
-	return nativeclient.ContextConfig{
-		ID: cid, Scope: token.Scope, ReadOnly: token.ReadOnly, Projects: token.Projects, Topics: topics, Activated: activated,
-		Position: &native.NativePosition{
-			MailboxSubject:     mailboxOfLive(t, cid),
-			MailboxStreamID:    r.writer.MailboxIdentity(),
-			RegistrationSeq:    seq,
-			RegistrationStream: r.writer.RegistrationStream(),
-			AccountedAt:        time.Now().UTC(),
-			Outcome:            native.OutcomeRegistered,
-		},
+	position := &native.NativePosition{
+		MailboxSubject:     mailboxOfLive(t, cid),
+		MailboxStreamID:    r.writer.MailboxIdentity(),
+		RegistrationSeq:    seq,
+		RegistrationStream: r.writer.RegistrationStream(),
+		AccountedAt:        time.Now().UTC(),
+		Outcome:            native.OutcomeRegistered,
 	}
+	if activated {
+		identity := r.writer.NotificationsIdentity()
+		marker := storeFanoutMarker(t, r, native.FanoutMarker{
+			Kind: native.MarkerRegistration, MailboxSubject: position.MailboxSubject, MailboxStreamID: position.MailboxStreamID,
+			SourceStreamID: identity, SourceSeq: seq, Nonce: id.New(),
+			RegistrationOrigin: identity, RegistrationRevision: 1, NotificationsStreamID: identity,
+		}, "")
+		position.MailboxSeq, position.ReadSeq, position.Outcome, position.Activated = marker, marker, native.OutcomeAccounted, true
+	}
+	return nativeclient.ContextConfig{ID: cid, Scope: token.Scope, ReadOnly: token.ReadOnly, Projects: token.Projects, Topics: topics, Position: position}
 }
 
 // startSessionMachine connects each of contexts on a connection of its own, subscribed to the
@@ -410,9 +417,11 @@ func gapMarkersCase1(t *testing.T) {
 // registration marker under the current mailbox_stream_id names another pair, that of a registration
 // after a restore of ENVOY_NOTIFICATIONS. The library sends a tail check, takes the new pair from
 // catch-up's answer, writes registered with it before it handles the marker, keeping mailbox_seq
-// below the marker, and activates at the marker. In a second run the marker names the context's own
-// pair, and changes nothing: no tail check and no registered write. Catches: a library that takes the
-// new pair from the marker alone, and one that writes registered after it handles the marker.
+// below the marker, and activates at the marker. In a second run the context is not activated, and
+// reads again a marker of its own pair at the mailbox_seq that the start of its view kept: it changes
+// nothing, with no tail check, no registered write and no activation. Catches: a library that takes
+// the new pair from the marker alone, one that writes registered after it handles the marker, and one
+// that takes a marker of its own pair as a change while it is not activated.
 func TestGoVGapMarkersCase2AMarkerOfAnotherPairIsCheckedBeforeItIsHandled(t *testing.T) {
 	t.Parallel()
 	t.Run("another pair", func(t *testing.T) {
@@ -442,10 +451,11 @@ func TestGoVGapMarkersCase2AMarkerOfAnotherPairIsCheckedBeforeItIsHandled(t *tes
 		if p.RegistrationSeq != newPair.Seq || p.RegistrationStream != newPair.Stream || p.ReadSeq != 0 || p.MailboxSeq >= marker {
 			t.Fatalf("the session wrote registered as %q, want the pair %+v catch-up answered at read_seq 0 with mailbox_seq below the marker %d", writeLine(p), newPair, marker)
 		}
-		x.awaitView(s, "the activation at the new pair's marker", func(v nativeclient.ContextView) bool {
+		// The read from 0 meets the old pair's marker again, which starts a tail check of its own.
+		x.awaitAnswered(t, s, registeredAt{pair: newPair}, "the activation at the new pair's marker", func(v nativeclient.ContextView) bool {
 			return v.Activated && !v.Reading && v.RegistrationSeq == newPair.Seq
 		})
-		if point, known := nativeclient.SessionActivationPoint(s, x.ctx); !known || point != marker {
+		if point, known := x.activation(s); !known || point != marker {
 			t.Fatalf("activation (%d, %t), want the new pair's marker %d", point, known, marker)
 		}
 		// The first write confirms at the start the position pairRig planted (confirmPosition).
@@ -456,16 +466,19 @@ func TestGoVGapMarkersCase2AMarkerOfAnotherPairIsCheckedBeforeItIsHandled(t *tes
 			t.Fatalf("the session wrote %q, want registered with the new pair before the write that passes the marker %d", writeLines(written), marker)
 		}
 	})
-	t.Run("own pair", func(t *testing.T) {
+	t.Run("own pair, not activated", func(t *testing.T) {
 		t.Parallel()
-		x := pairRig(t, 35)
+		x := registeredRig(t, 35)
+		marker := storeRegistrationMarkerUnder(t, x.liveRig, x.writer.NotificationsIdentity(), x.pair.Seq)
+		x.storePosition(native.NativePosition{MailboxSeq: marker, Outcome: native.OutcomeRegistered})
 		tap := newWireTap()
 		s := x.start(t, "s", tap.on, heldIssue)
-		x.connect(t, s)
-		marker := storeRegistrationMarkerUnder(t, x.liveRig, x.writer.NotificationsIdentity(), x.pair.Seq)
-		x.awaitView(s, "the marker passed", func(v nativeclient.ContextView) bool { return v.MailboxSeq >= marker })
-		if writes := registeredWrites(t, tap, x.ctx); len(writes) != 0 || x.s.untaken(listenerwire.CatchupVerbTail) != 0 {
-			t.Fatalf("the marker of the pair in force wrote registered positions %+v and sent %d tail checks, want none", writes, x.s.untaken(listenerwire.CatchupVerbTail))
+		x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
+		v := x.awaitView(s, "the marker passed, or its tail check", func(v nativeclient.ContextView) bool {
+			return v.ReadSeq >= marker && !v.Reading || x.s.untaken(listenerwire.CatchupVerbTail) > 0
+		})
+		if writes := registeredWrites(t, tap, x.ctx); v.Activated || len(writes) != 0 || x.s.untaken(listenerwire.CatchupVerbTail) != 0 {
+			t.Fatalf("past the marker of its own pair at its kept mailbox_seq %d the context is at %+v, wrote registered positions %+v and sent %d tail checks, want it not activated and none of either", marker, v, writes, x.s.untaken(listenerwire.CatchupVerbTail))
 		}
 	})
 }
@@ -492,7 +505,7 @@ func TestGoVGapMarkersCase3AStreamReplacedMarkerAfterTheFirstRegistrationIsRepor
 	x.awaitView(s, "the marker after the registration's passed", func(v nativeclient.ContextView) bool {
 		return v.Activated && v.MailboxSeq >= replaced && !v.Reading
 	})
-	if point, known := nativeclient.SessionActivationPoint(s, x.ctx); !known || point != marker {
+	if point, known := x.activation(s); !known || point != marker {
 		t.Fatalf("activation (%d, %t), want the registration's marker %d", point, known, marker)
 	}
 	want := nativeclient.Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: identity, MailboxSubject: x.mailbox, MailboxSeq: replaced, ReloadableIssueState: heldIssueHints}

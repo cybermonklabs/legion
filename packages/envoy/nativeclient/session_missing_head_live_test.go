@@ -94,7 +94,7 @@ func TestGoVMissingHeadCase1ANewContextRegistersWithNoGap(t *testing.T) {
 		h.gate = make(chan struct{})
 		tap := newWireTap()
 		s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-			cfg.Host, cfg.Activated = h, false
+			cfg.Host = h
 			tap.on(cfg)
 		})
 		var challenge native.ContextChallenge

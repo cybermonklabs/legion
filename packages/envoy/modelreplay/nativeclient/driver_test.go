@@ -239,12 +239,12 @@ func newReplay(init *modelState) (*replay, error) {
 			s.cfg = client.Config{Session: s.id, BufferFrames: 1}
 			r.sessions[s.id] = s
 		}
-		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c), Activated: true}
+		cc := client.ContextConfig{ID: r.ids[c], Scope: scopeOf(c), Projects: []string{project}, Topics: initialTopics(init.profile, c)}
 		cc.Position = &native.NativePosition{
 			MailboxStreamID: streamName(k.sid), MailboxSubject: r.mailbox[c], MailboxSeq: uint64(k.mseq),
 			RegistrationSeq: uint64(k.reg), RegistrationStream: registrationStream, ReadSeq: uint64(k.rseq),
 			SourceSeq: uint64(k.srcSeq), AccountedSeq: uint64(k.rseq),
-			AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeRegistered,
+			AccountedAt: epochTime(k.accAt), Outcome: native.OutcomeRegistered, Activated: true,
 		}
 		if k.mseq > 0 || k.rseq > 0 || k.srcSeq > 0 {
 			cc.Position.Outcome = native.OutcomeHandled

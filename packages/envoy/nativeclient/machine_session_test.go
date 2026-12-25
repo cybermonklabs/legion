@@ -23,7 +23,7 @@ func withContexts(t *testing.T, scopes ...string) func(*nativeclient.Config) {
 			id := contextID(t, scope)
 			cfg.Contexts = append(cfg.Contexts, nativeclient.ContextConfig{
 				ID: id, Scope: scope, Projects: []string{"INFRA"}, Topics: []string{originTopic},
-				Position: positionAt(id, 3, 3), Activated: true,
+				Position: activatedPosition(id, 3),
 			})
 		}
 	}

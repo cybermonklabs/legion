@@ -690,7 +690,7 @@ type sessionRig struct {
 var rigToken = native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVersion: "1", Scope: "scope-o", Projects: []string{"INFRA"}}
 
 // startSessionRig starts a session whose context's key holds position (none for nil) at
-// revision 7, its activation point behind it, with configure's changes to its config.
+// revision 7, with configure's changes to its config.
 func startSessionRig(t *testing.T, position *native.NativePosition, configure func(*nativeclient.SessionConfig)) *sessionRig {
 	t.Helper()
 	return startPreparedSessionRig(t, position, configure, nil)
@@ -738,7 +738,6 @@ func startPreparedSessionRig(t *testing.T, position *native.NativePosition, conf
 		Session:         session,
 		Token:           rigToken,
 		Topics:          []string{originTopic},
-		Activated:       true,
 		Host:            r.host,
 		Presence:        native.Presence{ClientInstanceID: "instance-1", Plugin: "rig", PluginVersion: "1"},
 		Periods:         sessionPeriods,
@@ -749,7 +748,7 @@ func startPreparedSessionRig(t *testing.T, position *native.NativePosition, conf
 	if configure != nil {
 		configure(&cfg)
 	}
-	nativeclient.StepWith(&cfg, r.stepChecked(cfg.Activated))
+	nativeclient.StepWith(&cfg, r.stepChecked)
 	r.s, err = nativeclient.StartWith(testwait.Context(t), cfg, r.clock, func(_ context.Context, cid string, lost func(), _ func(error)) (nativeclient.Link, error) {
 		l := &fakeLink{rig: r, cid: cid, lostFunc: lost, in: make(chan *nats.Msg, 64), closed: make(chan struct{})}
 		r.mu.Lock()
@@ -845,25 +844,40 @@ func acknowledgedBinding(msg *nats.Msg) (native.ContextBinding, bool) {
 	return native.ContextBinding{}, false
 }
 
-func (r *sessionRig) stepChecked(activated bool) func(*nativeclient.Machine, nativeclient.Input) []nativeclient.Effect {
-	return func(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
-		at := len(r.published.all())
-		r.checkMu.Lock()
-		if r.inv == nil {
-			// The first step follows the start's read of the context's key, the last read of it so far.
-			r.bucket.mu.Lock()
-			recorded := r.bucket.found
-			r.bucket.mu.Unlock()
-			r.inv = newInvariants(r.t, m, map[string]bool{r.ctx: activated}, map[string]bool{r.ctx: recorded})
-		}
-		before := r.inv.snapshot()
-		effects := m.Step(in)
-		r.inv.observe(in, effects, before)
-		took := r.inv.took
-		r.checkMu.Unlock()
-		r.tookChallenges(took, at)
-		return effects
+func (r *sessionRig) stepChecked(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
+	at := len(r.published.all())
+	r.checkMu.Lock()
+	if r.inv == nil {
+		// The first step follows the start's read of the context's key, the last read of it so far.
+		r.bucket.mu.Lock()
+		recorded := r.bucket.found
+		r.bucket.mu.Unlock()
+		r.inv = newInvariants(r.t, m, map[string]bool{r.ctx: recorded})
 	}
+	before := r.inv.snapshot()
+	effects := m.Step(in)
+	r.inv.observe(in, effects, before)
+	took := r.inv.took
+	r.checkMu.Unlock()
+	r.tookChallenges(took, at)
+	return effects
+}
+
+// activation is the marker the session's context activated at in this run, 0 where its start's
+// record brought the activation, and whether it is activated, once the session has run every step
+// before the call.
+func (r *sessionRig) activation() (uint64, bool) {
+	r.t.Helper()
+	v, err := r.s.View(testwait.Context(r.t))
+	if err != nil {
+		r.t.Fatalf("the session's view: %v", err)
+	}
+	if !v.Activated {
+		return 0, false
+	}
+	r.checkMu.Lock()
+	defer r.checkMu.Unlock()
+	return r.inv.points[r.ctx], true
 }
 
 func (r *sessionRig) tookChallenges(contexts []string, at int) {

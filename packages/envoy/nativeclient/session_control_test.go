@@ -20,7 +20,7 @@ import (
 // so one request that two connections deliver gets two answers and two host calls.
 func TestARequestTwoConnectionsDeliverIsAnsweredOnce(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	r.host.answer = []byte(`{"history":[]}`)
 	replay := nats.Msg{Subject: controlSubject(), Reply: "_INBOX.dispatch.replay", Data: []byte(`{"v":1,"type":"replay"}`)}
 	first := replay

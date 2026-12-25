@@ -15,7 +15,7 @@ import (
 func TestCell1ReplyLifetimeEndsAfterOldLinkClosesAndNewLinkDrains(t *testing.T) {
 	t.Parallel()
 	held := &heldSubscribeLink{subscribed: make(chan struct{}), release: make(chan struct{}), drains: make(chan *heldControlDrain, 4)}
-	r := startHeldScopeRig(t, positionAt(contextID(t, "scope-o"), 2, 2), held)
+	r := startHeldScopeRig(t, activatedPosition(contextID(t, "scope-o"), 2), held)
 	x, old := cell1TakeBeforeOverlapDrains(t, r, held)
 	old.drop()
 	testwait.WithinPolling(t, 3*time.Second, time.Millisecond, "drain after old link closed", func() bool { return len(held.drains) > 0 })
@@ -38,7 +38,7 @@ func TestCell1StaleDrainDoesNotReleaseAnotherOverlapsReplies(t *testing.T) {
 	t.Parallel()
 	b := &heldSubscribeLink{subscribed: make(chan struct{}), release: make(chan struct{}), drains: make(chan *heldControlDrain, 4)}
 	c := &heldSubscribeLink{subscribed: make(chan struct{}), release: make(chan struct{})}
-	r := startHeldScopeRig(t, positionAt(contextID(t, "scope-o"), 2, 2), b, c)
+	r := startHeldScopeRig(t, activatedPosition(contextID(t, "scope-o"), 2), b, c)
 	x, old := cell1TakeBeforeOverlapDrains(t, r, b)
 	old.drop()
 	testwait.WithinPolling(t, 3*time.Second, time.Millisecond, "B drain after A closed", func() bool { return len(b.drains) > 0 })

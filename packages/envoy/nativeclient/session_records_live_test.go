@@ -488,7 +488,7 @@ func (r *liveRig) mailboxHeader(mailbox, ctx, identity string, src uint64) map[s
 func TestLibsVProtocolAFrameOfAnotherSessionsMailboxIsDroppedAndCountedAndMovesNoPosition(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
-	r.position()
+	r.registeredPosition()
 	own := r.store(1)
 	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
@@ -496,7 +496,6 @@ func TestLibsVProtocolAFrameOfAnotherSessionsMailboxIsDroppedAndCountedAndMovesN
 	tap := newWireTap()
 	r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 	})
 	testwait.Receive(t, "the session's catch-up request held back", held.Held())
 	request := tap.catchupRequests(t, read, 1)[0]
@@ -587,7 +586,6 @@ func TestLibsVMergedViewARegistrationIsWrittenBeforeTheFirstCopy(t *testing.T) {
 	tap := newWireTap()
 	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 		cfg.Host = heldHost{fakeHost: r.host, gates: map[string]chan struct{}{"live-event-1": handling}}
 	})
 	r.until("copy 1 with the host", func() bool { return slices.Contains(shown(r.host.calls.all()), copyLine(seq, 1)) })
@@ -816,7 +814,6 @@ func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	before := r.clock.Now()
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 	})
 	testwait.Receive(t, "the acknowledging registration held back", held.Held())
 	first := awaitRecorded(t, "the acknowledging registration on the session's wire", tap.carried, func(all []carried) ([]wireMessage, bool) {
@@ -1079,10 +1076,7 @@ func TestLibsVMergedViewAWriteThatHandlesNothingIsAccountedAndKeepsTheSourcePair
 		r := newLiveRig(t, true)
 		r.position()
 		old := time.Now().Add(-2 * time.Hour).UTC()
-		r.writer.Position(liveSession, r.ctx, native.NativePosition{
-			MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: r.registration, SourceStreamID: "source-stream", SourceSeq: 1,
-			AccountedAt: old, Outcome: native.OutcomeRegistered,
-		})
+		r.storePosition(native.NativePosition{MailboxSeq: r.marker, ReadSeq: r.marker, AccountedAt: old, Outcome: native.OutcomeAccounted, Activated: true})
 		first := r.store(1)
 		tap := newWireTap()
 		_, handled, _ := r.startHandled(r.cluster.URLs(), tap.on, first)
@@ -1131,7 +1125,7 @@ func TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt(t 
 			identity := r.writer.MailboxIdentity()
 			olderAt := r.writer.Position(liveSession, r.ctx, native.NativePosition{
 				MailboxStreamID: identity, MailboxSeq: seqs[0], ReadSeq: seqs[0], RegistrationSeq: r.registration,
-				SourceStreamID: "source-stream", SourceSeq: 1, AccountedAt: time.Now().UTC(), Outcome: native.OutcomeHandled,
+				SourceStreamID: "source-stream", SourceSeq: 1, AccountedAt: time.Now().UTC(), Outcome: native.OutcomeHandled, Activated: true,
 			})
 			r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, olderAt)
 			older, msg, ok := r.storedPosition(r.ctx)
@@ -1141,7 +1135,7 @@ func TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt(t 
 			registration := r.registration
 			newest := native.NativePosition{
 				MailboxStreamID: identity, MailboxSeq: seqs[1], ReadSeq: seqs[1], RegistrationSeq: registration,
-				SourceStreamID: "source-stream", SourceSeq: 2, AccountedAt: time.Now().UTC(), Outcome: native.OutcomeHandled,
+				SourceStreamID: "source-stream", SourceSeq: 2, AccountedAt: time.Now().UTC(), Outcome: native.OutcomeHandled, Activated: true,
 			}
 			if again {
 				r.endRegistration(listenerwire.CatchupRefusalRetired)
@@ -1150,7 +1144,7 @@ func TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt(t 
 					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject},
 					MailboxStreamID: identity, TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 				})
-				newest.RegistrationSeq, newest.ReadSeq, newest.Outcome = registration, 0, native.OutcomeRegistered
+				newest.RegistrationSeq, newest.ReadSeq, newest.Outcome, newest.Activated = registration, 0, native.OutcomeRegistered, false
 			}
 			newestAt := r.writer.Position(liveSession, r.ctx, newest)
 			r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, newestAt)
@@ -1159,7 +1153,6 @@ func TestLibsVMergedViewALaggingDirectGetIsActedOnOnlyOnceTheLeaderConfirmsIt(t 
 			lagged := wire.answerNextRead(key, msg.Data, olderAt)
 			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 				wire.on(cfg)
-				cfg.Activated = !again
 			})
 			testwait.Receive(t, "the start's first direct get answered with the older position", lagged)
 			if c := r.countOf(nativeclient.CountPositionConflict, 1); c.Detail != fmt.Sprintf("revision %d", olderAt) {

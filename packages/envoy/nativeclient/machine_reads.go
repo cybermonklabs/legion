@@ -50,7 +50,9 @@ func (m *Machine) heartbeat(c *contextState, now time.Time) {
 // is restored (nil for none). The first registered answer since the live subscription was confirmed
 // starts the role reads the connection owes, whatever the request's purpose (readRoles). A
 // registration refused registration_moved takes the registration in force a request sent after that
-// refusal names as its answer (inForce), and one sent before it is followed by another check.
+// refusal names as its answer (inForce), and one sent before it is followed by another check. The
+// first one after a start is compared with the start's record: another pair is taken before
+// anything is read (takePair), since no marker of that pair need ever be stored.
 func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.CatchupTailAnswer, restored *uint64) {
 	t := c.tail
 	if t == nil || !t.pending || ans.RequestID != t.id {
@@ -70,6 +72,12 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
 	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
+	if c.unmatched && c.registered {
+		c.unmatched = false
+		if reg := r.Registration; reg.ContextRetirementPair != c.pair() {
+			m.takePair(c, reg.ContextRetirementPair, reg.Watermark.MailboxStreamID, reg.AccountedSeq, reg.AccountedAt)
+		}
+	}
 	m.reported(c, t.progress)
 	if r.PredecessorMail {
 		c.inherited.wanted = true
@@ -164,7 +172,7 @@ func (m *Machine) sendRead(c *contextState, now time.Time) {
 	}
 	req := listenerwire.CatchupCatchupRequest{RequestID: m.newRequestID()}
 	var head uint64
-	if c.activated() {
+	if c.pos.Activated {
 		head = c.pos.MailboxSeq
 		req.MailboxSeq = &head
 	} else {
@@ -245,6 +253,9 @@ func (m *Machine) queueRetentionGap(c *contextState, firstSeq uint64) {
 // is written with outcome accounted, and one whose end moves neither writes nothing.
 func (m *Machine) finishRead(c *contextState, r *listenerwire.CatchupFramesResult) {
 	moved := r.TailSeq > c.pos.ReadSeq
+	// The read of an activated context leaves the siblings' copies out, so read_seq passes copies it
+	// never read. That is safe only while each rule that ends the activation starts the view again at
+	// read_seq 0: one that kept read_seq would lose them.
 	c.pos.ReadSeq = max(c.pos.ReadSeq, r.TailSeq)
 	if m.watermark(c, r.TailSeq, r.TailAt) || moved {
 		m.queueWrite(c, native.OutcomeAccounted)
@@ -436,21 +447,13 @@ func inForce(reg listenerwire.CatchupTailRegistration) *listenerwire.CatchupRegi
 // admit takes a registration in force, as its commit answer names it: registration_seq and
 // registration_stream, the pair ResolveRegistration returns, so one registration_seq under another
 // registration_stream is another registration. The position keeps that pair and never takes one
-// from the change's own record. A new pair sets both and starts read_seq again at 0, since its
-// topic set can admit copies below the earlier cursor, with the first watermark its answer
-// returns, bound to the mailbox_stream_id of the triple it captured (a watermark of another
-// identity is void), and, as the activation point, its own registration marker: the one whose
-// Envoy-Source-Seq is the new registration_seq and whose source stream hashes to
-// registration_stream through native.RegistrationStream, stored above the mailbox_seq kept and
-// above the restored_through of a restore that bounds the identity (activation). The context writes
-// its position from its registration on, so a new pair is written at once with outcome registered:
-// its registration_seq, registration_stream, read_seq 0 and its watermark, and the mailbox_seq and
-// source pair of the context's earlier position, the empty pair before its first handled copy. A
-// retry of the same registration keeps read_seq and writes nothing new while its resolved pair is
-// unchanged, and so does a registration equal to the one in force. A registration in force ends the
-// challenge the context was in.
+// from the change's own record. A new pair starts read_seq again at 0 (takePair), since its topic
+// set can admit copies below the earlier cursor. A retry of the same registration keeps read_seq
+// and writes nothing new while its resolved pair is unchanged, and so does a registration equal to
+// the one in force. A registration in force ends the challenge the context was in.
 func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
 	c.registered = true
+	c.unmatched = false
 	c.challenge = nil
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
@@ -471,11 +474,11 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 	m.startRead(c)
 }
 
-// takePair writes pair as the registration in force's, with read_seq 0 and the first watermark
-// (accountedSeq, accountedAt) where the identity that watermark is bound to, watermarkStream, is
-// the position's, and a void one otherwise; mailbox_seq and the source pair stay. The activation
-// waits again for the pair's marker, above the mailbox_seq kept and the restore boundary the
-// context holds (setActivation).
+// takePair writes pair as the registration in force's, with outcome registered, read_seq 0 and the
+// first watermark (accountedSeq, accountedAt) where the identity that watermark is bound to,
+// watermarkStream, is the position's, and a void one otherwise; mailbox_seq and the source pair
+// stay. The context is activated no more, and waits for a marker of pair above the mailbox_seq kept
+// (activatesAt).
 func (m *Machine) takePair(c *contextState, pair native.ContextRetirementPair, watermarkStream string, accountedSeq uint64, accountedAt time.Time) {
 	c.pos.RegistrationSeq, c.pos.RegistrationStream = pair.Seq, pair.Stream
 	c.pos.ReadSeq = 0
@@ -483,7 +486,7 @@ func (m *Machine) takePair(c *contextState, pair native.ContextRetirementPair, w
 	if watermarkStream == c.pos.MailboxStreamID {
 		c.pos.AccountedSeq, c.pos.AccountedAt = accountedSeq, accountedAt
 	}
-	c.setActivation(activation{floor: c.pos.MailboxSeq})
+	c.pos.Activated = false
 	m.queueWrite(c, native.OutcomeRegistered)
 }
 
@@ -724,17 +727,16 @@ func (m *Machine) endRegistration(c *contextState) {
 
 // holdPairMarker holds e, a marker the context handles, where it is a registration marker of the
 // context's own mailbox under the identity the position is bound to that names another pair than
-// the position, and says whether it did. A registration's pair can change after its commit, and
-// only catch-up says which pair the registration in force resolves to, never a marker: the tail
-// check that recover sends decides (pairAnswered), and the context handles nothing until then.
+// the position, or its own while the context is activated, and says whether it did. A
+// registration's pair can change after its commit, and only catch-up says which pair the
+// registration in force resolves to, never a marker: the tail check that recover sends decides
+// (pairAnswered), and the context handles nothing until then.
 func (m *Machine) holdPairMarker(c *contextState, e *entry) bool {
 	f := &e.frame
-	src := f.Item.MarkerSource
-	if e.pairChecked || !c.registered || f.Item.Marker != native.MarkerRegistration || src == nil || f.Subject != c.mailbox || f.MailboxStreamID != c.pos.MailboxStreamID {
+	if e.pairChecked || !c.registered || f.Subject != c.mailbox || f.MailboxStreamID != c.pos.MailboxStreamID {
 		return false
 	}
-	stream, err := native.RegistrationStream(src.StreamID)
-	if err != nil || (src.Seq == c.pos.RegistrationSeq && stream == c.pos.RegistrationStream) {
+	if pair, ok := markedPair(f); !ok || pair == c.pair() && !c.pos.Activated {
 		return false
 	}
 	c.pairMarker = e
@@ -742,16 +744,19 @@ func (m *Machine) holdPairMarker(c *contextState, e *entry) bool {
 }
 
 // pairAnswered takes the registered answer of the tail check a held registration marker waits
-// for. The registration in force at the position's pair makes the marker one of an earlier
-// registration, which passes as any marker does and changes no position. Another pair is the
-// registration in force's from now on (takePair), written before the marker is handled: the
-// merged view is read again from read_seq 0, and the marker comes again in that read, where it
-// activates the context when it is stored above the mailbox_seq kept and above the restore
-// boundary the context holds (activation).
+// for. Where the marker names another pair than the position and the registration in force is at the
+// position's, the marker is one of an earlier registration, which passes as any marker does and
+// changes no position. Otherwise the answer is taken as a changed pair (takePair), written before
+// the marker is handled: the merged view is read again from read_seq 0, and the marker comes again
+// in that read. An activated context takes it so at a marker of its own pair too, whichever pair the
+// answer names: the pair can have moved and come back since the activation, and a sibling's copy
+// that the context passed over then stands before the marker. The answer's first watermark goes in
+// with it, since the context's own can stand above such a copy that has expired and would hide its
+// gap.
 func (m *Machine) pairAnswered(c *contextState, reg listenerwire.CatchupTailRegistration) {
 	e := c.pairMarker
 	c.pairMarker = nil
-	if reg.Seq == c.pos.RegistrationSeq && reg.Stream == c.pos.RegistrationStream {
+	if marked, _ := markedPair(&e.frame); marked != c.pair() && reg.ContextRetirementPair == c.pair() {
 		e.pairChecked = true
 		c.buf = slices.Insert(c.buf, 0, e)
 		c.frames++

@@ -20,7 +20,7 @@ func TestCell7HeldRecoveryReportPreventsHandleRedelivery(t *testing.T) {
 			var handles atomic.Int32
 			rehandled := make(chan struct{})
 			cancelCall := make(chan context.CancelFunc, 1)
-			r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil, func(r *sessionRig) {
+			r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil, func(r *sessionRig) {
 				r.host.reportHold = make(chan struct{})
 				r.host.handle = func(ctx context.Context, _ nativeclient.Copy) (nativeclient.HostOutcome, error) {
 					if handles.Add(1) > 1 {

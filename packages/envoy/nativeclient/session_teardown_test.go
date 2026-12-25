@@ -27,7 +27,7 @@ import (
 // publishes the change's next body.
 func TestSuspendSendsNoLaterBodyOfAStagedFollow(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.host.hold = make(chan struct{})
 	release := sync.OnceFunc(func() { close(r.host.hold) })
 	t.Cleanup(release)
@@ -100,7 +100,7 @@ func TestALateStagedPartOfAChangeAttemptLostWhileChallengedSendsNothingAfterTheE
 	for i := range topics {
 		topics[i] = fmt.Sprintf("notifications.agent.INFRA.%03d%s", i, strings.Repeat("x", 3500))
 	}
-	r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3),
+	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3),
 		func(c *nativeclient.SessionConfig) { c.HostAnswer = 24 * time.Hour },
 		func(r *sessionRig) { r.host.reportHold = make(chan struct{}) })
 	r.connect(3)
@@ -163,7 +163,7 @@ func TestALateStagedPartOfAChangeAttemptLostWhileChallengedSendsNothingAfterTheE
 // moves the shared staging on, and an end that drops a request other than the one in flight.
 func TestALateAnswerToALostStagedAttemptOrItsEndedRetrySendsNoBody(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	topicCall(func() error { return r.s.Follow(testwait.Context(t), r.ctx, stagedTopics()) })

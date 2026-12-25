@@ -26,11 +26,17 @@
 // their source identity match the registration pair returned by the service.
 // Session preserves a tail result's restored_through, including zero, at a stream replacement and
 // at a restart under that same identity, whether or not the context has activated, and across a
-// change of registration pair. Markers at or below the boundary cannot activate. Above it, the
-// first registration marker in force activates the context, and no rebuild_complete marker does:
-// fan-out's rebuild stores the marker of the registration in force at the boundary before each
-// rebuild_complete. Without a recorded boundary, the registration marker in force activates the
-// context.
+// change of registration pair. The first registration marker in force above that boundary, and above
+// the mailbox_seq that the context held when its view last started again, activates the context. No
+// rebuild_complete marker does: fan-out's rebuild stores the marker of the registration in force at
+// the boundary before each rebuild_complete.
+// The position record holds the activation (native.NativePosition.Activated), since the marker can
+// leave the mailbox before a restart. A start takes it only where its first registered tail answer
+// names the record's mailbox stream and registration pair.
+// The merged view is read again from read_seq 0, the context not activated, under another mailbox
+// stream or registration pair, and at a further marker of its own pair once it is activated: the
+// pair can have moved and come back since, and the copies that only the merged view holds stand
+// before the marker that fan-out then stores again.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
 //

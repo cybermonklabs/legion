@@ -33,7 +33,7 @@ func (r *rig) readThroughTheRestore(id string, registration uint64) {
 	r.restoredSibling(id, 11, 5)
 	r.restoredMarker(id, registrationMarkerHeader(streamB, registration), 12, 11, true)
 	r.restoredMarker(id, rebuildMarkerHeader(streamB), 13, 12, true)
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 12 {
+	if point, known := r.activation(); !known || point != 12 {
 		r.t.Fatalf("activation = %d, %t; want the marker stored again at 12", point, known)
 	}
 }
@@ -92,12 +92,12 @@ func registeredBeforeTheRestore(t *testing.T) (r *rig, w nativeclient.WritePosit
 	return r, w
 }
 
-// startedWithNoRecord is a rig whose context started with no record, Activated as activated says,
-// whose registration answered under streamB and whose first write w, of the position registered,
-// is in flight; tail is its connect tail check, unanswered.
-func startedWithNoRecord(t *testing.T, activated bool) (r *rig, tail string, w nativeclient.WritePosition) {
+// startedWithNoRecord is a rig whose context started with no record, whose registration answered
+// under streamB and whose first write w, of the position registered, is in flight; tail is its
+// connect tail check, unanswered.
+func startedWithNoRecord(t *testing.T) (r *rig, tail string, w nativeclient.WritePosition) {
 	t.Helper()
-	r = newRig(t, func(cc *nativeclient.ContextConfig) { cc.Activated = activated })
+	r = newRig(t, nil)
 	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 	tail = one[nativeclient.SendTail](t, effects).Request.RequestID
 	reg := one[nativeclient.SendRegistration](t, effects).Request
@@ -123,18 +123,19 @@ func TestAFirstWriteThatFindsARecordKeepsTheRestoreBoundary(t *testing.T) {
 	r.readThroughTheRestore(read, registrationSeq)
 }
 
-// A record a first write meets takes the start's activation, which the context keeps from its
-// ContextConfig, not from the input. Catches: a found record that loses the start's activation.
-func TestAFirstWriteThatFindsARecordTakesTheStartsActivation(t *testing.T) {
+// A first write that meets an activated record of the registration in force, under the identity the
+// tail answer names, takes its activation: the context reads its own mailbox from the record's
+// mailbox_seq. Catches: a found record that loses its activation, so the context reads its merged
+// view for a marker it has passed.
+func TestAFirstWriteThatFindsAnActivatedRecordIsActivated(t *testing.T) {
 	t.Parallel()
-	r, tail, w := startedWithNoRecord(t, true)
-	r.tailOK(tail, streamB, 0)
-	if _, known := nativeclient.ActivationPoint(r.m, r.ctx); known {
-		t.Fatal("a start with no record knows its activation point before a record is found")
-	}
-	r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: r.foundRecord()})
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 0 || !r.view().Activated {
-		t.Fatalf("activation = %d, %t; want the start's activation at 0", point, known)
+	r, tail, w := startedWithNoRecord(t)
+	r.tailOK(tail, streamB, 13)
+	found := *activatedPosition(r.ctx, 12)
+	found.MailboxStreamID = streamB
+	read := one[nativeclient.SendCatchup](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found})).Request
+	if read.MailboxSeq == nil || *read.MailboxSeq != 12 || !r.view().Activated {
+		t.Fatalf("the read after the found record is %+v and the view %+v; want its own mailbox from mailbox_seq 12, activated", read, r.view())
 	}
 }
 
@@ -367,7 +368,7 @@ func TestTheEndClosesOnlyOncePermittedWritesAreDurable(t *testing.T) {
 	})
 	t.Run("settled by a found record", func(t *testing.T) {
 		t.Parallel()
-		r, tail, w := startedWithNoRecord(t, false)
+		r, tail, w := startedWithNoRecord(t)
 		r.tailOK(tail, streamB, 0)
 		retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
 		none[nativeclient.Close](t, r.retirementAnswer(retire, nil))
@@ -572,7 +573,7 @@ func TestAFirstWriteThatFindsARecordOfAnotherPairKeepsTheRestoreBoundary(t *test
 // on the found identity activates the context. Catches: a boundary kept across identities.
 func TestAFirstWriteThatFindsARecordOfAnotherIdentityDropsItsBoundary(t *testing.T) {
 	t.Parallel()
-	r, tail, w := startedWithNoRecord(t, false)
+	r, tail, w := startedWithNoRecord(t)
 	through := uint64(10)
 	none[nativeclient.SendCatchup](t, r.tailRestored(tail, streamB, 12, &through))
 	found := r.foundRecord()
@@ -580,7 +581,7 @@ func TestAFirstWriteThatFindsARecordOfAnotherIdentityDropsItsBoundary(t *testing
 	again := one[nativeclient.SendTail](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found})).Request.RequestID
 	read := one[nativeclient.SendCatchup](t, r.tailOK(again, streamA, 12)).Request.RequestID
 	r.live(serviceFrame(t, registrationMarkerHeader(streamA, registrationSeq), r.mailbox, 5, streamA, read, 0, nil))
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 5 {
+	if point, known := r.activation(); !known || point != 5 {
 		t.Fatalf("activation = %d, %t; want the registration marker at 5, with no boundary of %s", point, known, streamB)
 	}
 }

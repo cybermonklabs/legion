@@ -149,7 +149,7 @@ func TestARegistrationMarkerMatchesBothCommittedFieldsInEitherOrder(t *testing.T
 				none[nativeclient.Deliver](t, effects)
 				none[nativeclient.ReportGap](t, effects)
 				r.accounted(effects)
-				point, known := nativeclient.ActivationPoint(r.m, r.ctx)
+				point, known := r.activation()
 				if wantKnown := seq >= correct; known != wantKnown || (known && point != correct) {
 					t.Fatalf("after marker %d activation is (%d,%t), want (%d,%t) for the committed pair", seq, point, known, correct, wantKnown)
 				}
@@ -272,7 +272,7 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 		t.Run(fmt.Sprintf("wrong-first=%t", wrongFirst), func(t *testing.T) {
 			t.Parallel()
 			r := newLiveRig(t, true)
-			r.position()
+			r.registeredPosition()
 			wrong := func() uint64 {
 				header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
 					Kind: native.MarkerRegistration, MailboxSubject: r.mailbox,
@@ -306,7 +306,7 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 			if wrongFirst {
 				held = proxy.WithholdServerMessage(live, frameOf(correct))
 			}
-			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.Activated = false })
+			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), nil)
 			if held != nil {
 				testwait.Receive(t, "the correct registration marker withheld", held.Held())
 				v := r.awaitView(s, "the wrong marker passed or incorrectly activated", func(v nativeclient.ContextView) bool {
@@ -320,7 +320,7 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 			r.awaitView(s, "the correct marker activated and the read ended", func(v nativeclient.ContextView) bool {
 				return v.Activated && v.ReadSeq >= copy && !v.Reading
 			})
-			if point, known := nativeclient.SessionActivationPoint(s, r.ctx); !known || point != correct {
+			if point, known := r.activation(s); !known || point != correct {
 				t.Fatalf("the real session activated at (%d,%t), want the committed pair's marker %d, not the equal-sequence wrong-stream marker %d", point, known, correct, incorrect)
 			}
 			r.hostShown(0, copyLine(copy, 1))
@@ -339,7 +339,7 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 func TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRestore(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
-	first := r.startWith(r.cluster.URLs(), "nativeclient-first-"+t.Name(), func(cfg *nativeclient.SessionConfig) { cfg.Activated = false })
+	first := r.startWith(r.cluster.URLs(), "nativeclient-first-"+t.Name(), nil)
 	before := r.awaitView(first, "the initial registration read ended", func(v nativeclient.ContextView) bool {
 		return v.Registered && v.RegistrationSeq != 0 && !v.Reading
 	})
@@ -388,7 +388,6 @@ func TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRes
 	}
 	tap := newWireTap()
 	again := r.startWith(r.cluster.URLs(), "nativeclient-again-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-		cfg.Activated = false
 		tap.on(cfg)
 	})
 	r.awaitView(again, "the context registered again", func(v nativeclient.ContextView) bool {

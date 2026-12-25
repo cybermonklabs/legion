@@ -174,7 +174,7 @@ func TestNewPublicationIDIs128BitsOfTheSessionsRandomSource(t *testing.T) {
 		source[i] = byte(i)
 	}
 	// An existing registration leaves the injected source's two draws to publication ids.
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) { cfg.Random = bytes.NewReader(source) })
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), func(cfg *nativeclient.SessionConfig) { cfg.Random = bytes.NewReader(source) })
 	for _, want := range []string{"000102030405060708090a0b0c0d0e0f", "101112131415161718191a1b1c1d1e1f"} {
 		if got := newSendID(t, r.s); got != native.MsgIDPublicationID(want) {
 			t.Fatalf("the session drew %+v, want the message id %s", got, want)

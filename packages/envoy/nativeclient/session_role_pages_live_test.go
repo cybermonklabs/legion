@@ -443,7 +443,6 @@ func startRefused(t *testing.T, lr *liveRig, b nativeclient.RoleBuffer) error {
 		Session:    liveSession,
 		Token:      liveToken,
 		Topics:     []string{liveSendSubject},
-		Activated:  true,
 		Roles:      []nativeclient.HeldRole{liveHeldRole(1, 7, 10)},
 		Servers:    lr.cluster.URLs(),
 		Plan:       natsdial.Plan{DialBound: 10 * time.Second, PassBudget: 30 * time.Second, RedialWait: time.Second},

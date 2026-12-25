@@ -31,7 +31,7 @@ func TestLibsVMergedViewRestoreActivationCase1OHandlesNoLiveCopyBeforeTheMarkerS
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
-	kept := r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+	kept := r.marker
 	run := startAndRestore(t, r)
 	rebuilt := r.store(2)
 	run.answered(t, r, rebuilt)
@@ -73,7 +73,7 @@ func TestLibsVMergedViewRestoreActivationCase1OHandlesNoLiveCopyBeforeTheMarkerS
 func TestLibsVMergedViewRestoreActivationCase2NActivatesAtItsMarkerStoredAboveRestoredThrough(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
-	r.position()
+	r.registeredPosition()
 	run := startAndRestore(t, r)
 	marker := r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
 	run.answered(t, r, marker)
@@ -107,9 +107,9 @@ func TestLibsVMergedViewRestoreActivationCase3NReadsTheSiblingCopiesThenActivate
 	t.Parallel()
 	r := newLiveRig(t, true)
 	earlier := r.recordRegistration(r.ctx, liveToken)
-	r.position()
 	kept := r.writer.RegistrationMarker(liveSession, r.ctx, earlier)
-	lost := r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+	r.position()
+	lost := r.marker
 	run := startAndRestore(t, r, lost)
 	sibling := contextOf(t, "DOCS", "INFRA")
 	owed := []uint64{r.copyIn(sibling, newPublication(2), ""), r.copyIn(sibling, newPublication(3), "")}
@@ -130,7 +130,7 @@ func TestLibsVMergedViewRestoreActivationCase3NReadsTheSiblingCopiesThenActivate
 	if got := shown(r.host.calls.all()[1:]); !slices.Equal(got, want) {
 		t.Fatalf("by its re-stored marker %d N's merged read showed the host %q, want %q: the sibling copies stored before the marker", marker, got, want)
 	}
-	if got, known := nativeclient.SessionActivationPoint(run.s, r.ctx); !known || got != marker {
+	if got, known := r.activation(run.s); !known || got != marker {
 		t.Fatalf("N's activation (%d,%t) once its read passed the re-stored marker, want the marker %d", got, known, marker)
 	}
 	r.copyIn(sibling, newPublication(4), "")
@@ -161,7 +161,7 @@ func TestLibsVMergedViewRestoreActivationCase3bLActivatesAtTheLateMarkerOfItsPai
 			t.Parallel()
 			r := newLiveRig(t, true)
 			earlier := r.recordRegistration(r.ctx, liveToken)
-			r.position()
+			r.registeredPosition()
 			run := startAndRestore(t, r)
 			earlierAgain := storeRestoreMarker(t, r, earlier)
 			storeRebuildComplete(t, r, run.recovery)

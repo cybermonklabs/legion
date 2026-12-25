@@ -94,7 +94,7 @@ func startReasonsRigWith(t *testing.T, configure func(*nativeclient.SessionConfi
 		c.project = projectB
 		r.stored[projectB] = append(r.stored[projectB], c)
 	}
-	r.sessionRig = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+	r.sessionRig = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), func(cfg *nativeclient.SessionConfig) {
 		cfg.Roles = []nativeclient.HeldRole{heldTriage(map[string]uint64{projectA: 10, projectB: 10})}
 		if configure != nil {
 			configure(cfg)

@@ -21,7 +21,7 @@ func TestCell2aUnactivatedRestartKeepsRestoreBoundary(t *testing.T) {
 	r.restoredSibling(read, 11, 5)
 	r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 12, 11, true)
 	r.restoredMarker(read, rebuildMarkerHeader(streamB), 13, 12, true)
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 12 {
+	if point, known := r.activation(); !known || point != 12 {
 		t.Fatalf("activation = %d, %t; want the marker stored again at 12", point, known)
 	}
 }

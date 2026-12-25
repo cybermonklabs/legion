@@ -234,7 +234,7 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *sessionRig {
 		t.Helper()
-		return startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+		return startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	}
 
 	t.Run("CatchupTailRequest", func(t *testing.T) {
@@ -268,12 +268,21 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		}
 
 		// The vectors' restore, as the answer of the session's own tail check: a new identity at tail
-		// 55 whose restored_through is 40. Once the host holds the stream_replaced gap the view reads
-		// the new stream from read_seq 0. The restore kept the marker of the position's registration
-		// at 1 and another at 40, and fan-out's rebuild stores it again at 41, before the
-		// rebuild_complete at 42: the marker activates the context only above restored_through, at 41.
-		const restored, through = "fedcba9876543210fedcba9876543210", 40
-		r = start(t)
+		// 55 whose restored_through is 40, with the registration that the context's position holds.
+		// Once the host holds the stream_replaced gap the view reads the new stream from read_seq 0.
+		// The restore kept that registration's marker at 1 and another at 40, and fan-out's rebuild
+		// stores it again at 41, before the rebuild_complete at 42: the marker activates the context
+		// only above restored_through, at 41.
+		const (
+			restored, through = "fedcba9876543210fedcba9876543210", 40
+			// The vectors' registration, whose stream is the digest of this identity.
+			vectorRegistration, vectorSource = 4210, "abcdefgh"
+		)
+		registered := activatedPosition(contextID(t, "scope-o"), 2)
+		registered.RegistrationSeq, registered.RegistrationStream = vectorRegistration, registrationStreamOf(vectorSource)
+		marker := registrationMarkerHeader(restored, vectorRegistration)
+		marker[native.HeaderSourceStreamID] = []string{vectorSource}
+		r = startSessionRig(t, registered, nil)
 		p := r.requestOf(listenerwire.CatchupVerbTail, 1)
 		r.requireTaken("the tail answer of a restore", p, ownAnswer(catchupVector(t, "CatchupTailAnswer", "an identity a restore created, with restored_through below the tail"), vectorRequestID, r.tailRequest(p)))
 		read := r.catchupRequest(r.requestOf(listenerwire.CatchupVerbCatchup, 1))
@@ -284,7 +293,7 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		for _, m := range []struct {
 			seq    uint64
 			header map[string][]string
-		}{{1, registrationMarkerHeader(restored, registrationSeq)}, {through, registrationMarkerHeader(restored, registrationSeq)}, {through + 1, registrationMarkerHeader(restored, registrationSeq)}, {through + 2, rebuildMarkerHeader(restored)}} {
+		}{{1, marker}, {through, marker}, {through + 1, marker}, {through + 2, rebuildMarkerHeader(restored)}} {
 			seq := m.seq
 			r.frame(serviceFrame(t, m.header, r.mailbox, seq, restored, read.RequestID, last, nil))
 			last = seq
@@ -295,13 +304,13 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 				}
 				return v, v.ReadSeq >= seq
 			})
-			if point, known := nativeclient.SessionActivationPoint(r.s, r.ctx); known != (seq > through) || (known && point != through+1) {
+			if point, known := r.activation(); known != (seq > through) || (known && point != through+1) {
 				t.Fatalf("after the marker at %d the activation is (%d, %t), want the first marker of the pair above the vector's restored_through %d", seq, point, known, through)
 			}
 		}
 
 		// The vectors' unavailable answer to the session's own tail check.
-		r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), shortRetry)
+		r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), shortRetry)
 		p = r.requestOf(listenerwire.CatchupVerbTail, 1)
 		r.requireTaken("the tail answer unavailable", p, ownAnswer(catchupVector(t, "CatchupTailAnswer", "unavailable"), vectorRequestID, r.tailRequest(p)))
 		r.retriesAfter("the tail answer unavailable", vectorRetry)
@@ -329,7 +338,7 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		}
 
 		// The vectors' unavailable answer to the session's own connect read.
-		r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), shortRetry)
+		r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), shortRetry)
 		r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
 		p := r.requestOf(listenerwire.CatchupVerbCatchup, 1)
 		r.requireTaken("the read's answer unavailable", p, ownAnswer(catchupVector(t, "CatchupCatchupAnswer", "unavailable"), vectorRequestID, r.catchupRequest(p).RequestID))
@@ -364,7 +373,7 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 
 		// The vectors' unavailable answer to the session's own inherited read, which a tail answer
 		// naming predecessor mail starts.
-		r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), shortRetry)
+		r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), shortRetry)
 		tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
 		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Result: &listenerwire.CatchupTailResult{
 			MailboxStreamID: streamA, TailSeq: 2, TailAt: r.clock.Now(), PredecessorMail: true, Registration: tailRegistration(streamA, r.clock.Now()),
@@ -444,7 +453,6 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			t.Fatal(err)
 		}
 		r = startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
-			cfg.Activated = false
 			cfg.Random = io.MultiReader(bytes.NewReader(change), rand.Reader)
 		})
 		const identity = "n7Kd2pQwZr9xLmTa"
@@ -599,7 +607,6 @@ func acknowledged(t *testing.T, what, challenge string) string {
 		t.Fatal(err)
 	}
 	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
-		cfg.Activated = false
 		cfg.Random = io.MultiReader(bytes.NewReader(change), rand.Reader)
 	})
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
@@ -722,7 +729,7 @@ func TestTheLibraryCodecsOfTheRoleRequestsAndAnswers(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *sessionRig {
 		t.Helper()
-		return startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+		return startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	}
 
 	t.Run("RoleCatchupRequestAndAnswer", func(t *testing.T) {
@@ -851,7 +858,7 @@ func memberText(t *testing.T, raw []byte, name string) string {
 // or reads a charge or an envelope through a codec of its own.
 func TestTheLibraryCodecsOfASend(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), nil)
 	env := listenerwire.Envelope{
 		EventID: "event", Source: "agent", SourceEventID: "source", Topic: "notifications.agent.INFRA.ses_b", DedupeKey: "dedupe",
 		IssuedAt: 1, PayloadSummary: "message", TraceID: "trace", Sender: &listenerwire.EnvelopeSender{SessionID: "ses_a"},
@@ -955,7 +962,7 @@ func vectorMachine(t *testing.T, sid, ctx string, position *native.NativePositio
 	ids := 0
 	m, err := nativeclient.NewMachine(nativeclient.Config{
 		Session:      sid,
-		Contexts:     []nativeclient.ContextConfig{{ID: ctx, Scope: "scope-o", Projects: []string{"INFRA"}, Topics: []string{originTopic}, Position: position, Activated: position != nil}},
+		Contexts:     []nativeclient.ContextConfig{{ID: ctx, Scope: "scope-o", Projects: []string{"INFRA"}, Topics: []string{originTopic}, Position: position}},
 		NewRequestID: func() string { ids++; return fmt.Sprintf("%032x", ids) },
 		NewChangeID:  func() (string, error) { return drawnChange(1), nil },
 	})
@@ -1024,7 +1031,7 @@ func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 	now := stamp.Add(time.Second)
 	m := vectorMachine(t, sid, mailboxCtx, &native.NativePosition{
 		MailboxStreamID: stream, MailboxSubject: mailbox, MailboxSeq: last, RegistrationSeq: registrationSeq, RegistrationStream: registrationStream,
-		ReadSeq: last, SourceStreamID: sourceStream, SourceSeq: last, AccountedSeq: last, AccountedAt: stamp, Outcome: native.OutcomeHandled,
+		ReadSeq: last, SourceStreamID: sourceStream, SourceSeq: last, AccountedSeq: last, AccountedAt: stamp, Outcome: native.OutcomeHandled, Activated: true,
 	})
 	tail := one[nativeclient.SendTail](t, m.Step(nativeclient.Subscribed{Now: now, Context: mailboxCtx}))
 	read := one[nativeclient.SendCatchup](t, m.Step(nativeclient.TailAnswer{Now: now, Context: mailboxCtx, Answer: listenerwire.CatchupTailAnswer{
@@ -1204,7 +1211,7 @@ func TestTheLibraryCodecsOfAGrantedRoleClaim(t *testing.T) {
 	for _, c := range granted {
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
-			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+			r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 2), func(cfg *nativeclient.SessionConfig) {
 				cfg.Presence.ClientInstanceID = c.Decoded.Holder.ClientInstanceID
 			})
 			if len(c.Decoded.Projects) > 0 {

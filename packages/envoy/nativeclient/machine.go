@@ -102,15 +102,9 @@ type ContextConfig struct {
 	Projects []string
 	Topics   []string
 	// Position is the context's position as envoy_session_positions holds it, or nil for a context
-	// with none, which the machine registers before it reads.
+	// with none, which the machine registers before it reads. Its Activated counts only where the
+	// start's first registered tail answer names its mailbox_stream_id and its registration pair.
 	Position *native.NativePosition
-	// Activated says the context's activation point is 0: it was registered when its session
-	// started and has had no registration since, so its view is its own mailbox from the start. A
-	// context with a position whose activation point is unknown reads its merged view, which also
-	// holds every copy of its own mailbox, until it passes its activation point. With no Position,
-	// the context registers again regardless of Activated, and learns its new activation point from
-	// that registration's marker.
-	Activated bool
 	// Roles are the role leases the context holds, whose role mailboxes it reads.
 	Roles []HeldRole
 }
@@ -227,9 +221,9 @@ type contextState struct {
 	written native.NativePosition
 
 	registered bool
-	// startActivated is the start's ContextConfig.Activated: a record a first write meets takes
-	// activation point 0 by it (reconcilePosition).
-	startActivated bool
+	// unmatched says pos is the start's record, whose pair no registered answer has been compared
+	// with yet.
+	unmatched bool
 	// registrations counts the registration results the context took and the registration_moved
 	// refusals it met, so a tail answer to a request sent before a registration committed is told
 	// apart from one sent after it.
@@ -241,12 +235,10 @@ type contextState struct {
 	// subscription was confirmed, "" until then.
 	held string
 	// replacing is the new identity a stream_replaced gap resets the view to, "" when none is
-	// owed; replaceQueued says its notice waits in notices; restoredThrough is the restored_through
-	// the tail answer that named that identity gave, nil when it named none.
-	replacing       string
-	replaceQueued   bool
-	restoredThrough *uint64
-	act             activation
+	// owed; replaceQueued says its notice waits in notices.
+	replacing     string
+	replaceQueued bool
+	restored      restoreBound
 
 	tail *tailRequest
 	// serviceAt is the latest catch-up service time an answer named.
@@ -313,8 +305,8 @@ type contextState struct {
 	recheckOwed bool
 
 	// challenge is the state the context is in until a registration replaces it, nil while it is
-	// in none; pairMarker is a registration marker of its own mailbox naming another pair than the
-	// position, held until the tail check it started answers.
+	// in none; pairMarker is a registration marker of its own mailbox that waits for the answer of
+	// the tail check it started (holdPairMarker).
 	challenge  *challenge
 	pairMarker *entry
 	// question is the ticket of the question over a missing head with the host, 0 for none, and
@@ -352,25 +344,12 @@ type challenge struct {
 	acked   bool
 }
 
-// activation is what the machine knows of a context's activation point: known with its point, or
-// the marker it waits for. The point is the first registration marker of the registration in force,
-// the one whose Envoy-Source-Seq is registration_seq and whose source stream's
-// native.RegistrationStream is registration_stream, stored above floor and, where a restore's
-// restored_through (through) bounds the identity stream the position is bound to, above through. A
-// marker at or below through is one the restore kept, which cannot show that fan-out rebuilt the
-// view, and no rebuild_complete marker is a point: fan-out's rebuild stores the marker of the
-// registration in force at the restore boundary above through before each rebuild_complete, and a
-// later registration's marker at its own place. A marker at or below floor, the mailbox_seq the
-// context kept when its pair last changed or held at its start, is one it passed under an earlier
-// registration, so it activates nothing either: the resolved pair can come back to one an earlier
-// marker names. Once the point is known, a marker stored after it moves nothing. setActivation is
-// its one writer.
-type activation struct {
-	known   bool
-	point   uint64
-	through *uint64
+// restoreBound is the last restored_through a tail answer named, and the mailbox_stream_id it named
+// it for: it bounds the context's activation while the position is under that identity
+// (activatesAt). The zero value bounds none.
+type restoreBound struct {
 	stream  string
-	floor   uint64
+	through uint64
 }
 
 type tailPurpose int
@@ -385,7 +364,7 @@ const (
 	// tailRecheck is the check a retired or unknown refusal of a change, a read or a retirement
 	// starts, or a registration refused registration_moved.
 	tailRecheck
-	// tailPair is the check a registration marker naming another pair than the position starts.
+	// tailPair is the check a held registration marker starts (holdPairMarker).
 	tailPair
 )
 
@@ -658,20 +637,14 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		return nil, fmt.Errorf("nativeclient: context %q: %w", cc.ID, err)
 	}
 	c := &contextState{
-		id:             cc.ID,
-		mailbox:        mailbox,
-		scope:          cc.Scope,
-		readOnly:       cc.ReadOnly,
-		projects:       slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
-		topics:         slices.Clone(cc.Topics),
-		registered:     cc.Position != nil,
-		startActivated: cc.Activated,
-	}
-	switch p := cc.Position; {
-	case p != nil && cc.Activated:
-		c.setActivation(activation{known: true})
-	case p != nil:
-		c.setActivation(activation{floor: p.MailboxSeq})
+		id:         cc.ID,
+		mailbox:    mailbox,
+		scope:      cc.Scope,
+		readOnly:   cc.ReadOnly,
+		projects:   slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
+		topics:     slices.Clone(cc.Topics),
+		registered: cc.Position != nil,
+		unmatched:  cc.Position != nil,
 	}
 	c.pos.MailboxSubject = mailbox
 	if p := cc.Position; p != nil {
@@ -818,7 +791,7 @@ func (m *Machine) View(ctx string) (ContextView, bool) {
 		AccountedAt:        c.pos.AccountedAt,
 		Repeats:            c.pos.Repeats,
 		Registered:         c.registered,
-		Activated:          c.activated(),
+		Activated:          c.pos.Activated,
 		Reading:            c.reading,
 		GapDue:             c.reading && (c.gapDue || c.gapQueued || c.gapReported),
 		Topics:             slices.Clone(c.topics),
@@ -829,22 +802,6 @@ func (m *Machine) View(ctx string) (ContextView, bool) {
 		}
 	}
 	return v, true
-}
-
-func (c *contextState) activated() bool {
-	return c.act.known && c.pos.ReadSeq >= c.act.point
-}
-
-// setActivation is the one write of the context's activation. A known point needs no restore
-// boundary. An unknown one waits for a marker above floor and keeps the restore boundary it holds
-// while the position stays under the identity that boundary bounds, unless next names one of its
-// own: a new pair or a record a first write met moves no restore, so a marker the restore kept
-// stays one that activates nothing.
-func (c *contextState) setActivation(next activation) {
-	if !next.known && next.through == nil && c.act.through != nil && c.act.stream == c.pos.MailboxStreamID {
-		next.through, next.stream = c.act.through, c.act.stream
-	}
-	c.act = next
 }
 
 // pair is the pair of the registration in force that the position holds.

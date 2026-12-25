@@ -19,7 +19,7 @@ import (
 func TestCell3aFirstWriteRecoversAnUnconfirmedNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := contextID(t, "scope-o")
-	floor := *positionAt(ctx, 20, 20)
+	floor := *activatedPosition(ctx, 20)
 	r := startPreparedSessionRig(t, nil, nil, func(r *sessionRig) {
 		r.bucket.put(t, floor)
 		r.bucket.staleReads = []nativeclient.PositionRead{{}}
@@ -68,7 +68,7 @@ func TestCell3aFirstWriteRecoversAnUnconfirmedNotFound(t *testing.T) {
 
 func TestCell3bScopeReturnRecoversItsSurvivingKey(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 15, 15), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
 	r.connect(15)
 	r.readDone()
 	old := r.link()
@@ -137,7 +137,7 @@ func TestCell4EndStopsEveryStagedContinuation(t *testing.T) {
 				if verb == listenerwire.CatchupVerbRegister {
 					r = startSessionRig(t, nil, func(c *nativeclient.SessionConfig) { c.Topics = topics })
 				} else {
-					r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), func(c *nativeclient.SessionConfig) {
+					r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), func(c *nativeclient.SessionConfig) {
 						if verb == listenerwire.CatchupVerbUnfollow {
 							c.Topics = topics
 						}
@@ -196,7 +196,7 @@ func TestCell7HandleUnfollowRecoveryCompletes(t *testing.T) {
 			t.Parallel()
 			handled := make(chan error, 1)
 			var r *sessionRig
-			r = startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil, func(r *sessionRig) {
+			r = startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil, func(r *sessionRig) {
 				r.host.handle = func(ctx context.Context, _ nativeclient.Copy) (nativeclient.HostOutcome, error) {
 					err := r.host.withUnfollowRecovery(r.mailbox, func() error { return r.s.UnfollowInEachContext(ctx, originTopic) })
 					handled <- err

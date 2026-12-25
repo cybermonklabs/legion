@@ -25,14 +25,14 @@ import (
 )
 
 // A scripted stand-in of the catch-up service, built on the contracts, and a host stand-in, for
-// the checks in session_report_live_test.go, session_missing_head_live_test.go and
-// session_pair_change_live_test.go. The stand-in hands the test each tail check, registration,
-// follow, unfollow and retirement of the rig's context, in the order it took them, and answers each
-// with what the test gives it, encoded by the contracts' own encoders; it answers each catch-up
-// read itself from ENVOY_MAILBOXES, with a retention gap where a copy above the watermark the
-// context's position holds is gone. The host stand-in records each gap report and answers by a
-// script; both write to one log of events, so a test reads the order in which the host recorded a
-// report and the stand-in took a registration.
+// the checks in session_report_live_test.go, session_missing_head_live_test.go,
+// session_pair_change_live_test.go and session_returned_pair_live_test.go. The stand-in hands the
+// test each tail check, registration, follow, unfollow and retirement of the rig's context, in the
+// order it took them, and answers each with what the test gives it, encoded by the contracts' own
+// encoders; it answers each catch-up read itself from ENVOY_MAILBOXES, with a retention gap where a
+// copy above the watermark the context's position holds is gone. The host stand-in records each gap
+// report and answers by a script; both write to one log of events, so a test reads the order in
+// which the host recorded a report and the stand-in took a registration.
 
 // scriptedCatchup is the stand-in. Its handlers run on the connection's goroutines, which can
 // outlive the test, so they record failures for the test goroutine rather than report to t.
@@ -41,12 +41,30 @@ type scriptedCatchup struct {
 	calls    *recorded[*scriptedCall]
 	events   *recorded[string]
 	failures *recorded[error]
-	identity string
 
 	mu    sync.Mutex
 	taken map[*scriptedCall]bool
+	// identity is the mailbox stream identity the stand-in serves, and restoredThrough the
+	// restored_through that each tail answer names for it, nil for none.
+	identity        string
+	restoredThrough *uint64
 	// reads is each read request the stand-in served.
 	reads []listenerwire.CatchupCatchupRequest
+}
+
+// restore has the stand-in serve ENVOY_MAILBOXES as the stream identity, which a restore through
+// restoredThrough made.
+func (s *scriptedCatchup) restore(identity string, restoredThrough uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.identity, s.restoredThrough = identity, &restoredThrough
+}
+
+// served is the identity the stand-in serves and the restored_through its tail answers name.
+func (s *scriptedCatchup) served() (string, *uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identity, s.restoredThrough
 }
 
 // scriptedCall is one request of context ctx the stand-in took, which waits for the test's answer.
@@ -169,12 +187,13 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 		}
 	}
 	gapDue := lost
+	identity, _ := s.served()
 	for _, item := range items {
 		carries := gapDue && item.Sequence > accounted
 		header, err := native.BuildServiceFrame(native.ServiceFrame{
 			Kind:         native.FrameKindCatchup,
 			Stored:       native.StoredCopy{Subject: item.Subject, Sequence: item.Sequence, StoredAt: item.Time, Headers: item.Header},
-			ReadStreamID: s.identity,
+			ReadStreamID: identity,
 			RequestID:    req.RequestID,
 			LastSequence: last,
 			RetentionGap: carries,
@@ -191,7 +210,7 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 	if err := sender.FlushWithContext(ctx); err != nil {
 		return err
 	}
-	result := &listenerwire.CatchupFramesResult{MailboxStreamID: s.identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last}
+	result := &listenerwire.CatchupFramesResult{MailboxStreamID: identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last}
 	if gapDue {
 		result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: tailSeq + 1}
 	}
@@ -225,7 +244,7 @@ func (s *scriptedCatchup) accountedSeq(ctx context.Context, cid string) (uint64,
 		return 0, err
 	}
 	p, err := native.DecodeNativePosition(msg.Data)
-	if err != nil || p.MailboxStreamID != s.identity {
+	if identity, _ := s.served(); err != nil || p.MailboxStreamID != identity {
 		return 0, err
 	}
 	return p.AccountedSeq, nil
@@ -337,17 +356,19 @@ func (c *scriptedCall) change(t *testing.T) string {
 }
 
 // tailRegistered answers tail check c registered at pair, its triple captured on the stand-in's
-// mailbox identity, with first watermark (accountedSeq, accountedAt).
+// mailbox identity, with first watermark (accountedSeq, accountedAt) and the restored_through of
+// that identity.
 func (s *scriptedCatchup) tailRegistered(t *testing.T, c *scriptedCall, pair native.ContextRetirementPair, accountedSeq uint64, accountedAt time.Time) {
 	t.Helper()
 	last, at, err := s.tail(testwait.Context(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := tailRegistrationOf(pair, s.identity, at)
+	identity, restoredThrough := s.served()
+	reg := tailRegistrationOf(pair, identity, at)
 	reg.AccountedSeq, reg.AccountedAt = accountedSeq, accountedAt
 	c.answer(encoded(t, listenerwire.CatchupTailAnswer{RequestID: c.tailID(t), Result: &listenerwire.CatchupTailResult{
-		MailboxStreamID: s.identity, TailSeq: last, TailAt: at, Registration: reg,
+		MailboxStreamID: identity, TailSeq: last, TailAt: at, RestoredThrough: restoredThrough, Registration: reg,
 	}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer]))
 }
 
@@ -376,7 +397,8 @@ func (s *scriptedCatchup) registered(t *testing.T, c *scriptedCall, change strin
 	}
 	commit := native.ContextCommitAnswer{Change: change, Seq: pair.Seq, RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream,
 		Watermark: native.ContextWatermark{Seq: last, At: at}}
-	c.answer(encoded(t, listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: s.identity, AccountedSeq: accountedSeq, AccountedAt: accountedAt},
+	identity, _ := s.served()
+	c.answer(encoded(t, listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: identity, AccountedSeq: accountedSeq, AccountedAt: accountedAt},
 		listenerwire.EncodeCatchup[listenerwire.CatchupRegisterResult]))
 }
 
@@ -430,8 +452,8 @@ func liveBinding(t *testing.T, r *liveRig, cid, reason, state string, retirement
 // shared log of events before it answers, answers each report by its script (outcomes, taken in
 // order, then applied), already_applied for a record key its record holds, and the question over a
 // missing head by its four conditions (ContextIsNew) on its record of the session ids it minted and
-// the contexts whose registration it began, on its own clock with a declared margin. It records
-// each copy and answers applied.
+// the contexts whose registration it began, on its own clock with a declared margin. It shows its
+// agent each copy once, by its publication, and answers already_applied for one the agent was shown.
 type scriptedHost struct {
 	events *recorded[string]
 	calls  *recorded[hostCall]
@@ -445,6 +467,11 @@ type scriptedHost struct {
 	margin    time.Duration
 	questions []hostQuestion
 	asked     []error
+	// agent is the event id of each copy the agent was shown, in order, and applied their
+	// publication digests. waits is the event id of a copy the host answers wait for, "" for none.
+	agent   []string
+	applied map[string]bool
+	waits   string
 	// gate, when not nil, holds each question until it closes: a test writes the record from what
 	// the session was challenged with first.
 	gate chan struct{}
@@ -457,13 +484,37 @@ const (
 )
 
 func newScriptedHost(events *recorded[string]) *scriptedHost {
-	return &scriptedHost{events: events, calls: &recorded[hostCall]{}, record: map[string]bool{}, minted: map[string]time.Time{}, begun: map[string]bool{}, margin: time.Minute}
+	return &scriptedHost{events: events, calls: &recorded[hostCall]{}, record: map[string]bool{}, minted: map[string]time.Time{}, begun: map[string]bool{}, margin: time.Minute, applied: map[string]bool{}}
 }
 
 func (h *scriptedHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
 	h.calls.add(hostCall{copy: &c})
 	h.events.add(fmt.Sprintf("copy %d", c.MailboxSeq))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case h.waits != "" && c.Envelope.EventID == h.waits:
+		return nativeclient.HostWait, nil
+	case h.applied[c.PublicationDigest]:
+		return nativeclient.HostAlreadyApplied, nil
+	}
+	h.applied[c.PublicationDigest] = true
+	h.agent = append(h.agent, c.Envelope.EventID)
 	return nativeclient.HostApplied, nil
+}
+
+// waitFor has the host answer wait for the copy of event from now on, and for none once event is "".
+func (h *scriptedHost) waitFor(event string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.waits = event
+}
+
+// agentShown is the event id of each copy the agent was shown, in order.
+func (h *scriptedHost) agentShown() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.agent)
 }
 
 func (h *scriptedHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {

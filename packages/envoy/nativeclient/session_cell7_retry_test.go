@@ -19,7 +19,7 @@ func TestCell7FailedRecoveryReportRetriesBeforeUnfollow(t *testing.T) {
 	var mu sync.Mutex
 	var reports []string
 	records := map[string]bool{}
-	r := startPreparedSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil, func(r *sessionRig) {
+	r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil, func(r *sessionRig) {
 		r.host.handle = func(ctx context.Context, _ nativeclient.Copy) (nativeclient.HostOutcome, error) {
 			err := r.host.withUnfollowRecovery(r.mailbox, func() error { return r.s.UnfollowInEachContext(ctx, originTopic) })
 			handled <- err

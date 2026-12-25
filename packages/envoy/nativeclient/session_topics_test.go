@@ -25,7 +25,7 @@ import (
 // returns before each context's change has ended.
 func TestUnfollowInEachContextDropsTheTopicFromEveryContextTheSessionHolds(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 
@@ -117,7 +117,7 @@ func TestUnfollowInEachContextInAScopeChangeUnfollowsTheNewContextAlone(t *testi
 // rig, N's id, N's unfollow and where the call's result comes.
 func unfollowInAScopeChange(t *testing.T) (*sessionRig, string, published, <-chan error) {
 	t.Helper()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	moved, err := r.s.ChangeScope(testwait.Context(t), native.TokenAnswer{Scope: "scope-n", Projects: []string{"INFRA"}}, []string{originTopic, extraTopic})

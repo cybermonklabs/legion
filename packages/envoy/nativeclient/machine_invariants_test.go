@@ -26,13 +26,17 @@ import (
 //   - no Close goes while a position write it closes over is in flight, or a host call it closes
 //     over is outstanding;
 //   - a withheld count the host has not been told belongs to an attempt still in progress;
-//   - an activation point that becomes known under an identity a restore bounds is above that
-//     restore's restored_through, unless it is the start's own activation at 0;
-//   - a known activation point, other than the start's own at 0 and one a later restore bound
-//     leaves standing, is the one the markers of the context's own mailbox the checker has seen
-//     decide (decided), on every step, so an activation fails as soon as a marker that arrives after
-//     it decides another point; and a context whose read_seq reached the point those markers decide
-//     knows a point (passed);
+//   - a context activates above the floor and above the restored_through of a restore that bounds
+//     its identity, at the marker that the markers of its own mailbox the checker has seen decide
+//     (decided), on every step, so an activation fails as soon as a marker that arrives after it
+//     decides another point, unless its start's record or the record its first write found brought
+//     the activation, or a restore bound came after it; and a context whose read_seq reached the
+//     point those markers decide is activated (passed);
+//   - an activated context passes no marker of its own pair, and a start whose tail answer names
+//     another pair than its record goes on at that pair from read_seq 0 (view);
+//   - each position write holds activated where the pair, the identity and the read_seq it names
+//     have reached the point, and nowhere else, and lowers no mailbox_seq under one
+//     mailbox_stream_id (wrote);
 //   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
 //     triples (mailbox_stream_id, seq, at) for one registration of a context (capture), or a
 //     rebuild_complete stored above a restore's restored_through with no registration marker of
@@ -49,8 +53,8 @@ type invariants struct {
 	t    *testing.T
 	m    *nativeclient.Machine
 	fail func(format string, args ...any)
-	// started says each context's ContextConfig.Activated.
-	started map[string]bool
+	// seen is each context the checker has seen named.
+	seen map[string]bool
 	// calls are the host calls outstanding, writes the position writes in flight by context.
 	// results counts each context's registration results and registration_moved refusals, as the
 	// machine's registrations does; moved says a context's registration was refused
@@ -73,10 +77,19 @@ type invariants struct {
 	subscribed    map[string]bool
 	bounds        map[string]restoreBound
 	floors        map[string]uint64
-	exempt        map[string]bool
-	// markers are the markers of each context's own mailbox, as the live messages carried them and
-	// as a rig declared the stream it stored (stores).
-	markers map[string][]native.Frame
+	// exempt says a context's activation is its start's record's, or the record's its first write
+	// found, and points is the marker each other activated context activated at.
+	exempt map[string]bool
+	points map[string]uint64
+	// unmatched says no registered answer has come since a context started from a record, and
+	// answered is the pair that first answer named in this step, where the record names another.
+	unmatched map[string]bool
+	answered  map[string]native.ContextRetirementPair
+	// written is the record each context's key holds: the last write's, or the one it found.
+	written map[string]native.NativePosition
+	// markers are the markers of each context's own mailbox, as the live messages carried them
+	// (given) and as a rig declared the stream it stored (stores).
+	markers, given map[string][]native.Frame
 	// missed, when set, is told of each activation that breaks the rule of decided, and of each
 	// point passed with none known.
 	missed func(activationMiss)
@@ -100,9 +113,9 @@ type invariants struct {
 	closed    bool
 }
 
-// activationMiss is an activation point of context that differs from the one the markers the
-// checker saw decide: took is the machine's known point, want the checker's, 0 while they decide
-// none; waiting says the machine knows no point, though its read_seq reached want.
+// activationMiss is an activation of context at another point than the one the markers the checker
+// saw decide: took is the machine's point, want the checker's, 0 while they decide none; waiting
+// says the context is not activated, though its read_seq reached want.
 type activationMiss struct {
 	context    string
 	took, want uint64
@@ -156,33 +169,43 @@ type restoreBound struct {
 
 // contextSnapshot is what the checker reads of a context before a step.
 type contextSnapshot struct {
-	known      bool
+	activated  bool
 	registered bool
 	stream     string
 	mailboxSeq uint64
+	readSeq    uint64
 	pair       native.ContextRetirementPair
 	request    string
 	withheld   uint64
 }
 
-// newInvariants checks m, whose contexts are started, each with its ContextConfig.Activated;
-// recorded says each that started from a record.
-func newInvariants(t *testing.T, m *nativeclient.Machine, started, recorded map[string]bool) *invariants {
-	v := &invariants{t: t, m: m, fail: t.Errorf, started: started, writes: map[string]map[uint64]native.NativePosition{},
+// newInvariants checks m, whose contexts are the keys of recorded, which says each that started from
+// a record.
+func newInvariants(t *testing.T, m *nativeclient.Machine, recorded map[string]bool) *invariants {
+	v := &invariants{t: t, m: m, fail: t.Errorf, seen: map[string]bool{}, writes: map[string]map[uint64]native.NativePosition{},
 		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{}, moved: map[string]bool{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
-		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, markers: map[string][]native.Frame{},
+		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, points: map[string]uint64{},
+		unmatched: map[string]bool{}, answered: map[string]native.ContextRetirementPair{}, written: map[string]native.NativePosition{},
+		markers: map[string][]native.Frame{}, given: map[string][]native.Frame{},
 		captures: map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}, faults: map[any]bool{}, unresolved: map[string]bool{}, confirmed: map[string]string{}}
-	for id, activated := range started {
+	for id, record := range recorded {
+		v.seen[id] = true
 		if view, ok := m.View(id); ok {
-			v.floors[id], v.exempt[id] = view.MailboxSeq, activated
+			v.begin(id, view)
 		}
-		if recorded[id] {
-			v.confirmed[id] = startedFromARecord
+		if record {
+			v.confirmed[id], v.unmatched[id] = startedFromARecord, true
 		}
 	}
 	return v
+}
+
+// begin takes view as the position context id starts from.
+func (v *invariants) begin(id string, view nativeclient.ContextView) {
+	v.floors[id], v.exempt[id] = view.MailboxSeq, view.Activated
+	v.written[id] = native.NativePosition{MailboxStreamID: view.MailboxStreamID, MailboxSeq: view.MailboxSeq}
 }
 
 const startedFromARecord = "its start read a record"
@@ -190,7 +213,7 @@ const startedFromARecord = "its start read a record"
 // contexts is every context the checker has seen named.
 func (v *invariants) contexts() []string {
 	var ids []string
-	for id := range v.started {
+	for id := range v.seen {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
@@ -204,9 +227,8 @@ func (v *invariants) snapshot() map[string]contextSnapshot {
 		if !ok {
 			continue
 		}
-		_, known := nativeclient.ActivationPoint(v.m, id)
 		request, count, _ := nativeclient.PendingWithheld(v.m, id)
-		s[id] = contextSnapshot{known: known, registered: view.Registered, stream: view.MailboxStreamID, mailboxSeq: view.MailboxSeq,
+		s[id] = contextSnapshot{activated: view.Activated, registered: view.Registered, stream: view.MailboxStreamID, mailboxSeq: view.MailboxSeq, readSeq: view.ReadSeq,
 			pair: native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}, request: request, withheld: count}
 	}
 	return s
@@ -224,12 +246,18 @@ func (v *invariants) observe(in nativeclient.Input, effects []nativeclient.Effec
 		}
 	}
 	v.after(before, told)
+	for _, e := range effects {
+		if w, ok := e.(nativeclient.WritePosition); ok {
+			v.wrote(w)
+		}
+	}
 	v.live()
 }
 
 func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapshot) {
 	v.t.Helper()
 	v.took, v.found = nil, nil
+	clear(v.answered)
 	switch in := in.(type) {
 	case nativeclient.EndSession:
 		v.ending = true
@@ -239,7 +267,7 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 		}
 	case nativeclient.ChangeScope:
 		if _, held := before[in.To.ID]; !held {
-			v.started[in.To.ID] = in.To.Activated
+			v.seen[in.To.ID] = true
 			delete(v.confirmed, in.To.ID)
 			if in.To.Position != nil {
 				v.confirmed[in.To.ID] = startedFromARecord
@@ -289,7 +317,9 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 	case nativeclient.PositionFound:
 		v.foundRecord(in)
 	case nativeclient.LiveMessage:
-		v.marker(in)
+		if f, ok := markerIn(in); ok {
+			v.markers[in.Context], v.given[in.Context] = append(v.markers[in.Context], f), append(v.given[in.Context], f)
+		}
 	case nativeclient.TailAnswer:
 		if r := in.Answer.Result; r != nil && in.Answer.Refusal == nil && in.Answer.Challenge == nil {
 			v.capture(in.Context, r.Registration.ContextRetirementPair, r.Registration.Watermark)
@@ -321,20 +351,20 @@ func (v *invariants) hold(cid string, write uint64) {
 	v.held[cid][write] = rec
 }
 
-// marker keeps the frame live message in carries where it is a marker of its context's own mailbox
+// markerIn is the frame live message in carries where it is a marker of its context's own mailbox
 // that native.DecodeFrame takes.
-func (v *invariants) marker(in nativeclient.LiveMessage) {
+func markerIn(in nativeclient.LiveMessage) (native.Frame, bool) {
 	f, err := native.DecodeFrame(in.Header, in.Data)
-	if err == nil && f.Mailbox == native.MailboxKindSession && f.MailboxContext == in.Context && f.Item.Type == native.ItemTypeMarker {
-		v.markers[in.Context] = append(v.markers[in.Context], f)
-	}
+	return f, err == nil && f.Mailbox == native.MailboxKindSession && f.MailboxContext == in.Context && f.Item.Type == native.ItemTypeMarker
 }
 
 // stores keeps the marker of context cid's own mailbox that a rig stored, as a frame with header
 // and data, whether or not the machine's reads ever reach it: the activation rule reads the stored
 // stream, not what the machine read of it.
 func (v *invariants) stores(cid string, header map[string][]string, data []byte) {
-	v.marker(nativeclient.LiveMessage{Context: cid, Header: header, Data: data})
+	if f, ok := markerIn(nativeclient.LiveMessage{Context: cid, Header: header, Data: data}); ok {
+		v.markers[cid] = append(v.markers[cid], f)
+	}
 }
 
 // capture takes triple as the one pair was captured under, as an input of context cid names it:
@@ -394,6 +424,7 @@ func (v *invariants) foundRecord(in nativeclient.PositionFound) {
 	}
 	v.settle(in.Context, in.Write)
 	v.found = map[string]native.NativePosition{in.Context: in.Position}
+	v.written[in.Context] = in.Position
 }
 
 func (v *invariants) tailAnswer(in nativeclient.TailAnswer, b contextSnapshot) {
@@ -415,8 +446,14 @@ func (v *invariants) tailAnswer(in nativeclient.TailAnswer, b contextSnapshot) {
 	if v.moved[in.Context] && sent.results == v.results[in.Context] && !v.ending {
 		v.registered(in.Context)
 	}
+	if v.unmatched[in.Context] && b.registered {
+		delete(v.unmatched, in.Context)
+		if pair := r.Registration.ContextRetirementPair; pair != b.pair {
+			v.answered[in.Context] = pair
+		}
+	}
 	if in.RestoredThrough != nil {
-		kept := b.known && (b.stream == "" || b.stream == r.MailboxStreamID)
+		kept := b.activated && (b.stream == "" || b.stream == r.MailboxStreamID)
 		v.bounds[in.Context] = restoreBound{stream: r.MailboxStreamID, through: *in.RestoredThrough, kept: kept}
 	}
 }
@@ -447,6 +484,7 @@ func (v *invariants) registered(cid string) {
 	delete(v.challenges, cid)
 	delete(v.recoveries, cid)
 	delete(v.moved, cid)
+	delete(v.unmatched, cid)
 }
 
 func (v *invariants) challenge(cid string, b native.ContextBinding, acknowledged bool) {
@@ -583,53 +621,77 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 		if !ok {
 			continue
 		}
-		found, took := v.found[id]
-		reset := true
-		switch pair := (native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}); {
-		case !existed:
-			v.floors[id], v.exempt[id] = view.MailboxSeq, v.started[id]
-		case took:
-			v.floors[id] = found.MailboxSeq
-			v.exempt[id] = v.started[id] && found.MailboxStreamID == b.stream &&
-				(!b.registered || found.RegistrationSeq == b.pair.Seq && found.RegistrationStream == b.pair.Stream)
-		case view.MailboxStreamID != b.stream:
-			v.floors[id], v.exempt[id] = 0, false
-		case pair != b.pair:
-			v.floors[id], v.exempt[id] = b.mailboxSeq, false
-		default:
-			reset = false
-		}
-		point, known := nativeclient.ActivationPoint(v.m, id)
-		if r, bounded := v.bounds[id]; bounded && r.kept && (reset || !known) {
-			r.kept = false
-			v.bounds[id] = r
-		}
-		if !known {
-			v.passed(id, view)
-			continue
-		}
-		if point == 0 && v.exempt[id] {
-			continue
-		}
-		if point <= v.floors[id] {
-			v.fail("invariant: context %s activated at %d, at or below the floor %d, the mailbox_seq its start, its found record or its last change of identity or pair kept", id, point, v.floors[id])
-		}
-		if r, bounded := v.bounds[id]; bounded && !r.kept && r.stream == view.MailboxStreamID && point <= r.through {
-			v.fail("invariant: context %s activated at %d, at or below restored_through %d of %s", id, point, r.through, r.stream)
-		}
-		v.activation(id, view, point)
+		v.view(id, b, existed, view)
 	}
 }
 
-// activation fails context id's known activation point where the markers the checker has seen
-// decide another (decided). A bound the checker treats as kept came after the point was known, so
-// it decides nothing of that point.
+// view checks context id's activation in view, after a step that found the context as b. A view that
+// starts again, at another identity or pair or from read_seq 0 at the same one, takes its floor from
+// the mailbox_seq before the step and holds no activation from before it.
+func (v *invariants) view(id string, b contextSnapshot, existed bool, view nativeclient.ContextView) {
+	v.t.Helper()
+	pair := pairIn(view)
+	found, took := v.found[id]
+	reset := true
+	switch {
+	case !existed:
+		v.begin(id, view)
+	case took:
+		v.floors[id] = found.MailboxSeq
+		v.exempt[id] = found.Activated && pair == native.ContextRetirementPair{Seq: found.RegistrationSeq, Stream: found.RegistrationStream}
+	case view.MailboxStreamID != b.stream:
+		v.floors[id], v.exempt[id] = 0, false
+	case pair != b.pair || view.ReadSeq < b.readSeq:
+		v.floors[id], v.exempt[id] = b.mailboxSeq, false
+	default:
+		reset = false
+	}
+	if reset {
+		delete(v.points, id)
+	}
+	if want, ok := v.answered[id]; ok && (pair != want || view.ReadSeq != 0) {
+		v.fail("invariant: context %s started from a record at pair %d/%s and its start's tail answer named %d/%s, but it goes on at pair %d/%s from read_seq %d", id, b.pair.Seq, b.pair.Stream, want.Seq, want.Stream, pair.Seq, pair.Stream, view.ReadSeq)
+	}
+	if r, bounded := v.bounds[id]; bounded && r.kept && (reset || !view.Activated) {
+		r.kept = false
+		v.bounds[id] = r
+	}
+	if !view.Activated {
+		v.passed(id, view)
+		return
+	}
+	if !reset && b.activated {
+		for _, f := range v.given[id] {
+			if f.MailboxStreamID == view.MailboxStreamID && f.Sequence > b.readSeq && f.Sequence <= view.ReadSeq && markerOf(f, pair) {
+				v.fail("invariant: context %s is activated and passed the marker of its own pair %d/%s at %d, and did not read its view again from 0", id, pair.Seq, pair.Stream, f.Sequence)
+			}
+		}
+	}
+	if v.exempt[id] {
+		return
+	}
+	if reset || !b.activated {
+		v.points[id] = view.MailboxSeq
+	}
+	point := v.points[id]
+	if point <= v.floors[id] {
+		v.fail("invariant: context %s activated at %d, at or below the floor %d, the mailbox_seq its start, its found record or the last start of its view kept", id, point, v.floors[id])
+	}
+	if r, bounded := v.bounds[id]; bounded && !r.kept && r.stream == view.MailboxStreamID && point <= r.through {
+		v.fail("invariant: context %s activated at %d, at or below restored_through %d of %s", id, point, r.through, r.stream)
+	}
+	v.activation(id, view, point)
+}
+
+// activation fails context id's activation at point where the markers the checker has seen decide
+// another (decided). A bound the checker treats as kept came after the activation, so it decides
+// nothing of that point.
 func (v *invariants) activation(id string, view nativeclient.ContextView, point uint64) {
 	v.t.Helper()
 	if r, bounded := v.bounds[id]; bounded && r.kept {
 		return
 	}
-	want, why := v.decided(id, view, v.throughOf(id, view))
+	want, why := v.decided(id, view.MailboxStreamID, pairIn(view), v.throughOf(id, view.MailboxStreamID))
 	if want == point {
 		return
 	}
@@ -639,42 +701,68 @@ func (v *invariants) activation(id string, view nativeclient.ContextView, point 
 	}
 }
 
-// passed fails context id, which knows no activation point, where its read_seq has reached the
-// point the markers the checker has seen decide (decided): its read passed that marker and did not
-// take it.
+// pairIn is the pair of the registration in force that view holds.
+func pairIn(view nativeclient.ContextView) native.ContextRetirementPair {
+	return native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}
+}
+
+// wrote checks the record of position write w against the record its context's key held before it,
+// and against the point that the markers the checker has seen decide for the pair and the identity
+// the record names.
+func (v *invariants) wrote(w nativeclient.WritePosition) {
+	v.t.Helper()
+	id, rec, last := w.Context, w.Position, v.written[w.Context]
+	v.written[id] = rec
+	if rec.MailboxStreamID == last.MailboxStreamID && rec.MailboxSeq < last.MailboxSeq {
+		v.fail("invariant: context %s's write %d lowers mailbox_seq from %d to %d under %s", id, w.Write, last.MailboxSeq, rec.MailboxSeq, rec.MailboxStreamID)
+	}
+	live, why := v.exempt[id], "its start's record or its found one brought no activation that still stands"
+	if r, bounded := v.bounds[id]; !live && bounded && r.kept {
+		live, why = true, "a restore bound came after its activation"
+	} else if !live {
+		var point uint64
+		point, why = v.decided(id, rec.MailboxStreamID, native.ContextRetirementPair{Seq: rec.RegistrationSeq, Stream: rec.RegistrationStream}, v.throughOf(id, rec.MailboxStreamID))
+		live = point != 0 && rec.ReadSeq >= point
+	}
+	if rec.Activated != live {
+		v.fail("invariant: context %s's write %d holds activated %t at read_seq %d of pair %d/%s under %s, want %t: the markers seen decide %s", id, w.Write, rec.Activated, rec.ReadSeq, rec.RegistrationSeq, rec.RegistrationStream, rec.MailboxStreamID, live, why)
+	}
+}
+
+// passed fails context id, which is not activated, where its read_seq has reached the point the
+// markers the checker has seen decide (decided): its read passed that marker and did not take it.
 func (v *invariants) passed(id string, view nativeclient.ContextView) {
 	v.t.Helper()
-	want, why := v.decided(id, view, v.throughOf(id, view))
+	want, why := v.decided(id, view.MailboxStreamID, pairIn(view), v.throughOf(id, view.MailboxStreamID))
 	if want == 0 || view.ReadSeq < want {
 		return
 	}
-	v.fail("invariant: context %s knows no activation point at read_seq %d, but the markers seen under %s decide %s", id, view.ReadSeq, view.MailboxStreamID, why)
+	v.fail("invariant: context %s is not activated at read_seq %d, but the markers seen under %s decide %s", id, view.ReadSeq, view.MailboxStreamID, why)
 	if v.missed != nil {
 		v.missed(activationMiss{context: id, want: want, waiting: true})
 	}
 }
 
-// throughOf is the restored_through that bounds the identity of context id's view, nil for none.
-func (v *invariants) throughOf(id string, view nativeclient.ContextView) *uint64 {
-	if r, bounded := v.bounds[id]; bounded && r.stream == view.MailboxStreamID {
+// throughOf is the restored_through that bounds context id under identity stream, nil for none.
+func (v *invariants) throughOf(id, stream string) *uint64 {
+	if r, bounded := v.bounds[id]; bounded && r.stream == stream {
 		return &r.through
 	}
 	return nil
 }
 
 // decided is the activation point that the markers of context id's own mailbox the checker has
-// seen under the view's identity decide, and why; 0 while they decide none: the first registration
-// marker of the view's pair stored above the floor and, where a restore bound applies (through is
+// seen under identity stream decide for pair, and why; 0 while they decide none: the first
+// registration marker of pair stored above the floor and, where a restore bound applies (through is
 // not nil), above through. No rebuild_complete is a point.
-func (v *invariants) decided(id string, view nativeclient.ContextView, through *uint64) (uint64, string) {
-	pair := native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}
+func (v *invariants) decided(id, stream string, pair native.ContextRetirementPair, through *uint64) (uint64, string) {
 	above, boundary := v.floors[id], fmt.Sprintf("the floor %d", v.floors[id])
 	if through != nil {
 		above, boundary = max(above, *through), fmt.Sprintf("restored_through %d and the floor %d", *through, v.floors[id])
 	}
 	var marker uint64
 	for _, f := range v.markers[id] {
-		if f.MailboxStreamID == view.MailboxStreamID && f.Sequence > above && markerOf(f, pair) && (marker == 0 || f.Sequence < marker) {
+		if f.MailboxStreamID == stream && f.Sequence > above && markerOf(f, pair) && (marker == 0 || f.Sequence < marker) {
 			marker = f.Sequence
 		}
 	}

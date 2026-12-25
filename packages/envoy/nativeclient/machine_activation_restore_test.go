@@ -159,7 +159,7 @@ func (v *restoredView) tailSeq() uint64 {
 func (v *restoredView) want(point uint64, inView ...uint64) {
 	r := v.r
 	r.t.Helper()
-	if got, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || got != point {
+	if got, known := r.activation(); !known || got != point {
 		r.t.Fatalf("activation %d, %t; want the point %d (view %+v)", got, known, point, r.view())
 	}
 	if !slices.Equal(v.shown, inView) {

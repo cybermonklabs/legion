@@ -25,7 +25,7 @@ func TestAFirstWriteConflictTakesTheLeadersRecordWhateverAReadEchoes(t *testing.
 			t.Parallel()
 			ctx := contextID(t, "scope-o")
 			r := startPreparedSessionRig(t, nil, nil, func(r *sessionRig) {
-				r.bucket.put(t, *positionAt(ctx, 20, 20))
+				r.bucket.put(t, *activatedPosition(ctx, 20))
 				r.bucket.staleReads = []nativeclient.PositionRead{{}}
 				r.bucket.echo = 1
 				r.bucket.loseRefusal = lost
@@ -95,7 +95,7 @@ func (r *sessionRig) lateAnswerSendsNothing(part published, verb listenerwire.Ca
 // ended change's request and commits the change on the leaving context.
 func TestAScopeChangeStopsTheOldContextsStagedChange(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	done := topicCall(func() error { return r.s.Follow(testwait.Context(t), r.ctx, stagedTopics()) })

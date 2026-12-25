@@ -71,7 +71,7 @@ func TestAfterActivationAnOwnFrameTakesThePredecessorCheckAlone(t *testing.T) {
 			t.Fatalf("view %+v, want the position at 5 with repeats 1", v)
 		}
 		w := one[nativeclient.WritePosition](t, r.fire(nativeclient.TimerRepeats, r.now.Add(time.Second)))
-		want := *positionAt(r.ctx, 5, 5)
+		want := *activatedPosition(r.ctx, 5)
 		want.Repeats = 1
 		if w.Position != want {
 			t.Fatalf("repeats write %+v, want %+v: the position and its outcome unmoved", w.Position, want)
@@ -215,7 +215,7 @@ func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testi
 		t.Fatalf("view %+v, want the context activated at its registration's marker 6", v)
 	}
 	w, _ = r.accounted(effects)
-	want := *positionAt(r.ctx, 6, 6)
+	want := *activatedPosition(r.ctx, 6)
 	want.SourceSeq, want.AccountedSeq, want.Outcome = 5, 3, native.OutcomeAccounted
 	if w.Position != want {
 		t.Fatalf("activation point 6's write %+v, want %+v: read_seq and mailbox_seq at the marker, copy 5's source pair and the watermark kept", w.Position, want)
@@ -324,7 +324,7 @@ func TestACopyOfAnotherMailboxAdvancesReadSeqOnly(t *testing.T) {
 }
 
 // Rule 7, markers and gaps: a gap marker is shown to the host as a gap, never as a message, and
-// passes with outcome gap once the host holds it; a registration marker passes with no host at
+// passes with outcome gap once the host holds it; a rebuild_complete marker passes with no host at
 // all. The bug it catches is a client that hands the host a gap as a message, or that moves past
 // a gap the host never saw.
 func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
@@ -347,17 +347,17 @@ func TestAGapMarkerIsReportedAsAGapAndPassesWithOutcomeGap(t *testing.T) {
 	}
 
 	effects = r.written(w.Write)
-	effects = append(effects, r.live(r.catchRegistration(id, r.mailbox, 5, 4, registrationSeq))...)
+	effects = append(effects, r.live(serviceFrame(t, rebuildMarkerHeader(streamA), r.mailbox, 5, streamA, id, 4, nil))...)
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
 	if v := r.view(); v.ReadSeq != 5 || v.MailboxSeq != 5 {
-		t.Fatalf("view %+v, want the registration marker passed at 5", v)
+		t.Fatalf("view %+v, want the rebuild_complete marker passed at 5", v)
 	}
 }
 
-// Rule 7, markers and gaps: a marker that carries nothing for the host, here a registration
-// marker after activation, passes with no host at all and is written at once with outcome
-// accounted: read_seq and mailbox_seq at the marker, and the source pair and watermark of the
+// Rule 7, markers and gaps: a marker that carries nothing for the host, here a rebuild_complete
+// after activation, passes with no host at all and is written at once with outcome accounted:
+// read_seq and mailbox_seq at the marker, and the source pair and watermark of the
 // record before it kept. The next frame waits for that write, as it waits for any other. The bugs
 // it catches are a client that holds the marker's move until the next copy's write, so the stored
 // position stays behind a marker it passed for as long as no copy follows; one that writes it as
@@ -367,11 +367,11 @@ func TestAMarkerIsWrittenWithOutcomeAccountedAndKeepsTheSourcePair(t *testing.T)
 	t.Parallel()
 	r := newRig(t, activatedAt(3))
 	id := r.connect(3).Request.RequestID
-	effects := r.live(r.catchRegistration(id, r.mailbox, 4, 3, registrationSeq))
+	effects := r.live(serviceFrame(t, rebuildMarkerHeader(streamA), r.mailbox, 4, streamA, id, 3, nil))
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.ReportGap](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
-	want := *positionAt(r.ctx, 3, 3)
+	want := *activatedPosition(r.ctx, 3)
 	want.MailboxSeq, want.ReadSeq, want.Outcome = 4, 4, native.OutcomeAccounted
 	if w.Position != want {
 		t.Fatalf("marker 4's write %+v, want %+v: read_seq and mailbox_seq at the marker, the source pair and watermark kept, outcome accounted", w.Position, want)
@@ -447,12 +447,11 @@ func (r *rig) restoredSibling(id string, seq, last uint64) {
 // Rule 7, restore case 1: a context whose registration marker the restore kept, stored at
 // restored_through 3, reads its merged view past that marker and past the sibling's copies on both
 // sides of it, and activates at the marker that fan-out's rebuild stores again above
-// restored_through; the rebuild_complete after it, the sibling's copy after that and a later
-// marker of the same pair change nothing. The bugs it catches are a context that keeps the replaced
-// stream's activation and takes live copies of the rebuilt stream by their predecessor, one that
-// activates at a kept marker, which the restore's snapshot holds from before the restore, one that
-// takes a marker at restored_through for one above it, one that activates at the rebuild_complete,
-// and one that moves its point to a later marker of its pair.
+// restored_through; the rebuild_complete after it and the sibling's copy after that change nothing.
+// The bugs it catches are a context that keeps the replaced stream's activation and takes live
+// copies of the rebuilt stream by their predecessor, one that activates at a kept marker, which the
+// restore's snapshot holds from before the restore, one that takes a marker at restored_through for
+// one above it, and one that activates at the rebuild_complete.
 func TestARestoredContextWhoseMarkerTheRestoreKeptActivatesAtTheMarkerStoredAgainAboveIt(t *testing.T) {
 	t.Parallel()
 	through := uint64(3)
@@ -465,8 +464,7 @@ func TestARestoredContextWhoseMarkerTheRestoreKeptActivatesAtTheMarkerStoredAgai
 	effects := r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 7), r.siblingMailbox, 7, streamB, id, 6, envelopeBody(t, 7)))
 	none[nativeclient.Deliver](t, effects)
 	wantCounts(t, effects, nativeclient.CountNotInView)
-	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 8, 7, true)
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 5 {
+	if point, known := r.activation(); !known || point != 5 {
 		t.Fatalf("activation = %d, %t; want the marker stored again at 5", point, known)
 	}
 }

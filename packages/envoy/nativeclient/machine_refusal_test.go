@@ -152,7 +152,7 @@ func TestAPermanentRefusalIsDeadLetteredBeforeThePositionMoves(t *testing.T) {
 	effects = r.deadLettered(fourth)
 	none[nativeclient.Deliver](t, effects)
 	w := one[nativeclient.WritePosition](t, effects)
-	want := *positionAt(r.ctx, 4, 4)
+	want := *activatedPosition(r.ctx, 4)
 	want.SourceSeq, want.AccountedSeq, want.Outcome = 3, 3, native.OutcomeRefused
 	if w.Position != want {
 		t.Fatalf("position %+v, want %+v: copy 4 passed as refused, source_seq unmoved", w.Position, want)

@@ -636,7 +636,7 @@ func TestAMarkerOfAnotherPairTakesTheRegistrationInForcesPairFromCatchup(t *test
 	}
 	r.handled(r.live(r.catchCopy(read.RequestID, r.siblingMailbox, 37, 30)))
 	r.accounted(r.live(r.pairMarker(read.RequestID, 40, 37, moved.Seq, "src-restored")))
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 40 {
+	if point, known := r.activation(); !known || point != 40 {
 		t.Fatalf("activation (%d, %t), want the moved pair's marker 40", point, known)
 	}
 	r.accounted(r.readDone(read.RequestID, 41, 40))
@@ -648,13 +648,13 @@ func TestAMarkerOfAnotherPairTakesTheRegistrationInForcesPairFromCatchup(t *test
 	}
 	read = one[nativeclient.SendCatchup](t, r.written(w.Write)).Request
 	r.accounted(r.live(r.pairMarker(read.RequestID, 30, 0, old.Seq, sourceStream)))
-	if _, known := nativeclient.ActivationPoint(r.m, r.ctx); known {
+	if _, known := r.activation(); known {
 		t.Fatal("the old marker 30, at or below the kept mailbox_seq, activated the context")
 	}
 	r.handled(r.live(r.catchCopy(read.RequestID, r.siblingMailbox, 37, 30)))
 	r.accounted(r.inForce(r.live(r.pairMarker(read.RequestID, 40, 37, moved.Seq, "src-restored")), old, 0, time.Time{}))
 	r.accounted(r.live(r.pairMarker(read.RequestID, 45, 40, old.Seq, sourceStream)))
-	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 45 {
+	if point, known := r.activation(); !known || point != 45 {
 		t.Fatalf("activation (%d, %t), want the returned pair's new marker 45", point, known)
 	}
 }

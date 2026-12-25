@@ -31,7 +31,7 @@ func TestSessionSmallChangesResendTheirDataAfterMissingRefusals(t *testing.T) {
 				r = startSessionRig(t, nil, nil)
 				r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 3)
 			} else {
-				r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+				r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 				r.connect(3)
 				r.readDone()
 				done = topicCall(func() error {
@@ -76,7 +76,7 @@ func TestSessionSmallChangesResendTheirDataAfterMissingRefusals(t *testing.T) {
 // bare answer by its inbox alone.
 func TestSessionBareChangeAnswersRequireTheirInboxAndChange(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	done := topicCall(func() error { return r.s.Follow(testwait.Context(t), r.ctx, []string{extraTopic}) })
@@ -160,7 +160,7 @@ func TestSessionContextService400WordsAreTerminal(t *testing.T) {
 					r = startSessionRig(t, nil, nil)
 					r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 3)
 				} else {
-					r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+					r = startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 					r.connect(3)
 					r.readDone()
 					switch verb {

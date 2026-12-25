@@ -98,7 +98,6 @@ func startHeldScopeRig(t *testing.T, position *native.NativePosition, held ...*h
 		Session:         session,
 		Token:           rigToken,
 		Topics:          []string{originTopic},
-		Activated:       true,
 		Host:            r.host,
 		Presence:        native.Presence{ClientInstanceID: "instance-1", Plugin: "rig", PluginVersion: "1"},
 		Periods:         sessionPeriods,
@@ -128,7 +127,7 @@ func startHeldScopeRig(t *testing.T, position *native.NativePosition, held ...*h
 func TestARequestTheNewConnectionHeldWhileTheOldAnsweredABufferOfLaterOnesIsAnsweredOnce(t *testing.T) {
 	t.Parallel()
 	held := &heldSubscribeLink{subscribed: make(chan struct{}), release: make(chan struct{})}
-	r := startHeldScopeRig(t, positionAt(contextID(t, "scope-o"), 2, 2), held)
+	r := startHeldScopeRig(t, activatedPosition(contextID(t, "scope-o"), 2), held)
 	r.host.answer = []byte(`{"history":[]}`)
 	old := r.link()
 	moved := make(chan error, 1)

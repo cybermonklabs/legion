@@ -130,9 +130,9 @@ type PositionWriteFailed struct {
 // the write met one, and Position is that record as its key holds it at the stream's leader. The
 // machine takes it as the context's confirmed start in place of its own: it keeps the record's
 // pair unless a registration in force names another, which it then writes over it; it keeps the
-// restore bound it holds of the record's identity; it takes the start's activation
-// (ContextConfig.Activated); and for a record of another mailbox identity it sends a tail check.
-// A record of another mailbox, or of no mailbox stream, is taken as PositionWriteFailed.
+// restore bound it holds of the record's identity; and for a record of another mailbox identity it
+// sends a tail check. A record of another mailbox, or of no mailbox stream, is taken as
+// PositionWriteFailed.
 type PositionFound struct {
 	Now      time.Time
 	Context  string
@@ -250,8 +250,8 @@ type ContextPartStored struct {
 // reads without waiting for From's retirement, so a failed one blocks nothing, and From retires
 // only once To's registration is in force, so no mail reaches neither. The driver supplies To's
 // confirmed surviving Position when its key exists, including a return to an earlier scope.
-// A context with no key starts at zero. To names no activation or role; its driver confirms its
-// live subscription with Subscribed.
+// A context with no key starts at zero. To names no role; its driver confirms its live
+// subscription with Subscribed.
 type ChangeScope struct {
 	Now  time.Time
 	From string
@@ -864,7 +864,9 @@ type ContextView struct {
 	Repeats      uint64
 	// Registered is a registration in force the machine knows of.
 	Registered bool
-	// Activated is read_seq at or past the context's activation point.
+	// Activated is the position's activated: its read_seq passed the context's activation point. A
+	// start's record shows it before a tail answer has named the record's identity and pair, while
+	// the context takes no frame yet.
 	Activated bool
 	// Reading is a catch-up read in progress: wanted, or an attempt pending (the model's reading).
 	Reading bool

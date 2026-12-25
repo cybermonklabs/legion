@@ -95,7 +95,7 @@ func committedTopic(t *testing.T, what string, done <-chan error) {
 // shows a pending follow.
 func TestSessionFollowAndUnfollowReturnOnlyAfterTheirCommit(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	for _, row := range []struct {
@@ -137,7 +137,7 @@ func TestSessionFollowAndUnfollowReturnOnlyAfterTheirCommit(t *testing.T) {
 // pending one.
 func TestSessionTopicChangesKeepTheirChangeIDAndGoOneAtATime(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	follow := topicCall(func() error { return r.s.Follow(testwait.Context(t), r.ctx, []string{extraTopic}) })
@@ -192,7 +192,7 @@ func TestSessionFollowKeepsItsTopicsAfterItReturns(t *testing.T) {
 	t.Parallel()
 	const holdLoop = "test_hold_loop"
 	entered, release := make(chan struct{}, 1), make(chan struct{})
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), func(cfg *nativeclient.SessionConfig) {
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), func(cfg *nativeclient.SessionConfig) {
 		counted := cfg.OnCount
 		cfg.OnCount = func(c nativeclient.Count) {
 			if c.Reason == holdLoop {
@@ -227,7 +227,7 @@ func TestSessionFollowKeepsItsTopicsAfterItReturns(t *testing.T) {
 // waiting for ever, or one that recovers the refused retirement by registering again.
 func TestSessionEndEndsAPendingFollowAndRegistersNothing(t *testing.T) {
 	t.Parallel()
-	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 	r.connect(3)
 	r.readDone()
 	follow := topicCall(func() error { return r.s.Follow(testwait.Context(t), r.ctx, []string{extraTopic}) })
@@ -268,7 +268,7 @@ func TestSessionLargeTopicChangesStageAndRecover(t *testing.T) {
 	for _, verb := range []listenerwire.CatchupVerb{listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbUnfollow} {
 		t.Run(string(verb), func(t *testing.T) {
 			t.Parallel()
-			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 3, 3), nil)
+			r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), nil)
 			r.connect(3)
 			r.readDone()
 			topics := make([]string, 256)

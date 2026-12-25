@@ -241,8 +241,9 @@ func writeLine(p native.NativePosition) string {
 // "durable dead letters before position advance" and "Keep mailbox incarnation and source
 // identity distinct": the mailbox holds copy 1, copy 2, whose body is no envelope, and copy 3,
 // each of one source stream at source sequences 41, 42 and 43. While the host holds copy 1 the
-// position stays at 0; once the host has handled it, the position is written handled at copy 1,
-// under the mailbox stream's identity and copy 1's own source pair, neither taken for the other.
+// position stays where it started; once the host has handled it, the position is written handled at
+// copy 1, under the mailbox stream's identity and copy 1's own source pair, neither taken for the
+// other.
 // Copy 2 goes to the real service's dead-letter intake, whose request the proxy holds back: while
 // it is held the position stays at copy 1 and copy 3 waits. Once it goes on, the service stores
 // the dead letter and answers, and only then is the position written refused at copy 2, its
@@ -271,10 +272,10 @@ func TestLibsVProtocolThePositionAdvancesOnlyAfterHandlingOrADurableDeadLetter(t
 	})
 
 	r.hostShown(0, copyLine(seqs[0], 1))
-	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.MailboxSeq != 0 || v.ReadSeq != 0 {
-		t.Fatalf("with copy %d with the host, the session's position is %+v, want it at 0", seqs[0], v)
+	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.MailboxSeq != r.marker || v.ReadSeq != r.marker {
+		t.Fatalf("with copy %d with the host, the session's position is %+v, want it at its marker %d", seqs[0], v, r.marker)
 	}
-	if p := r.positionOf(r.ctx, "the position key", func(native.NativePosition) bool { return true }); p.MailboxSeq != 0 {
+	if p := r.positionOf(r.ctx, "the position key", func(native.NativePosition) bool { return true }); p.MailboxSeq != r.marker {
 		t.Fatalf("with copy %d with the host, the position key holds %s", seqs[0], writeLine(p))
 	}
 	close(handling)
@@ -742,7 +743,7 @@ func TestLibsVProtocolAFamilyCopyTheHostMustNotSeeIsDeadLetteredBeforeThePositio
 	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
 	for i, c := range cases {
 		r.awaitHeld("the dead letter of "+c.name+" copy held back", held[i], 0)
-		before, outcome := uint64(0), native.OutcomeRegistered
+		before, outcome := r.marker, native.OutcomeAccounted
 		if i > 0 {
 			before, outcome = seqs[i-1], native.OutcomeRefused
 		}
@@ -921,7 +922,6 @@ func transferPendingRegistrationRetries(t *testing.T, plainFirst bool) {
 	before := r.clock.Now()
 	s := r.startWith(urls, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 		tap.on(cfg)
-		cfg.Activated = false
 	})
 	if plainFirst {
 		plain := awaitRecorded(t, "the session's plain registration", tap.carried, func(all []carried) ([]wireMessage, bool) {

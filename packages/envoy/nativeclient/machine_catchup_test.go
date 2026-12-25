@@ -226,8 +226,8 @@ func TestATailAnswerOfRetiredOrUnknownRegistersTheContextAgain(t *testing.T) {
 				},
 			})
 			w := one[nativeclient.WritePosition](t, effects)
-			want := *positionAt(r.ctx, 30, 30)
-			want.RegistrationSeq, want.ReadSeq, want.AccountedAt, want.Outcome = 12, 0, r.now, native.OutcomeRegistered
+			want := *activatedPosition(r.ctx, 30)
+			want.RegistrationSeq, want.ReadSeq, want.AccountedAt, want.Outcome, want.Activated = 12, 0, r.now, native.OutcomeRegistered, false
 			if w.Position != want {
 				t.Fatalf("position %+v, want %+v: registration 12 with read_seq 0, its watermark, the mailbox_seq and source pair kept, and outcome registered", w.Position, want)
 			}
@@ -271,7 +271,7 @@ func TestTheWatermarkMovesToTheServiceTimeOfACompleteRead(t *testing.T) {
 	serviceAt := t0.Add(90 * time.Minute)
 	r.now = t0.Add(5 * time.Hour)
 	w, _ := r.accounted(read(6, serviceAt))
-	want := *positionAt(r.ctx, 3, 3)
+	want := *activatedPosition(r.ctx, 3)
 	want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = 6, 6, serviceAt, native.OutcomeAccounted
 	if w.Position != want {
 		t.Fatalf("the read's end wrote %+v, want %+v: read_seq and the watermark at its tail 6, at the service's time, the source pair kept", w.Position, want)
@@ -282,7 +282,7 @@ func TestTheWatermarkMovesToTheServiceTimeOfACompleteRead(t *testing.T) {
 		t.Fatalf("the second read's end wrote %+v, want %+v: read_seq at its tail 8 and the watermark unmoved within its hour", w.Position, want)
 	}
 	w, _ = r.handled(r.live(r.liveCopy(9, 3)))
-	want = *positionAt(r.ctx, 9, 9)
+	want = *activatedPosition(r.ctx, 9)
 	want.AccountedSeq, want.AccountedAt = 6, serviceAt
 	if w.Position != want {
 		t.Fatalf("copy 9's write %+v, want %+v: the watermark the first read moved, with outcome handled", w.Position, want)
@@ -336,7 +336,7 @@ func TestARepeatsWriteKeepsTheWatermarkLastWritten(t *testing.T) {
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, serviceAt))
 	read := one[nativeclient.SendCatchup](t, r.tailOK(tail.Request.RequestID, streamA, 8))
 	last, _ := r.accounted(r.readDone(read.Request.RequestID, 8, cursorOf(read.Request)))
-	want := *positionAt(r.ctx, 5, 5)
+	want := *activatedPosition(r.ctx, 5)
 	want.ReadSeq, want.AccountedSeq, want.AccountedAt, want.Outcome = 8, 8, serviceAt, native.OutcomeAccounted
 	if last.Position != want {
 		t.Fatalf("the read's end wrote %+v, want %+v: read_seq and the watermark at its tail", last.Position, want)
@@ -378,7 +378,7 @@ func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *test
 	none[nativeclient.WritePosition](t, effects)
 
 	w := one[nativeclient.WritePosition](t, r.written(repeats.Write))
-	want := *positionAt(r.ctx, 4, 4)
+	want := *activatedPosition(r.ctx, 4)
 	want.AccountedAt, want.Repeats = serviceAt, 1
 	if w.Position != want {
 		t.Fatalf("copy 4's write %+v, want %+v: the copy handled, with the watermark the tail check moved", w.Position, want)
@@ -386,13 +386,12 @@ func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *test
 	none[nativeclient.WritePosition](t, r.written(w.Write))
 }
 
-// A lost position requires a registration even when the caller knew the old activation point.
-// Neither that hint nor a live copy permits a read or a receipt before the new registration's
-// position is durable. The new registration starts a merged read from read_seq 0 and learns its
-// activation point again, rather than treating the old hint as its activation point.
-func TestAMissingPositionRegistersBeforeReadingEvenWhenActivationWasKnown(t *testing.T) {
+// A lost position requires a registration before any read. No live copy permits a read or a receipt
+// before the new registration's position is durable. The new registration starts a merged read from
+// read_seq 0 and waits for its activation point.
+func TestAMissingPositionRegistersBeforeReading(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, func(cc *nativeclient.ContextConfig) { cc.Activated = true })
+	r := newRig(t, nil)
 	if v := r.view(); v.Registered || v.Activated {
 		t.Fatalf("with no position the context starts %+v, want neither registered nor activated", v)
 	}
@@ -600,10 +599,10 @@ func TestANewRegistrationStartsReadSeqAtZeroAndARetryOfTheSameKeepsIt(t *testing
 			})
 			// The position the context held: registration 5 of registrationStream, read_seq 40 and
 			// the watermark 40 at t0.
-			want := *positionAt(r.ctx, 40, 40)
+			want := *activatedPosition(r.ctx, 40)
 			if tc.new {
 				want.RegistrationSeq, want.RegistrationStream, want.ReadSeq = tc.registration, tc.stream, 0
-				want.AccountedSeq, want.AccountedAt, want.Outcome = 35, accountedAt, native.OutcomeRegistered
+				want.AccountedSeq, want.AccountedAt, want.Outcome, want.Activated = 35, accountedAt, native.OutcomeRegistered, false
 				if w := one[nativeclient.WritePosition](t, effects); w.Position != want {
 					t.Fatalf("position %+v, want %+v: the new registration with read_seq 0 and its answer's watermark, the mailbox_seq and source pair kept, outcome registered", w.Position, want)
 				}

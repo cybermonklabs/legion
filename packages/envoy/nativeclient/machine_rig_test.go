@@ -215,14 +215,14 @@ func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...f
 		t.Fatalf("NewMachine: %v", err)
 	}
 	r.m = m
-	started, recorded := map[string]bool{}, map[string]bool{}
+	recorded := map[string]bool{}
 	for _, c := range cfg.Contexts {
-		started[c.ID], recorded[c.ID] = c.Activated, c.Position != nil
+		recorded[c.ID] = c.Position != nil
 		if p := c.Position; p != nil {
 			r.registrations[c.ID] = tailRegistrationOf(native.ContextRetirementPair{Seq: p.RegistrationSeq, Stream: p.RegistrationStream}, streamA, t0)
 		}
 	}
-	r.inv = newInvariants(t, m, started, recorded)
+	r.inv = newInvariants(t, m, recorded)
 	return r
 }
 
@@ -273,20 +273,33 @@ func positionAt(ctx string, mailboxSeq, readSeq uint64) *native.NativePosition {
 	}
 }
 
-// withPosition configures a context whose position is (mailboxSeq, readSeq) and whose activation
-// point the machine does not know.
+// withPosition configures a context whose position is (mailboxSeq, readSeq), not activated.
 func withPosition(mailboxSeq, readSeq uint64) func(*nativeclient.ContextConfig) {
 	return func(cc *nativeclient.ContextConfig) {
 		cc.Position = positionAt(cc.ID, mailboxSeq, readSeq)
 	}
 }
 
-// activatedAt configures a context whose activation point is behind it, at position (seq, seq).
+// activatedAt configures a context whose position is (seq, seq), activated.
 func activatedAt(seq uint64) func(*nativeclient.ContextConfig) {
-	return func(cc *nativeclient.ContextConfig) {
-		cc.Position = positionAt(cc.ID, seq, seq)
-		cc.Activated = true
+	return func(cc *nativeclient.ContextConfig) { cc.Position = activatedPosition(cc.ID, seq) }
+}
+
+// activatedPosition is positionAt's position at (seq, seq), activated.
+func activatedPosition(ctx string, seq uint64) *native.NativePosition {
+	p := positionAt(ctx, seq, seq)
+	p.Activated = true
+	return p
+}
+
+// activation is the marker the rig's context activated at, 0 where its start's record or the one its
+// first write found brought the activation, and whether it is activated.
+func (r *rig) activation() (uint64, bool) {
+	r.t.Helper()
+	if !r.view().Activated {
+		return 0, false
 	}
+	return r.inv.points[r.ctx], true
 }
 
 // commitOf is the commit answer of registration req, whose record landed at seq under
