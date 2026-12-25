@@ -94,6 +94,7 @@ go_library(
         "release_retries.go",
         "rename.go",
         "review_assignments.go",
+        "role_run.go",
         "run_entries.go",
         "run_retro.go",
         "run_waits.go",
