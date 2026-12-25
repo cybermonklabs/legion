@@ -17,9 +17,13 @@ import {
 } from "./ConversationCards";
 import type { ReplyTarget } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
+import type { DeferredTurns } from "./deferred-turns";
 import { HandoffTurn } from "./HandoffTurn";
 import { HeldUntilNear } from "./held-until-near";
+import { StaticConversationTurn } from "./StaticConversationTurn";
 import { useDrawnCount } from "./use-drawn-count";
+
+const EAGER_TURNS = 50;
 
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
@@ -61,6 +65,8 @@ export interface ConversationTurnProps {
 
 interface DrawnTurnProps extends ConversationTurnProps {
   readonly cards: NearCards;
+  readonly deferred: DeferredTurns;
+  readonly eager: boolean;
   readonly first: boolean;
   readonly firstScreen: boolean;
 }
@@ -74,8 +80,16 @@ function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
 }
 
 const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): ReactNode {
+  const offscreen = props.current ? undefined : <StaticConversationTurn item={props.item} />;
   return (
-    <HeldUntilNear cards={props.cards} first={props.first} id={props.item.id}>
+    <HeldUntilNear
+      cards={props.cards}
+      deferred={props.deferred}
+      first={props.first}
+      id={props.item.id}
+      offscreen={offscreen}
+      soon={props.eager}
+    >
       {}
       <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
         {turnBody(props)}
@@ -202,6 +216,7 @@ function turnBody({
 
 export function DrawnTurns({
   cards,
+  deferred,
   focusId,
   onFocusDrawn,
   resetKey,
@@ -209,6 +224,7 @@ export function DrawnTurns({
   turnProps,
 }: {
   cards: NearCards;
+  deferred: DeferredTurns;
   focusId: string | undefined;
   onFocusDrawn: (id: string | undefined) => void;
   resetKey: string;
@@ -221,20 +237,38 @@ export function DrawnTurns({
   useEffect(() => {
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
-  const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
-  return shown.slice(0, drawnCount).map((item, index) => {
+  const elements = useMemo(
+    () => new Map<string, { item: Conversation; index: number; node: ReactNode }>(),
+    [cards, deferred, resetKey, turnProps]
+  );
+  const turns: ReactNode[] = [];
+  for (let index = 0; index < drawnCount; index += 1) {
+    const item = shown[index];
+    if (item === undefined) break;
     const kept = elements.get(item.id);
-    if (kept !== undefined) return kept;
-    const element = (
+    if (
+      kept !== undefined &&
+      kept.index < FIRST_CARDS === index < FIRST_CARDS &&
+      kept.index < EAGER_TURNS === index < EAGER_TURNS &&
+      (kept.index === 0) === (index === 0) &&
+      sameConversation(kept.item, item)
+    ) {
+      turns.push(kept.node);
+      continue;
+    }
+    const node = (
       <ConversationTurn
         {...turnProps(item)}
         cards={cards}
+        deferred={deferred}
+        eager={index < EAGER_TURNS}
         first={index < FIRST_CARDS}
         firstScreen={index === 0}
         key={item.id}
       />
     );
-    elements.set(item.id, element);
-    return element;
-  });
+    elements.set(item.id, { item, index, node });
+    turns.push(node);
+  }
+  return turns;
 }
