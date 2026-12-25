@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -46,9 +47,19 @@ var nativeTestRouteRTT = func() *ProductionRouteRTT {
 	return reading
 }()
 
+// nativeTestSnapshotBytes are the archives' bytes of each snapshot nativeTestSnapshotIndex names.
+const nativeTestSnapshotBytes = 3 << 30
+
+// nativeTestSnapshotIndex names every snapshot id as made, by build run snap-test at the year's end,
+// its archives nativeTestSnapshotBytes.
+func nativeTestSnapshotIndex(_ context.Context, key string) (*SnapshotIndex, error) {
+	return &SnapshotIndex{Key: key, BuildRun: "snap-test", QuietAt: time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), Bytes: nativeTestSnapshotBytes,
+		Manifest: SnapshotObject{Object: "results/test/envoy-harness/snap-test/pod/snapshot/manifest.json", Bytes: 2, SHA256: strings.Repeat("ab", 32), Generation: "1"}}, nil
+}
+
 // nativeTestOptions are the render's options for the committed run file name, with the synthetic
 // profiles file of testdata, a benchmark commit, an image and a version, the worker the run's Job
-// is pinned to, and production's route round trip.
+// is pinned to, production's route round trip, and an index that names every snapshot as made.
 func nativeTestOptions(t *testing.T, name string) JobRenderOptions {
 	t.Helper()
 	data, err := os.ReadFile(name)
@@ -65,6 +76,7 @@ func nativeTestOptions(t *testing.T, name string) JobRenderOptions {
 	opts.NATSImage, opts.NATSVersion, opts.BenchmarkCommit = nativeTestImage, "2.15.3", nativeTestBenchmarkCommit
 	opts.Worker = "worker-1"
 	opts.RouteRTT = nativeTestRouteRTT
+	opts.SnapshotIndex = nativeTestSnapshotIndex
 	return opts
 }
 

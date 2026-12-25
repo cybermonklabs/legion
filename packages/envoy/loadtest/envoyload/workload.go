@@ -106,6 +106,13 @@ type WorkloadRuntimeOptions struct {
 	// the recorder's GCSAttemptStore with its client, where the Job writes its results.
 	CorpusClient *StorageClient
 	CorpusBucket string
+	// SnapshotClient, SnapshotBucket and SnapshotPrefix are where a native run reads its warm
+	// phases' snapshots and a snapshot's build writes its archives, SnapshotPrefix being the
+	// attempt's folder. A nil client takes the recorder's GCSAttemptStore's client, bucket and
+	// prefix.
+	SnapshotClient *StorageClient
+	SnapshotBucket string
+	SnapshotPrefix string
 	// HarnessCheckout, PrometheusFetch and PrometheusAddress replace the rule evaluator's
 	// boundaries: the harness checkout's top, whose alert rules it renders and whose `promtool` row
 	// pins its Prometheus; the fetch of that release; and the loopback address Prometheus listens
@@ -3735,8 +3742,14 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.moment(workCtx, MomentServersServe, ""); err != nil {
 		return out, err
 	}
+	// A run whose first phase starts warm starts fan-out only on that phase's restored stores
+	// (warmStart); every other native run starts it here, on the stores its setup made.
 	if w.native != nil {
-		if err := w.startNativeReplicas(workCtx); err != nil {
+		start := w.startNativeReplicas
+		if len(w.native.run.Warm) > 0 && w.native.run.Warm[0] {
+			start = w.startRequestTrace
+		}
+		if err := start(workCtx); err != nil {
 			return out, err
 		}
 	}
@@ -4901,19 +4914,30 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
 		schedule.Webhooks = nil
 	}
+	// warm is a native step's start from its phase's snapshot, nil for a step that starts none, and
+	// build the snapshot a build's step builds, nil for any other step (README "Warm starts").
+	var warm *WarmStartRecord
+	var build *SnapshotBuild
 	if w.native != nil {
-		schedule = nativeSchedule(schedule)
-		var raise uint32
-		if phase.Margin != nil {
-			raise = w.native.run.Setup.Partitions
-		}
-		plan, err := planNative(&schedule, raise)
+		plan, planned, err := planNativeStep(schedule, profile, phaseRaise(phase, w.native.run.Setup.Partitions))
 		if err != nil {
 			return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
 		}
+		schedule = planned
 		w.native.mu.Lock()
 		w.native.plan = plan
 		w.native.mu.Unlock()
+		phaseIndex := w.phaseIndex(phase)
+		switch {
+		case w.native.run.SnapshotBuild != "":
+			if build, err = w.prepareBuild(ctx, phase, plan); err != nil {
+				return err
+			}
+		case index == 0 && w.native.run.Warm[phaseIndex]:
+			if warm, err = w.warmStart(ctx, phaseIndex, plan); err != nil {
+				return err
+			}
+		}
 	}
 	// The run's first step makes the session driver, and each later step carries its sessions: it
 	// stops the sessions its schedule drops (beginStep), starts those it adds, and the run's end
@@ -5330,6 +5354,15 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			copyLag = new(lags.summary())
 			hot = readHotRecipient(stored, w.native.ledger, ended.Sub(rampEnd).Seconds(), lags, frames, absent)
 		}
+		if warm != nil {
+			select {
+			case <-scheduleStarted:
+				w.recordMu.Lock()
+				stepErr = errors.Join(stepErr, w.finishWarmStart(warm, storedKinds, warm.StoredKinds, w.tracker.StoredAfter(firstSeq), frames, absent, started))
+				w.recordMu.Unlock()
+			default:
+			}
+		}
 		if apiTally != nil {
 			w.native.trace.cutTally(apiTally, ended)
 			drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -5355,6 +5388,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
 			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
+		}
+		if warm != nil {
+			phaseRecord["warm_start"] = warm
 		}
 		if w.labels != nil {
 			phaseRecord["offered_labels"] = w.labels.take()
@@ -5390,14 +5426,29 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sampler.Go(runSampler)
 	}
 	// A native step's clock waits for fan-out to take every registration its starts wrote
-	// (waitCatchUp), and a step still behind at the bound fails before its clock. The step's
-	// key-value writes then count from here, and a planted fault is armed last.
+	// (waitCatchUp), and a step still behind at the bound fails before its clock. A warm step's
+	// start already caught up (checkCleanStart), and a snapshot's build waits until its deadline's
+	// tail and then builds the snapshot in place of its clock. The step's key-value writes then
+	// count from here, and a planted fault is armed last.
 	options.BeforeClock = func(ctx context.Context) error {
-		if w.native != nil {
-			record, err := w.waitCatchUp(ctx)
+		switch {
+		case warm != nil:
+			caughtUp = warm.CleanStart.CatchUp
+		case w.native != nil:
+			bound := catchUpBound
+			if build != nil {
+				bound = buildCatchUpBound(ctx)
+			}
+			record, err := w.waitCatchUp(ctx, bound)
 			caughtUp = &record
 			if err != nil {
+				if build != nil {
+					err = w.failBuild(build, err)
+				}
 				return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
+			}
+			if build != nil {
+				return w.buildSnapshot(ctx, build, sessions, record)
 			}
 		}
 		var err error
@@ -5611,6 +5662,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}()
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	if errors.Is(err, errSnapshotBuilt) {
+		ended = time.Now().UTC()
+		close(stopSampler)
+		return nil
+	}
 	w.progress.to(stageSettling)
 	if margin := w.marginOf(phase); margin != nil {
 		if err != nil && !errors.Is(err, context.Canceled) {

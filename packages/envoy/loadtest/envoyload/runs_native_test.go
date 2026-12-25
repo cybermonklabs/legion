@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"context"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -347,15 +348,28 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 					t.Errorf("phase %s runs with fan-out's decision trace %t, want %t", got.Name, got.DecisionTrace, want.trace)
 				}
 			}
-			// Each step's read of the stored kinds is part of the run, so its bound is in the
-			// run's duration beside the build allowance, the settle bound, each phase and each
-			// step's session starts and catch-up before its clock.
-			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound + startAllowance(eff.Phases, nativeStarts{})
-			for _, p := range eff.Phases {
+			// Each phase starts warm where its population differs from the phase before's: the
+			// first, and each of another scale. Each step's read of the stored kinds is part of the
+			// run, so its bound is in the run's duration beside the build allowance, the settle
+			// bound and each phase, and before each step's clock a warm step's restore and
+			// fan-out's start and any other step's starts and catch-up.
+			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound
+			for i, p := range eff.Phases {
 				want += p.Length
+				warm := i == 0 || c.phases[i].scale != c.phases[i-1].scale
+				if eff.Native.Warm[i] != warm {
+					t.Errorf("phase %s starts warm %t, want %t", p.Name, eff.Native.Warm[i], warm)
+				}
+				live, absent := scheduleSessions(&p.Profiles[0].Axes)
+				if warm {
+					want += time.Duration(math.Ceil(float64(nativeTestSnapshotBytes)/nativeRestoreBytesPerSecond))*time.Second +
+						time.Duration(math.Ceil(float64(live)/nativeStartsPerSecond))*time.Second + nativeWarmStartBound
+				} else {
+					want += time.Duration(math.Ceil(float64(live+absent)/nativeStartsPerSecond))*time.Second + catchUpBound
+				}
 			}
 			if eff.Duration != want {
-				t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases, each step's starts and each step's read of the stored kinds", eff.Duration, want)
+				t.Errorf("the run's duration is %s, want %s: its build allowance, settle bound, phases, each warm step's restore, each other step's starts and each step's read of the stored kinds", eff.Duration, want)
 			}
 		})
 	}
@@ -412,25 +426,30 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	}
 }
 
-// sessionStartControls are the control runs of a native step's session start on each arm (README
-// "The native run files").
-var sessionStartControls = map[string]string{
-	NativeLayoutScan:   "runs/native/controls/session-start-p1-s20903.yaml",
-	NativeLayoutRouter: "runs/native/controls/session-start-router-p1-s20903.yaml",
+// warmStartControls are the control runs of a native phase's warm start on each arm (README "Warm
+// starts").
+var warmStartControls = map[string]string{
+	NativeLayoutScan:   "runs/native/controls/warm-start-p1-s20903.yaml",
+	NativeLayoutRouter: "runs/native/controls/warm-start-router-p1-s20903.yaml",
 }
 
-// The session start's control of each arm renders, from the measured profiles file, one fanout step
-// of that arm on one partition, whose 21,690 scheduled and 79,390 absent sessions, 101,080, the
-// run's deadline holds at nativeStartsPerSecond, with the catch-up's bound, beside its build
-// allowance, settle bound, phase and read of the stored kinds. Its control, a run_native.go that
-// adds no start allowance, fails it.
-func TestTheSessionStartControlHoldsItsFanoutStepsStartsInItsDeadline(t *testing.T) {
+// The warm start's control of each arm renders, from the measured profiles file, one fanout step
+// of that arm on one partition, 21,690 scheduled and 79,390 absent sessions, which starts warm from
+// its staged snapshot: its deadline holds, beside its build allowance, settle bound, phase and read
+// of the stored kinds, only its snapshot's restore at nativeRestoreBytesPerSecond, its 21,690 live
+// sessions' live subjects at nativeStartsPerSecond and fan-out's start, and no session start or
+// catch-up. The same file rendered with -snapshot-build is the build of that snapshot, whose
+// deadline holds its 101,080 starts and its 909,720 registration sources at
+// nativeBuildSourcesPerSecond with the build's tail. The warm render refuses a snapshot no build
+// made, naming the build to render, and the build's render refuses a snapshot that exists. Its
+// control, a run_native.go that keeps a warm step's starts and catch-up, fails it.
+func TestTheWarmStartControlRestoresItsFanoutStepInItsDeadline(t *testing.T) {
 	t.Parallel()
 	measured, err := os.ReadFile("profiles-measured-2026-12-24.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for layout, file := range sessionStartControls {
+	for layout, file := range warmStartControls {
 		t.Run(layout, func(t *testing.T) {
 			t.Parallel()
 			opts := nativeTestOptions(t, file)
@@ -444,9 +463,35 @@ func TestTheSessionStartControlHoldsItsFanoutStepsStartsInItsDeadline(t *testing
 			if live != 21690 || absent != 79390 {
 				t.Errorf("the step holds %d scheduled and %d absent sessions, want 21,690 and 79,390", live, absent)
 			}
-			starts := time.Duration(math.Ceil(101080.0/nativeStartsPerSecond))*time.Second + catchUpBound
-			if want := DefaultLoadBuildAllowance + eff.Settle + eff.Phases[0].Length + storedKindsReadBound + starts; eff.Duration != want {
-				t.Errorf("the control's duration is %s, want %s, with %s for its 101,080 sessions' starts and its catch-up", eff.Duration, want, starts)
+			if !slices.Equal(eff.Native.Warm, []bool{true}) || eff.Native.Snapshots["warm-start"].Bytes != nativeTestSnapshotBytes {
+				t.Fatalf("the control starts warm %v from %+v, want its one phase warm from its staged snapshot", eff.Native.Warm, eff.Native.Snapshots)
+			}
+			restore := time.Duration(math.Ceil(float64(nativeTestSnapshotBytes)/nativeRestoreBytesPerSecond))*time.Second +
+				time.Duration(math.Ceil(21690.0/nativeStartsPerSecond))*time.Second + nativeWarmStartBound
+			if want := DefaultLoadBuildAllowance + eff.Settle + eff.Phases[0].Length + storedKindsReadBound + restore; eff.Duration != want {
+				t.Errorf("the control's duration is %s, want %s, with %s for its restore and fan-out's start", eff.Duration, want, restore)
+			}
+
+			build := opts
+			build.SnapshotBuild = "warm-start"
+			build.SnapshotIndex = func(context.Context, string) (*SnapshotIndex, error) { return nil, nil }
+			built := renderedNativeRun(t, build)
+			if built.Native.SnapshotBuild != "warm-start" || len(built.Phases) != 1 || slices.Contains(built.Native.Warm, true) {
+				t.Fatalf("the build renders %+v, want the build of phase warm-start alone, starting nothing warm", built.Native)
+			}
+			starts := time.Duration(math.Ceil(101080.0/nativeStartsPerSecond)) * time.Second
+			takes := time.Duration(math.Ceil(909720.0/nativeBuildSourcesPerSecond)) * time.Second
+			if want := DefaultLoadBuildAllowance + starts + takes + snapshotBuildTail; built.Duration != want {
+				t.Errorf("the build's duration is %s, want %s, with %s of starts and %s for fan-out to take their sources", built.Duration, want, starts, takes)
+			}
+			build.SnapshotIndex = nativeTestSnapshotIndex
+			if _, err := RenderJobManifest(build); err == nil || !strings.Contains(err.Error(), "exists") {
+				t.Errorf("the build of a snapshot that exists renders (%v), want a refusal", err)
+			}
+			missing := opts
+			missing.SnapshotIndex = func(context.Context, string) (*SnapshotIndex, error) { return nil, nil }
+			if _, err := RenderJobManifest(missing); err == nil || !strings.Contains(err.Error(), "-snapshot-build warm-start") {
+				t.Errorf("a warm phase with no snapshot renders (%v), want a refusal naming its build", err)
 			}
 		})
 	}

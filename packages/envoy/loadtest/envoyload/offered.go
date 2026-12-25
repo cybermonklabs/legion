@@ -73,6 +73,8 @@ type OfferedTracker struct {
 	// onEnvelope, where set before ObserveStream, takes each message of the ordered consumer whose
 	// body decodes as an envelope: its subject, its body and the envelope.
 	onEnvelope func(subject string, data []byte, env listenerwire.Envelope)
+	// consumed is the ordered consumer the tracker observes the stream through, nil before it does.
+	consumed jetstream.ConsumeContext
 }
 
 // offeredGauge is one 10-second sample: the simulated sessions registered and the roles they hold.
@@ -102,7 +104,35 @@ func NewOfferedTracker() *OfferedTracker {
 // of the harness's own on js, and records each (RecordStored) until ctx ends. It returns once the
 // consumer runs; an error says it could not start.
 func (t *OfferedTracker) ObserveStream(ctx context.Context, js jetstream.JetStream, streamName string) error {
-	consumer, err := js.OrderedConsumer(ctx, streamName, jetstream.OrderedConsumerConfig{DeliverPolicy: jetstream.DeliverAllPolicy})
+	return t.observeFrom(ctx, js, streamName, jetstream.OrderedConsumerConfig{DeliverPolicy: jetstream.DeliverAllPolicy})
+}
+
+// StopStream stops the ordered consumer the tracker observes the stream through, before a warm
+// start's restore deletes the stream, so it records nothing of the stream that goes or of the one
+// the restore makes until RestartStream.
+func (t *OfferedTracker) StopStream() {
+	t.mu.Lock()
+	consumed := t.consumed
+	t.consumed = nil
+	t.mu.Unlock()
+	if consumed != nil {
+		consumed.Stop()
+	}
+}
+
+// RestartStream forgets every stored message the tracker recorded and observes streamName again,
+// from the message after seq, as ObserveStream does; StopStream stopped the consumer before.
+func (t *OfferedTracker) RestartStream(ctx context.Context, js jetstream.JetStream, streamName string, seq uint64) error {
+	t.mu.Lock()
+	t.stored, t.lastSeq, t.eligible = nil, seq, map[uint64]map[string]int{}
+	t.mu.Unlock()
+	return t.observeFrom(ctx, js, streamName, jetstream.OrderedConsumerConfig{DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: seq + 1})
+}
+
+// observeFrom records each message of streamName that config's ordered consumer reads, until ctx
+// ends or StopStream.
+func (t *OfferedTracker) observeFrom(ctx context.Context, js jetstream.JetStream, streamName string, config jetstream.OrderedConsumerConfig) error {
+	consumer, err := js.OrderedConsumer(ctx, streamName, config)
 	if err != nil {
 		return fmt.Errorf("offered: the ordered consumer of stream %s: %w", streamName, err)
 	}
@@ -110,6 +140,9 @@ func (t *OfferedTracker) ObserveStream(ctx context.Context, js jetstream.JetStre
 	if err != nil {
 		return fmt.Errorf("offered: consume stream %s: %w", streamName, err)
 	}
+	t.mu.Lock()
+	t.consumed = consumed
+	t.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		consumed.Stop()

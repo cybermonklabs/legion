@@ -858,6 +858,27 @@ func scheduleSessions(a *ProfileAxes) (live, absent int) {
 	return live, absent
 }
 
+// scheduleSessionDraws are the draws seed's streams make of a's sessions: each of the n live
+// sessions' topic count (session-topics) and contexts (session-contexts, nil where a holds no
+// contexts_per_session), and each of the absent sessions' contexts (absent-contexts, nil where a
+// holds no absent_sessions, and 0 each where it holds no contexts_per_session).
+func scheduleSessionDraws(a *ProfileAxes, seed int64, n, absent int) (topics, contexts, absentContexts []int) {
+	values, shares := topicShares(a.TopicsPerSession.Value)
+	topics = profileBucketDraws(values, shares, n, profileRNG(seed, "session-topics"))
+	if c := a.ContextsPerSession; c != nil {
+		values, shares := contextShares(c.Value)
+		contexts = profileBucketDraws(values, shares, n, profileRNG(seed, "session-contexts"))
+	}
+	if a.AbsentSessions != nil {
+		absentContexts = make([]int, absent)
+		if c := a.ContextsPerSession; c != nil {
+			values, shares := contextShares(c.Value)
+			absentContexts = profileBucketDraws(values, shares, absent, profileRNG(seed, "absent-contexts"))
+		}
+	}
+	return topics, contexts, absentContexts
+}
+
 // BuildSchedule redistributes stored messages between minutes to produce the
 // requested busiest minute without adding messages to the steady-window mean.
 // A duration shorter than a minute, or a peak below the required mean, cannot
@@ -884,27 +905,17 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	if n < 1 || roles < 1 || interval < 1 {
 		return Schedule{}, errors.New("profiles schedule: sessions, roles, and registration interval must be representable")
 	}
-	values, shares := topicShares(a.TopicsPerSession.Value)
-	topics := profileBucketDraws(values, shares, n, profileRNG(seed, "session-topics"))
+	topics, contexts, absentContexts := scheduleSessionDraws(a, seed, n, absent)
 	answers := [...]string{"received", "progress", "done", "nak"}
 	answerRNG := profileRNG(seed, "answers")
 	s.Sessions = make([]ProfileSession, n)
 	for i := range s.Sessions {
 		s.Sessions[i] = ProfileSession{ID: i, Topics: topics[i], AnswerPolicy: answers[answerRNG.IntN(len(answers))], RegistrationInterval: interval}
-	}
-	if c := a.ContextsPerSession; c != nil {
-		values, shares := contextShares(c.Value)
-		for i, count := range profileBucketDraws(values, shares, n, profileRNG(seed, "session-contexts")) {
-			s.Sessions[i].Contexts = count
+		if contexts != nil {
+			s.Sessions[i].Contexts = contexts[i]
 		}
 	}
-	if a.AbsentSessions != nil {
-		s.AbsentSessions = make([]int, absent)
-		if contexts := a.ContextsPerSession; contexts != nil {
-			values, shares := contextShares(contexts.Value)
-			s.AbsentSessions = profileBucketDraws(values, shares, len(s.AbsentSessions), profileRNG(seed, "absent-contexts"))
-		}
-	}
+	s.AbsentSessions = absentContexts
 	// Role i is held by session i (modulo the sessions), so a session that a stepped run carries
 	// from step to step keeps its roles at every scale whose roles do not outnumber its sessions.
 	s.Roles = make([]ProfileRole, roles)
@@ -916,6 +927,7 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 		s.Churn = append(s.Churn, ProfileChurn{at, churnRNG.IntN(n)})
 	}
 	registrationRNG := profileRNG(seed, "registration-times")
+	values, shares := topicShares(a.TopicsPerSession.Value)
 	phase := registrationRNG.Float64()
 	order := registrationRNG.Perm(n)
 	for i, session := range order {

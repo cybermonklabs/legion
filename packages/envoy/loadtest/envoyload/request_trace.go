@@ -216,6 +216,15 @@ func routedPartition(r ProxyRequest) (uint32, bool) {
 	return uint32(p), err == nil
 }
 
+// resetRoutes forgets every route the trace read, once a warm start has stopped the replicas that
+// sent them and taken all their requests: the restored ENVOY_NOTIFICATIONS reuses those sources'
+// sequences, and each restarted replica's log counts its route steps from its own start.
+func (t *requestTrace) resetRoutes() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.routed, t.routeReads = map[uint32][]uint64{}, map[string][]int64{}
+}
+
 // routedThrough is, for each partition the router routed a source at or below last to, the last
 // such source, as the trace took the router's copy steps.
 func (t *requestTrace) routedThrough(last uint64) map[uint32]uint64 {

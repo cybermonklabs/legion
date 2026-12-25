@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -141,13 +142,42 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, programIndex{listeners: map[string]*RunProgram{}, programs: map[string]bool{programFanout: true}})
-	// Each step reads the stored kinds once its measures are collected (readStoredKinds), within
-	// storedKindsReadBound, which the run's duration holds beside its phases, and starts its
-	// sessions and waits for fan-out before its clock (nativeStarts).
-	eff.Duration = DefaultLoadBuildAllowance + settle + startAllowance(eff.Phases, nativeStarts{})
-	for _, p := range eff.Phases {
-		eff.Duration += p.Length + time.Duration(len(p.Profiles))*storedKindsReadBound
+	for _, p := range rf.Phases {
+		if len(p.Steps) > 0 {
+			c.add("phase %s: steps are refused on a native run: a warm start restores one population before a phase's clock", p.Name)
+		}
 	}
+	native.Snapshots = map[string]RunSnapshot{}
+	if rf.Native != nil {
+		if b := rf.Native.SnapshotBuild; b != nil {
+			i := slices.IndexFunc(eff.Phases, func(p EffectivePhase) bool { return p.Name == b.Phase })
+			switch {
+			case i < 0:
+				c.add("native.snapshot_build names phase %q, which the run does not hold", b.Phase)
+			case len(rf.Native.Snapshots) > 0:
+				c.add("native.snapshot_build is refused beside native.snapshots: a build starts its phase from an empty cluster")
+			default:
+				native.SnapshotBuild, eff.Phases = b.Phase, eff.Phases[i:i+1]
+			}
+		}
+		for _, s := range rf.Native.Snapshots {
+			if _, twice := native.Snapshots[s.Phase]; twice {
+				c.add("native.snapshots names phase %s twice", s.Phase)
+			}
+			native.Snapshots[s.Phase] = s
+		}
+	}
+	if native.SnapshotBuild == "" {
+		native.Warm = nativeWarmPhases(rf, eff.Phases)
+	} else {
+		native.Warm = make([]bool, len(eff.Phases))
+	}
+	for phase := range native.Snapshots {
+		if i := slices.IndexFunc(eff.Phases, func(p EffectivePhase) bool { return p.Name == phase }); i < 0 || !native.Warm[i] {
+			c.add("native.snapshots names phase %s, which does not start warm", phase)
+		}
+	}
+	eff.Duration = nativeDuration(eff.Phases, native, settle)
 	if c.measured == nil {
 		eff.Native = native
 		return
@@ -190,6 +220,40 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 		}
 	}
 	eff.Native = native
+}
+
+// nativeDuration is what a native run's deadline holds before its reserve. A snapshot's build
+// holds its build allowance, its phase's starts at nativeStartsPerSecond and its catch-up and tail
+// (nativeBuildAllowance), and runs no schedule. Any other run holds its build allowance, its settle
+// bound, each phase and each step's read of the stored kinds (readStoredKinds), and before each
+// step's clock its driver's time there: a warm step's restore and fan-out's start
+// (nativeRestoreAllowance), and any other step's starts and catch-up (nativeStarts).
+func nativeDuration(phases []EffectivePhase, native *EffectiveNative, settle time.Duration) time.Duration {
+	starts := func(profile ResolvedProfile) time.Duration {
+		return time.Duration(math.Ceil(float64(nativeStarts{}.stepStarts(nil, profile))/nativeStartsPerSecond)) * time.Second
+	}
+	d := DefaultLoadBuildAllowance
+	if native.SnapshotBuild != "" {
+		for _, p := range phases {
+			for _, profile := range p.Profiles {
+				d += starts(profile) + nativeBuildAllowance(profile)
+			}
+		}
+		return d
+	}
+	d += settle
+	for i, p := range phases {
+		d += p.Length + time.Duration(len(p.Profiles))*storedKindsReadBound
+		for j, profile := range p.Profiles {
+			if j == 0 && i < len(native.Warm) && native.Warm[i] {
+				live, _ := scheduleSessions(&profile.Axes)
+				d += nativeRestoreAllowance(native.Snapshots[p.Name].Bytes, live)
+				continue
+			}
+			d += starts(profile) + nativeStarts{}.clockWait()
+		}
+	}
+	return d
 }
 
 // fanoutInstanceID is the instance id of fanoutproto's replica i, its holder name; -1 names the

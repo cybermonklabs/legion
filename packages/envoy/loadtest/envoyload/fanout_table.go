@@ -202,8 +202,10 @@ type FanoutTablePhase struct {
 // bytes it gained from the step before's read of its store to this step's read of it, that
 // interval, each a second, and the largest complete stored record this step's read found. A run's
 // first step has no read before it: its interval runs from its phase's start, and its gains count
-// every message stored since the stores were made, the run's setup included. A count or bytes can
-// fall, as a purged key leaves a bucket.
+// every message stored since the stores were made, the run's setup included. A warm phase's step
+// starts on its restored snapshot: its interval runs from its phase's start, and its gains count
+// from the snapshot's read at its quiet point (warm_start.stored_kinds). A count or bytes can fall,
+// as a purged key leaves a bucket.
 type FanoutTableKindRate struct {
 	Store     string    `json:"store"`
 	Form      string    `json:"form"`
@@ -281,6 +283,9 @@ type fanoutTablePhaseRecord struct {
 	HotRecipient            *HotRecipient               `json:"hot_recipient"`
 	JetStreamAPIRequests    *PhaseAPIRequests           `json:"jetstream_api_requests"`
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
+	WarmStart               *struct {
+		StoredKinds *StoredKinds `json:"stored_kinds"`
+	} `json:"warm_start"`
 }
 
 // fanoutKillRecord is what the table reads of a kill_delivering_replica record: its phase, the
@@ -545,6 +550,11 @@ func (r *fanoutTableRecord) row() FanoutTableRow {
 	var copiesBefore uint64
 	var before *StoredKinds
 	for _, p := range r.phases {
+		// A warm phase's stores are its snapshot's, restored before it, so it grows from the
+		// snapshot's read and over its own steps alone, as a run's first step grows from its start.
+		if p.WarmStart != nil && p.WarmStart.StoredKinds != nil {
+			copiesBefore, before = fanoutCopies(p.WarmStart.StoredKinds), &StoredKinds{Kinds: p.WarmStart.StoredKinds.Kinds}
+		}
 		copies := fanoutCopies(p.StoredKinds)
 		if slices.Contains(fanoutMeasuredPhases, p.Name) {
 			row.Phases = append(row.Phases, r.phase(p, copies-min(copies, copiesBefore), before))

@@ -104,13 +104,17 @@ type RunFile struct {
 // record the judge refuses where one did. GateOnly, which only the render stages (-gate-only),
 // stops the run once every NATS server serves and is reached, before any phase. RouteRoundTrip,
 // which only the render stages, is production's route round trip, which the run adds on each route
-// of its cluster.
+// of its cluster. Snapshots, which only the render stages, are the snapshots its warm phases
+// restore; SnapshotBuild, which only the render stages (-snapshot-build), makes the run the build
+// of one phase's snapshot (README "Warm starts").
 type RunNative struct {
 	NativeSetup     `yaml:",inline"`
 	StoppedReplicas int                 `yaml:"stopped_replicas"`
 	Deciding        bool                `yaml:"deciding,omitempty"`
 	GateOnly        bool                `yaml:"gate_only,omitempty"`
 	RouteRoundTrip  *ProductionRouteRTT `yaml:"route_round_trip,omitempty"`
+	Snapshots       []RunSnapshot       `yaml:"snapshots,omitempty"`
+	SnapshotBuild   *RunSnapshotBuild   `yaml:"snapshot_build,omitempty"`
 }
 
 // RunMeasuredProfiles is a measured profiles file as the render staged it: the name it was given,
@@ -384,7 +388,10 @@ type EffectiveRun struct {
 }
 
 // EffectiveNative is what a native run takes from its run file and its measured version.
-// BodyBytes is the body each native source of a family carries (nativeBodyBytes).
+// BodyBytes is the body each native source of a family carries (nativeBodyBytes). Warm is, for each
+// phase, whether it starts warm (nativeWarmPhases), Snapshots the snapshot each warm phase
+// restores by its name, and SnapshotBuild the phase whose snapshot the run builds, "" for a run
+// that builds none.
 type EffectiveNative struct {
 	Setup           NativeSetup
 	StoppedReplicas int
@@ -394,6 +401,9 @@ type EffectiveNative struct {
 	Deciding        bool
 	GateOnly        bool
 	RouteRTT        *ProductionRouteRTT
+	Warm            []bool
+	Snapshots       map[string]RunSnapshot
+	SnapshotBuild   string
 }
 
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its
