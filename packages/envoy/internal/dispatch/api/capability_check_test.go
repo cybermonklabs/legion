@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -388,47 +389,206 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
 	for _, class := range rig.classes {
 		t.Run(class.name, func(t *testing.T) {
-			trace := &capabilityTrace{}
 			targets, policy := titleUpdate(capabilityTitled, "Renamed by the "+class.name+" check")
-			request := class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(class, "dispatch_issue_update", targets, policy))
-			response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s's check answered %d %s, want 200", class.name, response.Code, response.Body)
-			}
-			step := oneStep(t, class.name, decodeBody[capabilityAnswerForTest](t, response))
+			step := oneStep(t, class.name, rig.tracedAsk(t, class, "dispatch_issue_update", targets, policy))
 			if step.Verdict != "at-call" {
 				requirePairedWithCall(t, class.name, step, rig.makeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil))
 			}
-			statements := trace.read()
-			begun := checkBegins(statements)
-			if begun < 0 {
-				t.Fatalf("the check began no transaction: %+v", statements)
-			}
-			if begin := strings.ToLower(statements[begun].sql); !strings.Contains(begin, "repeatable read") || !strings.Contains(begin, "read only") {
-				t.Errorf("the check began %q, want a repeatable read, read only transaction", statements[begun].sql)
-			}
-			for _, statement := range statements[:begun] {
-				if writeStatement.MatchString(strings.ToLower(statement.sql)) && !callerResolutionWrite(statement.sql) {
-					t.Errorf("before its transaction the check wrote %q, which is no write of the caller's resolution", statement.sql)
+		})
+	}
+	for _, row := range []unsettledCloseRow{
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-current-sequence", issue: matrixIssue(matrixRenamed),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusOK}},
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "close-current-sequence-pending", issue: matrixIssue(matrixRenamed),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: "ISSUE_CHANGED"}},
+		{edit: unsettledEdit, ahead: new(1), issuePatchRow: issuePatchRow{name: "close-settled-sequence", issue: matrixIssue(matrixRenamed),
+			body: map[string]any{"status": "done"}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusOK}},
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-proposed-parent-depth", issue: matrixIssue(matrixAssigned),
+			body: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepBottom)}, verdict: "denied", code: "PARENT_TOO_DEEP", status: http.StatusConflict, refusal: "PARENT_TOO_DEEP"}},
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-proposed-parent-cycle", issue: matrixIssue(matrixDeepRoot),
+			body: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepRoot + 1)}, verdict: "denied", code: "ISSUE_CYCLE", status: http.StatusConflict, refusal: "ISSUE_CYCLE"}},
+		{ahead: new(0), issuePatchRow: issuePatchRow{name: "status-current-sequence", issue: matrixIssue(matrixCascadeParent),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusOK}},
+		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "status-current-sequence-pending", issue: matrixIssue(matrixAssigned),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: "ISSUE_CHANGED"}},
+		{issuePatchRow: issuePatchRow{name: "status-implicit-child-close", issue: matrixIssue(matrixCascadeParent),
+			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: "PARENT_STATUS_CONFLICT", reason: "RULE_AT_CALL", status: http.StatusOK}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newUnsettledMatrixRig(t)
+			prepareCapabilityCloseTrace(t, rig, row)
+			if row.issue == matrixIssue(matrixCascadeParent) {
+				for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+					children := countRows(t, twin.database, `select count(*) from issues where key = $1 and parent_key = $2 and closed_at is null`,
+						matrixIssue(matrixCascadeChild), row.issue)
+					if children != 1 {
+						t.Fatalf("the status trace has %d open children, want its cascade child", children)
+					}
 				}
 			}
-			ended := false
-			for _, statement := range statements[begun+1:] {
-				lower := strings.ToLower(strings.TrimSpace(statement.sql))
-				switch {
-				case ended:
-					t.Errorf("after its transaction the check ran %q", statement.sql)
-				case lower == "rollback" || lower == "commit":
-					ended = true
-				case !statement.inTx:
-					t.Errorf("the check ran %q outside its transaction", statement.sql)
-				case lower == "begin" || strings.HasPrefix(lower, "begin "):
-					t.Errorf("the check began a second transaction: %q", statement.sql)
-				case writeStatement.MatchString(lower):
-					t.Errorf("the check wrote: %q", statement.sql)
-				case strings.Contains(lower, "pg_advisory") || strings.Contains(lower, "owner_lock"):
-					t.Errorf("the check took a lock: %q", statement.sql)
+			targets := map[string]string{"issue": row.issue}
+			answer := rig.tracedAsk(t, rig.class, "dispatch_issue_update", targets, row.body)
+			step := oneStep(t, row.name, answer)
+			if answer.Decision != row.verdict || len(answer.Gaps) != 0 || step.Verdict != row.verdict || step.Code != row.code || step.Reason != row.reason ||
+				step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+row.issue {
+				t.Errorf("the close trace answered %+v, want %s %s %s at the issue's PATCH", answer, row.verdict, row.reason, row.code)
+			}
+			owed, err := docs.IssueOwesSettlement(t.Context(), rig.check.database.Pool, row.issue)
+			if err != nil || owed != (row.edit != "") {
+				t.Fatalf("the check left settlement owed %t (%v), want %t", owed, err, row.edit != "")
+			}
+			call := rig.makeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, row.body), nil)
+			requireStepAsCall(t, row.name, step, call, matrixWant{status: row.status})
+			if call.status != row.status || call.code != row.refusal {
+				t.Errorf("the close call answered %d %s, want %d %s", call.status, call.body, row.status, row.refusal)
+			}
+			if row.issue == matrixIssue(matrixCascadeParent) {
+				for _, key := range []string{row.issue, matrixIssue(matrixCascadeChild)} {
+					read := rig.call.serve(rig.class.request(t, http.MethodGet, "/api/v1/issues/"+key, nil))
+					requireTaken(t, "read the cascaded close", read, http.StatusOK)
+					if issue := decodeBody[model.Issue](t, read); issue.ClosedAt == nil || issue.Status != "done" {
+						t.Errorf("the status call left %s at %s, want done", key, issue.Status)
+					}
 				}
+			}
+		})
+	}
+	const firstAsk = `:::ask{#first-ask urgency="low" multiple="false"}` + "\nWhich key do we rotate first?\n:::\n"
+	for _, statusChange := range []bool{false, true} {
+		for _, pending := range []bool{false, true} {
+			name := "close-without-sequence"
+			if statusChange {
+				name = "status-without-sequence"
+			}
+			if pending {
+				name += "-pending-first-ask"
+			} else {
+				name += "-settled"
+			}
+			t.Run(name, func(t *testing.T) {
+				rig := newUnsettledMatrixRig(t)
+				row := unsettledCloseRow{issuePatchRow: issuePatchRow{name: name, issue: matrixIssue(matrixRenamed), body: map[string]any{"status": "done"}}}
+				if statusChange {
+					row.body["include_children"] = true
+				}
+				want := matrixWant{verdict: "allowed", status: http.StatusOK}
+				if pending {
+					row.edit = firstAsk
+					want.verdict, want.code, want.reason = "at-call", "DOCUMENT_UNLOADABLE", "RULE_AT_CALL"
+				}
+				prepareCapabilityCloseTrace(t, rig, row)
+				if _, supplied := row.body["expected_sequence"]; supplied {
+					t.Fatal("the first-ask trace must omit expected_sequence")
+				}
+				targets := map[string]string{"issue": row.issue}
+				answer := rig.tracedAsk(t, rig.class, "dispatch_issue_update", targets, row.body)
+				step := oneStep(t, name, answer)
+				if answer.Decision != want.verdict || len(answer.Gaps) != 0 || step.Verdict != want.verdict || step.Code != want.code || step.Reason != want.reason {
+					t.Errorf("the first-ask trace answered %+v, want %s %s %s", answer, want.verdict, want.reason, want.code)
+				}
+				if asks := countRows(t, rig.check.database, `select count(*) from asks where issue_key = $1`, row.issue); asks != 0 {
+					t.Fatalf("the check opened %d asks, want none before the call", asks)
+				}
+				owed, err := docs.IssueOwesSettlement(t.Context(), rig.check.database.Pool, row.issue)
+				if err != nil || owed != pending {
+					t.Fatalf("the check left settlement owed %t (%v), want %t", owed, err, pending)
+				}
+				call := rig.makeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, row.body), nil)
+				requireStepAsCall(t, name, step, call, want)
+				if call.status != http.StatusOK {
+					t.Fatalf("the first-ask close answered %d %s, want 200", call.status, call.body)
+				}
+				var states []string
+				if err := rig.call.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state), '{}') from asks where issue_key = $1`, row.issue).Scan(&states); err != nil {
+					t.Fatalf("read the settled ask: %v", err)
+				}
+				wantStates := []string{}
+				if pending {
+					wantStates = []string{"resolved"}
+				}
+				if !slices.Equal(states, wantStates) {
+					t.Errorf("the close left asks %v, want %v", states, wantStates)
+				}
+			})
+		}
+	}
+	for _, noOp := range unreadableStateNoOps {
+		t.Run("readable-no-op/"+noOp.tool, func(t *testing.T) {
+			familyName := map[string]string{"dispatch_resolve_comment": "comments", "dispatch_resolve_ask": "asks", "dispatch_result": "records"}[noOp.tool]
+			family := capabilityMatrixFamilies[familyName]
+			serving := family.options
+			family.options = func(t *testing.T) testServerOptions {
+				var options testServerOptions
+				if serving != nil {
+					options = serving(t)
+				}
+				options.tracer = capabilityTracer{}
+				return options
+			}
+			issuer := newServiceTokenIssuer(t)
+			twin := newUnreadableStateRig(t, capabilityMatrixFixture(t), family, issuer)
+			rig := capabilityRig{check: twin, call: twin}
+			var readers []unreadableStateCaller
+			for _, caller := range unreadableStateOtherCallers(t, twin, issuer) {
+				if caller.readsOnlyItsConversations {
+					readers = append(readers, caller)
+				}
+			}
+			naming := newBrokerCaller(t)
+			scoped := liveNamedToken(naming.jkt)
+			scoped.Person, scoped.Projects = unreadableRowRestricted, []string{unreadableStateNoOpProject}
+			const token = "the restricted member's readable no-op token"
+			twin.broker.Says(token, scoped)
+			readers = append(readers, unreadableStateCaller{name: "restricted-project-scoped", session: brokerTestSession, request: unreadableStatePresenting(naming, token)})
+			if len(readers) != 3 {
+				t.Fatalf("the no-op trace has %d restricted readers, want browser, personal and project-scoped", len(readers))
+			}
+			issue := createdIssue(t, "file the readable no-op issue", twin.asPerson(t, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": unreadableStateNoOpProject, "title": "Readable no-op trace", "force": true})).Key
+			uploadDocument(t, twin.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+			gates := unreadableStateGatedCallers(t, twin, issuer)
+			for index, reader := range readers {
+				t.Run(reader.name, func(t *testing.T) {
+					targets, policy := noOp.seed(t, twin, issue, reader)
+					class := credentialClass{name: reader.name, session: reader.session, acting: reader.actor != nil, request: reader.request}
+					set := rig.makeCall(t, class, noOp.tool, callArguments(targets, policy), nil)
+					if set.status != http.StatusOK {
+						t.Fatalf("set the no-op state: %d %s, want 200", set.status, set.body)
+					}
+					var settled bool
+					var statement, id string
+					switch noOp.tool {
+					case "dispatch_resolve_comment":
+						statement, id = `select resolved from comments where id = $1::uuid`, targets["comment"]
+					case "dispatch_resolve_ask":
+						statement, id = `select state = 'resolved' from asks where id = $1::uuid`, targets["ask"]
+					case "dispatch_result":
+						statement, id = `select exists(select from check_result_retractions where result_id = $1::uuid)`, targets["retract"]
+					}
+					if err := twin.database.Pool.QueryRow(t.Context(), statement, id).Scan(&settled); err != nil || !settled {
+						t.Fatalf("the no-op fixture has not reached its state: settled %t (%v)", settled, err)
+					}
+					answer := rig.tracedAsk(t, class, noOp.tool, targets, policy)
+					step := oneStep(t, reader.name, answer)
+					if answer.Decision != "allowed" || len(answer.Gaps) != 0 || step.Verdict != "allowed" || step.Method+" "+step.Route != noOp.route {
+						t.Errorf("the readable no-op trace answered %+v, want allowed %s", answer, noOp.route)
+					}
+					requirePairedWithCall(t, reader.name, step, rig.makeCall(t, class, noOp.tool, callArguments(targets, policy), nil))
+					if index != 0 {
+						return
+					}
+					for _, gated := range gates {
+						t.Run(gated.name, func(t *testing.T) {
+							class := credentialClass{name: gated.name, session: gated.session, acting: gated.actor != nil, request: gated.request}
+							answer := rig.tracedAsk(t, class, noOp.tool, targets, policy)
+							step := oneStep(t, gated.name, answer)
+							if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" || step.Code != gated.gate || step.Method+" "+step.Route != noOp.route {
+								t.Errorf("the early-gated no-op trace answered %+v, want denied %s on %s", answer, gated.gate, noOp.route)
+							}
+							requirePairedWithCall(t, gated.name, step, rig.makeCall(t, class, noOp.tool, callArguments(targets, policy), nil))
+						})
+					}
+				})
 			}
 		})
 	}

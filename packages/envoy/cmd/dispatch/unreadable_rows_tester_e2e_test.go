@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -106,6 +107,125 @@ func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, sett
 		}
 	})
 	return server
+}
+
+func (p *unreadableProof) requireReaderSetup(t *testing.T, route unreadableRoute, caller, reader unreadableCaller, row unreadableRow, answer serviceDescReply) {
+	t.Helper()
+	status, code := http.StatusOK, ""
+	switch route.label {
+	case "v1-comment-edit", "v2-comment-edit", "v2-comment-body", "v1-comment-delete", "v2-comment-delete",
+		"v1-message-edit", "v2-message-edit", "v1-message-delete", "v2-message-delete":
+		status, code = http.StatusForbidden, "NOT_AUTHOR"
+	case "v1-comment-accept", "v2-comment-accepted", "v1-comment-reject", "v2-comment-rejected":
+		if caller.scoped {
+			status, code = http.StatusConflict, "ALREADY_ACTIONED"
+		}
+	case "v1-result-retract", "v2-result-retracted", "v1-result-retract-private-check", "v2-result-retracted-private-check":
+		if caller.scoped {
+			status, code = http.StatusForbidden, "RETRACTION_FORBIDDEN"
+		} else if route.version() == "v1" {
+			status = http.StatusCreated
+		}
+	case "v1-ask-edit", "v2-ask-edit":
+		if caller.scoped {
+			status, code = http.StatusForbidden, "NOT_AUTHOR"
+		}
+	case "v1-ask-asked-of", "v2-ask-asked-of", "v1-ask-answer", "v2-ask-answered", "v1-ask-decline", "v2-ask-declined":
+		if caller.scoped {
+			status, code = http.StatusForbidden, "OAUTH_SCOPE_REQUIRED"
+		}
+	case "v1-ask-resolve", "v1-ask-retract", "v2-ask-resolved", "v2-ask-retracted":
+		if caller.scoped {
+			status, code = http.StatusConflict, "ASK_RESOLVED"
+		}
+	case "v1-comment-resolve", "v2-comment-resolved", "v1-comment-reopen", "v2-comment-open":
+	default:
+		t.Fatalf("reader setup has no asserted outcome for %s", route.label)
+	}
+	answer.require(t, status, code)
+
+	switch route.seed {
+	case unreadableComment, unreadableSuggestion, unreadableResolved:
+		read := p.send(t, reader, http.MethodGet, "/api/v2/comments/"+row.id, nil, "")
+		read.require(t, http.StatusOK, "")
+		stored := openAPILiveJSON[model.Comment](t, read)
+		matches := stored.ID == row.id && stored.DeletedAt == nil
+		switch route.label {
+		case "v1-comment-edit", "v2-comment-edit", "v2-comment-body", "v1-comment-delete", "v2-comment-delete":
+			matches = matches && stored.Body == "The comment of the "+route.label+" row." && stored.EditedAt == nil &&
+				!stored.Resolved && stored.Author.Kind == "session" && stored.Author.ID == unreadableOwnerSession
+		case "v1-comment-resolve", "v2-comment-resolved":
+			kind, id := "user", e2ePerson
+			if caller.scoped {
+				kind, id = "session", unreadableScopedSession
+			}
+			matches = matches && stored.Resolved && stored.ResolvedBy != nil &&
+				stored.ResolvedBy.Kind == kind && stored.ResolvedBy.ID == id && stored.ResolvedAt != nil
+		case "v1-comment-accept", "v2-comment-accepted", "v1-comment-reject", "v2-comment-rejected":
+			accepted := route.label == "v1-comment-accept" || route.label == "v2-comment-accepted"
+			matches = matches && stored.Resolved && stored.Suggestion != nil && stored.Suggestion.Accepted != nil &&
+				*stored.Suggestion.Accepted == accepted && stored.ResolvedBy != nil &&
+				stored.ResolvedBy.Kind == "user" && stored.ResolvedBy.ID == e2ePerson && stored.ResolvedAt != nil
+		case "v1-comment-reopen", "v2-comment-open":
+			matches = matches && !stored.Resolved && stored.ResolvedBy == nil && stored.ResolvedAt == nil
+		}
+		if !matches {
+			t.Fatalf("reader setup %s as %s left unexpected comment %s: %.1024s", route.label, caller.name, row.id, read.body)
+		}
+	case unreadableMessage:
+		read := p.send(t, reader, http.MethodGet, "/api/v2/messages/"+row.id, nil, "")
+		read.require(t, http.StatusOK, "")
+		stored := openAPILiveJSON[model.Message](t, read)
+		if stored.ID != row.id || stored.Body != "The message of the "+route.label+" row." || stored.EditedAt != nil ||
+			stored.DeletedAt != nil || stored.Author.Kind != "session" || stored.Author.ID != unreadableOwnerSession {
+			t.Fatalf("reader setup %s as %s changed message %s: %.1024s", route.label, caller.name, row.id, read.body)
+		}
+	case unreadableResult, unreadablePrivateCheck:
+		raw := unreadableRetractions(t, p.server, row.id)
+		var stored model.CheckResultRetraction
+		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+			t.Fatalf("reader setup %s as %s did not leave one retraction of %s: %v: %.1024s",
+				route.label, caller.name, row.id, err, raw)
+		}
+		if stored.ResultID != row.id || stored.Reason != "The proof retracts the result." ||
+			stored.Actor.Kind != "user" || stored.Actor.ID != e2ePerson {
+			t.Fatalf("reader setup %s as %s left unexpected retraction of %s: %.1024s", route.label, caller.name, row.id, raw)
+		}
+	case unreadableAsk:
+		read := p.send(t, reader, http.MethodGet, "/api/v1/asks/"+row.id, nil, "")
+		read.require(t, http.StatusOK, "")
+		stored := openAPILiveJSON[struct {
+			Ask model.Ask `json:"ask"`
+		}](t, read).Ask
+		matches := stored.ID == row.id
+		switch route.label {
+		case "v1-ask-edit", "v2-ask-edit":
+			matches = matches && stored.State == "open" && stored.Question == "Does the proof's reworded ask stay hidden?" &&
+				stored.EditedAt != nil
+		case "v1-ask-asked-of", "v2-ask-asked-of":
+			matches = matches && stored.State == "open" && stored.WaitingOnPerson == e2ePerson &&
+				stored.AskedOfBy != nil && *stored.AskedOfBy == e2ePerson && stored.AskedOfAt != nil
+		case "v1-ask-answer", "v2-ask-answered":
+			matches = matches && stored.State == "answered" && stored.Answer != nil && stored.Answer.User == e2ePerson &&
+				len(stored.Answer.Selected) == 1 && stored.Answer.Selected[0] == "Yes" && stored.Answer.Text == nil
+		case "v1-ask-resolve", "v2-ask-resolved", "v1-ask-retract", "v2-ask-retracted", "v1-ask-decline", "v2-ask-declined":
+			kind, reason := "resolved", "The proof settles the ask."
+			switch route.label {
+			case "v1-ask-retract", "v2-ask-retracted":
+				kind, reason = "retracted", "The proof withdraws the ask."
+			case "v1-ask-decline", "v2-ask-declined":
+				kind, reason = "declined", "The proof declines the ask."
+			}
+			matches = matches && stored.State == "resolved" && stored.Resolution != nil &&
+				stored.Resolution.Kind == kind && stored.Resolution.Reason == reason &&
+				stored.Resolution.Actor.Kind == "user" && stored.Resolution.Actor.ID == e2ePerson
+		}
+		if !matches {
+			t.Fatalf("reader setup %s as %s left unexpected ask %s: %.1024s", route.label, caller.name, row.id, read.body)
+		}
+	default:
+		t.Fatalf("reader setup has no stored-state assertion for %s", route.label)
+	}
 }
 
 func TestUnreadableRowsLiveTester(t *testing.T) {
@@ -218,7 +338,26 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	server.exec(t, "projects "+unreadableSecret+" and "+unreadableKept+" switched to private",
 		`update projects set visibility = 'private', owner = $2 where key = any($1)`, []string{unreadableSecret, unreadableKept}, unreadableOwner)
 
-	t.Run("hidden", func(t *testing.T) {
+	groupsRun := 0
+	t.Cleanup(func() {
+		if groupsRun == 0 {
+			t.Error("no selected unreadable-row group executed")
+		}
+	})
+	runGroup := func(name string, check func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			groupsRun++
+			check(t)
+		})
+	}
+
+	runGroup("hidden", func(t *testing.T) {
+		selected := 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("hidden: no selected route executed")
+			}
+		})
 		groups := []struct {
 			person, project, issue string
 			rows                   []unreadableRow
@@ -239,6 +378,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 		for index, route := range unreadableRoutes {
 			t.Run(route.label, func(t *testing.T) {
+				selected++
 				for _, group := range groups {
 					row := group.rows[index]
 					for _, caller := range group.callers {
@@ -258,7 +398,13 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	t.Run("agent-credentials", func(t *testing.T) {
+	runGroup("agent-credentials", func(t *testing.T) {
+		selected := 0
+		t.Cleanup(func() {
+			if selected == 0 {
+				t.Error("agent-credentials: no selected route executed")
+			}
+		})
 		callers := []unreadableCaller{agent, service}
 		probe := unreadableProbe(t, hidden)
 		for _, caller := range callers {
@@ -272,6 +418,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				continue
 			}
 			t.Run(route.label, func(t *testing.T) {
+				selected++
 				row := hidden[index]
 				for _, caller := range callers {
 					missing, unseen, _, _, _ := proof.pairAnswers(t, "agent", "a row access's read of the credential does not admit", route, caller,
@@ -285,7 +432,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	t.Run("reader", func(t *testing.T) {
+	runGroup("reader", func(t *testing.T) {
 		selected := 0
 		t.Cleanup(func() {
 			if selected == 0 {
@@ -303,9 +450,18 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		var lines bytes.Buffer
 		for index, route := range unreadableRoutes {
 			row := readable[index]
-			for _, caller := range readers {
+			written := 0
+			for at, caller := range readers {
 				t.Run(route.label+"/"+caller.name, func(t *testing.T) {
 					selected++
+					if written < at {
+						for _, before := range readers[written:at] {
+							setup := proof.write(t, route, before, row.id, row.etag, "unreadable-rows-reader-"+route.label+"-"+before.name)
+							t.Logf("reader setup %s as %s: %d %s", route.label, before.name, setup.status, errorCodeOf(string(setup.body)))
+							proof.requireReaderSetup(t, route, before, browser, row, setup)
+						}
+					}
+					written = at + 1
 					answer := proof.write(t, route, caller, row.id, row.etag, "unreadable-rows-reader-"+route.label+"-"+caller.name)
 					line := unreadableReaderLine{Route: route.name(), Version: route.version(), Caller: caller.name, Status: answer.status}
 					if answer.status >= http.StatusBadRequest {
@@ -326,7 +482,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableWriteOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	t.Run("index", func(t *testing.T) {
+	runGroup("index", func(t *testing.T) {
 		index := readOpenAPILive(t, client, http.MethodGet, server.process.url("/api/v1"), strings.TrimPrefix(e2eCanonical, "https://"), nil, "")
 		index.require(t, http.StatusOK, "")
 		unreadableWriteOut(t, unreadableIndexOutEnv, index.body)
@@ -336,7 +492,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	approveV1 := map[string]any{"selected": []string{"Approve"}, "expected_edited_at": nil}
 	approveV2 := map[string]any{"state": "answered", "selected": []string{"Approve"}, "expected_edited_at": nil}
 
-	t.Run("result-rows", func(t *testing.T) {
+	runGroup("result-rows", func(t *testing.T) {
 		proof.requireFollowers(t, extra.open, http.StatusNotFound, browser, personal)
 		for v, label := range retractions {
 			route := unreadableRouteNamed(t, label)
@@ -373,7 +529,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	t.Run("result-readers", func(t *testing.T) {
+	runGroup("result-readers", func(t *testing.T) {
 		unreadableGrant(t, server, unreadablePrivate)
 		var lines bytes.Buffer
 		retracted := [2]int{http.StatusCreated, http.StatusOK}
@@ -443,7 +599,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	t.Run("read-order", func(t *testing.T) {
+	runGroup("read-order", func(t *testing.T) {
 		selected := 0
 		t.Cleanup(func() {
 			if selected == 0 {
@@ -663,7 +819,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 	})
 
-	t.Run("read-order-every-route", func(t *testing.T) {
+	runGroup("read-order-every-route", func(t *testing.T) {
 		callers := []unreadableCaller{browser, personal}
 		proof.requireFollowers(t, extra.open, http.StatusNotFound, callers...)
 		var askRoutes, commentRoutes []unreadableRoute
@@ -726,7 +882,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		t.Logf("every-route: %d pairs sent, %d of them on the outer sight list", pairs, held)
 	})
 
-	t.Run("kept-readers", func(t *testing.T) {
+	runGroup("kept-readers", func(t *testing.T) {
 		selected := 0
 		t.Cleanup(func() {
 			if selected == 0 {
@@ -772,7 +928,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	t.Run("merge-base-keys", func(t *testing.T) {
+	runGroup("merge-base-keys", func(t *testing.T) {
 		selected, routesSelected, made := 0, 0, 0
 		t.Cleanup(func() {
 			if selected == 0 {
@@ -843,7 +999,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		}
 	})
 
-	t.Run("short-ids", func(t *testing.T) {
+	runGroup("short-ids", func(t *testing.T) {
 		for _, kind := range shorts {
 			if kind.unmade != "" {
 				t.Errorf("the %s rows of the short ids were not made: %s", kind.kind, kind.unmade)
@@ -924,7 +1080,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 	})
 
-	t.Run("short-readers", func(t *testing.T) {
+	runGroup("short-readers", func(t *testing.T) {
 		var lines bytes.Buffer
 		for _, kind := range shorts {
 			if kind.kind != "message" {
@@ -953,7 +1109,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})
 
-	t.Run("hidden-reader", func(t *testing.T) {
+	runGroup("hidden-reader", func(t *testing.T) {
 		selected := 0
 		t.Cleanup(func() {
 			if selected == 0 {
@@ -993,7 +1149,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 	})
 
-	t.Run("approve-readers", func(t *testing.T) {
+	runGroup("approve-readers", func(t *testing.T) {
 		unreadableGrant(t, server, unreadablePrivate)
 		var lines bytes.Buffer
 		for at, c := range []struct {

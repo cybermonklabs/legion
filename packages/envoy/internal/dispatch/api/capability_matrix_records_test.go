@@ -32,6 +32,7 @@ const (
 	matrixApprovedParent
 	matrixApprovedChecks
 	matrixNewerApprovedChecks
+	matrixCarryResults
 )
 
 func matrixRecord(number int) string {
@@ -54,7 +55,7 @@ const (
 	matrixResultRecorder  = "ses_matrix_recorder"
 )
 
-const matrixPrivateResult = `select id::text from check_results where issue_key = 'MXRECP-1'`
+const matrixPrivateResult = `select id::text from check_results where issue_key = 'MXRECP-1' and commit_sha = '1111111111111111111111111111111111111111'`
 
 const matrixPrivateCheckResult = `select id::text from check_results where issue_key = 'MXREC-6'`
 
@@ -71,6 +72,8 @@ var (
 	matrixLensSpec      = "dispatch://" + matrixRecord(matrixLenses) + "/spec"
 	matrixDeletedNotes  = "dispatch://" + matrixRecord(matrixLenses) + "/artifact/notes-md"
 	matrixUnlinkedCheck = "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-k1@v1"
+	matrixCarryCheck    = "dispatch://" + matrixRecord(matrixCarryResults) + "/artifact/verification-md#b-k1@v1"
+	matrixPrivateCarry  = "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md#b-k1@v1"
 )
 
 const matrixRecordsAssignee = "matrix-records-assignee@example.com"
@@ -144,6 +147,7 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		matrixApprovedParent:      {"title": "A parent whose child's Verification a person approved"},
 		matrixApprovedChecks:      {"title": "A child whose approved Verification holds the check c1 CI proves", "parent": matrixRecord(matrixApprovedParent)},
 		matrixNewerApprovedChecks: {"title": "A child whose approved Verification version a newer build wrote", "parent": matrixRecord(matrixApprovedParent)},
+		matrixCarryResults:        {"title": "An issue whose standing pass the matrix carries"},
 	} {
 		if number == 0 {
 			continue
@@ -153,10 +157,12 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixRecord(number))
 		}
 	}
-	for _, key := range []string{matrixRecord(matrixResults), matrixRecord(matrixSharedCheck), parent.Key} {
+	for _, key := range []string{matrixRecord(matrixResults), matrixRecord(matrixSharedCheck), matrixRecord(matrixCarryResults), parent.Key} {
 		uploadDocument(t, fill.handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
 	}
-	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
+	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks+
+		"\n:::check{#production when=\"after_merge\" subject=\"production\"}\nProduction answers.\n:::\n"+
+		"\n:::check{#graph when=\"after_merge\" subject=\"graph\"}\nThe graph answers.\n:::\n")
 	approved := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixApprovedChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 	reviewDocument(t, fill.handler, approved.Artifact.ID, "alice", "approved", "")
 	newer := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixNewerApprovedChecks), "verification.md", twoChecks)
@@ -191,6 +197,15 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	}), http.StatusOK)
 	recordResultAsSession(t, fill.handler, parent.Key, matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
 	recordResultAsSession(t, fill.handler, matrixRecord(matrixPrivateCheckResults), matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
+	for _, key := range []string{matrixRecord(matrixCarryResults), parent.Key, matrixRecord(matrixApprovedChecks), matrixUnlinked(matrixUnlinkedChecks)} {
+		recordResultAsSession(t, fill.handler, key, matrixResultRecorder, resultBody("k1", "pass", formerA, nil))
+	}
+	for number, key := range []string{matrixRecord(matrixCarryResults), parent.Key, matrixRecord(matrixApprovedChecks), matrixUnlinked(matrixUnlinkedChecks)} {
+		writeHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, prEventOf("opened", formerC, 0))
+		writeHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, pushOf(formerC, formerA, 10))
+		writeHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, pushOf(formerA, newHeadCommit, 20))
+	}
+	writeHeadOf(t, fill.database, "acme/matrix-records", 710, matrixRecord(matrixCarryResults), prEventOf("opened", strayCommit, 0))
 	requireTaken(t, "close "+matrixRecord(matrixClosedHandoffs), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixRecord(matrixClosedHandoffs), map[string]any{"status": "done"}), http.StatusOK)
 	notes := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixLenses), "notes.md", "# Notes\n\nA document an earlier build deleted.\n")
 	for _, statement := range []struct {
@@ -402,6 +417,89 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		policy:  map[string]any{"check": "k2", "verdict": "fail", "commit": headCommit, "actor": matrixOtherSession},
 		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixRecordsWant(wantRuleAtCall("CHECK_PROVED_BY_CI"), matrixProvingSession)},
+	{tool: "dispatch_result", state: "carry-a-pinned-standing-pass", traced: true,
+		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:  map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:    matrixRecordsWant(wantAllowed())},
+	{tool: "dispatch_result", state: "carry-an-approved-unpinned-standing-pass",
+		targets: map[string]string{"issue": matrixRecord(matrixApprovedChecks)},
+		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:    matrixRecordsWant(wantAllowed())},
+	{tool: "dispatch_result", state: "carry-an-unapproved-unpinned-check",
+		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:    matrixRecordsWant(wantRuleAtCall("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "carry-a-pinned-ci-check",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
+			"commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "carry-an-approved-unpinned-ci-check",
+		targets: map[string]string{"issue": matrixRecord(matrixApprovedChecks)},
+		policy:  map[string]any{"check": "c1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:    matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "carry-an-approved-check-a-newer-build-wrote",
+		targets: map[string]string{"issue": matrixRecord(matrixNewerApprovedChecks)},
+		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:    matrixRecordsWant(wantDenied("DOC_NEWER_CONTENT"))},
+	{tool: "dispatch_result", state: "carry-a-pinned-production-check",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-production@v1",
+			"commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want: matrixRecordsWant(wantDenied("CHECK_CANNOT_BE_CARRIED"))},
+	{tool: "dispatch_result", state: "carry-a-pinned-graph-check",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-graph@v1",
+			"commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want: matrixRecordsWant(wantDenied("CHECK_CANNOT_BE_CARRIED"))},
+	{tool: "dispatch_result", state: "carry-with-no-standing-source-pass",
+		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:  map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": formerC, "reason": carryReason},
+		want:    matrixRecordsWant(wantDenied("CARRY_SOURCE_HAS_NO_PASS"))},
+	{tool: "dispatch_result", state: "carry-from-a-different-pull-request",
+		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:  map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": strayCommit, "reason": carryReason},
+		want:    matrixRecordsWant(wantDenied("CARRY_SOURCE_NOT_IN_PULL_REQUEST"))},
+	{tool: "dispatch_result", state: "carry-a-private-parents-check",
+		targets: map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
+		policy:  map[string]any{"check": matrixPrivateCarry, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:    matrixRecordsWant(wantDenied("UNKNOWN_CHECK"), map[string]matrixWant{"browser": wantAllowed()}),
+		unseen:  new(wantAllowed())},
+	{tool: "dispatch_result", state: "carry-on-a-closed-issue",
+		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
+		policy:     map[string]any{"check": matrixUnlinkedCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		want:       matrixRecordsWant(wantDenied("ISSUE_CLOSED")),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_result", state: "carry-with-a-screenshot-of-no-image",
+		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy: map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason,
+			"screenshots": []any{"dispatch://" + matrixRecord(matrixCarryResults) + "/artifact/verification-md"}},
+		want: matrixRecordsWant(wantDenied("RESULT_INPUT"))},
+	{tool: "dispatch_result", state: "carry-with-no-reason",
+		targets:    map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:     map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": " "},
+		want:       matrixRecordsWant(wantDenied("RESULT_INPUT")),
+		restricted: matrixBodyBeforeTheTarget("RESULT_INPUT")},
+	{tool: "dispatch_result", state: "carry-with-a-multiline-reason",
+		targets:    map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:     map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": "First line.\nSecond line."},
+		want:       matrixRecordsWant(wantDenied("RESULT_INPUT")),
+		restricted: matrixBodyBeforeTheTarget("RESULT_INPUT")},
+	{tool: "dispatch_result", state: "carry-from-the-same-commit",
+		targets:    map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:     map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": newHeadCommit, "reason": carryReason},
+		want:       matrixRecordsWant(wantDenied("RESULT_INPUT")),
+		restricted: matrixBodyBeforeTheTarget("RESULT_INPUT")},
+	{tool: "dispatch_result", state: "carry-from-an-invalid-commit",
+		targets:    map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:     map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": "not-a-commit", "reason": carryReason},
+		want:       matrixRecordsWant(wantDenied("RESULT_INPUT")),
+		restricted: matrixBodyBeforeTheTarget("RESULT_INPUT")},
+	{tool: "dispatch_result", state: "carry-as-another-session",
+		targets: map[string]string{"issue": matrixRecord(matrixCarryResults)},
+		policy:  map[string]any{"check": matrixCarryCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason, "actor": matrixOtherSession},
+		added:   map[string]any{"actor": matrixOtherSession},
+		want:    matrixRecordsWant(wantAllowed(), matrixProvingSession)},
 
 	{tool: "dispatch_deploy", state: "deploy",
 		policy:     map[string]any{"repo": "acme/matrix-deploys", "program": "worker", "commit": headCommit},
@@ -529,21 +627,35 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 }
 
 var _ = capabilityMatrixStates{
-	"api.sessionActorOf": {cases: []string{"dispatch_result/actor-of-another-session", "dispatch_project/actor-of-another-session",
-		"dispatch_handoff_write/actor-of-another-session", "dispatch_lens/actor-of-another-session"}},
+	"api.sessionActorOf": {cases: []string{"dispatch_result/actor-of-another-session", "dispatch_result/carry-as-another-session",
+		"dispatch_project/actor-of-another-session", "dispatch_handoff_write/actor-of-another-session", "dispatch_lens/actor-of-another-session"}},
 	"api.checkIssueProject": {noFixture: "it refuses a check's issue that no row holds, and a check's issue is the issue a stored result " +
 		"or a check block names, which no route of this server deletes"},
 	"api.refuseRetractionOfUncoveredCheck": {noFixture: "the route's project scope refused a check of a private project the credential does not " +
 		"name before the handler (projectOfRetractedCheck), and the check reads both on one snapshot, so only a project made private " +
 		"between the write's two reads makes it refuse"},
-	"api.server.refuseRetractionBy":      {cases: []string{"dispatch_result/retract-a-recorded-result"}},
-	"api.resultRetractionRefusal":        {cases: []string{"dispatch_result/setters-repeat", "dispatch_result/setters-repeat-without-the-reason"}},
-	"api.server.resolveCheckRows":        {cases: []string{"dispatch_result/unknown-check", "dispatch_result/a-check-its-private-parent-shares"}},
-	"api.server.resolveCheckPin":         {cases: []string{"dispatch_result/a-pin-past-the-newest-version"}},
-	"api.refuseCheckProvedByCI":          {cases: []string{"dispatch_result/a-pinned-check-ci-proves"}},
-	"api.refuseResultOnClosedIssue":      {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue"}},
-	"api.refuseMissingNegativeControl":   {cases: []string{"dispatch_result/a-pinned-pass-with-no-negative-control"}},
-	"api.server.refuseResultScreenshots": {cases: []string{"dispatch_result/a-pinned-result-with-a-screenshot-of-no-image"}},
+	"api.server.refuseRetractionBy": {cases: []string{"dispatch_result/retract-a-recorded-result"}},
+	"api.resultRetractionRefusal":   {cases: []string{"dispatch_result/setters-repeat", "dispatch_result/setters-repeat-without-the-reason"}},
+	"api.server.resolveCheckRows": {cases: []string{"dispatch_result/unknown-check", "dispatch_result/a-check-its-private-parent-shares",
+		"dispatch_result/carry-a-private-parents-check"}},
+	"api.server.resolveCheckPin":       {cases: []string{"dispatch_result/a-pin-past-the-newest-version"}},
+	"api.refuseCheckProvedByCI":        {cases: []string{"dispatch_result/a-pinned-check-ci-proves"}},
+	"api.refuseResultOnClosedIssue":    {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue", "dispatch_result/carry-on-a-closed-issue"}},
+	"api.refuseMissingNegativeControl": {cases: []string{"dispatch_result/a-pinned-pass-with-no-negative-control"}},
+	"api.server.refuseResultScreenshots": {cases: []string{"dispatch_result/a-pinned-result-with-a-screenshot-of-no-image",
+		"dispatch_result/carry-with-a-screenshot-of-no-image"}},
+	"api.carryCheckResultInput.resultWrite": {cases: []string{"dispatch_result/carry-with-no-reason", "dispatch_result/carry-with-a-multiline-reason",
+		"dispatch_result/carry-from-the-same-commit", "dispatch_result/carry-from-an-invalid-commit"}},
+	"api.prepareResultCarry": {cases: []string{"dispatch_result/carry-a-pinned-ci-check", "dispatch_result/carry-a-pinned-production-check",
+		"dispatch_result/carry-a-pinned-graph-check", "dispatch_result/carry-with-no-standing-source-pass", "dispatch_result/carry-from-a-different-pull-request"}},
+	"POST /api/v2/issues/{key}/result-carries refs.VersionTexts.BlockText": {noFixture: "it reads the pinned, newest and last-changed versions " +
+		"of the check's document, whose rows resolveCheckPin bounds by the newest stored version; this server numbers versions consecutively " +
+		"and deletes them only together, so each row stands on the check's snapshot, and corrupt versions map to no refusal"},
+	"POST /api/v2/issues/{key}/result-carries docs.ReadStoredVersion": {cases: []string{"dispatch_result/carry-an-approved-check-a-newer-build-wrote"}},
+	"POST /api/v2/issues/{key}/result-carries pmdoc.RenderWithBlockOffsets": {noFixture: "it renders an approved Verification version only " +
+		"before its block index has been written, and every version of the filled template has been indexed before a case runs"},
+	"POST /api/v2/issues/{key}/result-carries api.storedCheckVersionTree": {noFixture: "it misses only an approved document version with no row, " +
+		"but a review names a stored version and this server refuses deleting a reviewed document; its remaining errors map to no refusal"},
 	"api.issuesOpenForResult": {noFixture: "the route's sight reads the path's issue before the judge (sightPath), and resolveCheckRows " +
 		"read the check's issue in the statement that found the check, so on the check's one snapshot both rows stand"},
 	"POST /api/v2/issues/{key}/results refs.VersionTexts.BlockText": {noFixture: "it reads three versions of the check's document: " +
@@ -571,7 +683,7 @@ var _ = capabilityMatrixStates{
 	"api.refuseHiddenResultProject": {noFixture: "it asks seesAnswerProject, on a fresh viewer, of the project of a check that " +
 		"resolveCheckRows kept only where seesAnswerProject on a fresh viewer saw that project; the check reads both on one snapshot, " +
 		"so only another writer's change between the write's reads makes it refuse"},
-	"api.seesAnswerProject": {cases: []string{"dispatch_result/a-check-its-private-parent-shares"}},
+	"api.seesAnswerProject": {cases: []string{"dispatch_result/a-check-its-private-parent-shares", "dispatch_result/carry-a-private-parents-check"}},
 	"api.claimingSession": {noFixture: "it reads the claim of the issue a stored result names, which the result's foreign key holds " +
 		"and no route of this server deletes, so its read always finds the row"},
 	"api.standingRetraction": {noFixture: "it reads the retraction of a result that resultIsRetracted found standing under the check " +

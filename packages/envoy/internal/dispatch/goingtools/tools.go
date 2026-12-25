@@ -63,9 +63,17 @@ var suggestMembers = map[string]Member{
 
 var retractMembers = func() map[string]Member {
 	members := map[string]Member{"issue": pathNamed, "project": pathNamed}
-	for _, argument := range []string{"check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
+	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
 		"screenshots", "skipped", "surface", "verdict"} {
 		members[argument] = Member{Unsent: "a retract records no check: only the record row takes it"}
+	}
+	return members
+}()
+
+var carryMembers = func() map[string]Member {
+	members := make(map[string]Member, 10)
+	for _, argument := range []string{"project", "verdict", "observed", "run", "surface", "negative_control", "role", "failed", "skipped", "excluded"} {
+		members[argument] = Member{Unsent: "a carry takes only check, commit, carried_from, reason, actor and screenshots"}
 	}
 	return members
 }()
@@ -171,20 +179,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members:   commentMembers,
 		},
 	},
-	"dispatch_suggest": {
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-			Members:   suggestMembers,
-		},
-		{
-			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "mentions"},
-			Members:   suggestMembers,
-		},
-	},
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
 		Path: map[string]string{"id": "comment"}, Relations: []string{"mentions"},
@@ -219,12 +213,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
 		Path: map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
 	}},
-	"dispatch_doc_edit": {{
-		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/edits",
-		Path:      map[string]string{"id": "artifact"},
-		Relations: []string{"mentions", "needs", "serves"},
-		Members:   map[string]Member{"issue": pathNamed, "project": pathNamed, "ref": pathNamed},
-	}},
 	"dispatch_request_approval": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/approval-requests",
 		Path: map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
@@ -242,11 +230,17 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members: retractMembers,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
+			Members: carryMembers,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/results",
 			Path: map[string]string{"key": "issue"},
 			Members: map[string]Member{
-				"project": pathNamed,
-				"reason":  {Unsent: "a record carries no reason: the tool's reason is its retract's"},
+				"project":      pathNamed,
+				"reason":       {Unsent: "a record carries no reason: the tool's reason is its retract's"},
+				"carried_from": {Unsent: "only the dedicated carry route takes a source commit"},
 			},
 		},
 	},

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Capability checks judge a result carry through the dedicated carry route's
+  predicates instead of reporting an undeclared route. The v2 command caller
+  refuses evidence and verdict fields that the carry route does not accept,
+  rather than dropping them before it sends the request.
+time: 2026-12-26T00:05:00Z
+custom:
+    Issue: INFRA-7640

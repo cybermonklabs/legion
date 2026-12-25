@@ -14,6 +14,7 @@ import (
 var (
 	_ = declareCapabilityJudge("PUT /api/v2/results/{id}/state", (*server).judgeResultRetraction)
 	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/results", (*server).judgeResultRecord)
+	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/result-carries", (*server).judgeResultCarry)
 	_ = declareCapabilityJudge("POST /api/v2/deploys", (*server).judgeDeploy)
 	_ = declareCapabilityJudge("POST /api/v2/projects", (*server).judgeProjectCreate)
 	_ = declareCapabilityJudge("POST /api/v2/projects/{key}/architecture-syncs", (*server).judgeArchitectureSync)
@@ -104,7 +105,50 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err
 	}
-	if err := refuseMissingNegativeControl(check.BlockID, check.Attributes.When, input); err != nil {
+	if err := refuseMissingNegativeControl(check.BlockID, check.Attributes.When, resultWrite{checkResultInput: input}); err != nil {
+		return nil, err
+	}
+	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
+}
+
+func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+	body := step.decoded.body.(carryCheckResultInput)
+	input, err := body.resultWrite(step.decoded.raw)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+		return nil, err
+	}
+	if err := input.refusal(); err != nil {
+		return nil, err
+	}
+	key := step.path.PathValue("key")
+	check, err := s.resolveCheckRows(ctx, q, key, caller.project, input.Check)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+		return nil, err
+	}
+	if check.pin == 0 && check.approvedDocumentVersion == 0 {
+		if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+			return nil, err
+		}
+		return ruleAtCallOf(apicode.CheckProvedByCI,
+			"the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes, which only the call reads through the document service; they decide CHECK_PROVED_BY_CI and CHECK_CANNOT_BE_CARRIED"), nil
+	}
+	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+		return nil, err
+	}
+	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := prepareResultCarry(ctx, q, check, &input); err != nil {
+		return nil, err
+	}
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
 		return nil, err
 	}
 	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)

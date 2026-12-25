@@ -1,0 +1,5 @@
+kind: Added
+body: Carry a check pass to the new head of the same pull request. Dispatch records the source commit and keeps former heads after merge.
+time: 2026-12-23T03:33:01.380090247Z
+custom:
+    Issue: pr12542

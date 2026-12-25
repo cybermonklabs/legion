@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -181,6 +182,139 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	}
 }
 
+func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
+	t.Parallel()
+	rig := newCarryRig(t, twoChecks)
+	routes := (&server{}).routes()
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		catalogue, err := buildGoingCatalogue(routes, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, input := range []struct {
+			name  string
+			value any
+		}{
+			{"project", "ACME"}, {"verdict", "fail"}, {"verdict", "pass"}, {"observed", "a new observation"},
+			{"run", "go test"}, {"surface", "cli"}, {"negative_control", "a new control"}, {"role", "tester"},
+			{"failed", float64(0)}, {"skipped", float64(0)}, {"excluded", float64(0)},
+		} {
+			arguments := map[string]any{
+				"issue": carryIssue, "check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason,
+				input.name: input.value,
+			}
+			doer := &handlerDoer{handler: rig.handler, login: "alice"}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+			response, err := caller.Do(t.Context(), "dispatch_result", arguments)
+			if err != nil {
+				t.Fatalf("v%d carry naming %s=%v: %v", version, input.name, input.value, err)
+			}
+			var refusal errorBody
+			if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != http.StatusBadRequest || refusal.Code != "RESULT_INPUT" ||
+				!strings.Contains(refusal.Error, input.name) {
+				t.Fatalf("v%d carry naming %s=%v answered %d %+v, want 400 RESULT_INPUT naming the field",
+					version, input.name, input.value, response.StatusCode, refusal)
+			}
+			if version == apiV2 && len(doer.sent) != 0 {
+				t.Fatalf("v2 carry naming %s sent %d requests, want none", input.name, len(doer.sent))
+			}
+			if version == apiV1 && (len(doer.sent) != 1 || doer.sent[0][input.name] != input.value) {
+				t.Fatalf("v1 carry naming %s sent %v, want the supplied field refused by its route", input.name, doer.sent)
+			}
+			if version == apiV2 {
+				entry, _ := catalogue.Lookup("dispatch_result")
+				steps, gaps, err := goingSteps(routes, entry, arguments, "")
+				if err != nil || len(steps) != 1 || steps[0].path != "/api/v2/issues/"+carryIssue+"/result-carries" {
+					t.Fatalf("plan a carry naming %s: steps=%v error=%v", input.name, steps, err)
+				}
+				if len(gaps) != 1 || gaps[0].Reason != gapInputNotDeclared || gaps[0].Input != input.name {
+					t.Fatalf("a carry naming %s has gaps %+v, want its INPUT_NOT_DECLARED gap", input.name, gaps)
+				}
+				var body map[string]any
+				if err := json.Unmarshal(steps[0].body, &body); err != nil {
+					t.Fatal(err)
+				}
+				if want := map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason}; !reflect.DeepEqual(body, want) {
+					t.Fatalf("a carry naming %s planned %v, want %v", input.name, body, want)
+				}
+			}
+			rig.requireNoCarryWrite(t)
+		}
+		for _, action := range []string{"dispatch_result", "dispatch_issue_update"} {
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+			_, err := caller.Do(t.Context(), action, map[string]any{"issue": carryIssue, "carried_from": formerA, "colour": "red"})
+			var refused GoingArgumentError
+			if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "colour") || len(doer.requests) != 0 {
+				t.Fatalf("v%d %s naming an unknown input answered %v and sent %d requests, want its argument refused and none sent",
+					version, action, err, len(doer.requests))
+			}
+		}
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		_, err = caller.Do(t.Context(), "dispatch_issue_update", map[string]any{"issue": carryIssue, "carried_from": formerA})
+		var refused GoingArgumentError
+		if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "carried_from") || len(doer.requests) != 0 {
+			t.Fatalf("v%d issue update naming a carry source answered %v and sent %d requests, want its argument refused and none sent",
+				version, err, len(doer.requests))
+		}
+	}
+}
+
+func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
+	t.Parallel()
+	rig := newCarryRig(t, twoChecks)
+	rig.carrySourceResult(t, formerA, "pass")
+	rig.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+	screenshot := "dispatch://" + carryIssue + "/artifact/" + uploadImage(t, rig.handler, carryIssue, "carry.png", "pixels").Artifact.Slug
+	routes := (&server{}).routes()
+	catalogue, err := buildGoingCatalogue(routes, apiV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := catalogue.Lookup("dispatch_result")
+	steps, gaps, err := goingSteps(routes, entry, map[string]any{
+		"issue": carryIssue, "check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason,
+		"screenshots": []any{screenshot},
+	}, "")
+	if err != nil || len(steps) != 1 || len(gaps) != 0 {
+		t.Fatalf("plan a carry: steps=%v gaps=%v error=%v", steps, gaps, err)
+	}
+	data, err := withStepActor(steps[0], map[string]any{"kind": "session", "id": carrySession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), steps[0].route.Method, "https://dispatch.invalid"+steps[0].path, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer agent-token")
+	request.Header.Set("Content-Type", "application/json")
+	doer := &handlerDoer{handler: rig.handler}
+	response, err := doer.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored recordedResult
+	if err := json.NewDecoder(response.Body).Decode(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated || stored.Result.Verdict != "pass" || stored.Result.Session != carrySession ||
+		!slices.Equal(stored.Result.Screenshots, []string{screenshot}) {
+		t.Fatalf("carry with actor and screenshots answered %d %+v, want a pass recorded by %s", response.StatusCode, stored, carrySession)
+	}
+	want := map[string]any{
+		"actor": map[string]any{"kind": "session", "id": carrySession},
+		"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason, "screenshots": []any{screenshot},
+	}
+	if len(doer.sent) != 1 || !reflect.DeepEqual(doer.sent[0], want) {
+		t.Fatalf("carry sent %v, want one request with %v", doer.sent, want)
+	}
+}
+
 func jsonMembersOf(body requestBody) map[string]bool {
 	members := map[string]bool{}
 	types := []any{body.Type}
@@ -346,6 +480,30 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 			arguments: map[string]any{"issue": "DSP-1", "question": "Does this passage hold?", "artifact": "plan",
 				"anchor": map[string]any{"artifact": "spec", "quote": "A sentence."}},
 			sent: map[string]any{"question": "Does this passage hold?", "anchor": map[string]any{"artifact": "plan", "quote": "A sentence."}},
+		},
+		{
+			name:   "an issue suggestion's nested quote and replacement",
+			action: "dispatch_suggest",
+			arguments: map[string]any{"issue": "DSP-1", "artifact": "plan", "quote": "A sentence.",
+				"occurrence": 1, "replace_with": "A clearer sentence.", "body": "A rationale."},
+			sent: map[string]any{"anchor": map[string]any{"artifact": "plan", "quote": "A sentence.", "occurrence": float64(1)},
+				"suggestion": map[string]any{"replace_with": "A clearer sentence."}, "body": "A rationale."},
+		},
+		{
+			name:   "a document suggestion's nested quote and replacement",
+			action: "dispatch_suggest",
+			arguments: map[string]any{"artifact": "01234567-0000-4000-8000-000000000001", "quote": "A sentence.",
+				"replace_with": "A clearer sentence."},
+			sent: map[string]any{"anchor": map[string]any{"artifact": "01234567-0000-4000-8000-000000000001", "quote": "A sentence."},
+				"suggestion": map[string]any{"replace_with": "A clearer sentence."}},
+		},
+		{
+			name:   "a document edit names its owner only in its path",
+			action: "dispatch_doc_edit",
+			arguments: map[string]any{"artifact": "01234567-0000-4000-8000-000000000001", "issue": "DSP-1", "project": "DSP",
+				"ref": "dispatch://DSP-1/artifact/plan", "ops": []any{map[string]any{"op": "replace", "find": "A sentence.", "with": "A clearer sentence."}}},
+			sent: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "A sentence.", "with": "A clearer sentence."}}},
+			gaps: []string{"issue", "project", "ref"},
 		},
 	} {
 		t.Run(call.name, func(t *testing.T) {

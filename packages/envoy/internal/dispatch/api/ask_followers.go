@@ -185,6 +185,11 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
+	mutation := goingMutation(r.Context())
+	if err := mutation.checkFollower(r.Context(), tx, askID, sessionID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	eventType := "ask.follower_added"
 	var changed bool
 	var held graphstore.Uncaused
@@ -209,7 +214,20 @@ func (s *server) writeAskFollower(
 		}
 	}
 	if !changed {
-		return s.readFollowerBack(w, r, tx, readBack)
+		if !s.readFollowerBack(w, r, tx, readBack) {
+			return false
+		}
+		if mutation != nil {
+			if err := mutation.keepFollower(r.Context(), tx, follow); err != nil {
+				s.writeHandlerError(w, r, err)
+				return false
+			}
+			if err := tx.Commit(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return false
+			}
+		}
+		return true
 	}
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
@@ -219,6 +237,10 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	if !s.readFollowerBack(w, r, tx, readBack) {
+		return false
+	}
+	if err := mutation.keepFollower(r.Context(), tx, follow); err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
 	if err := tx.Commit(r.Context()); err != nil {

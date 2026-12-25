@@ -301,8 +301,69 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/results needs issue") {
 		t.Fatalf("the caller answered %v, want the project form refused naming what the issue row needs", err)
 	}
+	if strings.Contains(refused.Reason, "<nil>") || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/result-carries needs issue with carried_from") {
+		t.Errorf("the refusal %q, want the carry row named as needing issue with carried_from", refused.Reason)
+	}
 	if len(doer.requests) != 0 {
 		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+	}
+}
+
+func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
+	t.Parallel()
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		catalogue, err := buildGoingCatalogue((&server{}).routes(), version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, screenshots := range []bool{false, true} {
+			arguments := map[string]any{
+				"issue": "ACME-1", "check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+			}
+			wantBody := map[string]any{
+				"check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+			}
+			if screenshots {
+				arguments["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+				wantBody["screenshots"] = []any{"dispatch://ACME-1/artifact/carry-png"}
+			}
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+			if _, err := caller.Do(t.Context(), "dispatch_result", arguments); err != nil {
+				t.Fatalf("carry at v%d with screenshots=%v: %v", version, screenshots, err)
+			}
+			want := versionPrefix(version) + "/issues/ACME-1/result-carries"
+			if len(doer.requests) != 1 || doer.requests[0].Method != http.MethodPost || doer.requests[0].URL.Path != want {
+				t.Fatalf("carry at v%d sent %v, want only POST %s", version, doer.requests, want)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || !reflect.DeepEqual(body, wantBody) {
+				t.Fatalf("carry at v%d sent %v (decode error %v), want %v", version, body, err, wantBody)
+			}
+		}
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(t.Context(), "dispatch_result", map[string]any{
+			"retract": "01234567-0000-4000-8000-000000000001", "issue": "ACME-1", "carried_from": formerA, "reason": "the result was wrong",
+		}); err != nil {
+			t.Fatalf("retract naming a carry source at v%d: %v", version, err)
+		}
+		want := versionPrefix(version) + "/results/01234567-0000-4000-8000-000000000001"
+		method := http.MethodPut
+		if version == apiV1 {
+			want += "/retract"
+			method = http.MethodPost
+		}
+		if len(doer.requests) != 1 || doer.requests[0].Method != method || doer.requests[0].URL.Path != want {
+			t.Fatalf("retract at v%d sent %v, want only %s %s", version, doer.requests, method, want)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if version == apiV2 && !reflect.DeepEqual(body, map[string]any{"state": "retracted", "reason": "the result was wrong"}) {
+			t.Fatalf("retract at v2 sent %v, want only its state and reason", body)
+		}
 	}
 }
 

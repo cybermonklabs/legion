@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,10 +28,19 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		}
 	})
 	code, status := refusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, map[string]any{
-		"error":      ambiguous.Error(),
-		"code":       code,
-		"candidates": candidates,
+	WriteJSON(w, status, ambiguousIDError{
+		Candidates: candidates,
+		Code:       code,
+		Error:      ambiguous.Error(),
+	})
+}
+
+func (route apiRoute) answersAmbiguousID() bool {
+	if route.IDs != nil && route.IDs.resolves() {
+		return true
+	}
+	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
+		return refusal.Code == apicode.IDAmbiguous
 	})
 }
 
@@ -72,7 +82,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}

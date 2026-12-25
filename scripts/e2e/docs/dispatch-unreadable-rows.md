@@ -80,7 +80,8 @@ With `UNREADABLE_ROWS_OUTER_SIGHT=bypassed` the test takes its server for a buil
 `reader`, `result-readers`, `kept-readers` and `short-readers` write each answer to a caller who may read the row to the file `UNREADABLE_ROWS_READER_OUT` names.
 `approve-readers` sends the approve-only token's answers for approval requests of a private project its person reads, on `/api/v1` and `/api/v2`, with and without an `Idempotency-Key`, each paired with a full id that no row holds, and writes each answer for the approval request, the missing-id answer, to the same file.
 `index` writes `GET /api/v1`'s body to the file `UNREADABLE_ROWS_INDEX_OUT` names.
-The new-arm checks can select route and caller leaves in `reader`, `hidden-reader`, `kept-readers`, `merge-base-keys` and `read-order/kept-keys` without sending the other routes' comparison requests.
+`reader`, `hidden-reader`, `kept-readers`, `merge-base-keys` and `read-order/kept-keys` support route and caller filters without sending the other routes' comparison requests.
+The reader leaf restores any earlier readers' writes needed for its full-run prestate; those setup responses are not comparison output or coverage.
 
 The script runs `TestUnreadableRowsLive` and the whole of `TestUnreadableRowsLiveTester` against the head's build in one `go test`, so a build that fails one test still runs the other.
 It then runs `TestUnreadableRowsLiveTester`'s `reader`, `result-readers`, `kept-readers`, `approve-readers`, `short-readers` and `index` alone, twice: against the head's build in the checkout, and against the merge base's build in the merge base's tree, into which it copies the checkout's `unreadable_rows_tester*_e2e_test.go` files.
@@ -95,7 +96,7 @@ It needs Go, Python 3, libpq, Git and tar.
 
 It never runs on push or on a pull request and is not a required check.
 
-A pass prints `--- PASS: TestUnreadableRowsLive` with its eight named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows`, `v1-index`, `delegated-resolutions`, `restricted-retractions` and `conversation-retractions`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
+A pass prints `--- PASS: TestUnreadableRowsLive` with its eight named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows`, `v1-index`, `delegated-resolutions`, `restricted-retractions` and `conversation-retractions`) and `--- PASS: TestUnreadableRowsLiveTester` with its fourteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
 Its last line is `dispatch unreadable rows e2e: PASS in <n>s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the merge base's`.
 A failing local run names the failing step and prints the directory that holds its logs and its answer files.
 

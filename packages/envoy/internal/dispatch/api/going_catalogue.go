@@ -243,6 +243,10 @@ var goingToolRoutes = map[string][]goingtools.Route{
 			Path: map[string]string{"id": "retract"},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
+		},
+		{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/results",
 			Path: map[string]string{"key": "issue"},
 		},
@@ -614,13 +618,14 @@ func (e GoingArgumentError) Error() string {
 // takes. Every action of the catalogue writes, so every request Do sends names the caller's Run,
 // where it has one.
 //
-// On the /api/v2 catalogue an argument that picks among an action's rows (WhenArgument) is sent
-// to none of them: the row it picked, its method and its fixed body, already says what the
-// argument said. The /api/v1 rows are sent every argument their
+// On the /api/v2 catalogue an argument that picks a fixed value among an action's rows is not
+// sent: the row it picked, its method and its fixed body, already says what the argument said.
+// An argument whose presence picks the row goes in its body. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 //
 // An argument only the dispatch command performs (goingCLIOnly) is refused 400 GOING_INPUT before
 // any request instead of being forwarded as a field the route ignores.
+// The /api/v2 carry refuses inputs its route does not take with 400 RESULT_INPUT before any request.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
@@ -641,6 +646,15 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	route, path, chosen := chooseGoingRoute(entry, arguments, c.Session)
 	if !chosen {
 		return nil, GoingArgumentError{Action: action, Reason: goingNoRouteReason(entry)}
+	}
+	if c.Catalogue.version == apiV2 && action == "dispatch_result" && route.whenArgument == "carried_from" {
+		for _, field := range entry.Request {
+			if _, named := arguments[field.Name]; named && route.members[field.Name].Unsent != "" {
+				response := httptest.NewRecorder()
+				writeVersionedError(response, c.Catalogue.version, apicode.ResultInput, 0, "the carry does not take: "+field.Name)
+				return response.Result(), nil
+			}
+		}
 	}
 	encoded, err := json.Marshal(goingRequestBody(entry, route, arguments, c.Catalogue.version))
 	if err != nil {
@@ -664,7 +678,7 @@ func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]
 	}
 	if version == apiV2 {
 		for _, row := range entry.Routes {
-			if row.whenArgument != "" {
+			if row.whenArgument != "" && row.whenValue != nil {
 				unsent[row.whenArgument] = true
 			}
 		}
@@ -747,8 +761,11 @@ func checkGoingOneOf(action string, arguments map[string]any) string {
 
 func chooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
 	for _, route := range entry.Routes {
-		if route.whenArgument != "" && arguments[route.whenArgument] != route.whenValue {
-			continue
+		if route.whenArgument != "" {
+			value, present := arguments[route.whenArgument]
+			if !present || value == nil || (route.whenValue != nil && value != route.whenValue) {
+				continue
+			}
 		}
 		path, filled := route.Pattern, true
 		for placeholder, argument := range route.path {
@@ -790,8 +807,10 @@ func goingNoRouteReason(entry GoingAction) string {
 		if len(named) > 0 {
 			want += " needs " + strings.Join(named, ", ")
 		}
-		if route.whenArgument != "" {
+		if route.whenValue != nil {
 			want += fmt.Sprintf(" with %s %v", route.whenArgument, route.whenValue)
+		} else if route.whenArgument != "" {
+			want += " with " + route.whenArgument
 		}
 		wants = append(wants, want)
 	}

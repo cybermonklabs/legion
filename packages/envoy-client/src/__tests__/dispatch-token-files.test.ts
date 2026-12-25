@@ -13,6 +13,7 @@ import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 import { callOf, type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -269,14 +270,6 @@ function expectFileCredential(
       htu: `${dispatchUrl}${presented.url.pathname}`,
     },
   ]);
-}
-
-async function until(done: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await Bun.sleep(5);
-  }
 }
 
 function quotedRun(text: string, bytes: string): string | undefined {
@@ -805,14 +798,16 @@ describe("the dispatch command's token files", () => {
       }
     );
     try {
-      await until(() => landed() > 0);
+      await until("the renamer to write its first token", () => landed() > 0);
       for (let read = 0; read < 50; read += 1) {
         const before = landed();
         await client.listProjects();
         const sent = dispatch.presented.at(-1);
         if (sent === undefined) throw new Error("the read sent nothing");
         expect([read, carried(sent) >= before]).toEqual([read, true]);
-        if (read % 10 === 9 && read < 49) await until(() => landed() > before);
+        if (read % 10 === 9 && read < 49) {
+          await until("the renamer to write the next token", () => landed() > before);
+        }
       }
     } finally {
       renamer.kill();

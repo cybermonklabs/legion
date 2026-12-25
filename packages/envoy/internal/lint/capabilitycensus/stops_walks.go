@@ -727,6 +727,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.server.refuseUnknownCommit",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
+	{Function: "api.server.judgeResultCarry", Form: atCallForm, Ordinal: 1}: {"api.prepareResultCarry",
+		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
+		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
+		"api.refuseResultOnClosedIssue", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
 	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordDeploy"},
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
 	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
@@ -792,6 +796,10 @@ var atCallReasons = map[string]string{
 		"whether the plan refuses the move",
 	"api.refuseCheckProvedByCI": "the ci_check of an unpinned check that no approved Verification version holds is the check block's live " +
 		"attribute, which only the call reads through the document service",
+	"api.prepareResultCarry": "the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes " +
+		"read through the document service only at the call, and decide whether a CI or live-system check may be carried",
+	"api.refuseResultOnClosedIssue": "a carry whose live check attributes the judge cannot read reaches its closed-issue check after " +
+		"prepareResultCarry, which only the call decides for that unpinned check",
 	"api.refuseClosed": "it refuses a closed owner as the write's own lock of the owner reads it (ownerStatus), and the setter's repeat is " +
 		"a no-op only where it sends the reason the ask holds, which the step leaves out",
 	"api.refuseMissingNegativeControl": "it refuses a pass with no negative control only for a check whose when the check block's live " +

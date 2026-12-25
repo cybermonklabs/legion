@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -562,7 +563,24 @@ func unreadableConversationRetractions(t *testing.T, rig *e2eRig, servers [2]*e2
 		}
 		t.Logf("conversation-retractions: %d required cases, %d offered cases, %d selected cases, %d terminal identities", len(required), len(plan), len(selected), len(observed))
 	})
-	for _, member := range []string{"full", "restricted"} {
+	var members []string
+	for _, entry := range plan {
+		if !slices.Contains(members, entry.member) {
+			members = append(members, entry.member)
+		}
+	}
+	registered := make(map[unreadableCaseID]int, len(plan))
+	for _, member := range members {
+		for _, entry := range plan {
+			if entry.member == member {
+				registered[entry.id]++
+			}
+		}
+	}
+	if err := unreadableCasesComplete(required, registered); err != nil {
+		t.Fatalf("conversation-retractions registered plan: %v", err)
+	}
+	for _, member := range members {
 		t.Run(member, func(t *testing.T) {
 			for _, entry := range plan {
 				if entry.member != member {

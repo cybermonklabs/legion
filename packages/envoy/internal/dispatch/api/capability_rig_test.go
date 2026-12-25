@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,11 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -297,6 +300,18 @@ func (rig capabilityRig) ask(t *testing.T, class credentialClass, command string
 	return answered
 }
 
+func (rig capabilityRig) tracedAsk(t *testing.T, class credentialClass, command string, targets map[string]string, policy map[string]any) capabilityAnswerForTest {
+	t.Helper()
+	trace := &capabilityTrace{}
+	request := class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(class, command, targets, policy))
+	response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+	requireCapabilityReadOnlyTransaction(t, trace.read())
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s's check of %s answered %d %s, want 200", class.name, command, response.Code, response.Body)
+	}
+	return decodeBody[capabilityAnswerForTest](t, response)
+}
+
 func capabilityRequest(class credentialClass, command string, targets map[string]string, policy map[string]any) map[string]any {
 	named := map[string]any{}
 	for name, value := range policy {
@@ -420,6 +435,104 @@ func callArguments(targets map[string]string, policy map[string]any) map[string]
 		arguments[name] = value
 	}
 	return arguments
+}
+
+func prepareCapabilityCloseTrace(t *testing.T, rig capabilityMatrixRig, row unsettledCloseRow) {
+	t.Helper()
+	var sequences []int
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		read := twin.serve(rig.class.request(t, http.MethodGet, "/api/v1/issues/"+row.issue, nil))
+		requireTaken(t, "read the close trace's issue", read, http.StatusOK)
+		issue := decodeBody[model.Issue](t, read)
+		if issue.ClosedAt != nil || issue.Status == "done" {
+			t.Fatalf("%s: %s is already closed", row.name, row.issue)
+		}
+		if asks := countRows(t, twin.database, `select count(*) from asks where issue_key = $1`, row.issue); asks != 0 {
+			t.Fatalf("%s: %s already holds %d asks, want none before settlement", row.name, row.issue, asks)
+		}
+		if parent, named := row.body["parent"].(string); named {
+			response := twin.serve(rig.class.request(t, http.MethodGet, "/api/v1/issues/"+parent, nil))
+			requireTaken(t, "read the close trace's proposed parent", response, http.StatusOK)
+			proposed := decodeBody[model.Issue](t, response)
+			switch row.code {
+			case "PARENT_TOO_DEEP":
+				var depth int
+				if err := twin.database.Pool.QueryRow(t.Context(), `
+					with recursive above as (
+						select key, parent_key, 0 as depth from issues where key = $1
+						union all
+						select i.key, i.parent_key, a.depth + 1 from issues i join above a on i.key = a.parent_key
+					)
+					select max(depth) from above
+				`, parent).Scan(&depth); err != nil || depth != parentDepthCap {
+					t.Fatalf("%s: the proposed parent is at depth %d (%v), want %d", row.name, depth, err, parentDepthCap)
+				}
+			case "ISSUE_CYCLE":
+				if proposed.Parent == nil || *proposed.Parent != row.issue {
+					t.Fatalf("%s: %s is not a child of %s", row.name, parent, row.issue)
+				}
+			}
+		}
+		if row.edit != "" {
+			writeBrowserDocument(t, twin.deps.Docs.(*docs.Service), issue.PrimaryArtifactID, row.edit)
+			testwait.Until(t, "the close trace's pending settlement", func() (bool, bool) {
+				var pending bool
+				if err := twin.database.Pool.QueryRow(t.Context(), `
+					select exists (select from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = $1)
+				`, row.issue).Scan(&pending); err != nil {
+					t.Fatalf("%s: read the pending settlement: %v", row.name, err)
+				}
+				return pending, pending
+			})
+		}
+		owed, err := docs.IssueOwesSettlement(t.Context(), twin.database.Pool, row.issue)
+		if err != nil || owed != (row.edit != "") {
+			t.Fatalf("%s: %s owes settlement %t (%v), want %t", row.name, row.issue, owed, err, row.edit != "")
+		}
+		read = twin.serve(rig.class.request(t, http.MethodGet, "/api/v1/issues/"+row.issue, nil))
+		requireTaken(t, "read the close trace's sequence", read, http.StatusOK)
+		sequences = append(sequences, decodeBody[model.Issue](t, read).LastSeq)
+	}
+	if sequences[0] != sequences[1] {
+		t.Fatalf("%s: the check's issue is at sequence %d and the call's at %d, want one", row.name, sequences[0], sequences[1])
+	}
+	if row.ahead != nil {
+		row.body["expected_sequence"] = sequences[0] + *row.ahead
+	}
+}
+
+func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityStatement) {
+	t.Helper()
+	begun := checkBegins(statements)
+	if begun < 0 {
+		t.Fatalf("the check began no transaction: %+v", statements)
+	}
+	if begin := strings.ToLower(statements[begun].sql); !strings.Contains(begin, "repeatable read") || !strings.Contains(begin, "read only") {
+		t.Errorf("the check began %q, want a repeatable read, read only transaction", statements[begun].sql)
+	}
+	for _, statement := range statements[:begun] {
+		if writeStatement.MatchString(strings.ToLower(statement.sql)) && !callerResolutionWrite(statement.sql) {
+			t.Errorf("before its transaction the check wrote %q, which is no write of the caller's resolution", statement.sql)
+		}
+	}
+	ended := false
+	for _, statement := range statements[begun+1:] {
+		lower := strings.ToLower(strings.TrimSpace(statement.sql))
+		switch {
+		case ended:
+			t.Errorf("after its transaction the check ran %q", statement.sql)
+		case lower == "rollback" || lower == "commit":
+			ended = true
+		case !statement.inTx:
+			t.Errorf("the check ran %q outside its transaction", statement.sql)
+		case lower == "begin" || strings.HasPrefix(lower, "begin "):
+			t.Errorf("the check began a second transaction: %q", statement.sql)
+		case writeStatement.MatchString(lower):
+			t.Errorf("the check wrote: %q", statement.sql)
+		case strings.Contains(lower, "pg_advisory") || strings.Contains(lower, "owner_lock"):
+			t.Errorf("the check took a lock: %q", statement.sql)
+		}
+	}
 }
 
 type capabilityTraceKey struct{}

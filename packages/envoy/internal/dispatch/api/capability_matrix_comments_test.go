@@ -645,7 +645,7 @@ var _ = capabilityMatrixStates{
 	"api.commentCorrectionRefusal":                          {cases: []string{"dispatch_edit_comment/deleted-comment", "dispatch_delete_comment/deleted-comment"}},
 	"api.refuseClosed":                                      {cases: []string{"dispatch_resolve_comment/resolved-on-a-closed-issue", "dispatch_suggest/on-a-closed-issue"}},
 	"POST /api/v2/artifacts/{id}/comments api.refuseClosed": {noFixture: "a project document is never closed (ownerStatus answers it open)"},
-	"api.commentStateChange":                                {cases: []string{"dispatch_resolve_comment/accepted-suggestion"}},
+	"api.commentStateActionRefusal":                         {cases: []string{"dispatch_resolve_comment/accepted-suggestion"}},
 	"api.suggestionActionRefusal": {noInput: "dispatch_resolve_comment's fixed body, state: resolved, the one binding of " +
 		"PUT /api/v2/comments/{id}/state, leaves out the accept and the reject"},
 	"api.reopenRefusal": {noInput: "dispatch_resolve_comment's fixed body, state: resolved, the one binding of " +
