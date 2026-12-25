@@ -769,6 +769,9 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	if event.incomplete {
 		owed = append(owed, model.OwedAnySession)
 	}
+	if event.awaitingArchitect {
+		owed = append(owed, model.OwedIssueArchitect)
+	}
 	for _, dest := range event.destinationsOf {
 		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
 			continue
@@ -793,6 +796,9 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if !slices.Contains(owed, key) {
 			owed = append(owed, key)
 		}
+	}
+	if event.architectOnly && len(owed) != 0 {
+		return []string{model.OwedIssueArchitect}
 	}
 	return owed
 }
@@ -902,6 +908,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		if (event.mentionPending || waits) && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
 			result.delay = new(mentionPendingDelay)
 		}
+		return result
+	case event.awaitingArchitect:
+		result.state = blocked
 		return result
 	}
 	result.state = published
@@ -1273,6 +1282,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
+		event.awaitingArchitect = to.awaitingArchitect
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
@@ -1285,13 +1295,14 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
 // owned by the fallback pass.
 type destinations struct {
-	list           []destination
-	seen           map[string]struct{}
-	actions        []mentionAction
-	delivered      map[string]struct{}
-	mentions       mentionDeliveries
-	mentionPending bool
-	directRefusals map[string]struct{}
+	list              []destination
+	seen              map[string]struct{}
+	actions           []mentionAction
+	delivered         map[string]struct{}
+	mentions          mentionDeliveries
+	mentionPending    bool
+	awaitingArchitect bool
+	directRefusals    map[string]struct{}
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
@@ -1527,7 +1538,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
+	if _, collecting := look.(*wanted); !collecting && !item.architectOnly {
 		for _, subject := range ownerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
@@ -1548,6 +1559,9 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			intent:  &intentCopy,
 		})
 	}
+	if item.architectOnly {
+		return d, addIssueArchitect(item, look, d)
+	}
 	if event.Notify && !targeted {
 		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
@@ -1567,7 +1581,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, nil
+	return d, addIssueArchitect(item, look, d)
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route

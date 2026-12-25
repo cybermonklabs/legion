@@ -15,21 +15,22 @@ import (
 )
 
 type pendingEvent struct {
-	event        model.Event
-	owner        string
-	due          bool
-	nextAttempt  *time.Time
-	attempts     int
-	destinations []string
-	refused      map[string]string
-	slug         string
-	routing      routing
-	candidates   []int64
-	windowSize   int
-	ownerSeq     int
-	failure      error
-	failureLog   string
-	record       *recordIssue
+	event         model.Event
+	owner         string
+	due           bool
+	nextAttempt   *time.Time
+	attempts      int
+	destinations  []string
+	refused       map[string]string
+	slug          string
+	routing       routing
+	candidates    []int64
+	windowSize    int
+	ownerSeq      int
+	failure       error
+	failureLog    string
+	record        *recordIssue
+	architectOnly bool
 }
 
 type recordIssue struct {
@@ -43,12 +44,13 @@ const controllerFeedLanePrefix = "controller-feed:"
 const controllerFeedLaneSQL = `type = '` + model.ControllerFeedEventType + `'`
 
 const readLaneColumns = `select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, `
-const readLaneFrom = ` from events
+const readLaneFrom = ` from events e
 	where published_at is null
 	  and (payload ->> 'pending') is distinct from 'true'
 	  and ($4 || id::text) <> all($2::text[])`
 const ordinaryCandidates = readLaneColumns + `false as feed` + readLaneFrom + `
 	  and not (` + controllerFeedLaneSQL + `)
+	  and ` + architectFactReady + `
 	  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])`
 const feedCandidates = readLaneColumns + `true as feed` + readLaneFrom + `
 	  and (` + controllerFeedLaneSQL + `)
@@ -62,6 +64,10 @@ type routing struct {
 	route    *string
 	claimant string
 }
+
+const architectFactOnly = `array['` + model.OwedIssueArchitect + `']`
+const architectFactReady = `(e.owed_keys is distinct from ` + architectFactOnly + `
+	or exists (` + selectIssueArchitect + `e.issue_key` + eligibleIssueArchitect + `))`
 
 const readBatchSQL = `
 	with fresh as (
@@ -93,6 +99,7 @@ const readBatchSQL = `
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
 			  and (` + controllerFeedLaneSQL + `) = o.feed
+			  and ` + architectFactReady + `
 			order by e.id
 			limit $1
 		) w
@@ -119,7 +126,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, coalesce(e.owed_keys = ` + architectFactOnly + `, false)
 	from balanced r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -176,6 +183,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.architectOnly,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
