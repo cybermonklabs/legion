@@ -46,7 +46,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
 	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
-	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))
+	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now), WithSessionTTL(time.Minute))
 	cacheReady(t, follower)
 	changes, stop := watchSessionChanges(t, follower)
 
