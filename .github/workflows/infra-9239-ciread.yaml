@@ -1,4 +1,4 @@
-name: INFRA-9239 1019 and 2062 in the old image at ad0ac473 and later main commits
+name: 'INFRA-9239 1019 and 2062 with #11787''s e2e_full hunk reverted, old image, H11 and fd9344b1'
 'on':
   push:
     branches:
@@ -20,30 +20,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - name: 1019 and 2062 in the old image at ad0ac473
+        - name: '1019 and 2062, #11787 browser-source revert, at H11'
           part: fixed
           parts: 1
           labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
-          head: ad0ac473f840ac514d423e6af48c62ef330fd769
-          base: 539dc7c4275714b454af013d5e26e426908efcf6
-        - name: 1019 and 2062 in the old image at 360d871e
+          patch: H4sIADDoLWsC/61R0W6bMBR95yuuLFVaRUiAIpJWqlRCrQQJAQLSaIqQ5QRDrJHAMGm7Tfv3OY260UVb9zC/XOv4nHvPPc55UYCmlbwDOmro5hMtmRjlXDS022xH04Xn3w/X9CurYP33d4Xvc/YMxdhaF8zUbWM4pLauX11dW4UNhq7blqVomvbeHEVV1Xdn3d2BNjHGAxvUYxmDBMjSSwOcJCTB8QOOCQ4e4Ba+oXsviZzUnZMUJymJ4tA9kubYidMpdlJ0A8gQ6LsC/fNLhU1MohlxwyDAbuqFQYIGv3F9J5idgy5xfF/C6hs48p2Py9ibzVMyjcOl9JoQOWje12e9e/3I2op+kZugG2YyciHIpqrFoWUILqBs60OzQjxHfU1HSyEFq1NM5mRgGDIn83pg6P8/qOeJTWzrT/a7uq5evKB9nTOUgQofVor2pkMj93tqebntCK2qsyCbWnRly8TnigjWyjjOGE+M5edgyToJ/hyVAS9e89qdvNzKUFtGKwSsEkx67DnZbNt6xw87lF32vvAfmhz5L9zLUynq9qQAvofXPyezOFxECYkXgQKZ8gM8Fvl0hgMAAA==
+        - name: '1019 and 2062, #11787 browser-source revert, at the merge base'
           part: fixed
           parts: 1
           labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
-          head: 360d871e1cdba9826fe178e84b88a4817a384e4e
-          base: 960c2fbaede2ec5bbbf917083699b86f2e7ad9a7
-        - name: 1019 and 2062 in the old image at 66469b7f
+          patch: H4sIADDoLWsC/61R0W6bMBR95yuuLFVaRUiAIpJWqlRCrQQJAQLSaIqQ5QRDrJHAMGm7Tfv3OY260UVb9zC/XOv4nHvPPc55UYCmlbwDOmro5hMtmRjlXDS022xH04Xn3w/X9CurYP33d4Xvc/YMxdhaF8zUbWM4pLauX11dW4UNhq7blqVomvbeHEVV1Xdn3d2BNjHGAxvUYxmDBMjSSwOcJCTB8QOOCQ4e4Ba+oXsviZzUnZMUJymJ4tA9kubYidMpdlJ0A8gQ6LsC/fNLhU1MohlxwyDAbuqFQYIGv3F9J5idgy5xfF/C6hs48p2Py9ibzVMyjcOl9JoQOWje12e9e/3I2op+kZugG2YyciHIpqrFoWUILqBs60OzQjxHfU1HSyEFq1NM5mRgGDIn83pg6P8/qOeJTWzrT/a7uq5evKB9nTOUgQofVor2pkMj93tqebntCK2qsyCbWnRly8TnigjWyjjOGE+M5edgyToJ/hyVAS9e89qdvNzKUFtGKwSsEkx67DnZbNt6xw87lF32vvAfmhz5L9zLUynq9qQAvofXPyezOFxECYkXgQKZ8gM8Fvl0hgMAAA==
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
+        - name: '1019 and 2062, #11787 old-tools revert, at H11'
           part: fixed
           parts: 1
           labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
-          head: 66469b7f8144b34fbf57b9094bd89edfaf6be6cc
-          base: 562c26846ec38a935fd82128b26f50017f858799
-        - name: 1019 and 2062 in the old image at a80c5e39
+          patch: H4sIADDoLWsC/7VS0YqbQBR99ysuAwtdjEk0wYSFhTXukAiiomZDCTJMdDRDTUwds5tt6b93krBdm5RuX+rLyLn33HPumcl4noOmFbwB2tvR9AstmOhlXOxok657k7njPnZX9BsrYfX3usK3GTtAPhqucmb0Tb3b1U06GIx10xyA3u+bw6GiadpHOoqqqh9qPTyANtZHHRPU4zECCZCFE3s4ikiEwyccEuw9wT18R49OFFixPSMxjmIShL59bJphK4wn2IrRHSBdoB8KtL93FjYwCabE9j0P27HjexHqXPS6lje9Bm1iua6E1d/gwLU+L0JnOovJJPQX0mtEpNCszU9a/9Uzq0v6KjdBd8xg5EaQtKzEvmYIbqCoq/1uiXiG2pyGFkISlueYjFFHN2ROxvh/5MQOabkX/JlpPNfKKqXlVRKHsUnM4cWC2i+zVVWe3KJtlTGUgAqflu/l04SdTOCl5sW6IbQ8ClyUK9EUNRNfSyJYLQO76nhhLLsGC9a0wQR4/pbo5uzlXsZeM7kTsFIw6bHlJF3X1YbvNyi5bV3yH9dpOUT/oHIceBp2ez7yqj4zgG/h7dmQaejPg4iEc0+BRPkJU/OvA8kDAAA=
+        - name: '1019 and 2062, #11787 old-tools revert, at the merge base'
           part: fixed
           parts: 1
           labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
-          head: a80c5e398eddc088b8257d58a623e9aef234856f
-          base: 45e4a749f59adbc97d7ecc87cbc3133988872713
+          patch: H4sIADDoLWsC/7VS0YqbQBR99ysuAwtdjEk0wYSFhTXukAiiomZDCTJMdDRDTUwds5tt6b93krBdm5RuX+rLyLn33HPumcl4noOmFbwB2tvR9AstmOhlXOxok657k7njPnZX9BsrYfX3usK3GTtAPhqucmb0Tb3b1U06GIx10xyA3u+bw6GiadpHOoqqqh9qPTyANtZHHRPU4zECCZCFE3s4ikiEwyccEuw9wT18R49OFFixPSMxjmIShL59bJphK4wn2IrRHSBdoB8KtL93FjYwCabE9j0P27HjexHqXPS6lje9Bm1iua6E1d/gwLU+L0JnOovJJPQX0mtEpNCszU9a/9Uzq0v6KjdBd8xg5EaQtKzEvmYIbqCoq/1uiXiG2pyGFkISlueYjFFHN2ROxvh/5MQOabkX/JlpPNfKKqXlVRKHsUnM4cWC2i+zVVWe3KJtlTGUgAqflu/l04SdTOCl5sW6IbQ8ClyUK9EUNRNfSyJYLQO76nhhLLsGC9a0wQR4/pbo5uzlXsZeM7kTsFIw6bHlJF3X1YbvNyi5bV3yH9dpOUT/oHIceBp2ez7yqj4zgG/h7dmQaejPg4iEc0+BRPkJU/OvA8kDAAA=
+          head: fd9344b19314f7bbf53e5cffa9355883114f8c9e
+          base: 6c0555453e4cb46e5dacd689d6833ab357154136
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
