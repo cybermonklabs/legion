@@ -5,6 +5,8 @@ package markcheck
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,34 +24,116 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// deposedPullBound bounds how long the new owner's end reader waits for the deposed owner's pending
-// pull to take the end: that pull is at most store.EndPullExpiry old, and the deposed owner pulls
-// again each expiry while it runs.
-const deposedPullBound = 30 * time.Second
-
-// deposedPull holds every pull of a partition's end reader on fanout-a, once armed, until the
-// partition's end durable shows a delivery at or past the end put after the takeover, so the pull a
-// deposed owner left pending, not the new owner's, takes that end. It holds each pull, not only the
-// first after it is armed, since fanout-a's earlier owner of the partition may still be pulling.
 type deposedPull struct {
-	r         *Rig
-	partition uint32
-	armed     atomic.Bool
-	end       atomic.Uint64
-	took      atomic.Bool
+	r           *Rig
+	partition   uint32
+	armed       atomic.Bool
+	bAllowed    atomic.Bool
+	prior       uint64
+	resetMu     sync.Mutex
+	resetTimes  []time.Time
+	aHeld       chan struct{}
+	bHeld       chan struct{}
+	bStopped    chan struct{}
+	bAllowOne   chan struct{}
+	releaseA    chan struct{}
+	started     chan struct{}
+	setupFailed chan string
+	done        chan struct{}
+	aHeldOnce   sync.Once
+	bHeldOnce   sync.Once
+	bStopOnce   sync.Once
+	startedOnce sync.Once
+	failedOnce  sync.Once
+	allowOnce   sync.Once
+	aOnce       sync.Once
+	doneOnce    sync.Once
 }
 
-// beforePull is the hold, store.EndReaderHooks.BeforePull.
-func (d *deposedPull) beforePull(partition uint32) {
-	if partition != d.partition || !d.armed.Load() || d.took.Load() {
+func (d *deposedPull) close() {
+	d.doneOnce.Do(func() { close(d.done) })
+}
+
+func (d *deposedPull) allowOne() {
+	d.allowOnce.Do(func() { close(d.bAllowOne) })
+}
+
+func (d *deposedPull) release() {
+	d.aOnce.Do(func() { close(d.releaseA) })
+}
+
+func (d *deposedPull) resetAnswer(answer testnats.Answer) testnats.Answer {
+	d.resetMu.Lock()
+	d.resetTimes = append(d.resetTimes, time.Now())
+	d.resetMu.Unlock()
+	return answer
+}
+
+func (d *deposedPull) takeoverStarted(partition uint32) {
+	if partition == d.partition && d.armed.Load() {
+		d.startedOnce.Do(func() { close(d.started) })
+	}
+}
+
+func (d *deposedPull) beforePullA(partition uint32) {
+	if partition != d.partition || !d.armed.Load() {
 		return
 	}
-	for until := time.Now().Add(deposedPullBound); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
-		if end := d.end.Load(); end != 0 && d.delivered() >= end {
-			d.took.Store(true)
-			return
-		}
+	select {
+	case <-d.releaseA:
+		return
+	case <-d.done:
+		return
+	default:
 	}
+	select {
+	case <-d.started:
+	case <-d.done:
+		return
+	}
+	d.resetMu.Lock()
+	if len(d.resetTimes) < 2 {
+		d.resetMu.Unlock()
+		select {
+		case <-time.After(20 * time.Millisecond):
+		case <-d.done:
+		}
+		return
+	}
+	resets := len(d.resetTimes)
+	elapsed := d.resetTimes[1].Sub(d.resetTimes[0])
+	d.resetMu.Unlock()
+	if resets != 2 || elapsed >= store.EndPullExpiry {
+		d.failedOnce.Do(func() {
+			d.setupFailed <- fmt.Sprintf("observed %d resets, first two %s apart; need exactly two less than %s apart", resets, elapsed, store.EndPullExpiry)
+		})
+		<-d.done
+		return
+	}
+	if d.delivered() < d.prior {
+		return
+	}
+	d.aHeldOnce.Do(func() { close(d.aHeld) })
+	select {
+	case <-d.releaseA:
+	case <-d.done:
+	}
+}
+
+func (d *deposedPull) beforePullB(partition uint32) {
+	if partition != d.partition || !d.armed.Load() {
+		return
+	}
+	d.bHeldOnce.Do(func() { close(d.bHeld) })
+	if !d.bAllowed.Swap(true) {
+		select {
+		case <-d.bAllowOne:
+		case <-d.done:
+		}
+		return
+	}
+	d.bStopOnce.Do(func() { close(d.bStopped) })
+	<-d.done
 }
 
 // delivered is the stream sequence of the end durable's last delivery, 0 where it cannot be read.
@@ -88,12 +172,20 @@ func TestMarksVMail4(t *testing.T) {
 	const taken = 1
 	r := StartRig(t, RigOptions{Partitions: 2})
 	ctx := testnats.Context(t)
-	pull := &deposedPull{r: r, partition: taken}
+	pull := &deposedPull{
+		r: r, partition: taken, aHeld: make(chan struct{}), bHeld: make(chan struct{}), bStopped: make(chan struct{}),
+		bAllowOne: make(chan struct{}), releaseA: make(chan struct{}), started: make(chan struct{}),
+		setupFailed: make(chan string, 1), done: make(chan struct{}),
+	}
+	defer pull.close()
 	optsA := r.FanoutOptions("fanout-a")
-	optsA.Marks.TestHooks = &service.MarksTestHooks{Ends: store.EndReaderHooks{BeforePull: pull.beforePull}}
+	optsA.Marks.TestHooks = &service.MarksTestHooks{Ends: store.EndReaderHooks{BeforePull: pull.beforePullA}}
+	optsA.LagReadHooks.BeforeTakeoverEndC = pull.takeoverStarted
 	a := r.StartFanout(t, 0, optsA)
 	r.AwaitMarksOn(t, a)
-	b := r.StartFanout(t, 1, r.FanoutOptions("fanout-b"))
+	optsB := r.FanoutOptions("fanout-b")
+	optsB.Marks.TestHooks = &service.MarksTestHooks{Ends: store.EndReaderHooks{BeforePull: pull.beforePullB}}
+	b := r.StartFanout(t, 1, optsB)
 
 	other, ended, operated := r.SessionIn(t, "ses_other", 0), r.SessionIn(t, "ses_ended", taken), r.SessionIn(t, "ses_operated", taken)
 	for _, sid := range []string{other, ended, operated} {
@@ -127,6 +219,7 @@ func TestMarksVMail4(t *testing.T) {
 	applied(ended, 1, "before the first takeover")
 
 	deposedA := a.Proxy.Withhold(livenessSubject(taken), "")
+	t.Cleanup(deposedA.Drop)
 	r.AwaitRuns(t, b, taken)
 	stands(b, ended, 1, "after the first takeover")
 	applied(operated, 1, "after the first takeover")
@@ -142,24 +235,87 @@ func TestMarksVMail4(t *testing.T) {
 	})
 	applied(ended, 2, "after its end, at a higher N of the same owner and binding")
 
-	deposedA.Drop()
+	testwait.Until(t, "fanout-a's first owner of partition 1 to stop before its retake", func() ([]uint32, bool) {
+		owned := a.Owned()
+		return owned, !slices.Contains(owned, taken)
+	})
+	pull.prior = pull.delivered()
+	resetSubject := "$JS.API.CONSUMER.RESET.KV_" + native.EndsBucket + "." + scan.EndReaderConsumerConfig(taken).Durable
+	resetReplies := a.Proxy.RewriteAnswers(resetSubject, "", pull.resetAnswer)
+	defer resetReplies.Release()
 	pull.armed.Store(true)
-	b.Proxy.Withhold(livenessSubject(taken), "")
+	testwait.Receive(t, "fanout-b's end reader to park before its one allowed pull", pull.bHeld)
+	deposedA.Drop()
+	deposedB := b.Proxy.Withhold(livenessSubject(taken), "")
 	// The deposed owner's state batches, which end on its checkpoint key, and its read of its owner key
 	// get no answer, so it never learns of the takeover and its end reader keeps a pull pending. Its
 	// mark writes and lane answers are dropped, so it cannot apply or answer the end that pull takes,
 	// and the end takes effect only once the new owner's end reader reads it again.
-	b.Proxy.Withhold("$KV."+native.FanoutBucket+"."+listenerwire.CheckpointKey(taken), "")
-	b.Proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+store.OwnerKey(taken)+`"`)
-	b.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
-	b.Proxy.DropPublishes(native.OwnerWakePrefix + nativeaccounts.RigOwner)
+	checkpoints := b.Proxy.Withhold("$KV."+native.FanoutBucket+"."+listenerwire.CheckpointKey(taken), "")
+	ownerReads := b.Proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+store.OwnerKey(taken)+`"`)
+	markWrites := b.Proxy.DropPublishes("$KV." + native.MarksBucket + ".")
+	laneWrites := b.Proxy.DropPublishes(native.OwnerWakePrefix + nativeaccounts.RigOwner)
+	bResets := b.Proxy.Withhold(resetSubject, "")
+	takenOver := false
+	t.Cleanup(func() {
+		pull.close()
+		bResets.Drop()
+		resetReplies.Release()
+		pull.armed.Store(false)
+		deposedB.Drop()
+		checkpoints.Release()
+		ownerReads.Release()
+		markWrites.Release()
+		laneWrites.Release()
+		if takenOver {
+			for until := time.Now().Add(10 * time.Second); slices.Contains(b.Owned(), taken) && time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+			}
+		}
+	})
 	r.AwaitRuns(t, a, taken)
+	takenOver = true
 	takenAt := time.Now()
+	testwait.Until(t, "fanout-a to consume its initial explicit end-reader reset and hold its next pull", func() (string, bool) {
+		select {
+		case failure := <-pull.setupFailed:
+			t.Fatalf("the initial explicit reset's order against the expiry reset is not proved: %s", failure)
+		case <-pull.aHeld:
+			return "the reset was acknowledged and its kept end read before the pull was held", true
+		default:
+		}
+		return "waiting for two reset acknowledgements and the kept end's replay", false
+	})
+	pullSubject := "$JS.API.CONSUMER.MSG.NEXT.KV_" + native.EndsBucket + "." + scan.EndReaderConsumerConfig(taken).Durable
+	beforePulls := len(b.Proxy.Traffic().PullRequests)
+	pull.allowOne()
+	testwait.Until(t, "fanout-b's one pull to reach the server", func() (int, bool) {
+		traffic := b.Proxy.Traffic()
+		for _, request := range traffic.PullRequests[beforePulls:] {
+			if request.Subject == pullSubject {
+				return len(traffic.PullRequests), true
+			}
+		}
+		return len(traffic.PullRequests), false
+	})
 	seq, err := fanouttest.NewOperator(t, r.Rig, 0, r.Ops).End(ctx, nativeaccounts.RigOwner, operated, 2, fanouttest.OwnerActor, 1)
 	if err != nil {
 		t.Fatalf("the operator's end (b) of %s: %v", operated, err)
 	}
-	pull.end.Store(seq)
+	testwait.Until(t, "fanout-b's pending pull to take the operator end", func() (uint64, bool) {
+		delivered := pull.delivered()
+		return delivered, delivered >= seq
+	})
+	testwait.Until(t, "fanout-b to stop pulling before fanout-a reads the end again", func() (string, bool) {
+		select {
+		case <-pull.bStopped:
+			return "the next pull is held", true
+		case <-bResets.Held():
+			return "the next reset is held", true
+		default:
+			return "waiting for the deposed reader's barrier", false
+		}
+	})
+	pull.release()
 
 	bound := store.EndPullExpiry + r.Settings.ReWake
 	answer := testwait.Until(t, "the operator's end of "+operated+" to be answered ended", func() (LaneEnd, bool) {
@@ -175,9 +331,6 @@ func TestMarksVMail4(t *testing.T) {
 	}
 	if rec, ok := r.Record(t, operated); !ok || rec.Ended == nil || rec.Ended.Case != native.MarkEndCaseB {
 		t.Errorf("once its end (b) is answered, %s's record reads %+v (present %t), want it ended by case b", operated, rec, ok)
-	}
-	if !pull.took.Load() {
-		t.Errorf("the end durable of partition %d showed no delivery of the end at %d within %s of the new owner's first pull: no pull the deposed owner left pending took it", taken, seq, deposedPullBound)
 	}
 	stands(a, ended, 2, "after the second takeover, which read its end at N 1 again")
 	stands(a, other, 2, "after the second takeover")

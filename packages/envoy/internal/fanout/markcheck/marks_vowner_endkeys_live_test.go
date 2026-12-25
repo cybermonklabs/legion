@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -97,7 +96,7 @@ func endAnswersTo(t *testing.T, r *Rig, sid, key string) []LaneMessage {
 // awaitEndedBy waits until sid's record reads ended by endCase at n.
 func awaitEndedBy(t *testing.T, r *Rig, sid, endCase string, n uint64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s's record to read ended (%s) at N %d", sid, endCase, n), func() (native.MarkRecord, bool) {
+	within(t, fmt.Sprintf("%s's record to read ended (%s) at N %d", sid, endCase, n), settleWithin, func() (native.MarkRecord, bool) {
 		rec, ok := r.Record(t, sid)
 		return rec, ok && rec.Ended != nil && rec.Ended.Case == endCase && rec.Ended.N == n
 	})
@@ -115,10 +114,10 @@ type withheldKey struct {
 func requireWithheld(t *testing.T, r *Rig, what string, w withheldKey) {
 	t.Helper()
 	if got := endAnswersTo(t, r, w.sid, w.key); len(got) != 0 {
-		t.Errorf("%s: fan-out answered the forged key %s at %d with %+v, want no answer", what, w.key, w.seq, got[0].EndAnswer)
+		t.Fatalf("%s: fan-out answered the forged key %s at %d with %+v, want no answer", what, w.key, w.seq, got[0].EndAnswer)
 	}
 	if rec, ok := r.Record(t, w.sid); !ok || rec.Ended != nil || rec.N != 1 {
-		t.Errorf("%s: %s's record reads %+v, %t; want its mark standing at N 1", what, w.sid, rec, ok)
+		t.Fatalf("%s: %s's record reads %+v, %t; want its mark standing at N 1", what, w.sid, rec, ok)
 	}
 }
 
@@ -126,7 +125,8 @@ func requireWithheld(t *testing.T, r *Rig, what string, w withheldKey) {
 // goes before keep has passed since w's stored time, and requires its mark still standing.
 func awaitKeptUntil(t *testing.T, r *Rig, what string, w withheldKey, keep time.Duration) {
 	t.Helper()
-	testwait.Until(t, what+": the withheld key "+w.key+"'s delete at its keep", func() (bool, bool) {
+	within(t, what+": the withheld key "+w.key+"'s delete at its keep", max(time.Until(w.at.Add(keep)), 0)+settleWithin, func() (bool, bool) {
+		requireWithheld(t, r, what, w)
 		stands := endKeyStands(t, r, w.seq)
 		if !stands && time.Since(w.at) < keep {
 			t.Fatalf("%s: the withheld key %s at %d went %v after its stored time, before EndKeyKeep %v", what, w.key, w.seq, time.Since(w.at), keep)
@@ -193,10 +193,6 @@ func TestMarksVOwner10(t *testing.T) {
 	awaitEndedBy(t, r, later, native.MarkEndCaseB, 4)
 
 	endB := native.MarkEnd{Kind: native.MarkEndCaseB, N: 2, Actor: fanouttest.OwnerActor, BindingGeneration: 1}
-	// Each planted empty line is bare, the answer's own four headers past it: envoy_session_ends holds
-	// a message to 286 bytes, header and body, and a clustered stream counts the Nats-Request-Info
-	// that CLIENTS' literal import adds before it strips it, so the owner key's answer with that line
-	// already comes to the limit and one more planted header would be refused.
 	expected := "NATS/1.0\r\n" + jetstream.ExpectedLastSubjSeqHeader + ": 0\r\n"
 	forged := func(row string, n int, block string, noHeaders bool, op bool, end native.MarkEnd) withheldKey {
 		w := withheldKey{sid: sids[row], key: ownerKeyOf(t, sids[row], op)}
@@ -210,8 +206,6 @@ func TestMarksVOwner10(t *testing.T) {
 		"op_nohdr":   forged("op_nohdr", 3, expected+"\r\n", true, true, endB),
 	}
 	endA := native.MarkEnd{Kind: native.MarkEndCaseA, N: 1, Actor: fanouttest.OwnerActor, BindingGeneration: 1}
-	// Each row's Nats-Msg-Id is its own, since CLIENTS_HELD drops a repeated id within its duplicate
-	// window.
 	randomID := func(n int) string {
 		return "NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + fmt.Sprintf("%032x", 0xd000+n) + "\r\n"
 	}
@@ -275,7 +269,7 @@ func TestMarksVOwner10(t *testing.T) {
 	if put.Sequence != second.seq {
 		t.Fatalf("the owner's end key put after the restore is at %d, want %d, the second withheld key's remembered sequence", put.Sequence, second.seq)
 	}
-	answer := testwait.Until(t, "the answer to the key at the remembered sequence", func() (LaneMessage, bool) {
+	answer := within(t, "the answer to the key at the remembered sequence", settleWithin, func() (LaneMessage, bool) {
 		got := endAnswersTo(t, r, sids["restore_answered"], answeredKey)
 		if len(got) == 0 {
 			return LaneMessage{}, false
@@ -289,7 +283,7 @@ func TestMarksVOwner10(t *testing.T) {
 		t.Errorf("the key at the remembered sequence is answered %+v, want ended (a)", a)
 	}
 	awaitKeptUntil(t, r, "the first withheld key, found again from 1 under the new identity", first, keep)
-	testwait.Until(t, "the answered key's delete EndKeyKeep after its answer", func() (bool, bool) {
+	within(t, "the answered key's delete EndKeyKeep after its answer", max(time.Until(answer.Time.Add(keep)), 0)+settleWithin, func() (bool, bool) {
 		stands := endKeyStands(t, r, second.seq)
 		if !stands && time.Since(answer.Time) < keep {
 			t.Fatalf("the answered key at %d went %v after its answer, before EndKeyKeep %v", second.seq, time.Since(answer.Time), keep)
