@@ -47,6 +47,7 @@ func prepareRacingCollectorPass(t *testing.T, s *scaledCollection, a *replica, c
 			t.Fatal(err)
 		}
 	}
+	s.r.writer.Landed(rigSession, cid, s.r.writer.Head(rigSession, cid).Revision)
 	return run
 }
 
@@ -59,7 +60,7 @@ func (p *racingCollectorPass) startFifth(t *testing.T, a *replica, held *heldReq
 	p.done = make(chan error, 1)
 	p.sentAt = time.Now()
 	go func() { p.done <- p.p.DeleteHeads(held.step(p.ctx)) }()
-	testwait.Receive(t, "the fifth step's held request", p.hold.Held())
+	awaitHeld(t, "the fifth step's held request", p.hold, p.done)
 }
 
 func (p *racingCollectorPass) finish(t *testing.T, s *scaledCollection, a *replica) {

@@ -99,7 +99,7 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 			return h, h != nil
 		})
 		t.Cleanup(withheld.Release)
-		testwait.Receive(t, "the fifth step's request at its pinned proxy", withheld.Held())
+		awaitHeld(t, "the fifth step's request at its pinned proxy", withheld, done)
 		pinnedStart := len(a.pinnedSubjects(t))
 		reuseRevisionsWith(t, r, archive, heads[0].Revision, func(previous string, boundary, epoch uint64) {
 			writeBucketRecoveryRecord(t, r, previous, boundary, epoch, false)
