@@ -135,6 +135,13 @@ def findings(printed: str) -> list:
     return [problem for problem in printed.split("\n") if problem]
 
 
+def read_findings(path) -> list:
+    """The problems this program wrote to the file at `path`, read as the bytes it wrote (no newline
+    translation), so a problem whose text holds a carriage return or a Unicode line separator stays
+    one problem; Path.read_text would turn a bare CR into a line feed and split it."""
+    return findings(Path(path).read_bytes().decode())
+
+
 def go_code_only(text: str) -> str:
     """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
     newlines kept, in one substitution in the regular expression engine: over the 231 M characters

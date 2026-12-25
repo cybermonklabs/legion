@@ -305,17 +305,25 @@ PY
 check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
 extra=
 
-echo "case: a problem that holds a Unicode line separator is one problem, not two"
+echo "case: a problem written with a carriage return or a Unicode line separator is read as one problem"
+printf '//packages/x:y_test: its -test.run names Test\rGone\n//packages/y:z_test: names a\u2028b\n' \
+  > "$work/name-problems"
 status=0
-out=$(cd "$root" && PYTHONPATH=bazel/go python3 - <<'INNER'
-from go_name_lists import findings
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/name-problems" <<'INNER'
+import sys
+from pathlib import Path
 
-printed = "//packages/x:y_test: its -test.run names Test\u2028Gone, which no _test.go file declares\n"
-print(len(findings(printed)), len(findings("one\ntwo\n")), len(findings("")))
+from go_name_lists import findings, read_findings
+
+path = Path(sys.argv[1])
+# read_findings reads the bytes on disk, so the two problems read as two; findings(read_text())
+# is the path the inventory took at 6e163fc6, where read_text turns the carriage return into a
+# line feed and splits the first problem in two, reading three.
+print(len(read_findings(path)), len(findings(path.read_text())))
 INNER
 ) || status=$?
-check "a problem holding U+2028 is one problem, two lines are two, and nothing is none" \
-  "$(is "$status:$out" '0:1 2 0')"
+check "read_findings reads the two problems as two, where the old read_text path read three" \
+  "$(is "$status:$out" '0:2 3')"
 
 echo "case: the wrapped targets' lists pass, each wrapper read as its inner under its own label"
 defaults
