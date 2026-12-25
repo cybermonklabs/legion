@@ -286,6 +286,17 @@ RUNS = {
                       'fanCopy', 'fanRecord'] + MARK_T + ['repairFanout'] + GATED + ['repairMarks'] + GATED,
         'not(rec("S").has) and cpy("S").key == "tomb" and rec("T").has and not(rec("T").ended)'
         ' and agree(rec("T"), cpy("T"))', None),
+    "deposedCopyAcrossRestoreTest": (
+        "Copy rules v7 CR3 (line 310) and line 151: after a takeover, T's create sends its copy batch; a whole-store\n"
+        "  /// restore from a backup taken before the takeover replaces envoy_fanout, whose sequences start again from the\n"
+        "  /// backup's; the restart's owner-key write takes the batch's revision again, and the batch lands.\n"
+        "  /// noDeposedCopy does not count it (focused failure initDeposedCreateInFlight, seed 61).",
+        ['takeBackup', 'takeover', 'ownerSuspend("T")', 'fanMark', 'wholeRestore', 'fanStarts', 'land("T")'],
+        'gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy)', None),
+    "deposedCopyAcrossRepairTest": (
+        "The same across a repair of envoy_fanout alone (focused failure initEndAndRaiseRefused, seed 68).",
+        ['takeBackup', 'takeover', 'ownerSuspend("T")', 'fanMark', 'repairFanout', 'fanStarts', 'land("T")'],
+        'gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy)', None),
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-

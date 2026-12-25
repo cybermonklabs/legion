@@ -1,7 +1,7 @@
 # record-put-without-cas: a record put without compare-and-set, so a deposed owner's late record put leaves a record older than its copy.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -226,7 +226,7 @@
+@@ -247,7 +247,7 @@
      { ...f, seq: f.seq + 2, okRev: f.seq + 2, copies: f.copies.set(s, { ...c, rev: f.seq + 1 }), prev: f.prev.set(s, f.copies.get(s)) }
    /// The record, by compare-and-set on the record's revision, with the version only rising.
    pure def recOk(m: Marks, s: str, expRev: int, r: MarkRec): bool =

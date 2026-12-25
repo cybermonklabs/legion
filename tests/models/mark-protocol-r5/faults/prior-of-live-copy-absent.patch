@@ -1,0 +1,11 @@
+# prior-of-live-copy-absent: the rule before the Q1 decision: a create over a live create copy takes no prior, so a refused create's write-back drops the older binding's tombstone that copy held (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea).
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -203,7 +203,6 @@
+   /// dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea).
+   pure def priorOf(c: Copy): Prior =
+     if (c.key == "tomb") { tomb: true, g: c.g, n: c.n, ver: c.ver, term: c.term, delAt: c.delAt }
+-    else if (c.key == "live" and c.hasPrior) c.prior
+     else NOPRIOR
+   /// The copy that a write-back to `prior` leaves; a reconcile's write-back keeps `pending` in it.
+   pure def fromPrior(p: Prior, pd: Pend): Copy =

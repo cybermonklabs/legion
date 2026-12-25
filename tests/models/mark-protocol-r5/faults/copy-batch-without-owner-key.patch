@@ -1,7 +1,7 @@
 # copy-batch-without-owner-key: a copy put outside the batch with the owner key, so a deposed owner's copy put lands after a takeover (the design's control, `Checks`, last list).
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -221,7 +221,7 @@
+@@ -242,7 +242,7 @@
    // ===== Writes =====
    /// The copy, by compare-and-set on the copy's revision, in an atomic batch with the partition's owner key at the
    /// revision that the owner holds; the batch writes the owner key, so the owner then holds the batch's revision.

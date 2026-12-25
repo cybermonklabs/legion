@@ -1460,4 +1460,31 @@ module mark_copy_test {
     .then(reconFinishes).expect(allInvariants)
     .expect(not(rec("S").has) and cpy("S").key == "tomb" and rec("T").has and not(rec("T").ended) and agree(rec("T"), cpy("T")))
 
+  /// Copy rules v7 CR3 (line 310) and line 151: after a takeover, T's create sends its copy batch; a whole-store
+  /// restore from a backup taken before the takeover replaces envoy_fanout, whose sequences start again from the
+  /// backup's; the restart's owner-key write takes the batch's revision again, and the batch lands.
+  /// noDeposedCopy does not count it (focused failure initDeposedCreateInFlight, seed 61).
+  run deposedCopyAcrossRestoreTest = init
+    .expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(takeover).expect(allInvariants)
+    .then(ownerSuspend("T")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(wholeRestore).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(land("T")).expect(allInvariants)
+    .expect(gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy))
+
+  /// The same across a repair of envoy_fanout alone (focused failure initEndAndRaiseRefused, seed 68).
+  run deposedCopyAcrossRepairTest = init
+    .expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(takeover).expect(allInvariants)
+    .then(ownerSuspend("T")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(land("T")).expect(allInvariants)
+    .expect(gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy))
+
 }

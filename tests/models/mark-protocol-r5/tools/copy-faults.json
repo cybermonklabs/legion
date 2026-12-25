@@ -52,5 +52,17 @@
   "control": "a role service that matches an end by N alone: it takes the ended state of binding 1's mark N, which it read, as the end of binding 2's standing mark of the same N (contract v3's case for F2's history)",
   "violates": "claimsKeptWhileStanding",
   "run": "otherBindingReturnTest"
+ },
+ {
+  "name": "prior-of-live-copy-absent",
+  "control": "the rule before the Q1 decision: a create over a live create copy takes no prior, so a refused create's write-back drops the older binding's tombstone that copy held (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea)",
+  "violates": "priorKeepsTombstone",
+  "run": "replayOverLiveCopyTest"
+ },
+ {
+  "name": "marks-change-by-marks-identity-alone",
+  "control": "the rule before the Q2 decision: a change of envoy_session_marks read from marks-identity alone, so a repair of envoy_fanout from before a reconciled repair of envoy_session_marks counts as a change of both stores and writes a deleted record forward (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea)",
+  "violates": "tombstoneHolds",
+  "run": "fanoutRepairAfterMarksRepairTest"
  }
 ]

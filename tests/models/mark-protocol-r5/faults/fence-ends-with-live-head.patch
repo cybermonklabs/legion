@@ -1,7 +1,7 @@
 # fence-ends-with-live-head: a takeover that writes an ended state where the replay at P decides that the mark applies, which ends a mark that it has just applied.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -518,7 +518,7 @@
+@@ -542,7 +542,7 @@
          emit(A("fanDecideCopiesRecord", s, r.n), { ...w, fn: f, fo: { ...w.fo, okRev: f.okRev, pendv: w.fo.pendv.set(s, NOPEND) } },
            addPath(gh, if (r.n == pv.n) "deposedWriteCopied" else "laterNCopied"))
        } else {

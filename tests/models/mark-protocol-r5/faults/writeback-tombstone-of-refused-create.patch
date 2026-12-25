@@ -1,7 +1,7 @@
 # writeback-tombstone-of-refused-create: a write-back that writes a tombstone at a higher version, after which the owner's retry at the same N is answered ended.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -395,7 +395,7 @@
+@@ -416,7 +416,7 @@
          else if (d == "create")
            emit(A("fanCreates", s, m.n), withWork(w, { ...NOWORK, has: true, s: s, op: "create", step: "copy",
              recRev: 0, copyRev: c.rev, rec: nr, copy: { ...copyOf(nr, w.fo.term), hasPrior: true, prior: priorOf(c) },

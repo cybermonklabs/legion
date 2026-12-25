@@ -1,0 +1,12 @@
+# marks-change-by-marks-identity-alone: the rule before the Q2 decision: a change of envoy_session_marks read from marks-identity alone, so a repair of envoy_fanout from before a reconciled repair of envoy_session_marks counts as a change of both stores and writes a deleted record forward (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea).
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -171,7 +171,7 @@
+   def gated: bool = gatedIn(w)
+   /// The store whose identity changed decides (section 2). Where `fanout-identity` was written under the current
+   /// identity of `envoy_session_marks`, that store counts as unchanged whatever `marks-identity` says (the Q2 decision).
+-  def marksChanged: bool = w.fn.midSeen != w.mk.id and w.mk.fidMid != w.mk.id
++  def marksChanged: bool = w.fn.midSeen != w.mk.id
+   def fanoutChanged: bool = w.mk.fidSeen != w.fn.id
+   /// The readers' marks are current: the gate is open and no reconcile under a new identity runs.
+   pure def currentIn(x: World): bool = not(gatedIn(x)) and x.fo.recon != "del" and x.fo.recon != "fwd"
