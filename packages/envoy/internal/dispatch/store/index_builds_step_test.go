@@ -621,6 +621,58 @@ func TestASmallBuildThatWaitedForItsTableLockIsEndedAtTheBudgetsEnd(t *testing.T
 	stepLine(t, lines[0], "0002_things_slow", "public.things_slow", "public.things")
 }
 
+// A small build still waiting for its table's lock when the budget ends is ended there, before it
+// lists itself in pg_stat_progress_create_index: H holds things in share mode for the whole run,
+// so the marked partial build of things waits for H's lock until the statement_timeout the step set
+// to the budget of 3 s right before the statement ends the wait. Migrate returns nil within 5 s,
+// while H still holds its lock, with the version recorded, things_slow not valid and one budget
+// line naming the migration, the index and its table. The control is a runner that leaves the
+// build's statement_timeout at 0, whose build waits on H past the bound.
+func TestASmallBuildStillWaitingForItsTableLockAtTheBudgetsEndIsOwed(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the step's lines, and it holds Migrate to 5 s of wall time.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ctx := context.Background()
+	store, _ := openStepTestStore(t)
+	store.budget = 3 * time.Second
+	if err := store.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": slowScanSet["migrations/0001_things.up.sql"]}); err != nil {
+		t.Fatalf("migrate through 0001: %v", err)
+	}
+	holder := connectForTest(t, ctx, store)
+	h, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Commit(context.Background()) })
+	if _, err := h.Exec(ctx, "lock table things in share mode"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	migrated := make(chan error, 1)
+	started := time.Now()
+	go func() { migrated <- store.migrate(bounded, slowScanSet) }()
+	err = testwait.Receive(t, "migrate of things_slow's build behind H to return", migrated)
+	took := time.Since(started)
+	if err != nil {
+		t.Fatalf("migrate the build behind H under a budget of 3s = %v after %v, want nil", err, took)
+	}
+	if took >= 5*time.Second {
+		t.Errorf("migrate of the build behind H returned after %v, want within 5s: the build waited on past the budget's end", took)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("schema_migrations records %v, want [1 2]", got)
+	}
+	if oid, valid, found := indexValidity(t, store, "things_slow"); found && valid {
+		t.Errorf("things_slow is a valid index (oid %d), want it owed", oid)
+	}
+	lines := loggedLines(records, owedByTheBudget)
+	if len(lines) != 1 {
+		t.Fatalf("the run logged %d lines reading %q, want one", len(lines), owedByTheBudget)
+	}
+	stepLine(t, lines[0], "0002_things_slow", "public.things_slow", "public.things")
+}
+
 func leftoverDatabase(t *testing.T, opts ...OpenOption) (*Store, uint32, func() error) {
 	t.Helper()
 	ctx := context.Background()

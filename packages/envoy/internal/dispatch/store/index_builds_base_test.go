@@ -258,3 +258,78 @@ func TestABaselinesDropIndexLeavesAnEarlierMarkedBuildOwed(t *testing.T) {
 		}
 	}
 }
+
+// The owable read parses a later migration only where its lower-cased text holds drop, then white
+// space or a comment, then index, and the index's name or a Unicode escape (setTexts.dropsIndex),
+// and finds each drop the parse of every later text finds (readIndexes, which counts DROP INDEX
+// alone). Each row is one statement form, and the read must answer as the full parse does: a drop
+// of the index in each spelling and place PostgreSQL reads as its name, upper-case, quoted, a
+// Unicode escape, after a block or a line comment, concurrently, schema-qualified, beside another
+// index, and inside a do body; and no drop for a table, a schema, a rename, a string, a comment, an
+// escape string a do body executes, or another index whose name holds this one's. The read and the full
+// parse also agree on every marked build of the embedded set and each migration after it. The
+// control is a read without its lower-casing, its comment clauses or its u& clause, each of which
+// misses its row's drop.
+func TestTheOwableReadsFilterFindsEachDropTheFullParseFinds(t *testing.T) {
+	t.Parallel()
+	index := pgmigrate.RelationName{Name: "ib_spelled"}
+	full := func(sql string) bool {
+		return slices.ContainsFunc(readIndexes(sql).drops, index.Same)
+	}
+	for _, row := range []struct {
+		later string
+		drops bool
+	}{
+		{later: "drop index ib_spelled", drops: true},
+		{later: "DROP INDEX IB_SPELLED", drops: true},
+		{later: `drop index "ib_spelled"`, drops: true},
+		{later: `drop index U&"ib\005Fspelled"`, drops: true},
+		{later: "drop /* the build of an earlier release */ index ib_spelled", drops: true},
+		{later: "drop -- the build of an earlier release\nindex ib_spelled", drops: true},
+		{later: "drop index concurrently if exists ib_spelled", drops: true},
+		{later: "drop index if exists public.ib_spelled", drops: true},
+		{later: "drop index if exists ib_other, ib_spelled", drops: true},
+		{later: "do $body$ begin drop index if exists ib_spelled; end $body$", drops: true},
+		{later: "do $$ begin execute E'drop index ib_spelled'; end $$"},
+		{later: "select 'drop index ib_spelled'"},
+		{later: "-- drop index ib_spelled\nselect 1"},
+		{later: "drop table things"},
+		{later: "drop table things cascade"},
+		{later: "drop schema public cascade"},
+		{later: "alter index ib_spelled rename to ib_renamed"},
+		{later: "alter table things rename to things_old"},
+		{later: "alter index ib_spelled set schema other"},
+		{later: "drop index ib_spelled_other"},
+	} {
+		texts := &setTexts{set: []pgmigrate.Migration{{Version: 1, SQL: row.later}}}
+		if got, want := texts.dropsIndex(0, index), full(row.later); got != want || want != row.drops {
+			t.Errorf("%q: the owable read finds a drop of ib_spelled: %v, the full parse: %v, want %v", row.later, got, want, row.drops)
+		}
+	}
+	set, err := EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := &setTexts{set: set}
+	var builds, pairs int
+	for i, migration := range set {
+		built, ok := indexBuildOf(migration)
+		if !ok {
+			continue
+		}
+		builds++
+		build := pgmigrate.RelationName{Schema: indexReadings.get(migration.SQL, readIndexes).build.Table.Schema, Name: built.Index}
+		for later := i + 1; later < len(set); later++ {
+			if set[later].Baseline != nil {
+				continue
+			}
+			pairs++
+			if got, want := texts.dropsIndex(later, build), slices.ContainsFunc(indexReadings.get(set[later].SQL, readIndexes).drops, build.Same); got != want {
+				t.Errorf("%s after the marked build of %s: the owable read finds a drop: %v, the full parse: %v", set[later].Name, built.Index, got, want)
+			}
+		}
+	}
+	if builds == 0 || pairs == 0 {
+		t.Errorf("the embedded set gave %d marked builds and %d later migrations to compare, want some of each", builds, pairs)
+	}
+}

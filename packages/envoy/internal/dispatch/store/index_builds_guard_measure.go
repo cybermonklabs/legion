@@ -16,7 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const measureSQLState = "DG001"
+const (
+	measureSQLState  = "DG001"
+	fastPassSQLState = "DG002"
+)
+
+var crossCheckedBlocks bool
 
 type guardPlan struct {
 	bound      int64
@@ -200,8 +205,12 @@ func (m measure) refused(v verdict, bound int64, atStatement bool) *LargeTableRe
 }
 
 func measureBlock(number int, m measure, bound int64) string {
-	return fmt.Sprintf(measureBlockTemplate, measureVerdict(m, bound), measureSQLState, number,
-		sqlText(pgx.Identifier{"public", m.relation}.Sanitize()), !m.anySize, bound)
+	return measureBlockReading(number, m, bound, !m.anySize, crossCheckedBlocks)
+}
+
+func measureBlockReading(number int, m measure, bound int64, fast, crossChecked bool) string {
+	return fmt.Sprintf(measureBlockTemplate, sqlLiteral("select "+measureVerdict(m, bound)), measureSQLState, number,
+		sqlText(pgx.Identifier{"public", m.relation}.Sanitize()), fast, bound, crossChecked, fastPassSQLState)
 }
 
 const measureBlockTemplate = `do $dispatch_measure$
@@ -210,24 +219,31 @@ declare
 	dispatch_measure_table pg_catalog.oid;
 	dispatch_measure_kind pg_catalog."char";
 	dispatch_measure_children pg_catalog.bool;
+	dispatch_measure_passed pg_catalog.bool := false;
 	dispatch_measure_verdict pg_catalog.jsonb;
 begin
-	if dispatch_measure_relation is null then
-		return;
-	end if;
 	if %[5]t then
-		select dispatch_measure_c.oid, dispatch_measure_c.relkind, dispatch_measure_c.relhassubclass
-			into dispatch_measure_table, dispatch_measure_kind, dispatch_measure_children
-			from pg_catalog.pg_class dispatch_measure_c
-			where dispatch_measure_c.oid operator(pg_catalog.=) coalesce((select dispatch_measure_i.indrelid from pg_catalog.pg_index dispatch_measure_i
-				where dispatch_measure_i.indexrelid operator(pg_catalog.=) dispatch_measure_relation), dispatch_measure_relation);
-		if dispatch_measure_kind operator(pg_catalog.<>) 'p' and not dispatch_measure_children
-			and pg_catalog.pg_total_relation_size(dispatch_measure_table) operator(pg_catalog.<=) %[6]d then
+		if dispatch_measure_relation is null then
+			dispatch_measure_passed := true;
+		else
+			select dispatch_measure_c.oid, dispatch_measure_c.relkind, dispatch_measure_c.relhassubclass
+				into dispatch_measure_table, dispatch_measure_kind, dispatch_measure_children
+				from pg_catalog.pg_class dispatch_measure_c
+				where dispatch_measure_c.oid operator(pg_catalog.=) coalesce((select dispatch_measure_i.indrelid from pg_catalog.pg_index dispatch_measure_i
+					where dispatch_measure_i.indexrelid operator(pg_catalog.=) dispatch_measure_relation), dispatch_measure_relation);
+			dispatch_measure_passed := coalesce(dispatch_measure_kind operator(pg_catalog.=) any ('{r,m}'::pg_catalog."char"[])
+				and not dispatch_measure_children
+				and pg_catalog.pg_total_relation_size(dispatch_measure_table) operator(pg_catalog.<=) %[6]d, false);
+		end if;
+		if dispatch_measure_passed and not %[7]t then
 			return;
 		end if;
 	end if;
-	dispatch_measure_verdict := %[1]s;
+	execute %[1]s into dispatch_measure_verdict;
 	if dispatch_measure_verdict is not null then
+		if dispatch_measure_passed then
+			raise exception using errcode = '%[8]s', message = 'the fast pass of measure %[3]d passed what its full read refuses: ' || dispatch_measure_verdict::pg_catalog.text;
+		end if;
 		raise exception using errcode = '%[2]s', message = '%[3]d ' || dispatch_measure_verdict::pg_catalog.text;
 	end if;
 end
@@ -238,35 +254,48 @@ $dispatch_measure$
 const settingsHead = "settings"
 
 func settingsBlock(piece int, pinned guardSettings) string {
-	return fmt.Sprintf(settingsBlockTemplate, settingsMoved(pinned), measureSQLState, settingsHead, piece,
-		sqlText(pinned.path), pgmigrate.StandardConformingStrings, sqlText(pinned.schemas))
+	return settingsBlockReading(piece, pinned, true, crossCheckedBlocks)
+}
+
+func settingsBlockReading(piece int, pinned guardSettings, fast, crossChecked bool) string {
+	return fmt.Sprintf(settingsBlockTemplate, sqlLiteral("select "+settingsMoved(pinned)), measureSQLState, settingsHead, piece,
+		sqlText(pinned.path), pgmigrate.StandardConformingStrings, sqlText(pinned.schemas), fast, crossChecked, fastPassSQLState)
 }
 
 const settingsBlockTemplate = `do $dispatch_measure$
 declare
 	dispatch_measure_schema pg_catalog.name;
 	dispatch_measure_schemas pg_catalog.oid[] := '{}';
+	dispatch_measure_passed pg_catalog.bool := false;
 	dispatch_measure_moved pg_catalog.text;
 begin
-	if pg_catalog.current_setting('search_path') operator(pg_catalog.=) %[5]s
+	if %[8]t and pg_catalog.current_setting('search_path') operator(pg_catalog.=) %[5]s
 		and pg_catalog.current_setting('standard_conforming_strings') operator(pg_catalog.=) '%[6]s'
 		and pg_catalog.pg_my_temp_schema() operator(pg_catalog.=) 0::pg_catalog.oid then
 		foreach dispatch_measure_schema in array pg_catalog.current_schemas(true) loop
 			dispatch_measure_schemas := pg_catalog.array_append(dispatch_measure_schemas,
 				pg_catalog.to_regnamespace(pg_catalog.quote_ident(dispatch_measure_schema))::pg_catalog.oid);
 		end loop;
-		if dispatch_measure_schemas::pg_catalog.text operator(pg_catalog.=) %[7]s then
+		dispatch_measure_passed := dispatch_measure_schemas::pg_catalog.text operator(pg_catalog.=) %[7]s;
+		if dispatch_measure_passed and not %[9]t then
 			return;
 		end if;
 	end if;
-	dispatch_measure_moved := %[1]s;
+	execute %[1]s into dispatch_measure_moved;
 	if dispatch_measure_moved is not null then
+		if dispatch_measure_passed then
+			raise exception using errcode = '%[10]s', message = 'the fast pass of the settings block before piece %[4]d passed what its full read refuses: ' || dispatch_measure_moved;
+		end if;
 		raise exception using errcode = '%[2]s', message = '%[3]s %[4]d ' || dispatch_measure_moved;
 	end if;
 end
 $dispatch_measure$
 ;
 `
+
+func sqlLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
 
 func settingsMoved(pinned guardSettings) string {
 	return `(case
@@ -284,8 +313,7 @@ func settingsMoved(pinned guardSettings) string {
 }
 
 func measureStatement(number int, m measure, bound int64, pinned guardSettings) string {
-	query := "'" + strings.ReplaceAll(inBodyVerdict(m, bound, pinned), "'", "''") + "'"
-	return fmt.Sprintf(measureStatementTemplate, query, measureSQLState, number)
+	return fmt.Sprintf(measureStatementTemplate, sqlLiteral(inBodyVerdict(m, bound, pinned)), measureSQLState, number)
 }
 
 const measureStatementTemplate = `declare dispatch_measure_verdict pg_catalog.text; begin execute %[1]s into dispatch_measure_verdict; ` +
