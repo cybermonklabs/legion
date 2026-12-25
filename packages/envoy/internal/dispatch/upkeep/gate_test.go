@@ -369,93 +369,135 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	requireOff("(d) this build's two rows in two statements, the process row first", tx)
 }
 
+// While the kept triggers stand, a live process of the release before closes the gate: writes leave
+// no mark and the holder applies nothing until that process is gone. With them dropped, such a
+// process closes no gate (ReadGateInTx), so the holder applies the same writes as they come.
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
-	f := openFixture(t, false)
-	f.api(t)
-	issue := f.create(t, "Title before the older process", "")
-	w, hold := f.worker(t)
-	must(t, w.Activate(t.Context()))
-	drain(t, w, f)
-	must(t, embedqueue.FillCoverage(t.Context(), f.Store))
-	must(t, hold.Release(t.Context()))
-	const held = "Title whose write was in flight at registration"
-	barrier := holdTitle(t, f, held, false)
-	write := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": held})
-	storetest.WaitForLockWaiters(t, barrier, 1)
-	older := registerOlder(t, f)
-	f.start(t, nil)
-	must(t, barrier.Rollback(t.Context()))
-	answered(t, testwait.Receive(t, "the in-flight title to commit", write), http.StatusOK)
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the holder to discard the in-flight write's marks", func() bool {
-		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-	})
-	before := number(t, f, `select count(*) from search_upkeep_enqueues`)
-	for i := range 1200 {
-		if i%20 == 0 {
-			exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-		}
-		f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
-	}
-	requireNoMarkLeft(t, f)
-	if wrote := number(t, f, `select count(*) from search_upkeep_enqueues`); wrote != before {
-		t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
-	}
-	olderGone(t, f, older)
-	testwait.Eventually(t, "the holder to reactivate", func() bool {
-		g, err := upkeep.ReadGate(t.Context(), f.Pool)
-		must(t, err)
-		return g.On
-	})
-	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
-	testwait.Eventually(t, "no marks left after reactivation", func() bool {
-		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-	})
-	requireNoMarkLeft(t, f)
-	requireHeadCounts(t, f)
-	for _, path := range coveragePaths {
-		data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
-		var got model.SearchCoverage
-		must(t, json.Unmarshal(data, &got))
-		if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
-			t.Fatalf("%s: issue counts = %+v, want one lacking issue", path, got.Kinds.Issue)
-		}
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
+			f := openFixture(t, dropped)
+			f.api(t)
+			issue := f.create(t, "Title before the older process", "")
+			w, hold := f.worker(t)
+			must(t, w.Activate(t.Context()))
+			drain(t, w, f)
+			must(t, embedqueue.FillCoverage(t.Context(), f.Store))
+			must(t, hold.Release(t.Context()))
+			const held = "Title whose write was in flight at registration"
+			barrier := holdTitle(t, f, held, false)
+			write := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": held})
+			storetest.WaitForLockWaiters(t, barrier, 1)
+			older := registerOlder(t, f)
+			f.start(t, nil)
+			must(t, barrier.Rollback(t.Context()))
+			answered(t, testwait.Receive(t, "the in-flight title to commit", write), http.StatusOK)
+			testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the holder to discard or apply the in-flight write's marks", func() bool {
+				return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+			})
+			before := number(t, f, `select count(*) from search_upkeep_enqueues`)
+			for i := range 1200 {
+				if i%20 == 0 {
+					exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+				}
+				f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
+			}
+			if dropped {
+				testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the holder to apply the writes it saw no closed gate for", func() bool {
+					return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+				})
+			}
+			requireNoMarkLeft(t, f)
+			wrote := number(t, f, `select count(*) from search_upkeep_enqueues`)
+			if !dropped && wrote != before {
+				t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
+			}
+			if dropped && wrote == before {
+				t.Fatal("with the kept triggers dropped the holder applied none of the writes, as if the release before's process had closed the gate")
+			}
+			olderGone(t, f, older)
+			testwait.Eventually(t, "the holder to reactivate", func() bool {
+				g, err := upkeep.ReadGate(t.Context(), f.Pool)
+				must(t, err)
+				return g.On
+			})
+			requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
+			testwait.Eventually(t, "no marks left after reactivation", func() bool {
+				return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+			})
+			requireNoMarkLeft(t, f)
+			requireHeadCounts(t, f)
+			for _, path := range coveragePaths {
+				data := f.request(t, http.MethodGet, path, nil, http.StatusOK)
+				var got model.SearchCoverage
+				must(t, json.Unmarshal(data, &got))
+				if got.Kinds.Issue.Items != 1 || got.Kinds.Issue.Lacking != 1 {
+					t.Fatalf("%s: issue counts = %+v, want one lacking issue", path, got.Kinds.Issue)
+				}
+			}
+			requireItemState(t, f, nil)
+			requireCoverageRoutes(t, f, "")
+		})
 	}
 }
 
+// A keyword mark survives every delete of this issue's marks. With the kept triggers dropped, a live
+// process of the release before closes no gate, so GateOff deletes nothing there and no synthetic
+// count mark is added for it to discard: a batch would apply that mark and break the counts.
 func TestAKeywordMarkSurvivesEveryDeleteOfThisIssue(t *testing.T) {
-	f := openFixture(t, false)
-	f.api(t)
-	w, _ := f.worker(t)
-	exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
-	check := func() {
-		t.Helper()
-		if n := number(t, f, `select count(*) from search_upkeep_marks where source = 'keyword'`); n != 1 {
-			t.Fatalf("%d keyword marks, want 1", n)
-		}
-	}
-	addMarks(t, f, 1)
-	must(t, w.Activate(t.Context()))
-	requireNoMarkLeft(t, f)
-	check()
-	f.create(t, "Worker batch", "")
-	drain(t, w, f)
-	check()
-	addMarks(t, f, 1)
-	registerOlder(t, f)
-	must(t, w.GateOff(t.Context()))
-	requireNoMarkLeft(t, f)
-	check()
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
+			f := openFixture(t, dropped)
+			f.api(t)
+			w, _ := f.worker(t)
+			exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
+			check := func() {
+				t.Helper()
+				if n := number(t, f, `select count(*) from search_upkeep_marks where source = 'keyword'`); n != 1 {
+					t.Fatalf("%d keyword marks, want 1", n)
+				}
+			}
+			addMarks(t, f, 1)
+			must(t, w.Activate(t.Context()))
+			requireNoMarkLeft(t, f)
+			check()
+			f.create(t, "Worker batch", "")
+			drain(t, w, f)
+			check()
+			if !dropped {
+				addMarks(t, f, 1)
+			}
+			older := registerOlder(t, f)
+			must(t, w.GateOff(t.Context()))
+			requireNoMarkLeft(t, f)
+			check()
+			g, err := upkeep.ReadGate(t.Context(), f.Pool)
+			must(t, err)
+			if g.On == !dropped {
+				t.Fatalf("after GateOff beside the release before's process the gate is on %t; want %t", g.On, dropped)
+			}
+			olderGone(t, f, older)
+			if !dropped {
+				must(t, w.Activate(t.Context()))
+			}
+			drain(t, w, f)
+			check()
+			requireItemState(t, f, nil)
+			requireHeadCounts(t, f)
+			requireCoverageRoutes(t, f, "")
+			requireNoMarkLeft(t, f)
 
-	seed := openFixture(t, false)
-	exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
-	bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
-	cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("run dispatch-seed: %v\n%s", err, output)
-	}
-	requireNoMarkLeft(t, seed)
-	if n := number(t, seed, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
-		t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
+			seed := openFixture(t, dropped)
+			exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
+			bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
+			cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("run dispatch-seed: %v\n%s", err, output)
+			}
+			requireNoMarkLeft(t, seed)
+			if n := number(t, seed, `select count(*) from search_upkeep_marks where source='keyword' and key='seed sentinel'`); n != 1 {
+				t.Fatalf("dispatch-seed left %d keyword sentinel marks, want 1", n)
+			}
+		})
 	}
 }
 
