@@ -13,8 +13,9 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control --source CHECKOUT [--kit DIR]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|own-worktree|counter-control|relay-control --source CHECKOUT [--kit DIR]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
+    '  own-worktree:    --expect refused (register_plan refuses the pod task d) or placed (the plan without d runs)' \
     '  counter-control: the counter'\''s own controls' \
     '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request'
 }
@@ -38,7 +39,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect:$probe_pull:$probe_sha" in
-  two-merges:refused:: | counter-control:::) ;;
+  two-merges:refused:: | counter-control::: | own-worktree:refused:: | own-worktree:placed::) ;;
   two-merges:two-merges::) ci_delivery=1 ;;
   relay-control::[1-9]*:*)
     [[ $probe_pull =~ ^[1-9][0-9]*$ && $probe_sha =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
@@ -102,6 +103,8 @@ dispatch_base=
 dispatch_actor=
 rig_path=$PATH
 issue=
+issue_copy=
+daemon_trace=()
 run_dir=
 run_dirs=()
 timeout_hook=
@@ -122,6 +125,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
 . "$root/scripts/e2e/lib/workflow.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/own-worktree-rig.sh
+. "$root/scripts/e2e/lib/own-worktree-rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
@@ -548,7 +553,7 @@ start_daemon() {
 launch_daemon() {
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY "${daemon_trace[@]}" \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
 }
@@ -856,6 +861,10 @@ EOF
 }
 
 start_fixture_dispatch() {
+  if [ "$scenario" = own-worktree ]; then
+    start_scratch_dispatch "$kit/envoy-dispatch" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1
+    return
+  fi
   if [ -z "$ci_delivery" ]; then
     start_scratch_dispatch "$kit/envoy-dispatch"
     return
@@ -1068,7 +1077,11 @@ for package in pi-envoy pi-legion; do
   (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
-case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+case $scenario in
+  counter-control) instructions_for_control ;;
+  own-worktree) own_worktree_instructions; daemon_trace=("GIT_TRACE2_EVENT=$evidence/git-trace2.jsonl") ;;
+  *) instructions_for_work ;;
+esac
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -1336,6 +1349,7 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
 
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
+  own-worktree) begin own-worktree; run_own_worktree; pass ;;
   counter-control) run_counter_control ;;
 esac
 

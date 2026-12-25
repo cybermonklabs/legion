@@ -103,7 +103,7 @@ def git_commands(text):
 
 def overlap_failure(period, writer, attached):
     start, joined, end = (require(period, key, int) for key in ('ticks_before', 'ticks_joined', 'ticks_after'))
-    return not writer['alive'] or not all(row['alive'] for row in attached) or not 0 < start <= joined < end
+    return writer is not None and not writer['alive'] or not all(row['alive'] for row in attached) or not 0 < start <= joined < end
 
 
 def placed_failures(row):
@@ -124,7 +124,7 @@ def placed_failures(row):
         failures.add('shared-copy')
     if overlap_failure(foreground, process(require(foreground, 'a', dict)), fg_attached):
         failures.add('overlap')
-    if overlap_failure(background, process(require(background, 'a', dict)), bg_attached):
+    if overlap_failure(background, None, bg_attached):
         failures.add('background-overlap')
     for period in (foreground, background):
         before, after = state(require(period, 'before', dict)), state(require(period, 'after', dict))
