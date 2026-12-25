@@ -53,11 +53,12 @@ type Owner struct {
 	damaged atomic.Pointer[DamagedError]
 	// accepted is the source sequence of the last checkpoint a batch of this owner committed, 0
 	// before the first, and acceptedStream the identity of ENVOY_NOTIFICATIONS it is a sequence of.
-	accepted       uint64
-	acceptedStream string
-	pending        *progress
-	held           []heldSource
-	floors         map[string]floor
+	accepted            uint64
+	acceptedStream      string
+	committedCheckpoint []byte
+	pending             *progress
+	held                []heldSource
+	floors              map[string]floor
 	// unknown is each field of the checkpoint the owner's next checkpoint replaces that this release
 	// does not know, which every checkpoint the owner writes carries on unchanged, as
 	// listenerwire.FanoutCheckpoint asks of a writer: the checkpoint its acquisition read, or the one
@@ -416,6 +417,50 @@ func (o *Owner) Checkpoint(ctx context.Context) error {
 	return o.commitLocked(ctx)
 }
 
+// PutReadiness commits partition zero's readiness body with its pending checkpoint, or its last
+// committed checkpoint when idle, under the owner's revision.
+func (o *Owner) PutReadiness(ctx context.Context, body []byte) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cfg.Partition != 0 {
+		return errors.New("store: only partition zero puts readiness")
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return err
+	}
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
+	}
+	if o.pending == nil {
+		if len(o.committedCheckpoint) == 0 {
+			return errors.New("store: readiness has no committed checkpoint to carry")
+		}
+		checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](o.committedCheckpoint)
+		if err != nil {
+			return err
+		}
+		o.pending = &progress{
+			checkpoint: o.committedCheckpoint, sourceSeq: checkpoint.SourceSeq, sourceStream: checkpoint.SourceStreamID,
+			state: make(map[string][]byte), head: o.head,
+		}
+	}
+	if len(o.pending.state)+2 > maxBatchMessages {
+		if err := o.commitLocked(ctx); err != nil {
+			return err
+		}
+		o.pending = &progress{
+			checkpoint: o.committedCheckpoint, sourceSeq: o.accepted, sourceStream: o.acceptedStream,
+			state: make(map[string][]byte), head: o.head,
+		}
+	}
+	o.pending.state["readiness"] = body
+	err := o.commitLocked(ctx)
+	if err != nil && o.pending != nil {
+		delete(o.pending.state, "readiness")
+	}
+	return err
+}
+
 func (o *Owner) commitLocked(ctx context.Context) error {
 	if stop := o.stopped.Load(); stop != nil {
 		return stop
@@ -454,6 +499,7 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		o.head = o.pending.head
 	}
 	o.accepted, o.acceptedStream = o.pending.sourceSeq, o.pending.sourceStream
+	o.committedCheckpoint = o.pending.checkpoint
 	o.pending = nil
 	o.commits.add(o.clock.Now(), time.Second, 1)
 	covered := 0

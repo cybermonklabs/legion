@@ -1,0 +1,17 @@
+Control readiness-put-with-unowned-partition skips another partition liveness gate.
+It must fail the named readiness-put observation:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestPartitionZeroPutsTheReadinessKeyEveryFiveMinutesWhileEveryPartitionIsOwned/(missing|stale)$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/readiness.go
++++ b/packages/envoy/internal/fanout/service/readiness.go
+@@ -88,6 +88,10 @@
+ 		if err != nil || nats.Header(owner.Header).Get("KV-Operation") != "" || record.Phase != listenerwire.FanoutPhaseActive {
+ 			return nil, fmt.Errorf("service: partition %d has no active owner: %v", p, err)
+ 		}
++		if p != 0 {
++			body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: listenerwire.PartitionToken(p), Phase: string(record.Phase)})
++			continue
++		}
+ 		liveness, err := s.client.LastBySubject(ctx, live, "$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(p))
+ 		if err != nil {
+ 			return nil, err

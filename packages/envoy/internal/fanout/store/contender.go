@@ -29,6 +29,8 @@ type Config struct {
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
+	// RetirementResendEvery is the minimum interval between retirement retries; zero keeps RetirementResolveEvery.
+	RetirementResendEvery time.Duration
 	// Clock is the clock Run's intervals and the retries of store's own waits run on; nil is
 	// clock.Real.
 	Clock clock.Clock
@@ -570,6 +572,7 @@ func (c *Contender) Activate(ctx context.Context) (_ *Owner, err error) {
 	}
 	if acquired := c.stateRead.checkpoint.value; acquired != nil {
 		owner.unknown = acquired.Unknown
+		owner.committedCheckpoint = c.stateRead.checkpoint.data
 	}
 	return owner, nil
 }

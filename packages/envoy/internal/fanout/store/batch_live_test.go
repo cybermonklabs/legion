@@ -281,3 +281,49 @@ func TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.
 		})
 	}
 }
+
+func TestAnIdleReadinessBatchCarriesTheLastCheckpointAndCannotOutliveItsOwner(t *testing.T) {
+	w := startWorld(t)
+	a, _, _ := w.acquire(t, 0, config(0, holderA))
+	checkpoint, exists := w.checkpoint(t, 0)
+	if !exists {
+		t.Fatal("the active owner's checkpoint is missing")
+	}
+	body := []byte(`{"google":null,"oidc":null,"owner_phases":[{"slot":"0","phase":"active"}],"partitions":1,"service":"envoy-fanout","status":"healthy"}`)
+	var previous uint64
+	for range 2 {
+		if err := a.PutReadiness(testnats.Context(t), body); err != nil {
+			t.Fatalf("put idle readiness: %v", err)
+		}
+		stored, sequence, ok := w.stateAt(t, "readiness")
+		if !ok || !bytes.Equal(stored, body) || sequence <= previous {
+			t.Fatalf("idle readiness is %q at %d after %d; want the next stored batch", stored, sequence, previous)
+		}
+		previous = sequence
+		current, _ := w.checkpoint(t, 0)
+		if current.SourceSeq != checkpoint.SourceSeq || current.SourceStreamID != checkpoint.SourceStreamID {
+			t.Fatalf("idle batch moved the checkpoint from %+v to %+v", checkpoint, current)
+		}
+	}
+	source := w.source(t, 0)
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, source), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.PutReadiness(testnats.Context(t), body); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := w.checkpoint(t, 0); current.SourceSeq != source {
+		t.Fatalf("readiness lost pending checkpoint %d: %+v", source, current)
+	}
+	if err := a.PutReadiness(testnats.Context(t), body); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := w.checkpoint(t, 0); current.SourceSeq != source {
+		t.Fatalf("idle readiness regressed the checkpoint below %d: %+v", source, current)
+	}
+	b, _, _ := w.contender(t, 1, config(0, holderB))
+	takeKey(t, b)
+	if err := a.PutReadiness(testnats.Context(t), body); !errors.Is(err, store.ErrStateWriteRefused) {
+		t.Fatalf("superseded readiness put: %v; want owner-revision refusal", err)
+	}
+}

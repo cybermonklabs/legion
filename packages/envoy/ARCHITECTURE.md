@@ -37,6 +37,8 @@ The five share one module, which pins their dependency versions, and one image; 
   It reads `ENVOY_NOTIFICATIONS`, its own state in `envoy_fanout`, the contexts' records in `envoy_context_records`, the presence and position buckets through a reader durable of each partition, each project's repositories from Cipher and each project's visibility from Dispatch.
   It writes its copies and markers into `ENVOY_MAILBOXES` under both fences of their partition, `notifications.envoy.fanout.owner.<partition>` in `ENVOY_NOTIFICATIONS` and `notifications.envoy.mailbox.fence.<partition>` in `ENVOY_MAILBOXES`; its retirement requests and partition 0's authority and pass records into `ENVOY_NOTIFICATIONS` under the first; and partition 0's leading copy of each pass into `ENVOY_CONTROL`, under partition 0's fence there.
   It creates no stream, bucket or durable: it reads each store it uses at its start and reports a missing one unhealthy, naming it.
+  Readiness is an ownership observation: every partition must have an active owner and fresh liveness naming that owner's holder and term.
+  Partition zero writes that observation in an owner-fenced state batch, carrying its committed checkpoint unchanged when idle, so a readiness tick cannot rewind progress.
 
 - `cmd/fanoutproto` runs either of the two native fan-out benchmark layouts: a notification scan per partition, or one read-once router with partition owners.
   Both use the pure `internal/fanout/protocol` core and `internal/fanout/store` for ownership, destination fences, atomic state checkpoints and recovery.

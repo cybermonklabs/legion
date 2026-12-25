@@ -1051,6 +1051,17 @@ A histogram registered with a maximum also serves `<name>_max`: for each label s
 The probe's `envoy_probe_send_to_receipt_seconds` has one, and the listener's histograms keep their series and serve no maximum.
 The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
 
+## Fan-out readiness
+
+Each fan-out replica publishes a body-free `fanout_ready` report for `envoy-fanout` on the shared readiness lane at startup and every five minutes, but only while every partition has an active owner and fresh liveness.
+The notification uses Envoy's envelope with the report as its payload.
+Partition zero's owner stores the same ownership view as the `readiness` key of `envoy_fanout`, in an atomic state batch conditional on its owner revision.
+An idle tick carries the last committed checkpoint unchanged; a tick with progress carries the pending checkpoint.
+An acquiring, damaged, missing or stale slot prevents the put, and so does a fresh liveness renewal whose holder or term is not the owner key's.
+The writer alone fills the health body's service, partition count and canonical decimal owner-phase list.
+Ownership and public progress readers use the exact readiness key's direct get and enforce the shared freshness and ownership contract.
+The post-deploy reader uses a leader stream-message read and judges the same body by its server-stored time.
+
 ## Restoring fan-out's stores
 
 After a restore of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or `envoy_fanout`, fan-out rebuilds each registered context's mailbox through the restore boundary.

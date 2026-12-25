@@ -298,7 +298,8 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	contender, err := store.NewContender(ctx, conn, store.Config{
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
+		RetirementResendEvery: cfg.RetirementResendEvery,
+		Clock:                 cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
 		Pinned: cfg.Pinned, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
@@ -475,6 +476,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
 		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
+		AbsenceLimit: p.cfg.AbsenceLimit, WakeAfter: p.cfg.WakeAfter,
 	}, state); err != nil {
 		return nil, err
 	}
@@ -703,6 +705,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
 		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
+		AbsenceLimit: p.cfg.AbsenceLimit, WakeAfter: p.cfg.WakeAfter,
 	}, next); err != nil {
 		return err
 	}

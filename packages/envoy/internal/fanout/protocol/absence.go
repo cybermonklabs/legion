@@ -70,7 +70,7 @@ func (p *Partition) Tick(now time.Time) []Write {
 			st.Absence += now.Sub(mark)
 			p.marks[key] = now
 		}
-		if named, owed := p.owed[key]; st.Absence >= AbsenceLimit && (!owed || named != st.Revision) {
+		if named, owed := p.owed[key]; st.Absence >= p.cfg.AbsenceLimit && (!owed || named != st.Revision) {
 			p.owed[key] = st.Revision
 			out = append(out, Write{Kind: WriteRetirement, Session: key.Session, Context: key.Context, Revision: st.Revision})
 		}

@@ -9,6 +9,7 @@ go_library(
         "fault_envoyfanoutfault.go",
         "hooks.go",
         "moveback.go",
+        "readiness.go",
         "service.go",
         "settings.go",
     ],
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire",
@@ -29,6 +31,7 @@ go_library(
         "//packages/envoy/natsurl",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
@@ -52,11 +55,13 @@ go_test(
     ],  # keep
     deps = [
         ":service",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/readiness",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/logtest",

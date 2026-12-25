@@ -52,6 +52,7 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 	built := []struct{ store, key string }{
 		{topology.FanoutStateBucket, fanoutstore.OwnerKey(partition)},
 		{topology.FanoutStateBucket, listenerwire.CheckpointKey(partition)},
+		{topology.FanoutStateBucket, "readiness"},
 		{topology.FanoutStateBucket, fanoutstore.NonceKey(partition, copyID)},
 		{topology.FanoutStateBucket, fanoutstore.NonceKey(partition, markerID)},
 		{topology.FanoutStateBucket, fanoutstore.OwnerKey(listenerwire.RouterSlot)},

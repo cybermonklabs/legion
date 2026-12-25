@@ -1,0 +1,16 @@
+Control readiness-skips-idle-tick commits no idle readiness batch.
+It must fail the idle batch assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAnIdleReadinessBatchCarriesTheLastCheckpointAndCannotOutliveItsOwner$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -431,6 +431,9 @@
+ 	if stop := o.stopped.Load(); stop != nil {
+ 		return stop
+ 	}
++	if o.pending == nil {
++		return nil
++	}
+ 	if o.pending == nil {
+ 		if len(o.committedCheckpoint) == 0 {
+ 			return errors.New("store: readiness has no committed checkpoint to carry")

@@ -323,7 +323,7 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write) 
 // absent reports whether session sid has had no presence for WakeAfter at src's stored time.
 func (p *Partition) absent(sid string, src Source) bool {
 	at, ok := p.state.Presence[sid]
-	return !ok || src.StoredAt.Sub(at) >= WakeAfter
+	return !ok || src.StoredAt.Sub(at) >= p.cfg.WakeAfter
 }
 
 // reorder rebuilds the ascending order of the partition's context keys.

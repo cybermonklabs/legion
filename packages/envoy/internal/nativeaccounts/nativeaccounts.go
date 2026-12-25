@@ -279,8 +279,8 @@ func contextSource(placement Placement) []Crossing {
 //     PrivateWakeLane; and fan-out's part of ENVOY_CONTROL, topology.ControlFanoutPrefix, lane-wide
 //     as the lane's row declares and granted to no user as it stands (FanoutGrant names partition
 //     0's control fence and pass subject there), with the stream's information and the
-//     stored-message reads its leader answers, and none of catch-up's subjects there. No crossing
-//     carries its publish to the shared wake lane, bus.LegionWakeTopic.
+//     stored-message reads its leader answers, and none of catch-up's subjects there; and
+//   - the body-free readiness report on the shared wake lane, bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
 	notifications, mailboxes, control := bus.Stream, native.MailboxStream, topology.ControlStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
@@ -320,6 +320,7 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 		added(from(notifications, OneAnswer,
 			PublicWakeLane,
 			PrivateWakeLane,
+			bus.LegionWakeTopic,
 		)),
 		added([]Crossing{{Into: into, From: placement.Of(control), Subject: topology.ControlFanoutPrefix + ">", Answers: OneAnswer, Ungranted: true}}),
 		added(from(control, OneAnswer,
@@ -413,7 +414,7 @@ func subjects(crossings []Crossing, account string) []string {
 // move-back endpoint under _R_., where nats-server sends the reply of a request that crossed an
 // account's import; and it subscribes to its own inbox prefix, to the route requests and to the
 // move-back endpoint, listenerwire.MoveBackSubject, in its queue group, listenerwire.MoveBackQueue,
-// alone.
+// alone. Its publish on bus.LegionWakeTopic carries only the body-free fanout_ready report.
 func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
 	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
 		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>", serviceImportReplies)
