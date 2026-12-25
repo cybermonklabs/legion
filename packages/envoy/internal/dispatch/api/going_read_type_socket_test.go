@@ -94,6 +94,9 @@ func TestAgentSocketReadTypeMatchesTheRegistry(t *testing.T) {
 	original := entry.Arguments
 	testcleanup.Add(t, func() { entry.Arguments = original })
 	entry.Arguments = append(slices.Clone(original), toolspec.ToolField{Name: planted, Kind: toolspec.ToolFieldNumber, Required: true})
+	if _, err := served.deps.Store.Pool.Exec(t.Context(), "select 1"); err != nil {
+		t.Fatal(err)
+	}
 	changed, _ := readTypeOverSocket(t, client, claim, "issue")
 	if want := (goingTypeTestField{Name: planted, Type: string(toolspec.ToolFieldNumber), Required: true}); !slices.Contains(changed.Fields, want) {
 		t.Errorf("live issue answer = %+v, want newly installed field %+v", changed.Fields, want)
