@@ -240,37 +240,24 @@ function sidewaysScroller(node: HTMLElement): HTMLElement | null {
   return null;
 }
 
-interface ColumnPlace {
-  readonly near: boolean;
-  readonly onScreen: boolean;
-}
-
-function columnPlace(node: HTMLElement): ColumnPlace {
+function nearScreen(node: HTMLElement): boolean {
   const box = node.getBoundingClientRect();
   const clip = sidewaysScroller(node)?.getBoundingClientRect();
   const left = clip?.left ?? 0;
   const right = clip?.right ?? window.innerWidth;
-  const laidOut = box.width > 0 || box.height > 0;
-  const down = box.bottom > 0 && box.top < window.innerHeight;
-  return {
-    near:
-      box.right > left - BOARD_NEAR_SIDEWAYS_PX &&
-      box.left < right + BOARD_NEAR_SIDEWAYS_PX &&
-      box.bottom > -window.innerHeight &&
-      box.top < 2 * window.innerHeight,
-    onScreen: !laidOut || (box.right > left && box.left < right && down),
-  };
+  return (
+    box.right > left - BOARD_NEAR_SIDEWAYS_PX &&
+    box.left < right + BOARD_NEAR_SIDEWAYS_PX &&
+    box.bottom > -window.innerHeight &&
+    box.top < 2 * window.innerHeight
+  );
 }
 
-function useColumnPlace(element: RefObject<HTMLElement | null>): ColumnPlace {
-  const [place, setPlace] = useState<ColumnPlace>({ near: true, onScreen: true });
+function useNearScreen(element: RefObject<HTMLElement | null>): boolean {
+  const [near, setNear] = useState(true);
   const measure = useCallback(() => {
     const node = element.current;
-    if (node === null) return;
-    const now = columnPlace(node);
-    setPlace((before) =>
-      before.near === now.near && before.onScreen === now.onScreen ? before : now
-    );
+    if (node !== null) setNear(nearScreen(node));
   }, [element]);
   useLayoutEffect(measure);
   useEffect(() => {
@@ -290,7 +277,7 @@ function useColumnPlace(element: RefObject<HTMLElement | null>): ColumnPlace {
       window.removeEventListener("resize", schedule);
     };
   }, [measure]);
-  return place;
+  return near;
 }
 
 const BoardColumnView = memo(function BoardColumnView({
@@ -312,7 +299,7 @@ const BoardColumnView = memo(function BoardColumnView({
     ...(lane === undefined ? {} : { lane }),
   });
   const section = useRef<HTMLElement | null>(null);
-  const { near, onScreen } = useColumnPlace(section);
+  const near = useNearScreen(section);
   const { active } = useDndContext();
   const keys = useMemo(() => column.issues.map((issue) => issue.key), [column.issues]);
   const dragged = typeof active?.id === "string" && keys.includes(active.id) ? [active.id] : [];
@@ -324,7 +311,6 @@ const BoardColumnView = memo(function BoardColumnView({
     kept: dragged,
     keys,
     overscan: BOARD_OVERSCAN,
-    reads: onScreen,
   });
   const pending = useRef<{ key: string; scrolled: boolean } | null>(null);
   const mountedCard = (key: string) =>
@@ -334,13 +320,8 @@ const BoardColumnView = memo(function BoardColumnView({
   useEffect(() => {
     if (cells === null) return;
     cells.set(cell, (key) => {
-      if (key === null) {
-        pending.current = null;
-        return;
-      }
       const card = mountedCard(key);
       if (card !== null) {
-        pending.current = null;
         card.focus();
         return;
       }
@@ -690,28 +671,19 @@ export function IssueBoard({
     shown: number;
     move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined };
   } | null>(null);
-  const cellFocus = useRef(new Map<string, (key: string | null) => void>());
-  const focusAsked = useRef<string | null>(null);
-  const askCell = (cell: string, key: string | null) => {
-    const asked = focusAsked.current;
-    if (asked !== null && asked !== cell) cellFocus.current.get(asked)?.(null);
-    focusAsked.current = key === null ? null : cell;
-    cellFocus.current.get(cell)?.(key);
-  };
+  const cellFocus = useRef(new Map<string, (key: string) => void>());
   const focusOwed = useRef<{ status: IssueStatus; laneId: string | null; key: string } | null>(
     null
   );
   const focusCard = (status: IssueStatus, laneId: string | null, key: string) => {
-    const cell = boardCellKey(status, laneId);
     const card = boardNode(`[data-board-card="${CSS.escape(key)}"]`);
     if (card != null) {
       focusOwed.current = null;
-      askCell(cell, null);
       card.focus();
       return;
     }
     focusOwed.current = { key, laneId, status };
-    askCell(cell, key);
+    cellFocus.current.get(boardCellKey(status, laneId))?.(key);
   };
   useEffect(() => {
     const settle = () => {
@@ -737,33 +709,9 @@ export function IssueBoard({
     trigger.focus();
     return document.activeElement === trigger;
   };
-  const cellOfCard = (key: string): { status: IssueStatus; laneId: string | null } | null => {
-    for (const { columns: laneColumns, lane } of boardLanes) {
-      for (const column of laneColumns) {
-        if (column.issues.some((issue) => issue.key === key)) {
-          return { laneId: laneKey(lane), status: column.status };
-        }
-      }
-    }
-    for (const column of columns) {
-      if (column.issues.some((issue) => issue.key === key)) {
-        return { laneId: null, status: column.status };
-      }
-    }
-    return null;
-  };
   const readMoveFocusLoss = (): boolean => {
     const claim = moveFocus.current;
     if (claim === null) return readPriorityLoss();
-    const at = cellOfCard(claim.key);
-    if (at !== null) {
-      const cell = boardCellKey(at.status, at.laneId);
-      if (cell !== claim.cell) {
-        claim.cell = cell;
-        claim.column = laneColumnSelector(at.status, at.laneId);
-        claim.asked = false;
-      }
-    }
     const stands =
       document.activeElement === claim.held || (!claim.held.isConnected && focusOnDocument());
     if (!stands) {
@@ -775,7 +723,7 @@ export function IssueBoard({
     const card = boardNode(`[data-board-card="${claim.key}"]`);
     if (card == null && !claim.asked) {
       claim.asked = true;
-      askCell(claim.cell, claim.key);
+      cellFocus.current.get(claim.cell)?.(claim.key);
     }
     const landing = card ?? rail ?? null;
     if (landing !== null && landing !== document.activeElement) {

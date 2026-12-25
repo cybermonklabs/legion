@@ -5,7 +5,6 @@ export type PagingQuery = "idle" | "fetching" | "paused";
 export type PagingOutcome = "landed" | "failed" | "skipped";
 
 export interface PagingState {
-  readonly of: string | undefined;
   readonly cursor: string | undefined;
   readonly drawn: boolean;
   readonly query: PagingQuery;
@@ -21,7 +20,6 @@ export interface PagingState {
 export type PagingEvent =
   | {
       readonly type: "observed";
-      readonly of: string | undefined;
       readonly drawn: boolean;
       readonly query: PagingQuery;
       readonly cursor: string | undefined;
@@ -35,7 +33,7 @@ export interface PagingStep {
   readonly request: string | undefined;
 }
 
-export function pagingStart(cursor: string | undefined, of?: string): PagingState {
+export function pagingStart(cursor: string | undefined): PagingState {
   return {
     asked: [],
     attempt: 0,
@@ -43,7 +41,6 @@ export function pagingStart(cursor: string | undefined, of?: string): PagingStat
     drawn: false,
     inFlight: undefined,
     inFlightByPress: false,
-    of,
     pressed: undefined,
     query: "idle",
     refused: false,
@@ -54,9 +51,6 @@ export function pagingStart(cursor: string | undefined, of?: string): PagingStat
 function absorb(state: PagingState, event: PagingEvent): PagingState {
   switch (event.type) {
     case "observed": {
-      if (event.of !== state.of) {
-        return { ...pagingStart(event.cursor, event.of), drawn: event.drawn, query: event.query };
-      }
       const moved = event.cursor !== state.cursor;
       if (!moved && !state.waiting && event.drawn === state.drawn && event.query === state.query) {
         return state;

@@ -49,7 +49,6 @@ export interface RowWindowOptions {
   readonly after?: Continuation;
   readonly kept?: readonly string[];
   readonly enabled?: boolean;
-  readonly reads?: boolean;
 }
 
 export const MOST_KEPT_ROWS = 3;
@@ -97,7 +96,6 @@ export function useRowWindow({
   kept,
   keys,
   overscan = WINDOW_OVERSCAN,
-  reads = true,
   scroller,
 }: RowWindowOptions): RowWindowModel {
   const [margin, setMargin] = useState(0);
@@ -170,16 +168,14 @@ export function useRowWindow({
   });
 
   const visibleEnd = virtualizer.range?.endIndex;
-  const readAhead =
-    enabled && reads && visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
-  const paging = useRef(pagingStart(after?.cursor, after?.live.key));
+  const readAhead = enabled && visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
+  const paging = useRef(pagingStart(after?.cursor));
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const latest = useRef(after);
   latest.current = after;
-  const committed = useRef<{ drawn: boolean; cursor: string | undefined; of: string | undefined }>({
+  const committed = useRef<{ drawn: boolean; cursor: string | undefined }>({
     cursor: undefined,
     drawn: false,
-    of: undefined,
   });
   const send = useCallback(function send(event: PagingEvent): void {
     const before = paging.current;
@@ -201,24 +197,19 @@ export function useRowWindow({
   }, []);
   const observe = useCallback(
     function observe(): void {
-      const of = latest.current?.live.key;
       const live = latest.current?.live.read();
       if (live === undefined) return;
-      const drawn =
-        committed.current.drawn &&
-        committed.current.of === of &&
-        committed.current.cursor === live.cursor;
+      const drawn = committed.current.drawn && committed.current.cursor === live.cursor;
       const seen = paging.current;
       if (
         !seen.waiting &&
-        of === seen.of &&
         drawn === seen.drawn &&
         live.query === seen.query &&
         live.cursor === seen.cursor
       ) {
         return;
       }
-      send({ cursor: live.cursor, drawn, of, query: live.query, type: "observed" });
+      send({ cursor: live.cursor, drawn, query: live.query, type: "observed" });
     },
     [send]
   );
@@ -231,7 +222,7 @@ export function useRowWindow({
     if (after === undefined) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
-    committed.current = { cursor: after.cursor, drawn, of: after.live.key };
+    committed.current = { cursor: after.cursor, drawn };
     observe();
   });
 
@@ -260,13 +251,7 @@ export function useRowWindow({
     paging: {
       press: () => {
         const live = latest.current?.live.read();
-        if (
-          live === undefined ||
-          committed.current.of !== latest.current?.live.key ||
-          committed.current.cursor !== live.cursor
-        ) {
-          return;
-        }
+        if (live === undefined || committed.current.cursor !== live.cursor) return;
         observe();
         send({ type: paging.current.refused ? "retry" : "show-more" });
       },
