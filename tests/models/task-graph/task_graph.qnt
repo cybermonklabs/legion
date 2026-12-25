@@ -5,8 +5,10 @@
 /// owns task status and its agents; agents report to Dispatch; the daemon reads the current plans
 /// and reports from Dispatch and starts the agents that should exist. Rule 13 (brief version 28):
 /// it learns of each change from Dispatch's events, decides from a snapshot that holds every change
-/// it reads, and at boot subscribes, then lists each issue. README.md names each rule, fault and
-/// property. RULES holds the rules in force: a mutant leaves one out.
+/// it reads, and at boot subscribes, then lists each issue. Brief version 34: each issue has its own
+/// worker and snapshot, and a change of an issue also makes each issue that waits for it read again
+/// (WAKE). README.md names each rule, fault and property. RULES holds the rules in force: a mutant
+/// leaves one out.
 module task_graph {
   const RULES: Set[str]
   const MAX_FAULTS: int
@@ -38,8 +40,9 @@ module task_graph {
   type Report = { task: str, round: int, pass: bool, names: Set[str] }
   type Proc = { task: str, round: int, id: int }
   /// Rule 13, boot: Dispatch's event of a change of issue i: the issue's own revision after the
-  /// change, and the project-wide event number g.
-  type Event = { issue: str, rev: int, g: int }
+  /// change, and the project-wide event number g. `reader` is the issue whose worker the receiver
+  /// hands it to: i itself, and (WAKE) each issue that waits for i.
+  type Event = { issue: str, rev: int, g: int, reader: str }
 
   type State = {
     // Dispatch
@@ -78,7 +81,7 @@ module task_graph {
     inbox: Set[Event],             // events the daemon received and has not handled; handled in any order
     subscribed: bool,              // memory: the daemon's subscription is live
     listed: Set[str],              // memory: the issues it listed since it last subscribed
-    known: str -> int,             // memory: the issue revision of its latest snapshot of each issue, or -1
+    known: str -> (str -> int),    // memory: for each issue's worker, the revision of each issue in its latest snapshot, or -1
     maxSeen: int,                  // memory, OWNREV removed: the highest event number it has seen
     faults: int,
   }
@@ -103,13 +106,23 @@ module task_graph {
   pure def pick(ps: Set[Proc]): Proc =
     ps.fold({ task: "", round: -1, id: -1 }, (a, p) => if (a.id < 0 or p.id < a.id) p else a)
 
+  /// The issues whose state the decisions of issue w's worker read: w, and every issue that the
+  /// decisions about w's tasks read.
+  pure def readsOfIssue(st: State, w: str): Set[str] =
+    Set(w).union(st.needs.keys().filter(t => issueOf(t) == w).map(t => readsOf(st, t)).flatten())
+  /// The other issues whose worker reads issue i: the issues whose tasks wait for a task of i or for
+  /// i, that are blocked by i, or that wait for i's parent.
+  pure def waitersOf(st: State, i: str): Set[str] = ISSUES.filter(w => w != i and readsOfIssue(st, w).contains(i))
   /// Rule 13: a change of issue i that Dispatch commits raises i's own revision and the project's
-  /// event number; a subscribed daemon receives the event.
-  pure def bump(st: State, i: str): State = {
+  /// event number; a subscribed daemon receives the event and hands it to i's worker. WAKE (brief
+  /// version 34): also to the worker of each issue that waits for i. Without WAKE only a change of
+  /// parent makes another issue read again (`applyEdit` raises both issues of a parent edit).
+  def bump(st: State, i: str): State = {
     val r = st.irev.get(i) + 1
     val g = st.gseq + 1
-    { ...st, irev: st.irev.set(i, r), gseq: g,
-      inbox: if (st.subscribed) st.inbox.union(Set({ issue: i, rev: r, g: g })) else st.inbox }
+    val st1 = { ...st, irev: st.irev.set(i, r), gseq: g }
+    val readers = Set(i).union(if (on("WAKE")) waitersOf(st1, i) else Set())
+    { ...st1, inbox: if (st.subscribed) st.inbox.union(readers.map(w => { issue: i, rev: r, g: g, reader: w })) else st.inbox }
   }
   /// The issues whose state the daemon's decision about t reads: t's own issue, the issue of each
   /// task t needs, each issue t waits for and that issue's children, and the issues t's issue is
@@ -119,10 +132,14 @@ module task_graph {
       .union(st.blockedBy.filter(b => b._1 == issueOf(t)).map(b => b._2))
     direct.union(st.parents.filter(p => direct.contains(p._2)).map(p => p._1))
   }
-  /// Rule 7 and 13: the daemon decides about t only from a snapshot that holds every change of the
-  /// issues it reads. A change it never learns of leaves it waiting for good (P3 fails).
-  pure def currentFor(st: State, t: str): bool = readsOf(st, t).forall(j => st.known.get(j) == st.irev.get(j))
-  pure def currentIssue(st: State, i: str): bool = st.known.get(i) == st.irev.get(i)
+  /// Rule 7 and 13: the worker of t's issue decides about t only from a snapshot that holds every
+  /// change of the issues it reads. A change it never learns of leaves it waiting for good (P3 fails).
+  pure def currentFor(st: State, t: str): bool =
+    readsOf(st, t).forall(j => st.known.get(issueOf(t)).get(j) == st.irev.get(j))
+  pure def currentIssue(st: State, i: str): bool = st.known.get(i).get(i) == st.irev.get(i)
+  /// Issue w's worker reads its current snapshot: the current revision of every issue it reads.
+  pure def readSnap(st: State, w: str): State =
+    { ...st, known: st.known.set(w, ISSUES.mapBy(j => st.irev.get(j))) }
 
   // ---- the daemon's reading of Dispatch ----
 
@@ -228,7 +245,7 @@ module task_graph {
       (if (on("SUBFIRST")) st.subscribed else not(st.subscribed))
     // The events that arrive while the daemon lists an issue wait until that issue is listed.
     else if (mv.kind == "deliver")
-      st.up and (t == "A" or t == "Y") and st.listed.contains(issueOf(t)) and st.inbox.exists(e => e.issue == issueOf(t))
+      st.up and (t == "A" or t == "Y") and st.listed.contains(issueOf(t)) and st.inbox.exists(e => e.reader == issueOf(t))
     // Rule 13: one read per issue; A names issue I and Y names issue X.
     else if (mv.kind == "read")
       st.up and (t == "A" or t == "Y") and currentIssue(st, issueOf(t)) and freshOf(st, issueOf(t)) != Set()
@@ -361,18 +378,19 @@ module task_graph {
     // listing's project-wide event number as the highest it has seen.
     else if (mv.kind == "list") {
       val j = issueOf(t)
-      { ...st, listed: st.listed.union(Set(j)), known: st.known.set(j, st.irev.get(j)),
+      { ...readSnap(st, j), listed: st.listed.union(Set(j)),
         maxSeen: if (st.gseq > st.maxSeen) st.gseq else st.maxSeen }
     }
-    // An event of issue j makes the daemon read j's current snapshot if it is newer than what it
-    // holds. OWNREV: newer means a higher revision of j than its snapshot of j; without OWNREV, a
-    // higher event number than any it has seen.
+    // Issue j's worker takes every event handed to it (rule 13: notices that only say "read again"
+    // are merged) and reads its current snapshot if any of them is newer than what it holds.
+    // OWNREV: newer means a higher revision of the changed issue than in the worker's snapshot;
+    // without OWNREV, a higher event number than any the daemon has seen.
     else if (mv.kind == "deliver") {
       val j = issueOf(t)
-      val e = oldestEvent(st, j)
-      val isNew = if (on("OWNREV")) e.rev > st.known.get(j) else e.g > st.maxSeen
-      { ...st, inbox: st.inbox.exclude(Set(e)), known: if (isNew) st.known.set(j, st.irev.get(j)) else st.known,
-        maxSeen: if (e.g > st.maxSeen) e.g else st.maxSeen }
+      val es = st.inbox.filter(e => e.reader == j)
+      val top = es.fold(st.maxSeen, (m, e) => if (e.g > m) e.g else m)
+      val st1 = if (es.exists(e => isNewEv(st, e))) readSnap(st, j) else st
+      { ...st1, inbox: st.inbox.exclude(es), maxSeen: top }
     }
     else if (mv.kind == "read") { ...st, applied: st.applied.union(freshOf(st, issueOf(t))) }
     else if (mv.kind == "settle") settle(st, t)
@@ -397,14 +415,21 @@ module task_graph {
   }
 
   /// The architect's new version: each told-of wait on a removed task is dropped (M needs T alone).
-  pure def architectEdit(st: State): State = {
+  def architectEdit(st: State): State = {
     val needs2 = st.needs.keys().mapBy(t =>
       needsOf(st, t).exclude(st.notices.filter(w => w._1 == t).map(w => w._2)))
     st.notices.map(w => issueOf(w._1)).fold({ ...st, needs: needs2, version: st.version + 1, notices: Set() },
       (x, i) => bump(x, i))
   }
-  pure def oldestEvent(st: State, j: str): Event =
-    st.inbox.filter(e => e.issue == j).fold({ issue: "", rev: -1, g: -1 }, (a, e) => if (a.g < 0 or e.g < a.g) e else a)
+  /// Whether handling event e makes its worker read again, by the comparison the daemon uses.
+  def isNewEv(st: State, e: Event): bool =
+    if (on("OWNREV")) e.rev > st.known.get(e.reader).get(e.issue) else e.g > st.maxSeen
+
+  /// For the scripted runs written before rule 13's boot: each worker takes the events handed to it
+  /// at once.
+  def drained(st: State): State =
+    ["A", "Y"].foldl(st, (x, t) => if (canMove(x, { kind: "deliver", task: t })) applyMove(x, { kind: "deliver", task: t }) else x)
+  action drain: bool = s' = drained(s)
 
   // ---- P3: a pure bounded run with no more faults ----
 
@@ -438,7 +463,7 @@ module task_graph {
   /// The daemon crashes: it loses its memory, also its subscription, its listing and its snapshots.
   pure def crashedD(st: State): State =
     { ...st, up: false, inflight: Set(), subscribed: false, listed: Set(), inbox: Set(),
-      known: ISSUES.mapBy(i => -1), maxSeen: -1, faults: st.faults + 1 }
+      known: ISSUES.mapBy(i => ISSUES.mapBy(j => -1)), maxSeen: -1, faults: st.faults + 1 }
   action crashDaemon = all { s.up, s' = crashedD(s) }
 
   /// Rule 13: the daemon's connection to Dispatch's events drops (a reconnect), or it finds a gap in
@@ -467,7 +492,7 @@ module task_graph {
 
   /// A report arrives again: a duplicate, or late from a replaced agent (the oldest one sent). A
   /// duplicate changes nothing, so Dispatch sends no event for it.
-  pure def redelivered(st: State, t: str): State = {
+  def redelivered(st: State, t: str): State = {
     val rs = st.sent.filter(r => r.task == t)
     val st2 = { ...st, reports: store(st.reports, oldest(rs)), faults: st.faults + 1 }
     if (st2.reports != st.reports) bump(st2, issueOf(t)) else st2
@@ -553,13 +578,13 @@ module task_graph {
     if (st.needs.keys().contains(t)) st.needs.set(t, st.needs.get(t).union(Set(n))) else st.needs
   /// Each edit is a change of the issues it names: a link to a parent changes the child and the
   /// parent (rule 13: both read again).
-  pure def applyEdit(st: State, e: str): State =
+  def applyEdit(st: State, e: str): State =
     if (e == "wI") bump({ ...st, needs: addTo(st, "B", "X"), version: st.version + 1 }, "I")
     else if (e == "wX") bump({ ...st, needs: addTo(st, "Y", "B"), version: st.version + 1 }, "X")
     else if (e == "nI") bump({ ...st, needs: addTo(st, "B", "A"), version: st.version + 1 }, "I")
     else if (e == "bIX") bump({ ...st, blockedBy: st.blockedBy.union(Set(("I", "X"))), version: st.version + 1 }, "I")
     else bump(bump({ ...st, parents: st.parents.union(Set(("I", "X"))), version: st.version + 1 }, "I"), "X")
-  pure def loopAfter(st: State, e: str): bool = {
+  def loopAfter(st: State, e: str): bool = {
     val st2 = applyEdit(st, e)
     loopIn(st2.needs, st2.blockedBy, st2.parents)
   }
@@ -595,7 +620,8 @@ module task_graph {
     waiting: Set(), ciOrig: Map(), briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
     began: Map(), sent: Set(), accepted: Set(), merged: false, notices: Set(), mergeOk: true,
     blockedBy: Set(), parents: Set(), pend: EDITS.mapBy(e => -1),
-    irev: ISSUES.mapBy(i => 0), gseq: 0, inbox: Set(), subscribed: true, listed: ISSUES, known: ISSUES.mapBy(i => 0),
+    irev: ISSUES.mapBy(i => 0), gseq: 0, inbox: Set(), subscribed: true, listed: ISSUES,
+    known: ISSUES.mapBy(i => ISSUES.mapBy(j => 0)),
     maxSeen: 0, faults: 0,
   }
 
@@ -726,7 +752,14 @@ module task_graph {
   /// is in its snapshot of i or still on its way: some event of i it has not handled would make it
   /// read i again (by the comparison the daemon uses).
   val p9 = ISSUES.forall(i => not(s.up and s.subscribed and s.listed.contains(i)) or currentIssue(s, i) or
-    s.inbox.exists(e => e.issue == i and (if (on("OWNREV")) e.rev > s.known.get(i) else e.g > s.maxSeen)))
+    s.inbox.exists(e => e.reader == i and isNewEv(s, e)))
+
+  /// P10 (WAKE, brief version 34): once the daemon is up, subscribed and has listed issue i, every
+  /// change of each issue that i's decisions read (i itself, and the issues its tasks wait for or it
+  /// is blocked by) is in i's snapshot or still on its way to i's worker.
+  val p10 = ISSUES.forall(i => not(s.up and s.subscribed and s.listed.contains(i)) or
+    readsOfIssue(s, i).forall(j => s.known.get(i).get(j) == s.irev.get(j)) or
+    s.inbox.exists(e => e.reader == i and isNewEv(s, e)))
 
   /// A witness that the model can merge at all.
   val mergedWitness = not(s.merged)
