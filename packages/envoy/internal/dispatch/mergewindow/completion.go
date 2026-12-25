@@ -710,9 +710,20 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			break
 		}
 	}
+	replays := func(h *headJudgement, m int) bool {
+		j := h.judged[m]
+		return !j.unanswered && !j.settledBaseConflict() && (w.readiness[h.members[m]].Fact != UnreadChecks || j.kind != NotJudged)
+	}
 	for k := range judged {
 		h := &judged[k]
-		if h.queued >= 0 || h.kept || !slices.ContainsFunc(h.judged, func(j judgement) bool { return !j.settledBaseConflict() }) {
+		if h.queued >= 0 || h.kept {
+			continue
+		}
+		start := 0
+		for start < len(h.members) && !replays(h, start) {
+			start++
+		}
+		if start == len(h.members) {
 			continue
 		}
 		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
@@ -721,10 +732,11 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			continue
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
-		for m, i := range h.members {
-			if h.judged[m].unanswered || h.judged[m].settledBaseConflict() || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
+		for m := start; m < len(h.members); m++ {
+			if !replays(h, m) {
 				continue
 			}
+			i := h.members[m]
 			var subjectFacts facts
 			if !w.strictQueueUnread[i] {
 				w.addUnreadRanks(&subjectFacts, []int{i}, false)
@@ -746,7 +758,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					if j := slices.Index(wh.members, i); j >= 0 {
 						verdict := wh.judged[j]
 						if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
-							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
+							verdict = judgement{kind: NotJudged, unread: subjectFacts, ownFacts: ownSubjectUnread}
 						}
 						classes[k] = completionClass(verdict.kind)
 						if k == 0 {

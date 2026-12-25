@@ -1330,7 +1330,10 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	})
 }
 
-func TestTesterStaleUpperWithConflictingLowerIsNotJudged(t *testing.T) {
+// TestAStaleUpperLayerAboveALowerThatConflictsWithMainIsNotJudged: an upper layer whose commit does
+// not hold its lower layer's current commit is not judged, although that lower layer conflicts with
+// main.
+func TestAStaleUpperLayerAboveALowerThatConflictsWithMainIsNotJudged(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.GitHub.ServePullReads()
@@ -1509,7 +1512,7 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: "the Dispatch issue of #3"}}}
 		requireKind(t, oneLayer(t, s), 2, mergewindow.ConflictsWithBase, "")
 	})
-	shared := func(peer mergewindow.DeliveryRank) mergewindow.Evaluation {
+	shared := func(peer mergewindow.DeliveryRank, conflictingLowers []string, change func(*mergewindow.Snapshot)) mergewindow.Evaluation {
 		top := atHead("hU")
 		s := window(
 			pull(6, issueAt("ACME", 20), layerOf(5, "main")),
@@ -1520,15 +1523,18 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 			pull(9, issueAt("ACME", 5)),
 			pull(3, peer),
 		)
+		change(&s)
 		a := answer(s, edge{headOf(6), headOf(3)}, edge{headOf(6), headOf(5)}, edge{headOf(7), headOf(3)}, edge{headOf(7), headOf(5)})
 		for key, given := range a {
-			if key.Head == "hU" && (key.Below == headOf(6) || key.Below == headOf(7)) {
+			if key.Head == "hU" && slices.Contains(conflictingLowers, key.Below) {
 				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
 				a[key] = given
 			}
 		}
 		return mergewindow.Evaluate(s, a)
 	}
+	both, one := []string{headOf(6), headOf(7)}, []string{headOf(6)}
+	uncapped := func(*mergewindow.Snapshot) {}
 	for _, row := range []struct {
 		name string
 		rank mergewindow.DeliveryRank
@@ -1537,7 +1543,7 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		{"a head two runs that conflict with main share, with the peer read below them", issueAt("ACME", 50)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			e := shared(row.rank)
+			e := shared(row.rank, both, uncapped)
 			requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "")
 			requireKind(t, e.Heads, 4, mergewindow.ConflictsWithBase, "")
 			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
@@ -1548,8 +1554,21 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		})
 	}
 	t.Run("a head two runs that conflict with main share, with the peer read above them", func(t *testing.T) {
-		e := shared(issueAt("ACME", 10))
-		requireKind(t, e.Heads, 1, mergewindow.Held, "", 3)
+		requireKind(t, shared(issueAt("ACME", 10), both, uncapped).Heads, 1, mergewindow.Held, "", 3)
+	})
+	t.Run("a head whose top run alone conflicts with main, while a peer owes the read of its link", func(t *testing.T) {
+		requireKind(t, shared(owed(3), one, uncapped).Heads, 4, mergewindow.NotJudged, "")
+	})
+	t.Run("a head whose top run alone conflicts with main, with the peer read above them", func(t *testing.T) {
+		requireKind(t, shared(issueAt("ACME", 10), one, uncapped).Heads, 1, mergewindow.Held, "", 3)
+	})
+	t.Run("a head whose top run alone conflicts with main, with the peer read below them and the queue cap full", func(t *testing.T) {
+		full := func(s *mergewindow.Snapshot) {
+			s.PullRequests = append(s.PullRequests, queuedPulls(20)...)
+			s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+			s.QueueCap, s.Queue = 1, inQueue(20)
+		}
+		requireKind(t, shared(issueAt("ACME", 50), one, full).Heads, 4, mergewindow.WaitsForLayer, "")
 	})
 }
 
