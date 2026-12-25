@@ -10,9 +10,9 @@
 // go to stderr. Lake writes absolute paths into its metadata (traces, module setup files, response
 // files), so the exported .lake has the scratch root, the toolchain and the execution root replaced
 // by markers in those files alone, and a fault's build puts its own paths back before it starts
-// from that tree. A fault's audit runs after every source is put back to its unpatched bytes, so
-// the axioms script and what it reads are the library build's, while the build it audits is the
-// patch's.
+// from that tree. A fault's audit runs in a second tree of the unpatched sources that holds the
+// patched build's .lake, so the axioms script and every file it can read are the library build's,
+// while the build it audits is the patch's.
 package main
 
 import (
@@ -292,6 +292,7 @@ func (t *tree) noDependencies() error {
 			Packages    []struct {
 				Name string `json:"name"`
 				Type string `json:"type"`
+				Dir  string `json:"dir"`
 			} `json:"packages"`
 		}
 		if err := json.Unmarshal(data, &manifest); err != nil {
@@ -300,6 +301,9 @@ func (t *tree) noDependencies() error {
 		for _, p := range manifest.Packages {
 			if p.Type != "path" {
 				return fmt.Errorf("lake-manifest.json requires the %s package %s, which the build may not fetch; stage its sources as srcs and require it by path", p.Type, p.Name)
+			}
+			if err := t.stagedDirectory(p.Dir); err != nil {
+				return fmt.Errorf("lake-manifest.json requires the path package %s from %q: %w", p.Name, p.Dir, err)
 			}
 		}
 		packages = cmp.Or(manifest.PackagesDir, packages)
@@ -322,20 +326,54 @@ func (t *tree) scrub(text string) string {
 	return text
 }
 
-func (t *tree) restore() error {
-	for _, input := range t.inputs {
-		data, err := os.ReadFile(input.Path)
+func (t *tree) stagedDirectory(dir string) error {
+	if dir == "" || filepath.IsAbs(dir) {
+		return errors.New("its directory is not a path from the package")
+	}
+	sources, err := filepath.EvalSymlinks(filepath.Join(t.root, "src"))
+	if err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(t.dir, dir))
+	if err != nil {
+		return errors.New("no staged source lies in its directory; stage its sources as srcs")
+	}
+	if rel, err := filepath.Rel(sources, real); err != nil || !filepath.IsLocal(rel) {
+		return errors.New("its directory lies outside the staged sources")
+	}
+	return nil
+}
+
+func copyTree(src, dest string) error {
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if verdict.SHA256(data) != input.SHA256 {
-			return fmt.Errorf("%s changed while the action ran", input.Path)
-		}
-		if err := os.WriteFile(filepath.Join(t.root, "src", input.Path), data, 0o644); err != nil {
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		target := filepath.Join(dest, rel)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			return os.MkdirAll(target, 0o755)
+		case entry.Type()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm()|0o200)
+	})
 }
 
 var printedTheorem = regexp.MustCompile(`(?m)^'([^'\n]+)' (?:depends on axioms|does not depend on any axioms)`)
@@ -665,12 +703,21 @@ func fault(ctx context.Context, args []string, stderr io.Writer, record bool) er
 	if result.Status != verdict.Pass {
 		fault_.Stage, fault_.Verdict = "build", verdict.Fault(verdict.TheoremBuild(built, result, *theorem))
 	} else {
-		if err := t.restore(); err != nil {
+		clean, err := newTree(*lake, *bash, library.Package, srcs, stderr)
+		if err != nil {
 			return err
 		}
-		axioms := t.axioms(ctx, library.AxiomsScript)
+		defer clean.remove()
+		if digest := verdict.InputsDigest(clean.inputs); digest != library.InputsSHA256 {
+			return fmt.Errorf("the audit's sources (sha256 %s) are not the library build's (sha256 %s)", digest, library.InputsSHA256)
+		}
+		if err := copyTree(filepath.Join(t.dir, ".lake"), filepath.Join(clean.dir, ".lake")); err != nil {
+			return err
+		}
+		axioms := clean.axioms(ctx, library.AxiomsScript)
 		fmt.Fprint(t.stderr, axioms.Text, axioms.Stderr)
 		fault_.Stage, fault_.Verdict = "axioms", verdict.Fault(verdict.Axioms(axioms, *theorem))
+		fault_.Verdict.Detail = clean.scrub(fault_.Verdict.Detail)
 	}
 	fault_.Verdict.Trace = ""
 	fault_.Verdict.Detail = t.scrub(fault_.Verdict.Detail)

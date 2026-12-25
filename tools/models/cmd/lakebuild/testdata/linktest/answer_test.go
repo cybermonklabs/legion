@@ -13,7 +13,14 @@ func TestTheLinkedLeanArchiveAnswers(t *testing.T) {
 }
 
 func TestTheGoCopyAgreesWithTheLinkedLean(t *testing.T) {
+	inputs := Inputs()
+	if len(inputs) == 0 {
+		t.Fatal("inputs.txt holds no input")
+	}
 	for n := uint32(0); n < 1000; n += 7 {
+		inputs = append(inputs, n)
+	}
+	for _, n := range inputs {
 		if got, want := GoAnswer(n), Answer(n); got != want {
 			t.Fatalf("GoAnswer(%d) = %d, the Lean copy answers %d", n, got, want)
 		}

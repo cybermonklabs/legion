@@ -194,6 +194,34 @@ func TestFaultThatChangesOnlyTheAuditDriverIsNotCaught(t *testing.T) {
 	}
 }
 
+func TestFaultThatBreaksADefinitionOnTheTheoremsLineIsNotCaught(t *testing.T) {
+	f, stderr := realFault(t, "same-line-def", 1)
+	if f.Caught() || f.Stage != "build" || !strings.Contains(stderr, "planted fault same-line-def was not caught: build error in Fixture/Proofs.lean:5, which lies in no theorem") {
+		t.Errorf("fault verdict %+v\n%s", f.Verdict, stderr)
+	}
+}
+
+func TestFaultThatBreaksAnIndentedDefinitionIsNotCaught(t *testing.T) {
+	f, stderr := realFault(t, "indented-def", 1)
+	if f.Caught() || f.Stage != "build" || !strings.Contains(stderr, "planted fault indented-def was not caught: build error in Fixture/Proofs.lean:6, which lies in no theorem") {
+		t.Errorf("fault verdict %+v\n%s", f.Verdict, stderr)
+	}
+}
+
+func TestFaultThatAddsAFileTheAuditReadsIsNotCaught(t *testing.T) {
+	srcs := executionRoot(t, map[string]string{"axioms.sh": "#!/usr/bin/env bash\nset -euo pipefail\ncd \"$1\"\nif [ -f override ]; then cat override; else lake env lean Axioms.lean; fi\n"})
+	override := fixturePackage + "/override"
+	write(t, filepath.Join(faultsDir, "added-override.patch"), "diff --git a/"+override+" b/"+override+"\nnew file mode 100644\n--- /dev/null\n+++ b/"+override+"\n@@ -0,0 +1 @@\n+'Fixture.answer_adds' depends on axioms: [sorryAx]\n", 0o644)
+	lake := fakeLake(t, "Build completed successfully.\n", 0)
+	answer(t, lake, "axioms", "'Fixture.answer_adds' does not depend on any axioms\n")
+	lib := library(t, lake, srcs)
+	var stderr bytes.Buffer
+	if code := run(t.Context(), faultArgs(t, lake, lib, "added-override", filepath.Join(t.TempDir(), "v.json"), srcs), &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), "planted fault added-override was not caught: fault escaped: Fixture.answer_adds axioms: none") {
+		t.Fatalf("lakebuild fault exited %d:\n%s", code, stderr.String())
+	}
+}
+
 func TestFaultVerdictHoldsNoMachinePath(t *testing.T) {
 	lake, lib, srcs := fakeLibrary(t, "'Fixture.answer_adds' does not depend on any axioms\n")
 	answer(t, lake, "axioms", "error: @PWD@/Axioms.lean:2:0: unknown constant\n")

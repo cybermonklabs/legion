@@ -26,6 +26,8 @@ _LEAN_BUILD_TESTS = [
 
 _LEAN_FAULT_TESTS = {
     "lakebuild_lean_fault_comment_test": "TestFaultOfACommentOnlyPatchIsNotCaughtAndNamed",
+    "lakebuild_lean_fault_indented_test": "TestFaultThatBreaksAnIndentedDefinitionIsNotCaught",
+    "lakebuild_lean_fault_line_test": "TestFaultThatBreaksADefinitionOnTheTheoremsLineIsNotCaught",
     "lakebuild_lean_fault_definition_test": "TestFaultThatBreaksALaterDefinitionIsNotCaught",
     "lakebuild_lean_fault_namespace_test": "TestFaultThatBreaksTheSameNameInAnotherNamespaceIsNotCaught",
     "lakebuild_lean_fault_sorry_test": "TestFaultThatProvesBySorryIsCaughtByTheAxioms",
@@ -34,6 +36,7 @@ _LEAN_FAULT_TESTS = {
 
 _FAULT_TESTS = [
     "TestFaultOfATheoremWhoseUnpatchedAuditFailsCannotBeJudged",
+    "TestFaultThatAddsAFileTheAuditReadsIsNotCaught",
     "TestFaultRefusesSourcesOtherThanTheLibrarys",
     "TestFaultTheBuildFailsElsewhereIsNoResult",
     "TestFaultTheBuildPassesIsUncaughtUnlessTheAxiomsFail",

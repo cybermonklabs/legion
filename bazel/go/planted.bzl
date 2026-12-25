@@ -71,3 +71,23 @@ patched_files = rule(
         "fault": attr.string(doc = "the fault's manifest name, this target's name by default"),
     },
 )
+
+def _patched_subset_impl(ctx):
+    copies = {}
+    for f in ctx.files.tree:
+        copies[f.short_path.removeprefix(ctx.attr.tree.label.package + "/" + ctx.attr.tree.label.name + "/")] = f
+    picked = []
+    for f in ctx.files.files:
+        if f.short_path not in copies:
+            fail("%s: %s holds no patched copy of %s" % (ctx.label, ctx.attr.tree.label, f.short_path))
+        picked.append(copies[f.short_path])
+    return [DefaultInfo(files = depset(picked))]
+
+patched_subset = rule(
+    implementation = _patched_subset_impl,
+    doc = "The patched copies, from a patched_files tree, of the files given, in their order.",
+    attrs = {
+        "tree": attr.label(mandatory = True),
+        "files": attr.label_list(mandatory = True, allow_files = True),
+    },
+)

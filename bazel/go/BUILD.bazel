@@ -18,12 +18,6 @@ exports_files(
     ],
 )
 
-# keep
-exports_files(
-    ["planted-faults-test.sh"],
-    visibility = ["//visibility:public"],
-)
-
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
@@ -192,6 +186,7 @@ go_sdk_command(
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//tools/models:__subpackages__",
     ],
 )
 

@@ -273,6 +273,26 @@ func TestBuildRefusesAPackageInTheManifestsPackagesDir(t *testing.T) {
 	}
 }
 
+func TestBuildRefusesAPathDependencyItDidNotStage(t *testing.T) {
+	for dir, want := range map[string]string{
+		strings.Repeat("../", 7): "its directory lies outside the staged sources",
+		"vendor/dep":             "no staged source lies in its directory",
+		"/opt/dep":               "its directory is not a path from the package",
+	} {
+		t.Run(dir, func(t *testing.T) {
+			srcs := executionRoot(t, nil)
+			manifest := filepath.Join(fixturePackage, "lake-manifest.json")
+			write(t, manifest, `{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [{"type": "path", "name": "dep", "dir": "`+dir+`"}]}`, 0o644)
+			lake := fakeLake(t, "Build completed successfully.\n", 0)
+			var stderr bytes.Buffer
+			if code := run(t.Context(), buildArgs(t, lake, filepath.Join(t.TempDir(), "v.json"), append(srcs, manifest)), &stderr); code != 2 ||
+				!strings.Contains(stderr.String(), "lake-manifest.json requires the path package dep from") || !strings.Contains(stderr.String(), want) {
+				t.Fatalf("lakebuild build exited %d:\n%s", code, stderr.String())
+			}
+		})
+	}
+}
+
 func TestExportAndImportRelocateOnlyLakeMetadata(t *testing.T) {
 	scratch := t.TempDir()
 	tree := func(root string) *tree {

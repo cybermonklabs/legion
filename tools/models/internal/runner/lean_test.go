@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,6 +86,58 @@ func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCgoFlagQuotesAnArgumentGoWouldSplit(t *testing.T) {
+	for arg, want := range map[string]string{"/a/libm.a": "/a/libm.a", "/a b/libm.a": "'/a b/libm.a'", "/a b/it's.a": `"/a b/it's.a"`} {
+		if got, err := cgoFlag(arg); err != nil || got != want {
+			t.Errorf("cgoFlag(%q) = %q, %v; want %q", arg, got, err, want)
+		}
+	}
+	if got, err := cgoFlag(`/a b/it's "x".a`); err == nil {
+		t.Errorf("cgoFlag of both quotes = %q, want an error", got)
+	}
+}
+
+func TestTheGoLinkFindsASymbolInAnEarlierLakeArchive(t *testing.T) {
+	r, m, out, _ := linkedLeanFixture(t)
+	cc, err := exec.CommandContext(t.Context(), "go", "env", "CC").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	file(t, scratch, "top.c", "extern int legion_base_answer;\nint legion_top_answer(void) { return legion_base_answer; }\n")
+	compile := append(strings.Fields(string(cc)), "-c", "-fPIC", "-o", filepath.Join(scratch, "top.o"), filepath.Join(scratch, "top.c"))
+	if b, err := exec.CommandContext(t.Context(), compile[0], compile[1:]...).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %v\n%s", compile, err, b)
+	}
+	top, err := os.ReadFile(filepath.Join(scratch, "top.o"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := r.Capture
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		got := capture(ctx, c)
+		if slices.Equal(c.Args, []string{"lake", "build"}) {
+			file(t, c.Dir, ".lake/build/cgo/libbase.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "base.o", Symbol: "legion_base_answer", Object: deplibstest.DataObject(t, "legion_base_answer", 42, "")})))
+			file(t, c.Dir, ".lake/build/cgo/libtop.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "top.o", Symbol: "legion_top_answer", Object: top})))
+		}
+		return got
+	}
+	file(t, r.Root, "lean/link.go", `//go:build leanlink
+
+package model
+// #include "answer.h"
+// extern int legion_named_answer;
+// extern int legion_direct_answer;
+// int legion_top_answer(void);
+import "C"
+func answer() int { return int(C.ANSWER) + int(C.legion_named_answer) + int(C.legion_direct_answer) + int(C.legion_top_answer()) - 126 }
+`)
+	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+	if !strings.Contains(out.String(), "PASS airlock agrees go-tests") {
+		t.Fatal(out)
 	}
 }
 
