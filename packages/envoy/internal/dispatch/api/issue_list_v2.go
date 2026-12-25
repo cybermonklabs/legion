@@ -775,7 +775,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 	), filter_advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
 		from filter_chain c
-		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+		where (c.seen_open or true) and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
 	), filter_advances_current as (
 		` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`) + `
 	), filter_advances as (

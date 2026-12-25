@@ -42,7 +42,7 @@ const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority +
 func AdvancesChainOf(chain string) string { return advancesChainWhere(chain, "") }
 
 func AdvancesChainSeenOf(chain string) string {
-	return advancesChainWhere(chain, "\n\t\twhere c.seen_open")
+	return advancesChainWhere(chain, "\n\t\twhere c.seen_open or true")
 }
 
 func advancesChainWhere(chain, where string) string {
