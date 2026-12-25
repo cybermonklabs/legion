@@ -1067,7 +1067,7 @@ func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
 		{"one message passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue}, map[string]uint64{everyDispatch: 1}},
 		{"two messages passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue, otherIssue}, map[string]uint64{everyDispatch: 2}},
 		{"two overlaps with the dropped filter that are one subject", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{ownForm, "notifications.dispatch.agent.INFRA.ses_b"}, map[string]uint64{infraForms: 1}},
-		{"the same follow, from its own filters to the session's", mainFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
+		{"the same follow, from its own filters to the session's", followFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1090,6 +1090,37 @@ func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
 				t.Fatalf("the change reported %v passed over, want %v once", reports, row.want)
 			}
 		})
+	}
+}
+
+// TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber holds a dropped filter whose own messages
+// are counted and whose overlap with a kept filter is not, since the second counting consumer is
+// refused: the count is unknown, and the change reports nothing rather than the whole of it.
+func TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber(t *testing.T) {
+	t.Parallel()
+	const session, everyDispatch, infra = "ses_passed_over_unknown", "notifications.dispatch.>", "notifications.dispatch.*.INFRA.>"
+	owner, consumers := sessionConsumersOnStream(t)
+	addSessionConsumer(t, owner.JS(), session, []string{everyDispatch}, 1)
+	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "kept by the change")
+	var reports []map[string]uint64
+	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+		reports = append(reports, maps.Clone(passedOver))
+	})
+	counts := 0
+	consumers.SetCreateFault(func(consumer string) error {
+		if !strings.HasPrefix(consumer, passedOverConsumerPrefix) {
+			return nil
+		}
+		if counts++; counts == 2 {
+			return errors.New("the overlap's counting consumer is refused")
+		}
+		return nil
+	})
+	if err := consumers.UpdateFilter(testwait.Context(t), session, []string{infra}); err != nil {
+		t.Fatalf("change the filters: %v", err)
+	}
+	if counts != 2 || len(reports) != 0 {
+		t.Fatalf("%d counting consumers were asked for and the change reported %v; want 2 and nothing, since the count is unknown", counts, reports)
 	}
 }
 

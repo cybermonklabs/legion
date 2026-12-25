@@ -1049,31 +1049,31 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 				if kept(part) {
 					continue
 				}
-				pending, err := s.pendingOutsideFilters(ctx, name, part, filters, from)
+				pending, counted, err := s.pendingOutsideFilters(ctx, name, part, filters, from)
 				if err != nil {
 					return nil, err
 				}
-				if pending > 0 {
+				if counted && pending > 0 {
 					passedOver[part] = pending
 				}
 			}
 			continue
 		}
-		pending, err := s.pendingOutsideFilters(ctx, name, subject, filters, from)
+		pending, counted, err := s.pendingOutsideFilters(ctx, name, subject, filters, from)
 		if err != nil {
 			return nil, err
 		}
-		if pending > 0 {
+		if counted && pending > 0 {
 			passedOver[subject] = pending
 		}
 	}
 	return passedOver, nil
 }
 
-func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
-	pending, err := s.pendingOn(ctx, name, []string{subject}, from)
-	if err != nil || pending == 0 {
-		return pending, err
+func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (pending uint64, counted bool, err error) {
+	pending, counted, err = s.pendingOn(ctx, name, []string{subject}, from)
+	if err != nil || !counted || pending == 0 {
+		return pending, counted, err
 	}
 	var shared []string
 	for _, filter := range filters {
@@ -1082,10 +1082,10 @@ func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subj
 		}
 	}
 	if len(shared) == 0 {
-		return pending, nil
+		return pending, true, nil
 	}
-	retained, err := s.pendingOn(ctx, name, withoutContained(shared), from)
-	return pending - min(pending, retained), err
+	retained, counted, err := s.pendingOn(ctx, name, withoutContained(shared), from)
+	return pending - min(pending, retained), counted, err
 }
 
 func withoutContained(subjects []string) []string {
@@ -1115,9 +1115,9 @@ func filterIntersection(a, b string) string {
 
 const passedOverConsumerPrefix = "p-"
 
-func (s *SessionConsumers) pendingOn(ctx context.Context, name string, subjects []string, from uint64) (uint64, error) {
+func (s *SessionConsumers) pendingOn(ctx context.Context, name string, subjects []string, from uint64) (pending uint64, counted bool, err error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
-	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
+	info, err := s.createUnlessFaulted(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
 		FilterSubjects:    subjects,
 		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
@@ -1125,20 +1125,20 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name string, subjects 
 		AckPolicy:         jetstream.AckNonePolicy,
 		InactiveThreshold: time.Minute,
 		MemoryStorage:     true,
-	}, "create")
+	})
 	if err != nil {
 		if errors.Is(err, ErrRequestLostWithConnection) {
-			return 0, err
+			return 0, false, err
 		}
 		s.logger.Warn("bus: the messages a session consumer's filter change passes over on a subject could not be counted",
 			slog.String("consumer", name), slog.String("subject", strings.Join(subjects, " ")), slog.String("error", err.Error()))
-		return 0, nil
+		return 0, false, nil
 	}
 	if _, err := s.delete(ctx, counter); err != nil {
 		s.logger.Warn("bus: the consumer that counted a subject's messages was not deleted; the server removes it once it is idle",
 			slog.String("consumer", counter), slog.String("error", err.Error()))
 	}
-	return info.NumPending, nil
+	return info.NumPending, true, nil
 }
 
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
@@ -1322,17 +1322,21 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	return start, err
 }
 
-func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
-	s, name := c.s, c.Start.Name
+func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			return SessionConsumerStart{}, err
+			return nil, err
 		}
 	}
-	info, err := s.upsert(ctx, name, c.config, "create")
+	return s.upsert(ctx, name, config, "create")
+}
+
+func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
+	s, name := c.s, c.Start.Name
+	info, err := s.createUnlessFaulted(ctx, name, c.config)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}

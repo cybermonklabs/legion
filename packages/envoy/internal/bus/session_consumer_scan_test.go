@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -108,6 +110,16 @@ func TestTheListenerRefusesAServerItsSessionConsumersCannotRunOn(t *testing.T) {
 			t.Cleanup(plain.Close)
 			if got := plain.Connection().ConnectedServerVersion(); got != row.version {
 				t.Fatalf("broker announced %q, want %q", got, row.version)
+			}
+
+			lane, _, err := ConnectRoleLane([]string{uri}, "test-machine", func(*nats.Msg) {}, options...)
+			if lane != nil {
+				t.Cleanup(lane.Close)
+			}
+			if row.refused && (lane != nil || err == nil || !strings.Contains(err.Error(), natsversion.ListenerReleases)) {
+				t.Fatalf("the role lane on %s: connected %t, error %v; want a version refusal, before it takes a role message", row.version, lane != nil, err)
+			} else if !row.refused && (err != nil || lane == nil) {
+				t.Fatalf("the role lane on %s: connected %t, error %v; want a connection", row.version, lane != nil, err)
 			}
 
 			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)

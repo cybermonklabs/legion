@@ -133,7 +133,7 @@ func coveredBy(filters [][]string, subject []string) bool {
 	return slices.ContainsFunc(filters, func(filter []string) bool { return matchesTokens(filter, subject) })
 }
 
-func mainFilters(session string, follows []string) []string {
+func followFilters(session string, follows []string) []string {
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(session))
 	for _, follow := range follows {
 		forms = append(forms, contracts.TopicForms(follow)...)
@@ -141,7 +141,7 @@ func mainFilters(session string, follows []string) []string {
 	return ReduceFilterSubjects(forms)
 }
 
-func headFilters(session string, follows []string) []string {
+func sessionFilters(session string, follows []string) []string {
 	return SessionConsumerFilters(SessionOwnSubjects(session), follows)
 }
 
@@ -180,14 +180,14 @@ func drawnFollowSets(seed uint64, sets, size int) [][]string {
 
 func requireOwnFormsBesideTheFollows(t *testing.T, subjects [][]string, follows []string) {
 	t.Helper()
-	main := mainFilters(propertySession, follows)
-	wanted := splitAll(slices.Concat(main, SessionOwnSubjects(propertySession)))
+	reduced := followFilters(propertySession, follows)
+	wanted := splitAll(slices.Concat(reduced, SessionOwnSubjects(propertySession)))
 	for _, order := range permutations(follows) {
-		filters := headFilters(propertySession, order)
+		filters := sessionFilters(propertySession, order)
 		tokens := splitAll(filters)
 		for _, subject := range subjects {
-			if head, want := coveredBy(tokens, subject), coveredBy(wanted, subject); head != want {
-				t.Fatalf("following %q, the filters %q cover %s: %t; the follows' own reduction %q or an own subject: %t", order, filters, strings.Join(subject, "."), head, main, want)
+			if covered, want := coveredBy(tokens, subject), coveredBy(wanted, subject); covered != want {
+				t.Fatalf("following %q, the filters %q cover %s: %t; the follows' own reduction %q or an own subject: %t", order, filters, strings.Join(subject, "."), covered, reduced, want)
 			}
 		}
 		for i, a := range filters {

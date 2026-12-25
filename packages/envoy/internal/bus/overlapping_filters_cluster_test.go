@@ -106,7 +106,7 @@ func TestFiltersThatOverlapInPartDeliverEachMessageOnceOnACluster(t *testing.T) 
 			}
 			store("before the create")
 			if updated {
-				addSessionConsumer(t, js, session, mainFilters(session, follows), want[0])
+				addSessionConsumer(t, js, session, followFilters(session, follows), want[0])
 				store("before the update")
 				if err := consumers.UpdateFilter(ctx, session, follows); err != nil {
 					t.Fatalf("the server refused the update to filters that overlap in part: %v", err)
