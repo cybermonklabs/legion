@@ -62,7 +62,8 @@ func TestComparison(t *testing.T) {
 `)
 	omitFaultLibrary := false
 	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		if !slices.Equal(c.Args, []string{"lake", "build"}) {
+		build, cgo := slices.Equal(c.Args, []string{"lake", "build"}), slices.Equal(c.Args, []string{"lake", "build", "cgo"})
+		if !build && !cgo {
 			return checker.Capture(ctx, c)
 		}
 		b, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "answer.h"))
@@ -72,13 +73,50 @@ func TestComparison(t *testing.T) {
 		if deep, err := os.ReadFile(filepath.Join(c.Dir, "..", "wire", "deep.h")); err == nil {
 			b = deep
 		}
-		file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-		if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
+		if build {
+			file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+		} else if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
 			writeLakeCgo(t, c.Dir, string(b))
 		}
 		return checker.Output{Text: "Build completed successfully.\n"}
 	}
 	return r, m, out, &omitFaultLibrary
+}
+
+// TestTheCgoLayoutComesFromItsOwnLakeTarget is the control of the standalone cgo layout: the Lake
+// package lays `.lake/build/cgo` out under its own target, which is no default target, so a run
+// that does not build that target by name finds no layout at all. The fake lake here writes the
+// layout for `lake build cgo` alone, as the fixture model's Lake package does.
+func TestTheCgoLayoutComesFromItsOwnLakeTarget(t *testing.T) {
+	t.Run("the run builds the target by name", func(t *testing.T) {
+		r, m, out, _ := linkedLeanFixture(t)
+		var targets []string
+		capture := r.Capture
+		r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			if c.Args[0] == "lake" {
+				targets = append(targets, strings.Join(c.Args, " "))
+			}
+			return capture(ctx, c)
+		}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+		if !slices.Contains(targets, "lake build cgo") || !strings.Contains(out.String(), "PASS airlock agrees go-tests") {
+			t.Fatalf("lake calls %v:\n%s", targets, out)
+		}
+	})
+	t.Run("a cgo target that fails is no result", func(t *testing.T) {
+		r, m, out, _ := linkedLeanFixture(t)
+		capture := r.Capture
+		r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			if slices.Equal(c.Args, []string{"lake", "build", "cgo"}) {
+				return checker.Output{Code: 1, Text: "error: no such target: cgo\n"}
+			}
+			return capture(ctx, c)
+		}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
+		if !strings.Contains(out.String(), "NORESULT airlock agrees go-tests: lake build cgo: error: no such target: cgo") {
+			t.Fatalf("a failed cgo target:\n%s", out)
+		}
+	})
 }
 
 func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
@@ -159,7 +197,7 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 		out.Reset()
 		*omitFaultLibrary = true
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
-		if !strings.Contains(out.String(), "lake build did not produce .lake/build/cgo") {
+		if !strings.Contains(out.String(), "lake build cgo did not produce .lake/build/cgo") {
 			t.Fatal(out)
 		}
 	})
@@ -170,7 +208,7 @@ func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 	capture := r.Capture
 	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		got := capture(ctx, c)
-		if slices.Equal(c.Args, []string{"lake", "build"}) {
+		if slices.Equal(c.Args, []string{"lake", "build", "cgo"}) {
 			file(t, c.Dir, ".lake/build/cgo/libzz.a", "!<arch>\nbad")
 		}
 		return got
@@ -231,15 +269,19 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 			}
 			linked := r
 			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if !slices.Equal(c.Args, []string{"lake", "build"}) {
+				build, cgo := slices.Equal(c.Args, []string{"lake", "build"}), slices.Equal(c.Args, []string{"lake", "build", "cgo"})
+				if !build && !cgo {
 					return checker.Capture(ctx, c)
 				}
 				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
 				if err != nil {
 					return checker.Output{Code: 1, Text: err.Error()}
 				}
-				file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-				writeLakeCgo(t, c.Dir, string(b))
+				if build {
+					file(t, c.Dir, ".lake/build/bin/airlock-model", "")
+				} else {
+					writeLakeCgo(t, c.Dir, string(b))
+				}
 				return checker.Output{Text: "Build completed successfully.\n"}
 			}
 			loaded := loadLeanCgoFixture(t, r.Root, source, `--- a/shared/answer.h

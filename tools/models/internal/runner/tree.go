@@ -12,11 +12,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/deplibs"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
+
+// cgoTarget is the Lake target that lays out `.lake/build/cgo`, the headers and archives the
+// `leanlink` build of a cgo model's Go tests links outside Bazel. It is no default target of the
+// model's Lake package: `lake build` in a Bazel action does not build it, so the linker script's
+// absolute paths reach no exported `.lake`, and only a run of the models runner builds it.
+const cgoTarget = "cgo"
 
 type treeOptions struct {
 	lean, axioms bool
@@ -57,9 +64,12 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 	}
 	build := filepath.Dir(filepath.Dir(exe))
 	dir := filepath.Dir(filepath.Dir(build))
+	if out := s.capture(ctx, checker.Command{Args: []string{"lake", "build", cgoTarget}, Dir: dir, Env: s.leanEnv, Timeout: 30 * time.Minute}); out.Incomplete() || out.Code != 0 {
+		return fmt.Errorf("lake build %s: %s", cgoTarget, cmp.Or(out.Problem, manifest.OneLine(out.Text+out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
 	source := filepath.Join(build, "cgo")
 	if info, err := os.Stat(source); err != nil || !info.IsDir() {
-		return errors.New("lake build did not produce .lake/build/cgo")
+		return fmt.Errorf("lake build %s did not produce .lake/build/cgo", cgoTarget)
 	}
 	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
 	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
