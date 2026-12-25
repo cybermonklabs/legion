@@ -1003,7 +1003,7 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	})
 }
 
-func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
+func TestAStartedIssueThatKeepsItsSlotThroughAWaitIsAWaitByDesign(t *testing.T) {
 	t.Parallel()
 	const (
 		released = "LEGION-701"
@@ -1032,9 +1032,9 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	admission.now = func() time.Time { return settled }
 	tick(t, pool, admission, "release")
 
-	if at := issue(t, pool, released).ReleasedForWaitAt; at == nil || !at.Equal(settled) || holdsSlot(t, pool, released) {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait at %v and holding none", released,
-			issue(t, pool, released), holdsSlot(t, pool, released), settled)
+	if since := slotWaitSince(t, pool, released); !holdsSlot(t, pool, released) || since == nil || !since.Equal(settled) {
+		t.Fatalf("%s holds a slot %t marked waiting since %v, want it to keep its slot, marked waiting since %v", released,
+			holdsSlot(t, pool, released), since, settled)
 	}
 	if marked := issue(t, pool, pastRev).ReleasedForWaitAt; marked != nil || holdsSlot(t, pool, pastRev) {
 		t.Fatalf("%s carries a release for a wait at %v and holds a slot %t, want neither: the unbound issue needs no slot",
@@ -1052,12 +1052,10 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 			kinds[entry.Issue.Key] = entry.Kind
 		}
 	})
-	if kinds[released] != record.LineWaitingOnIssue {
-		t.Fatalf("%s stands in the line as %v, want %v: the started issue that gave its row back waits there for one", released,
-			kinds[released], record.LineWaitingOnIssue)
-	}
-	if kind, stands := kinds[pastRev]; stands {
-		t.Fatalf("%s stands in the line as %v, want it in no line: an issue in merging needs no slot", pastRev, kind)
+	for _, key := range []string{released, pastRev} {
+		if kind, stands := kinds[key]; stands {
+			t.Fatalf("%s stands in the line as %v, want it in no line: %s keeps its slot and an issue in merging needs none", key, kind, released)
+		}
 	}
 
 	settled = settleMovements(t, pool, released, pastRev, stopped)
@@ -1067,7 +1065,7 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	got := stalledRoots(t, pool)
 	slices.Sort(got)
 	if want := []string{pastRev, stopped}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the controller was told of %v, want %v: an issue that gave its slot back for a wait waits by design, and the same link on an issue in merging does not",
+		t.Fatalf("the controller was told of %v, want %v: an issue that keeps its slot through a wait waits by design, and the same link on an issue in merging does not",
 			got, want)
 	}
 }
@@ -1098,7 +1096,7 @@ func TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped(t *testing.T) {
 		seedMirrorIn(t, pool, "OTHER", otherIssue, "in_progress")
 		for pass, roots := range waitPasses(t, pool, admission, []string{waiter}, waiter) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: a started issue that gave its slot back to wait on %s waits by design, whatever project %s is in",
+				t.Fatalf("pass %d told the controller of %v, want nothing: a started issue whose kept slot waits on %s waits by design, whatever project %s is in",
 					pass+1, roots, otherIssue, otherIssue)
 			}
 		}
@@ -1141,7 +1139,7 @@ func TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped(t *testing.T) {
 		seedMirrorIn(t, pool, "OTHER", otherIssue, "in_progress")
 		for pass, roots := range waitPasses(t, pool, admission, []string{waiter}, waiter) {
 			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: a held issue that gave its slot back to wait on %s waits on work outside its tree",
+				t.Fatalf("pass %d told the controller of %v, want nothing: a held issue whose slot waits on %s waits on work outside its tree",
 					pass+1, roots, otherIssue)
 			}
 		}
@@ -1154,9 +1152,9 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	admission.now = func() time.Time { return settled }
 	tick(t, pool, admission, "release")
 	for _, waiter := range waiters {
-		if at := issue(t, pool, waiter).ReleasedForWaitAt; at == nil || holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s = %+v holding a slot %t, want it released for its wait: the premise of this case", waiter,
-				issue(t, pool, waiter), holdsSlot(t, pool, waiter))
+		if since := slotWaitSince(t, pool, waiter); !holdsSlot(t, pool, waiter) || since == nil {
+			t.Fatalf("%s = %+v holding a slot %t marked waiting since %v, want it to keep its slot, marked waiting: the premise of this case", waiter,
+				issue(t, pool, waiter), holdsSlot(t, pool, waiter), since)
 		}
 	}
 	var told [][]string

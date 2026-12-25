@@ -98,7 +98,7 @@ func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	keepParkedDecision(t, pool, old, child, childAsk)
 
 	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "B", HandedOver: handed},
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "B", HandedOver: handed, Unmet: []string{}, UnmetKnown: true},
 		admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
 		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)

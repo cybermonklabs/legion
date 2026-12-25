@@ -48,9 +48,12 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 func bootListing(labelled bool) []dispatch.IssueSummary {
 	root, child := bootRoot, bootChild
 	return []dispatch.IssueSummary{
-		{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Title: "grandchild", Status: "todo", Parent: &child, Rank: "C", LastSeq: 8},
-		{Key: bootRoot, ResolvedRepo: "acme/widgets", Title: bootRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1},
-		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: labelled, LastSeq: 7},
+		{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Title: "grandchild", Status: "todo", Parent: &child, Rank: "C", LastSeq: 8,
+			UnmetBlockers: []string{}, UnmetKnown: true},
+		{Key: bootRoot, ResolvedRepo: "acme/widgets", Title: bootRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1,
+			UnmetBlockers: []string{}, UnmetKnown: true},
+		{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: labelled, LastSeq: 7,
+			UnmetBlockers: []string{}, UnmetKnown: true},
 	}
 }
 
@@ -68,9 +71,9 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedLiveTree(t, pool)
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: bootChild, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled}, admission.engine)
+		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled, Unmet: []string{}, UnmetKnown: true}, admission.engine)
 	apply(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
-		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C"}, admission.engine)
+		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C", Unmet: []string{}, UnmetKnown: true}, admission.engine)
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 

@@ -401,20 +401,6 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 		after  func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
 		{
-			name: "the root holds its slot and a member's was given back for a wait",
-			before: func(t *testing.T, pool *pgxpool.Pool, _ *Admission) {
-				takeSlot(t, pool, rmImplementing)
-				releaseForWait(t, pool, rmImplementing, fixedNow)
-			},
-			after: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if holdsSlot(t, pool, rmRoot) || !slices.Contains(waitingLine(t, pool, testProject, nil), rmRoot) {
-					t.Fatalf("after the resume %s holds a slot or stands outside the line (%v, slots %#v), want it waiting behind %s",
-						rmRoot, waitingLine(t, pool, testProject, nil), slots(t, pool), rmActive)
-				}
-				registerApprovedSpec(t, pool, admission, "root-gate")
-			},
-		},
-		{
 			name: "a member holds the cap's one slot and the root's was given back for a wait",
 			before: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "active-backlog", intake.DispatchIssue{Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2,

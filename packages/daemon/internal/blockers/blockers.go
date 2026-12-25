@@ -74,7 +74,10 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) ([]string, bool) {
 	case record.LineQueuedRoot:
 		return WaitsOn(rows, entry.Issue)
 	case record.LineFirstPhase:
-		return Holds(rows, entry.Issue)
+		if Holdable(entry.Issue) {
+			return Holds(rows, entry.Issue)
+		}
+		return WaitsOn(rows, entry.Issue)
 	case record.LineWaitingOnIssue:
 		return entry.Waits, entry.Blocked || len(entry.Waits) > 0
 	default:
@@ -199,6 +202,13 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
 			waits.Issues = append(waits.Issues, child.Key)
+		}
+	}
+	if issue.WaitsOnChildren() {
+		for _, child := range facts.StartedParentWaits[issue.Key].Open {
+			if !slices.Contains(waits.Issues, child.Key) {
+				waits.Issues = append(waits.Issues, child.Key)
+			}
 		}
 	}
 	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {

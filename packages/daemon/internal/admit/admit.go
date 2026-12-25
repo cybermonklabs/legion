@@ -615,7 +615,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
-	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.facts)
+	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.judgedFacts)
 	if err != nil {
 		return tickReading{}, err
 	}

@@ -355,9 +355,6 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 	if got.Status != "in_progress" || got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
 		t.Fatalf("%s = status %s, waited at %v; want in_progress, %s", key, got.Status, got.ChildrenWaitedAt, fixedNow)
 	}
-	if holdsSlot(t, pool, key) {
-		t.Fatalf("slots = %+v, want none for %s: awaiting_children keeps none", slots(t, pool), key)
-	}
 	if starts := pwWorkerStarts(t, pool, key); len(starts) != 0 {
 		t.Fatalf("worker starts of %s = %+v, want none: no phase of a waiting parent starts", key, starts)
 	}

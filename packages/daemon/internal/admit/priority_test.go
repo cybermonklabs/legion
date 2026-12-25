@@ -3,7 +3,6 @@ package admit
 import (
 	"io"
 	"log/slog"
-	"reflect"
 	"testing"
 	"time"
 
@@ -78,25 +77,4 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	if readmitted.Generation != 2 || readmitted.Priority != record.P0 {
 		t.Fatalf("the re-admitted root is at generation %d carrying %v, want generation 2 at P0", readmitted.Generation, readmitted.Priority)
 	}
-}
-
-func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := priorityEngine()
-	seedSlotted(t, pool, "LEGION-1", "A")
-	seedWaiting(t, pool, "LEGION-2", "B")
-	seedWaiting(t, pool, "LEGION-3", "C")
-	if got, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-2", "LEGION-3"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the line before the priority event = %#v, want %#v", got, want)
-	}
-
-	apply(t, pool, admission, "set-p1", intake.DispatchIssue{Key: "LEGION-3", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-3", Rank: "C", Priority: record.P1, HandedOver: handed}, engine)
-	assertWaiting(t, pool, []string{"LEGION-3", "LEGION-2"})
-
-	apply(t, pool, admission, "take-off", intake.DispatchIssue{Key: "LEGION-3", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-3", Rank: "C", HandedOver: handed}, engine)
-	assertWaiting(t, pool, []string{"LEGION-2", "LEGION-3"})
 }

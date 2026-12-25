@@ -708,7 +708,7 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 			t.Fatalf("%s = %s, want it held at admitted by its unfinished blocker", key, got.Phase)
 		}
 	}
-	assertSlots(t, pool, nil)
+	assertSlots(t, pool, []record.Slot{{Issue: slotted, Index: 0, AdmittedAt: fixedNow}})
 	assertBlocked("after the gate opened", append([]record.BlockedIssue{{Issue: slotted, BlockedBy: []string{blocker}}}, held...))
 }
 

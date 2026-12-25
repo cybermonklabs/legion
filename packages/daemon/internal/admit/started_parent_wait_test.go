@@ -229,7 +229,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		}
 	})
 
-	t.Run("a parent whose worker is mid-phase holds that phase, frees its slot and tells its worker", func(t *testing.T) {
+	t.Run("a parent whose worker is mid-phase holds that phase, keeps its slot and tells its worker", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
@@ -250,7 +250,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			!strings.Contains(ended[0].Reason, "the admission pass stopped the implementer's implementing phase") {
 			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s", ended, spChild)
 		}
-		assertSlots(t, pool, nil)
+		assertSlots(t, pool, []record.Slot{{Issue: spParent, Index: 0, AdmittedAt: fixedNow}})
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("starts of %s = %+v, want none", spParent, starts)
 		}

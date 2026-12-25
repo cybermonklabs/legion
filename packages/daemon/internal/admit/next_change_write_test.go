@@ -95,8 +95,9 @@ func (r *ncwRig) rootOnChange() {
 func (r *ncwRig) changed(key string) {
 	r.t.Helper()
 	rcChanged(r.t, r.pool, key, 2, 1)
-	if got := issue(r.t, r.pool, key); got.Phase != phase.Admitted || got.Status != "todo" {
-		r.t.Fatalf("%s on its change stands in %s with %s, want admitted with todo", key, got.Phase, got.Status)
+	if got := issue(r.t, r.pool, key); got.Phase != phase.Planning || got.Status != "in_progress" {
+		r.t.Fatalf("%s on its change stands in %s with %s, want planning with in_progress: the read's own pass starts the change its tree's slot keeps",
+			key, got.Phase, got.Status)
 	}
 	if r.identity {
 		r.write = r.keepWrite(key)

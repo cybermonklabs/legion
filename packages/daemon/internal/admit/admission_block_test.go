@@ -193,7 +193,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		applySweep(t, pool, admission, "sweep")
 
-		changed(t, pool, admission, 2, func() {
+		changed(t, pool, admission, 1, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: first, Rank: "A", HandedOver: handed,
 				Unmet: []string{blocker}, UnmetKnown: true}, engineStub{})
@@ -216,11 +216,11 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		reconcile(t, pool, admission, nil)
 		events := admissionEvents(t, pool)
-		if len(events) != 2 {
-			t.Fatalf("boot and its read wrote %d admission events, want two", len(events))
+		if len(events) != 1 {
+			t.Fatalf("the boot wrote %d admission events, want one: no rank read follows it", len(events))
 		}
-		if got, want := decodedBlock(t, events[1].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
-			t.Fatalf("the last event carries the block %s, want the block the state serves, %v", events[1].Admission, want)
+		if got, want := decodedBlock(t, events[0].Admission), servedBlock(t, pool, admission); !sameServedBlock(t, got, want) {
+			t.Fatalf("the boot's event carries the block %s, want the block the state serves, %v", events[0].Admission, want)
 		}
 
 		tick(t, pool, admission, "tick")
