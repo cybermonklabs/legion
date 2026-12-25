@@ -1,0 +1,297 @@
+# Pinned from .github/workflows/ci.yaml at d3e4257d32565d01ee60a9598841dfc25d7a03db.
+name: PR 13667 hosted route proof
+on:
+  push:
+    branches: ['scratch/infra-6469-pr13667-hosted-route']
+
+permissions:
+  contents: read
+
+# A scratch push never shares a concurrency group with a pull request or merge-bot push.
+concurrency:
+  group: ${{ format('pr13667-hosted-proof-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d3e4257d32565d01ee60a9598841dfc25d7a03db
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Find the comparison base
+        env:
+          PR_BASE: 5a587ea0673898fd1d3c2656df70382f58ec9b01
+          PR_BASE_REF: main
+          PROOF_HEAD: d3e4257d32565d01ee60a9598841dfc25d7a03db
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          if [[ "$head" != "$PROOF_HEAD" ]]; then
+            printf '::error::Expected checked-out head %s, got %s.\n' "$PROOF_HEAD" "$head" >&2
+            exit 1
+          fi
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head" "+$PR_BASE:refs/remotes/origin/$PR_BASE_REF"
+          base=$(git merge-base HEAD "$PR_BASE")
+          if [[ "$base" != "$PR_BASE" ]]; then
+            printf '::error::Expected comparison base %s, got %s.\n' "$PR_BASE" "$base" >&2
+            exit 1
+          fi
+          kind=pull-request
+          registry_mode=head
+          printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=%s\n' "$kind"
+            printf 'REGISTRY_MODE=%s\n' "$registry_mode"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+            printf 'TESTED_SHA=%s\n' "$head"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bazel-bep"
+          {
+            printf 'workflow=%s\nlauncher_sha=%s\nhead=%s\nbase=%s\nbase_kind=%s\nregistry_mode=%s\n' \
+              "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$head" "$base" "$kind" "$registry_mode"
+            printf 'event=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_EVENT_NAME" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          } | tee "$RUNNER_TEMP/bazel-bep/provenance.txt"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+
+      - name: Check test inventory against the comparison base
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          bash bazel/check-inventory.sh
+
+      - name: Select the two proof targets
+        run: |
+          set -euo pipefail
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          printf '%s\n' \
+            '//packages/daemon/cmd/legiond:legiond_test' \
+            '//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test' > "$selected"
+          cp "$selected" "$BEP_DIR/selected-targets.txt"
+          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+
+      - name: Locate Bazel test reports
+        run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        # Leave time in the job to upload the Build Event Protocol even when this step times out.
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p "$BEP_DIR"
+          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          # A remote cache lookup holds a job slot without reserving local execution resources.
+          bazel_flags=(--config=ci --remote_download_minimal
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # A selection that the selector step did not complete for this head may miss a test, and
+          # "no eligible tests" from it would pass. Without a complete one, test every target.
+          if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            echo '::warning::No complete selection of affected targets for this head; test every target.'
+            printf '//...\n' > "$selected"
+          fi
+          patterns="--target_pattern_file=$selected"
+          # Affected labels can include native Arm tests not runnable on this x86 runner.
+          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+            --build_event_json_file="$BEP_DIR/build.json" \
+            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+          status=0
+          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+            --nocache_test_results \
+            --build_event_json_file="$BEP_DIR/bep.json" \
+            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+          # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+          # the complete selection above.
+          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - name: Collect test reports
+        if: always()
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          # Run after a failure or step timeout as well as after a successful Bazel exit.
+          if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+            .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+          fi
+          # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
+          if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
+            mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
+          fi
+          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+          export TESTLOGS
+          python3 - <<'PY'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.parse import unquote, urlsplit
+
+          dest = Path(os.environ['BEP_DIR'])
+          testlogs = Path(os.environ['TESTLOGS']).resolve()
+          reports = {'test.log', 'test.xml'}
+          cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+          def copy_cached_report(uri, report):
+              match = cache_uri.fullmatch(uri)
+              if not match:
+                  return False
+              digest, size = match.groups()
+              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+              report.parent.mkdir(parents=True, exist_ok=True)
+              partial = report.with_suffix('.part')
+              try:
+                  cache.request('GET', f'/cas/{digest}')
+                  with cache.getresponse() as response:
+                      if response.status != 200:
+                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                          return False
+                      with partial.open('wb') as output:
+                          shutil.copyfileobj(response, output)
+                  with partial.open('rb') as output:
+                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                  if partial.stat().st_size != int(size) or actual != digest:
+                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                  partial.replace(report)
+                  return True
+              finally:
+                  cache.close()
+                  partial.unlink(missing_ok=True)
+
+          failed = set()
+          attempts = []
+          with (dest / 'bep.json').open() as events:
+              for line in events:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      if line.endswith('\n'):
+                          raise
+                      print('::warning::Bazel stopped before it wrote the last build event.')
+                      break
+                  summary = event.get('testSummary')
+                  if summary and summary.get('overallStatus') != 'PASSED':
+                      failed.add(event['id']['testSummary']['label'])
+                  result = event.get('testResult')
+                  if result:
+                      attempts.append((event['id']['testResult'], result))
+
+          def collect(entry):
+              identity, result = entry
+              label = identity['label']
+              package, sep, target = label.removeprefix('//').partition(':')
+              relative = Path(package) / target
+              if (not label.startswith('//') or not sep or not target
+                  or relative.is_absolute() or '..' in relative.parts):
+                  return
+              logs = (testlogs / relative).resolve()
+              if not logs.is_relative_to(testlogs):
+                  return
+              failed_attempt = label in failed or result.get('status') != 'PASSED'
+              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+              run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+              if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                  return
+              # Only the first unsharded attempt uses the historical unsuffixed path.
+              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              for output in result.get('testActionOutput', []):
+                  name = output.get('name')
+                  if name not in reports:
+                      continue
+                  uri = output.get('uri', '')
+                  report = root / relative / suffix / name
+                  parsed = urlsplit(uri)
+                  if parsed.scheme == 'file' and not parsed.netloc:
+                      source = Path(unquote(parsed.path)).resolve()
+                      if source.is_relative_to(logs) and source.is_file():
+                          report.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(source, report)
+                          continue
+                  if not copy_cached_report(uri, report):
+                      print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+          # Fetch independent XML and log blobs for both proof targets.
+          with ThreadPoolExecutor(max_workers=12) as workers:
+              for _ in workers.map(collect, attempts):
+                  pass
+          PY
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: bazel-bep
+          path: ${{ runner.temp }}/bazel-bep/
+          retention-days: 14
+          if-no-files-found: warn
