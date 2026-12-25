@@ -11,14 +11,6 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
-exports_files(
-    [
-        "code-rules-vet.sh",
-        "database-skips.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -195,13 +187,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    ["forced-order.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
 # keep
 exports_files(
     [
@@ -264,21 +249,30 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 go_source_tree(
     name = "forced_order_intake_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_INTAKE_SOURCES,
 )
 
 # keep
 go_source_tree(
     name = "forced_order_linked_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_LINKED_SOURCES,
 )
 
 # keep
 go_source_tree(
     name = "forced_order_v2_10_29_tree",
     testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
+    srcs = [
+        "forced-order.sh",
+        "forced-order-prepare.sh",
+    ] + _FORCED_ORDER_V2_10_29_SOURCES,
 )
 
 # keep
@@ -417,6 +411,7 @@ hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
     srcs = [
+        "forced-order-prepare.sh",
         "forced-order.sh",
         ":lastseqfault_go_srcs",
         "//:go_work",
@@ -430,6 +425,7 @@ hooked_test_binaries(
     name = "lastseqfault_listener_binaries",
     testonly = True,
     srcs = [
+        "forced-order-prepare.sh",
         "forced-order.sh",
         ":lastseqfault_listener_go_srcs",
         "//:go_work",
@@ -589,6 +585,7 @@ bun_script_test(
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    deadline = 60,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -620,7 +617,6 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -707,6 +703,7 @@ exports_files(
     [
         "pack-envoy-binaries.sh",
         "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )
@@ -723,7 +720,7 @@ harness_test(
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
-        "//.github/scripts:test-lib.sh",
         "//bazel:change-base.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )

@@ -25,7 +25,7 @@ import {
   ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
-import { goRegexp, goWord } from "./gen-go-words";
+import { goRegexp, goTypedWords, goWord } from "./gen-go-words";
 
 const PRESENCE_LIMIT_NAMES = {
   client_instance_id: "PresenceClientInstanceIDMaxBytes",
@@ -144,22 +144,12 @@ const (
 // ENVOY_POSITION_OUTCOMES.
 type PositionOutcome string
 
-const (
-${ENVOY_POSITION_OUTCOMES.map((outcome) => `\tOutcome${goWord(outcome)} PositionOutcome = ${JSON.stringify(outcome)}`).join("\n")}
-)
-
-// positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.
-var positionOutcomes = []PositionOutcome{${ENVOY_POSITION_OUTCOMES.map((outcome) => `Outcome${goWord(outcome)}`).join(", ")}}
+${goTypedWords("PositionOutcome", "Outcome", "positionOutcomes", ENVOY_POSITION_OUTCOMES, "positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.")}
 
 // TransferState is the state of a session's transfer key. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
 
-const (
-${ENVOY_TRANSFER_STATES.map((state) => `\tTransfer${goWord(state)} TransferState = ${JSON.stringify(state)}`).join("\n")}
-)
-
-// transferStates is every state, in ENVOY_TRANSFER_STATES's order.
-var transferStates = []TransferState{${ENVOY_TRANSFER_STATES.map((state) => `Transfer${goWord(state)}`).join(", ")}}
+${goTypedWords("TransferState", "Transfer", "transferStates", ENVOY_TRANSFER_STATES, "transferStates is every state, in ENVOY_TRANSFER_STATES's order.")}
 
 // TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
@@ -178,12 +168,7 @@ var transferProfiles = []string{${ENVOY_TRANSFER_PROFILES.map((profile) => `Tran
 // ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
 type FloorUnknownReason string
 
-const (
-${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `\tFloorUnknown${goWord(reason)} FloorUnknownReason = ${JSON.stringify(reason)}`).join("\n")}
-)
-
-// floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
-var floorUnknownReasons = []FloorUnknownReason{${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `FloorUnknown${goWord(reason)}`).join(", ")}}
+${goTypedWords("FloorUnknownReason", "FloorUnknown", "floorUnknownReasons", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.")}
 
 // TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
 // domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and

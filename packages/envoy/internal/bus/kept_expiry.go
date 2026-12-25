@@ -222,7 +222,32 @@ type KeptCopyExpiry struct {
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+	// FinalReason is why the copy ended for good, where its writer names one:
+	// KeptExpiryFinalReasonExpired, KeptExpiryFinalReasonLost or
+	// KeptExpiryFinalReasonRecipientRefused. The listener names one only where its walk takes over
+	// a claim of a loss or a refusal that another writer made, and then names that loss or refusal
+	// (cmd/listener's keptCopyFinalReason); for its own ends, any of those this type's doc names, it
+	// names none. It is an open string: a reader keeps a value it does not know verbatim and decodes
+	// the notice as before, and the empty value is left out.
+	FinalReason string `json:"final_reason,omitempty"`
+	// ReadState is what the writer knows of whether the copy's message was read before it ended:
+	// KeptExpiryReadStateUnknown where it cannot tell, as for a message it imported or recovered,
+	// and any other string a later writer adds. It is an open string: an absent field is the
+	// native path, and a present value, the empty string included, is kept verbatim apart from
+	// absence. A present value never shows that nobody read the message, and it decides no
+	// outcome. The listener writes none.
+	ReadState *string `json:"read_state,omitempty"`
 }
+
+const (
+	KeptExpiryFinalReasonExpired          = "expired"
+	KeptExpiryFinalReasonLost             = "lost"
+	KeptExpiryFinalReasonRecipientRefused = "recipient_refused"
+)
+
+const KeptExpiryReadStateUnknown = "unknown"
+
+type KeptDaemonNotice = listenerwire.RoleLaneException
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	kind := dispatchCopyKind(n.DedupeKey, n.SourceEventID)

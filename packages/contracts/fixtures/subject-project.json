@@ -292,6 +292,90 @@
       "repo": "",
       "ok": true
     },
+    {
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-controller",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.PRIV.legion-infra-controller",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.INFRA.>",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.legion-infra-controller",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon._.legion-infra-controller",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.*.legion-infra-controller",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.>",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.session.INFRA.ses_a",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.session.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.session._.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.session.*.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.session.",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.session.>",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
     {
       "subject": "envoy.private.direct_send.origin.ses_a.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1",

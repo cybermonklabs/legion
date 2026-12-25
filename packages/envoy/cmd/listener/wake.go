@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 const (
@@ -258,7 +259,7 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 		return
 	}
 	report.At = contracts.NowMillis()
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return
 	}
@@ -340,7 +341,7 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 
 func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}

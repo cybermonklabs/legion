@@ -59,6 +59,12 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
 	return parseRowAt(rest)
 }
 
+const AnswerKeyPrefix = "legion-answer:"
+
+func IsDaemonSendKey(key string) bool {
+	return strings.HasPrefix(key, outboxKeyPrefix) || strings.HasPrefix(key, AnswerKeyPrefix) || strings.HasPrefix(key, updateAskKeyPrefix)
+}
+
 func rowAt(row int64, createdAt time.Time) string {
 	return strconv.FormatInt(row, 10) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
 }
