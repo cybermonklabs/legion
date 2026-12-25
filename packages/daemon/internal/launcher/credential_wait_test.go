@@ -18,13 +18,12 @@ import (
 )
 
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
-	saved := credentialPoll
-	credentialPoll = testwait.Poll
-	t.Cleanup(func() { credentialPoll = saved })
+	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.credentialPoll = testwait.Poll })
 
 	t.Run("a start whose context ends first", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan shimwire.LauncherStartResult, 1)
@@ -41,7 +40,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose credential never comes", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		done := make(chan shimwire.LauncherStartResult, 1)
 		go func() {
@@ -56,7 +55,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose hosts.yml is a named pipe", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(root, "sjawhar"), 0o700); err != nil {
 			t.Fatal(err)
@@ -77,7 +76,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start past its bound when its files hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		got := c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Minute), startMark{received: time.Now().Add(-time.Hour)})
 		if got.OK || !strings.Contains(got.Error, "within its bound of 1m0s") {
@@ -88,7 +87,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped when its files hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped := make(chan struct{})
 		close(stopped)
@@ -101,7 +100,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped after its files held the credential and before its child", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped := make(chan struct{})
 		c.m.childStarting = func(startMark) { close(stopped) }
@@ -114,7 +113,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start whose stop and connection's end both stand", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped, ended := make(chan struct{}), make(chan struct{})
 		close(stopped)
@@ -133,7 +132,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start stopped between the asks of its stop and of its connection's end", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_review", "review")
 		stopped, ended := make(chan struct{}), make(chan struct{})
 		close(ended)
@@ -153,7 +152,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("the files come to hold the credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		reads := make(chan bool, 1)
 		c.m.credentialRead = func(matched bool) {
@@ -210,7 +209,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a start that names no credential", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{})
+		c := newCredentialCase(t, launcherFor(t, Config{}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		if got := c.start(context.Background(), 1, root, nil, startMark{received: time.Now()}); !got.OK {
 			t.Fatalf("the start with no credential = %+v, want it started at once", got)
@@ -219,7 +218,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 
 	t.Run("a launcher whose configuration names its gh directory", func(t *testing.T) {
 		t.Parallel()
-		c := newCredentialCase(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")})
+		c := newCredentialCase(t, launcherFor(t, Config{GHDir: credentialFiles(t, "ghs_review", "review")}))
 		root := credentialFiles(t, "ghs_implement", "implement")
 		done := make(chan shimwire.LauncherStartResult, 1)
 		go func() {
@@ -295,6 +294,7 @@ func TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential(t *testing.T
 
 func TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	start := waitingStart(g, 1, marker)
