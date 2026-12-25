@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  Dispatch can report the lowest and highest stored update versions for a live document. Request `update_range=true` when reading the document by ID in a project with document deletion enabled.

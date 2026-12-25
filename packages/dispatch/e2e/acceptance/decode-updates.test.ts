@@ -182,6 +182,15 @@ for (const compact of [false, true]) {
         { artifactId: page, rows: compact ? 1 : 2, texts: expected },
         { artifactId: cli, rows: compact ? 1 : 2, texts: expected },
       ]);
+      if (compact) {
+        const [first, second] = scenario.documents;
+        const folded = output(...rows(first, ["A", "C"], true), ...rows(second, ["A", "C"], true));
+        first.updateRange = { first: "1", last: "2" };
+        const interveningFold = verdict(scenario, folded);
+        expect(interveningFold.verdict).toBe("UNKNOWN");
+        expect(interveningFold.documents[0]?.texts).toBeNull();
+        expect(interveningFold.documents[1]?.texts).toEqual(expected);
+      }
     }
   );
 }

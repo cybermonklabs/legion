@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The v1 document text API declares the optional `update_range` query parameter and its response: the first and last stored update versions as decimal strings.
