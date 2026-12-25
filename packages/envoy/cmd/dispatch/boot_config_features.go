@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -87,7 +87,7 @@ func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged
 	case account == "":
 		problems.add(sessionMoveLegacyAccountSetting, "required",
 			errors.New(sessionMoveLegacyAccountSetting+" is required when "+sessionMoveLegacyWatchSetting+" is set"))
-	case !oauthwire.AccountSubject.MatchString(account):
+	case !cipheroauth.IsAccountSubject(account):
 		problems.invalid(sessionMoveLegacyAccountSetting,
 			errors.New(sessionMoveLegacyAccountSetting+" must be one Kubernetes account: system:serviceaccount:<namespace>:<name>"))
 	}
