@@ -1,5 +1,4 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { blockIdOf, textblockWithId } from "./editor/schema/block-ids";
 
 export interface QuoteAnchor {
   readonly occurrence: number;
@@ -64,6 +63,26 @@ export function quoteAnchor(
   return { occurrence, quote };
 }
 
+function uniqueTextblock(doc: ProseMirrorNode, block: ProseMirrorNode): number | undefined {
+  if (!block.isTextblock) return undefined;
+  const size = block.content.size;
+  const text = block.textBetween(0, size, "", "\uFFFC");
+  const matches: number[] = [];
+  doc.descendants((node, pos) => {
+    if (matches.length > 1 || !node.isBlock) return false;
+    if (!node.isTextblock) return true;
+    if (
+      node.type === block.type &&
+      node.content.size === size &&
+      node.textBetween(0, size, "", "\uFFFC") === text
+    ) {
+      matches.push(pos + 1);
+    }
+    return false;
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function quoteAnchorInLiveDocument(
   saved: ProseMirrorNode,
   live: ProseMirrorNode,
@@ -72,13 +91,9 @@ export function quoteAnchorInLiveDocument(
 ): QuoteAnchor | undefined {
   const endpoints = [from, to].map((pos) => {
     const { parent, parentOffset } = saved.resolve(pos);
-    const id = blockIdOf(parent);
-    if (id === null || !parent.isTextblock) return undefined;
-    const match = textblockWithId(live, id);
-    if (match === null || parent.content.size !== match.block.content.size) return undefined;
-    const blockText = parent.textBetween(0, parent.content.size, "", "\uFFFC");
-    const liveText = match.block.textBetween(0, match.block.content.size, "", "\uFFFC");
-    return blockText === liveText ? match.base + parentOffset : undefined;
+    if (uniqueTextblock(saved, parent) === undefined) return undefined;
+    const start = uniqueTextblock(live, parent);
+    return start === undefined ? undefined : start + parentOffset;
   });
   const [start, end] = endpoints;
   if (start === undefined || end === undefined || start >= end) return undefined;

@@ -11,8 +11,9 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { markAsTyped } from "./authored-tracker";
 import { type BlockSchema, creatable, elementVersions } from "./block-schema";
-import { blockIdOf, textblockWithId } from "./editor/schema/block-ids";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
+import { blockWithId } from "./record-mark-retype";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 
 export interface LinkRange {
@@ -215,7 +216,7 @@ function keptRange(
   const $from = before.resolve(range.from);
   const id = blockIdOf($from.parent);
   if (!id || !$from.parent.isTextblock || !$from.sameParent(before.resolve(range.to))) return null;
-  const found = textblockWithId(after, id);
+  const found = blockWithId(after, id);
   if (!found) return null;
   const start = $from.start();
   const inBlock = movedByDifference(
