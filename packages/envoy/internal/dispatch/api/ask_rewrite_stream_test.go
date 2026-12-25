@@ -55,7 +55,8 @@ func streamFrames(text string) []string {
 }
 
 // The stream of a running Rewrite sends the question as the model writes it, a draft that is part
-// of the rewrite before the whole, and one end frame once the run applied it.
+// of the rewrite before the whole, then its options as the model writes them, each a label and a
+// part of its description, and one end frame once the run applied it.
 func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -71,19 +72,33 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	if len(frames) < 2 || frames[len(frames)-1] != "end {}" {
 		t.Fatalf("the frames = %q, want drafts then one end frame", frames)
 	}
-	partial := false
+	var rewritten struct {
+		Options []askRewriteDraftOption `json:"options"`
+	}
+	if err := json.Unmarshal([]byte(keptRewrite(t)), &rewritten); err != nil {
+		t.Fatal(err)
+	}
+	partial, withOptions := false, false
 	for _, frame := range frames[:len(frames)-1] {
 		data, ok := strings.CutPrefix(frame, "draft ")
-		var draft struct {
-			Body string `json:"body"`
-		}
+		var draft askRewriteDraftText
 		if !ok || json.Unmarshal([]byte(data), &draft) != nil || draft.Body == "" || !strings.HasPrefix(rewriteBody, draft.Body) {
 			t.Fatalf("frame %q is no draft of the rewrite %q", frame, rewriteBody)
 		}
 		partial = partial || len(draft.Body) < len(rewriteBody)
+		for i, option := range draft.Options {
+			if i >= len(rewritten.Options) || option.Label != rewritten.Options[i].Label ||
+				!strings.HasPrefix(rewritten.Options[i].Description, option.Description) {
+				t.Fatalf("frame %q holds an option that is no part of the rewrite's options %+v", frame, rewritten.Options)
+			}
+			withOptions = true
+		}
 	}
 	if !partial {
 		t.Fatalf("the frames = %q, want a draft that is part of the rewrite before its end", frames)
+	}
+	if !withOptions {
+		t.Fatalf("the frames = %q, want a draft that holds the rewrite's options as the model writes them", frames)
 	}
 	if state := rig.runRow(id).state; state != model.RewriteRewritten {
 		t.Fatalf("the stream ended with the run %s, want it rewritten first", state)
