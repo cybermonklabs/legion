@@ -155,7 +155,7 @@ type unreadableLater struct {
 	ownSecretBrowser, ownSecretPersonal, ownSecretRetracted                                            [2]string
 	checkPrivate, ownPublic, ownerRetracted, otherSession                                              [2]string
 	retractedPublic, reply, open, accepted, answered, resolved, notOpen, closedAsk, approval, authored string
-	direct                                                                                             string
+	direct, settled                                                                                    string
 	unmade                                                                                             map[string]string
 	approvals, approvalAnswers                                                                         [4]string
 	keptPersonal, keptBrowser                                                                          []unreadableRow
@@ -207,6 +207,8 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 		"suggestion": map[string]any{"replace_with": strings.ToUpper(unreadableQuotes[0])},
 	})
 	owned(http.MethodPost, "/api/v1/comments/"+later.accepted+"/accept", "", http.StatusOK)
+	later.settled = p.comment(t, order, map[string]any{"body": "A thread the owner resolves before the proof."})
+	owned(http.MethodPost, "/api/v1/comments/"+later.settled+"/resolve", "", http.StatusOK)
 	later.answered = p.ask(t, order, "Does the proof's answered ask stay hidden?")
 	owned(http.MethodPost, "/api/v1/asks/"+later.answered+"/answer", `{"selected":["Yes"],"expected_edited_at":null}`, http.StatusOK)
 	later.resolved = p.ask(t, order, "Does the proof's resolved ask stay hidden?")

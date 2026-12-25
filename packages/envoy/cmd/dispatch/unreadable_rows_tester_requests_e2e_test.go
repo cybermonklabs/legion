@@ -118,13 +118,14 @@ func (p *unreadableProof) pair(t *testing.T, tag, what string, route unreadableR
 	p.pairAnswers(t, tag, what, route, caller, id, etag, body, mode, wantMissing)
 }
 
-func (p *unreadableProof) echoPair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) {
+func (p *unreadableProof) echoPair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) (missing, unseen serviceDescReply, outer bool) {
 	t.Helper()
 	missing, unseen, missingKey, unseenKey, outer := p.pairAnswers(t, tag, what, route, caller, id, etag, body, mode, wantMissing)
 	if !outer {
 		requireUnreadableEchoes(t, route, caller, what, missing, missingKey)
 		requireUnreadableEchoes(t, route, caller, what, unseen, unseenKey)
 	}
+	return missing, unseen, outer
 }
 
 func (p *unreadableProof) pairAnswers(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) (missing, unseen serviceDescReply, missingKey, unseenKey string, outer bool) {

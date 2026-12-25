@@ -615,6 +615,64 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 	})
 
+	t.Run("read-order-every-route", func(t *testing.T) {
+		callers := []unreadableCaller{browser, personal}
+		proof.requireFollowers(t, extra.open, http.StatusNotFound, callers...)
+		var askRoutes, commentRoutes []unreadableRoute
+		for _, route := range unreadableRoutes {
+			switch route.seed {
+			case unreadableAsk:
+				askRoutes = append(askRoutes, route)
+			case unreadableComment, unreadableSuggestion, unreadableResolved:
+				commentRoutes = append(commentRoutes, route)
+			}
+		}
+		approve := map[string]map[string]any{"v1-ask-answer": approveV1, "v2-ask-answered": approveV2}
+		pairs, held := 0, 0
+		for _, row := range []struct {
+			tag, what, id string
+			routes        []unreadableRoute
+		}{
+			{"answered", "an ask answered", extra.answered, askRoutes},
+			{"resolved", "an ask resolved", extra.resolved, askRoutes},
+			{"notopen", "an ask not open", extra.notOpen, askRoutes},
+			{"closed", "an ask on a closed issue", extra.closedAsk, askRoutes},
+			{"approval", "an approval request", extra.approval, askRoutes},
+			{"reply", "a reply", extra.reply, commentRoutes},
+			{"open", "an open comment", extra.open, commentRoutes},
+			{"accepted", "a suggestion accepted already", extra.accepted, commentRoutes},
+			{"settled", "a comment resolved already", extra.settled, commentRoutes},
+		} {
+			if row.id == "" {
+				t.Errorf("every-route: the owner did not make %s: %s", row.what, extra.unmade[row.tag])
+				continue
+			}
+			for _, route := range row.routes {
+				if body, approves := approve[route.label]; approves && row.tag == "approval" {
+					route.body = body
+				}
+				etag := ""
+				if route.ifMatch {
+					etag = unreadableStaleTag
+				}
+				for _, caller := range callers {
+					t.Run(row.tag+"-"+route.label+"-"+caller.name, func(t *testing.T) {
+						missing, unseen, outer := proof.echoPair(t, "every-"+row.tag, row.what, route, caller, row.id, etag,
+							route.bodyFor(t, caller), unreadableKeyKept, true)
+						pairs++
+						if outer {
+							held++
+						}
+						t.Logf("every-route: %s, %s, %s: missing id %d %s; unreadable row %d %s; on the outer sight list: %t",
+							route.name(), row.what, caller.name, missing.status, errorCodeOf(string(missing.body)),
+							unseen.status, errorCodeOf(string(unseen.body)), outer)
+					})
+				}
+			}
+		}
+		t.Logf("every-route: %d pairs sent, %d of them on the outer sight list", pairs, held)
+	})
+
 	t.Run("kept-readers", func(t *testing.T) {
 		var lines bytes.Buffer
 		for index, route := range unreadableRoutes {
