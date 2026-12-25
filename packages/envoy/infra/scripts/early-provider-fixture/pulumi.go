@@ -66,6 +66,27 @@ func (p *releasedPlugin) stack(ctx context.Context, name string, program map[str
 	return dir, env, nil
 }
 
+func (p *releasedPlugin) kubeconfigStack(ctx context.Context, name string, program map[string]any, kubeconfig string) (string, []string, error) {
+	program["config"] = map[string]any{"kubeconfig": map[string]any{"type": "string", "secret": true}}
+	dir, env, err := p.stack(ctx, name, program)
+	if err != nil {
+		return "", nil, err
+	}
+	cmd := exec.CommandContext(ctx, "pulumi", "config", "set", "kubeconfig", "--secret", "--stack", "test", "--non-interactive")
+	cmd.Dir, cmd.Env = dir, env
+	cmd.Stdin = strings.NewReader(kubeconfig)
+	err = cmd.Run()
+	exit := -1
+	if cmd.ProcessState != nil {
+		exit = cmd.ProcessState.ExitCode()
+	}
+	p.processes = append(p.processes, processResult{Command: "pulumi config set kubeconfig (" + name + ")", Exit: exit})
+	if err != nil {
+		return "", nil, fmt.Errorf("pulumi config set kubeconfig %s: %w", name, err)
+	}
+	return dir, env, nil
+}
+
 func runPluginAndCommand(ctx context.Context, p *releasedPlugin, cli, version, commit string, obs *observations) ([]censusfixturetest.Request, error) {
 	schema, stderr, err := p.run(ctx, p.work, append(os.Environ(), "PULUMI_HOME="+p.home), "pulumi package get-schema", "pulumi", "package", "get-schema", p.plugin)
 	if err := os.WriteFile(filepath.Join(p.out, "schema.json"), schema, 0o600); err != nil {
@@ -132,13 +153,13 @@ func digestGraphs(ctx context.Context, p *releasedPlugin, obs *observations) err
 }
 
 func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, obs *observations) error {
-	dir, env, err := p.stack(ctx, "early-provider-gate", map[string]any{"resources": map[string]any{"gate": map[string]any{
+	dir, env, err := p.kubeconfigStack(ctx, "early-provider-gate", map[string]any{"resources": map[string]any{"gate": map[string]any{
 		"type": "envoy-infra:index:CensusGate",
 		"properties": map[string]any{
 			"source":    "live",
 			"dropKinds": []string{"example-kind"},
 			"live": map[string]any{
-				"kubeconfig":           fixture.Kubeconfig,
+				"kubeconfig":           "${kubeconfig}",
 				"hubNamespace":         "hub",
 				"censusNamespace":      "census",
 				"statefulSetName":      "hub",
@@ -148,7 +169,7 @@ func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturet
 				"brokerAudience":       fixture.BrokerAudience,
 			},
 		},
-	}}})
+	}}}, fixture.Kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -180,14 +201,14 @@ func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturet
 }
 
 func readRefusedStep(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, obs *observations) error {
-	dir, env, err := p.stack(ctx, "early-provider-step", map[string]any{
+	dir, env, err := p.kubeconfigStack(ctx, "early-provider-step", map[string]any{
 		"variables": map[string]any{"step": map[string]any{"fn::invoke": map[string]any{
 			"function":  "envoy-infra:index:readLayoutStep",
-			"arguments": map[string]any{"kubeconfig": fixture.Kubeconfig, "namespace": "hub", "statefulSetName": "hub"},
+			"arguments": map[string]any{"kubeconfig": "${kubeconfig}", "namespace": "hub", "statefulSetName": "hub"},
 			"return":    "step",
 		}}},
 		"outputs": map[string]any{"step": "${step}"},
-	})
+	}, fixture.Kubeconfig)
 	if err != nil {
 		return err
 	}

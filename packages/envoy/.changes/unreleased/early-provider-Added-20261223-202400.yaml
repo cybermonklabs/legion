@@ -16,6 +16,8 @@ body: |-
   line in its VM's user data, so its instance template is replaced once at that stack's next apply.
   The legacy-subjects gate reads a callout hub's `timeout: 2` line and a private-projects hub's
   tag line, which it refused before.
+  The release-check fixtures pass kubeconfig through Pulumi secret configuration so refused
+  invokes print no plaintext credential in a diagnostic source excerpt.
 time: 2026-12-23T20:24:00Z
 custom:
   Issue: early-provider

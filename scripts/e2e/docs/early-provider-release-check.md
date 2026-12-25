@@ -42,6 +42,7 @@ It builds `packages/envoy/infra/scripts/early-provider-fixture`, the fixture dri
   The driver states both digests as literals, computed apart from the code.
 
 - With the Kubernetes fixture refusing the read of `ConfigMap/hub/envoy-layout-step`, a preview that invokes `readLayoutStep` fails, and its output holds no kubeconfig token.
+  The fixture supplies kubeconfig through encrypted Pulumi secret configuration; the program source holds only its configuration reference.
 
 - A preview of a live-mode `CensusGate` plans the gate's create and makes no Job, no credential mint, no hold read and no fixture request.
 
