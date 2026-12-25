@@ -38,7 +38,8 @@
                 "parameters": {
                   "required_status_checks": [
                     {
-                      "context": "ci-ok"
+                      "context": "ci",
+                      "integration_id": 15368
                     }
                   ]
                 }

@@ -359,12 +359,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
   or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
-  since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
-  labels, a changed verdict that `merge-window:held` does not match needs that label's write by
-  App 5341240 after the decision. The labels route is read every day, and its writes are judged
-  whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
-  writer: where #11123 had not merged when the day ended, no label write is judged; where it
-  merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
+  since the journal's trigger stamps the row a moment after the write. A changed verdict that
+  `merge-window:held` does not match needs that label's write by App 5341240 after the decision,
+  also on a day whose label writes are an empty list. The labels route is read every day, and its
+  writes are judged whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which
+  adds the label writer: where #11123 had not merged when the day ended, no label write is judged;
+  where it merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is
+  UNKNOWN.
   An unread source, a fork that no longer exists or a day with no event gives
   UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
   source it could not read. For an issue-scoped event, the checker reads all pull requests credited

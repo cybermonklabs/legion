@@ -270,7 +270,14 @@ func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 }
 
 // TestGitHubReadinessRepair records both the observed head and the current
-// target base and does not accept a test merge built on a stale base.
+// target base, with main's rules, which require ci from App 15368, and does not
+// accept a test merge built on a stale base. In status, policy and
+// review_change, a committed delivery wakes the independent repair while the
+// ordinary census is still blocked. label_only journals a label change without
+// invalidating the review decision. post_event_old_positive holds the review
+// unread even if a sweep that started after the change reads the old decision.
+// delayed_old_answer keeps a read that began before the delivery from restoring
+// the review, then accepts a new read.
 func TestGitHubReadinessRepair(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -281,7 +288,9 @@ func TestGitHubReadinessRepair(t *testing.T) {
 		{"stale_base", "MERGEABLE", "previous-base", "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r, fake := newReadinessTestReconcile(t)
+			fake.readinessBranchRules = []any{readinessBranchRule("ci")}
 			fake.pulls = []map[string]any{readinessTestPull(tc.mergeable, tc.parent)}
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
@@ -294,16 +303,23 @@ func TestGitHubReadinessRepair(t *testing.T) {
 				got["review"] != "APPROVED" || got["conflict"] != tc.conflict {
 				t.Fatalf("wrong observation at head-7 and main@base: %v", got)
 			}
-			if got["rules"] == nil {
-				t.Fatalf("the already-read rules for main were not attached: %v", got)
+			rules, _ := got["rules"].(map[string]any)
+			checks, _ := rules["checks"].(map[string]any)
+			if fmt.Sprint(rules["required"]) != "[ci]" || fmt.Sprint(checks["CheckApps"]) != "map[ci:[15368]]" {
+				t.Fatalf("the already-read rules for main, ci from App 15368, were not attached: %v", got)
 			}
 		})
 	}
+	testGitHubReadinessRepairsWhileCensusWaits(t)
+	t.Run("label_only", testGitHubReadinessLabelOnlyDeliveryKeepsTheObservation)
+	t.Run("post_event_old_positive", testGitHubReadinessRejectsAStalePositiveAfterDelivery)
+	t.Run("delayed_old_answer", testGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt)
 }
 
 func newPrimedReadinessIntake(t *testing.T) (*WindowReconcile, *windowTestGitHub, *Intake) {
 	t.Helper()
 	r, fake := newReadinessTestReconcile(t)
+	fake.readinessBranchRules = []any{readinessBranchRule("ci")}
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	primeReadiness(t, r)
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
@@ -311,12 +327,10 @@ func newPrimedReadinessIntake(t *testing.T) (*WindowReconcile, *windowTestGitHub
 	return r, fake, in
 }
 
-// TestGitHubReadinessRepairsWhileCensusWaits uses a committed delivery to
-// wake the independent repair while the ordinary census is still blocked.
-func TestGitHubReadinessRepairsWhileCensusWaits(t *testing.T) {
-	t.Parallel()
+func testGitHubReadinessRepairsWhileCensusWaits(t *testing.T) {
 	for _, kind := range []string{"status", "policy", "review_change"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			r, fake, in := newPrimedReadinessIntake(t)
 			var e *contracts.Envelope
 			var unread string
@@ -324,7 +338,7 @@ func TestGitHubReadinessRepairsWhileCensusWaits(t *testing.T) {
 			case "status":
 				unread = "head_checks"
 				e = readinessDelivery(t, "status", map[string]any{
-					"id": 31, "sha": "head-7", "context": "ci-ok", "state": "pending", "created_at": "2026-09-03T12:03:00Z",
+					"id": 31, "sha": "head-7", "context": "ci", "state": "pending", "created_at": "2026-09-03T12:03:00Z",
 					"repository": map[string]any{"full_name": "acme/widgets"},
 				})
 			case "policy":
@@ -340,9 +354,7 @@ func TestGitHubReadinessRepairsWhileCensusWaits(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessLabelOnlyDeliveryKeepsTheObservation journals a label
-// change without invalidating the GitHub review decision.
-func TestGitHubReadinessLabelOnlyDeliveryKeepsTheObservation(t *testing.T) {
+func testGitHubReadinessLabelOnlyDeliveryKeepsTheObservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, _, in := newPrimedReadinessIntake(t)
@@ -360,9 +372,7 @@ func TestGitHubReadinessLabelOnlyDeliveryKeepsTheObservation(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessRejectsAStalePositiveAfterDelivery holds the review
-// unread even if a sweep that started after the change reads the old decision.
-func TestGitHubReadinessRejectsAStalePositiveAfterDelivery(t *testing.T) {
+func testGitHubReadinessRejectsAStalePositiveAfterDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, _, in := newPrimedReadinessIntake(t)
@@ -379,9 +389,7 @@ func TestGitHubReadinessRejectsAStalePositiveAfterDelivery(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt keeps a read that
-// began before delivery from restoring the review, then accepts a new read.
-func TestGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
+func testGitHubReadinessRejectsAnInFlightAnswerAndRepairsIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, _, in := newPrimedReadinessIntake(t)
@@ -447,7 +455,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 			"commit": map[string]any{"oid": "head-7"},
 			"contexts": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{map[string]any{"__typename": "StatusContext", "id": "status-31",
-					"context": "ci-ok", "state": "PENDING", "createdAt": "2026-09-03T12:03:00Z"}}},
+					"context": "ci", "state": "PENDING", "createdAt": "2026-09-03T12:03:00Z"}}},
 		}
 	}
 	fake.direct[7] = fresh
@@ -492,7 +500,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 				return value, false
 			}
 			one, _ := contexts[0].(map[string]any)
-			return value, one["name"] == "ci-ok" && one["state"] == "PENDING"
+			return value, one["name"] == "ci" && one["state"] == "PENDING"
 		default:
 			return value, value != nil
 		}

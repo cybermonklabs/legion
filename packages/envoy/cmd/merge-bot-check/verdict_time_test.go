@@ -52,6 +52,35 @@ func TestVerdictTimeFromFile(t *testing.T) {
 	}
 }
 
+// TestVerdictTimeJudgesLabelsOnADayWithNoLabelWrite reads a day whose label writes Dispatch
+// answered with an empty list. Each changed verdict still needs its label write in the pull
+// request's timeline, since no run reads the label and nothing turns the label off (spec R13,
+// d-ci-gate-withdrawn): an empty list is no pass by itself.
+func TestVerdictTimeJudgesLabelsOnADayWithNoLabelWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []fixtureCase{
+		{"pass", 0, "Dispatch wrote 0 labels that day"},
+		{"label-missing", 1, "#12 changed to free"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := readFixture[map[string]any](t, "verdict-time", tc.name)
+			fixture["label_writes"] = []any{}
+			raw, err := json.Marshal(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "day.json")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"verdict-time", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, tc, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 // TestVerdictTimeRejectsAMissingManifestEvent supplies an independent capture
 // whose extra event has no corresponding timing input.
 func TestVerdictTimeRejectsAMissingManifestEvent(t *testing.T) {
@@ -649,7 +678,7 @@ func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 		"closed":        {"state": "closed", "merged_at": nil},
 	}
 	const (
-		judgedPass    = "the CI gate wrote|labels that day|PASS"
+		judgedPass    = "Dispatch wrote|labels that day|PASS"
 		judgedFail    = "#12 changed to free"
 		notJudged     = "had not merged when the day ended, so no label write is judged|PASS"
 		mergedUnknown = "the labels route answered 404, though the label writer, #11123, merged at 2026-12-01T00:00:00Z, before the day ended"

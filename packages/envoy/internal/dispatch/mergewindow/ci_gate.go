@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// HeldLabel is the label the window keeps on a pull request of a repository of the CI gate while
-// its verdict is held: ci.yaml's gate job tests nothing while it stands (spec R13).
+// HeldLabel is the label the window keeps on a pull request of a repository that
+// DISPATCH_MERGE_WINDOW_CI_GATE names while its verdict is held, so that a person sees the verdict.
+// No CI run reads it: the CI gate that read it is withdrawn (spec R13, d-ci-gate-withdrawn).
 const HeldLabel = "merge-window:held"
 
 // LabelWrites writes HeldLabel of a pull request through Dispatch's grant of
@@ -63,14 +64,15 @@ func countedLabelWrite(alias string) string {
 		alias, labelWritten, labelAbsent, labelUnknown)
 }
 
-// ParseCIGate reads the CI gate's setting, raw: comma-separated repositories, each trimmed and
-// lowercased as repos, the window's repository list, names it, one of repos and named once. A
-// blank raw gates no repository. Any other entry is refused, naming it.
+// ParseCIGate reads the label writer's setting, DISPATCH_MERGE_WINDOW_CI_GATE, raw:
+// comma-separated repositories, each trimmed and lowercased as repos, the window's repository
+// list, names it, one of repos and named once. A blank raw names no repository. Any other entry is
+// refused, naming it.
 func ParseCIGate(raw string, repos []string) ([]string, error) {
 	return parseCIGate(raw, repos, true)
 }
 
-// CheckCIGate checks the CI gate's setting, raw, while the window's repository list is refused:
+// CheckCIGate checks the label writer's setting, raw, while the window's repository list is refused:
 // each entry, trimmed and lowercased, a GitHub owner/name named once, and a blank raw taken. It
 // holds no entry to a list.
 func CheckCIGate(raw string) error {
