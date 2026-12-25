@@ -370,6 +370,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/graphcensus/backfill_blocks.go": {
 		"HeldBlockRowsStatement": {{"order by d.artifact_id, d.block_id for update of d", rowLockReadsItsAnswer}},
 		"heldBlockRows":          {{"order by d.artifact_id, d.block_id for update of d", rowLockReadsItsAnswer}}},
+	"internal/dispatch/graphcensus/census.go": {
+		"openCensusSnapshot": {{"lock table in access share mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/graphcensus/orphans.go": {
 		"StateOrphanedGone": {{"select state from graph_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphstore/interaction.go": {

@@ -109,7 +109,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	seedBlockHistoryReading(t, database, document)
 	present := searchKinds(0).statements()
 	statements := []blockHistoryStatement{
-		{"blockIndexAtTheCutStatement", explaintest.Statement{SQL: atTheCut, Args: []any{document.ID}}, blocksAtTheSeededCut},
+		{"blockIndexAtTheCutStatement", explaintest.Statement{SQL: atTheCut, Args: []any{document.ID, 0}}, blocksAtTheSeededCut},
 		{"the keyword statement of the present's covered block", explaintest.Statement{
 			SQL: present.keyword, Args: presentKeywordArguments(t, ctx, database, search),
 		}, nil},
@@ -119,6 +119,13 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		{"decisionEntriesRead", explaintest.Statement{
 			SQL: decisionEntriesRead(), Args: []any{"BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds, pmdoc.WaitingTypes()},
 		}, readingOfTheSeededEntry},
+		{"approvedCheckHistorySQL", explaintest.Statement{
+			SQL: approvedCheckHistorySQL, Args: approvedCheckArguments(document),
+		}, approvedChecksOfTheSeededDocument},
+		{"approvedCheckIndexSQL", explaintest.Statement{
+			SQL: approvedCheckIndexSQL, Args: approvedCheckArguments(document),
+		}, approvedChecksOfTheSeededDocument},
+		{"indexedCheckBlock's statement, through approvedCheckCandidateSQL", indexedCheckBlockStatement(t, database, document), nil},
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	control := explaintest.Statement{SQL: `select count(*) from document_block_history where text like '%écrit%'`}
@@ -194,12 +201,12 @@ func coveredBlockOfTheSeededHit(t *testing.T, database *store.Store, statement e
 	defer rows.Close()
 	column := -1
 	for index, field := range rows.FieldDescriptions() {
-		if field.Name == "block_id" {
+		if field.Name == "hit_block_id" {
 			column = index
 		}
 	}
 	if column < 0 {
-		t.Fatalf("the meaning search answers no block_id column")
+		t.Fatalf("the meaning search answers no hit_block_id column")
 	}
 	var covered []string
 	for rows.Next() {
@@ -305,4 +312,53 @@ func readingOfTheSeededEntry(t *testing.T, database *store.Store, statement expl
 		t.Fatalf("%d seeded entries answer the readings %+v, want one reading of item 3 with text %q", entries, readings, want)
 	}
 	return *readings[0].Text
+}
+
+func approvedCheckArguments(document refstest.SeededDocument) []any {
+	return []any{document.ID, refstest.SeededVersions, []string{refstest.SeededItem(1), refstest.SeededItem(3), refstest.SeededItem(8)}}
+}
+
+func approvedChecksOfTheSeededDocument(t *testing.T, database *store.Store, statement explaintest.Statement) string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement.SQL, statement.Args...)
+	if err != nil {
+		t.Fatalf("read the seeded document's checks at its last version: %v", err)
+	}
+	defer rows.Close()
+	var read []string
+	var blocks []string
+	for rows.Next() {
+		var block, digest string
+		var version int
+		if err := rows.Scan(&block, &version, &digest); err != nil {
+			t.Fatalf("read a check of the seeded document: %v", err)
+		}
+		read = append(read, fmt.Sprintf("%s at %d: %s", block, version, digest))
+		blocks = append(blocks, block)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the seeded document's checks at its last version: %v", err)
+	}
+	want := []string{refstest.SeededItem(1), refstest.SeededItem(3)}
+	slices.Sort(blocks)
+	if !slices.Equal(blocks, want) {
+		t.Fatalf("the seeded document answers the checks %q at its last version, want %q: the deleted item answers none", read, want)
+	}
+	slices.Sort(read)
+	return strings.Join(read, "\n")
+}
+
+func indexedCheckBlockStatement(t *testing.T, database *store.Store, document refstest.SeededDocument) explaintest.Statement {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of a check of the seeded document: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	if _, err := indexedCheckBlock(ctx, recorded, checkBlockRef{ArtifactID: document.ID, BlockID: refstest.SeededItem(3)}); err != nil {
+		t.Fatalf("read a check of the seeded document: %v", err)
+	}
+	return recorded.Holding(t, "document_block_history")
 }

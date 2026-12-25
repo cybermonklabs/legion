@@ -1080,7 +1080,7 @@ func rowCountsOf(database *store.Store) (map[string]int, error) {
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
 		select table_name from information_schema.tables
-		where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name
+		where table_schema = 'public' and (table_type = 'BASE TABLE' or table_name = 'document_block_history') order by table_name
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)

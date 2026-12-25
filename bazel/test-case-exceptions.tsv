@@ -25629,7 +25629,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistersWaitEndsWithItsContextDuringAStatementsWrite"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistrationRenewsItsBuildsServingStart"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistrationWritesNothingWhileItsPreconditionFails"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestTheFleetColumnsRoundTripThroughRegisterAndLive"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestTheHeartbeatKeepsARegisteredProcessLive"]	300	-

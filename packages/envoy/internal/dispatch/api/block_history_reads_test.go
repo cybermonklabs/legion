@@ -191,7 +191,7 @@ func requireSameBlocksAtTheCuts(t *testing.T, phase string, read *server, oracle
 	differ, blocks := 0, 0
 	for _, version := range historyCuts(t, oracle) {
 		at := fmt.Sprintf("%s at the cut %s (version %d)", version.slug, version.cut, version.number)
-		stored, token, texts, err := read.versionAtTheCut(asof.WithCut(ctx, version.cut), version.document, true)
+		stored, token, texts, err := read.versionAtTheCut(asof.WithCut(ctx, version.cut), version.document, 0, true)
 		if err != nil {
 			t.Fatalf("%s: versionAtTheCut of %s: %v", phase, at, err)
 		}
@@ -327,7 +327,7 @@ func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, 
 		t.Fatalf("resolve what %s may read: %v", parameters.who.ID, err)
 	}
 	parameters.viewer = viewer
-	response, err := read.runSearch(ctx, directSearchOrigin(), parameters)
+	response, err := read.runSearch(withHeldViewer(ctx, viewer), directSearchOrigin(), parameters)
 	read.detached.Wait()
 	if err != nil {
 		t.Fatalf("search for %q: %v", parameters.text, err)

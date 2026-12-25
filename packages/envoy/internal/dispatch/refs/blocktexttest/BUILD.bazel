@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "blocktexttest_test",
+    size = "small",
     srcs = ["history_test.go"],
     data = glob(["testdata/**"]),
     services = ["postgres"],

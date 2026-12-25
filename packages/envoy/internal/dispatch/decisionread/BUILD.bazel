@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "decisionread_test",
+    size = "small",
     srcs = ["block_history_plans_test.go"],
     embed = [":decisionread"],
     services = ["postgres"],

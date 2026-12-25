@@ -314,6 +314,10 @@ func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks 
 		if !held || hooks.lockOff {
 			return tx, history, nil
 		}
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '30s'`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("bound the census snapshot's lock wait to 30 s: %w", err)
+		}
 		_, err = tx.Exec(ctx, `lock table `+history+` in access share mode`)
 		if err == nil {
 			return tx, history, nil

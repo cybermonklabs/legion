@@ -23,6 +23,7 @@ go_test(
     name = "issuetree_test",
     size = "small",
     srcs = [
+        "block_history_plans_test.go",
         "fixtures_test.go",
         "page_test.go",
     ],
@@ -35,6 +36,9 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
     ],
 )
