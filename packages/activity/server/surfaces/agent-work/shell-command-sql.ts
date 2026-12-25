@@ -144,6 +144,15 @@ const withPrograms = sqlString(
 const skippedName = `arrayConcat(${skip}, ['timeout', 'nice', 'nohup', 'env', 'time', 'flock', 'command', 'exec'],
   ${loops}, ${unsupportedHead}, ['do', 'done', 'if', 'then', 'else', 'elif', 'fi', 'esac', 'in', '[[', '~'])`;
 
+const quickHead = String.raw`^[ \t]*(?:cd[ \t]+[A-Za-z0-9_./+@~-]+[ \t]*&&[ \t]*)?([A-Za-z0-9_./+@~:][A-Za-z0-9_./+@~:-]*)`;
+const commandDelimiter = String.raw`[;&|<>\r\n]`;
+const completeQuickCommand = sqlString(
+  String.raw`${quickHead}(?:${commandDelimiter}|[ \t]+(?:[^ \t(]|$)|$)`
+);
+const clippedQuickCommand = sqlString(
+  String.raw`${quickHead}(?:${commandDelimiter}|[ \t]+[^ \t(])`
+);
+
 const envWord = String.raw`(?:[^ \t\r\n'"\\\x00]|${singleQuote}|${quoted([escaped])}|${escaped})+`;
 const envLex = sqlString(String.raw`#[\s\S]*|${envWord}|[^ \t\r\n]`);
 const staticSingleProgram = sqlString(`^${singleQuote}$`);
@@ -182,7 +191,7 @@ function simpleCommand(words: string, explicitPrograms: boolean): string {
     "fields",
     `extractGroups(${joined}, ${withPrograms})`,
     `multiIf(
-    notEmpty(fields[1]), ${classify(programText("fields[1]"), false)},
+    notEmpty(fields[1]), ${classify(programText("fields[1]"), "0", false)},
     notEmpty(fields[2]), ${bind(
       "splitWords",
       `extractAll(${programText("fields[2]")}, ${envLex})`,
@@ -245,20 +254,16 @@ function firstUnsupportedToken(tokens: string) {
   );
 }
 
-function classify(text: string, explicitPrograms: boolean): string {
-  const maxBytes = 4096;
-  const prefix = `substring(shellText, 1, ${maxBytes})`;
-  const truncated = `length(shellText) > ${maxBytes}`;
-  const input = `if(position(${prefix}, char(0)) = 0, ${prefix}, '')`;
+function classify(text: string, truncated: string, explicitPrograms: boolean): string {
   return bind(
     "shellText",
     text,
     bind(
       "tokens",
-      `extractAll(${input}, ${lex})`,
+      `extractAll(shellText, ${lex})`,
       bind(
         "completeTokens",
-        `if(${truncated}, arrayPopBack(tokens), tokens)`,
+        `if(${truncated} AND endsWith(shellText, tokens[-1]), arrayPopBack(tokens), tokens)`,
         bind(
           "stop",
           firstUnsupportedToken("completeTokens"),
@@ -275,7 +280,22 @@ function classify(text: string, explicitPrograms: boolean): string {
   );
 }
 
-/** Classifies the first statically identifiable command in a ClickHouse String expression. */
-export function shellCommandSql(text: string): string {
-  return `coalesce(nullIf(${classify(text, true)}, ''), 'Other shell text')`;
+/** Classifies a bounded ClickHouse String and its clipping flag. */
+export function shellCommandSql(text: string, clipped: string): string {
+  const input = `if(position(${text}, char(0)) = 0, ${text}, '')`;
+  const quick = commandName(
+    `if(${clipped}, extract(shellInput, ${clippedQuickCommand}), extract(shellInput, ${completeQuickCommand}))`
+  );
+  const misses = "if(empty(quickName) AND notEmpty(shellInput), [shellInput], [])";
+  return bind(
+    "shellInput",
+    input,
+    bind(
+      "quickName",
+      quick,
+      `coalesce(nullIf(quickName, ''),
+        nullIf(arrayMap(slowInput -> ${classify("slowInput", clipped, true)}, ${misses})[1], ''),
+        'Other shell text')`
+    )
+  );
 }

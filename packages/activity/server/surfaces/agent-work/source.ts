@@ -2,7 +2,12 @@ import { z } from "zod";
 import { latestVisibleSessions } from "../../sources/queries";
 import { type Params, type StoreReader, StoreResponseError } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import { commandCategory, deliveryFunctions } from "./compact-sql";
+import {
+  boundCommand,
+  boundedCommandCategory,
+  commandCategory,
+  deliveryFunctions,
+} from "./compact-sql";
 
 export type AgentWorkSession = readonly [host: string, sessionId: string];
 
@@ -57,21 +62,22 @@ const noText = "CAST(NULL, 'Nullable(String)')";
 function callQuery(evidence: boolean, addition = eventFrom) {
   const duration =
     "if(isFinite(duration_s) AND duration_s >= 0, toInt64(round(duration_s * 1000)), NULL)";
-  const columns = evidence
-    ? `${commandCategory}, toString(tool), substringUTF8(command, 1, 1000), substringUTF8(intent, 1, 1000), ${duration}, raw_file, ifNull(raw_line, 0)`
-    : `${commandCategory}, ${duration}`;
+  const detail = evidence
+    ? "substringUTF8(command, 1, 1000), substringUTF8(intent, 1, 1000), raw_file, ifNull(raw_line, 0)"
+    : boundCommand("command");
   const result = evidence
-    ? "chosen.3 AS name, chosen.4 AS tool, chosen.5 AS command, chosen.6 AS intent, chosen.7 AS durationMs, chosen.8 AS file, chosen.9 AS line"
-    : "chosen.3 AS name, chosen.4 AS durationMs";
+    ? "chosen.5 AS command, chosen.6 AS intent, chosen.7 AS file, chosen.8 AS line"
+    : "chosen.5 AS bounded";
   return `WITH committed AS (${committed}), candidates AS (
       SELECT DISTINCT session_id, host, call_id FROM transcripts.tool_calls
       PREWHERE ${selectedCall} AND started_at >= ${addition} AND started_at < ${eventTo}
       WHERE ${visible} AND call_id != '' ${evidence ? "AND ({callId:String} = '' OR call_id = {callId:String})" : ""}
     )
-    SELECT host, sessionId, id, ${millis("chosen.1")} AS at, ${result}
+    SELECT host, sessionId, id, ${millis("chosen.1")} AS at,
+      chosen.3 AS tool, chosen.4 AS durationMs, ${result}
     FROM (
       SELECT host, session_id AS sessionId, call_id AS id,
-        argMax((started_at, ifNull(toString(tool), '') = 'user_shell', ${columns}), (rev, batch)) AS chosen
+        argMax((started_at, ifNull(toString(tool), '') = 'user_shell', toString(tool), ${duration}, ${detail}), (rev, batch)) AS chosen
       FROM transcripts.tool_calls
       PREWHERE (session_id, host, call_id) IN (SELECT session_id, host, call_id FROM candidates)
       WHERE ${visible}
@@ -131,26 +137,49 @@ export function agentWorkMessagePositions(evidence: boolean) {
 }
 
 const addition = "fromUnixTimestamp64Milli({bucketFrom:Int64}, 'UTC')";
-const captured = `SELECT host, sessionId, at, kind, name, durationMs, outputTokens, peerSession, channel FROM (
-    SELECT host, sessionId, at, 'command' AS kind, name, durationMs,
-      ${durationNull} AS outputTokens, ${noText} AS peerSession, ${noText} AS channel
-    FROM (${callQuery(false, addition)})
+const quarterAt = `at - modulo(modulo(at, ${agentWorkQuarterMs}) + ${agentWorkQuarterMs}, ${agentWorkQuarterMs})`;
+const nonCommandFacts = `
+    SELECT host, sessionId, at, 'model' AS kind, coalesce(nullIf(model, ''), 'Unknown model') AS name,
+      ${durationNull} AS durationMs, outputTokens, ${noText} AS peerSession, ${noText} AS channel
+    FROM (${usageQuery(addition)})
     UNION ALL
-    SELECT host, sessionId, at, 'model', coalesce(nullIf(model, ''), 'Unknown model'),
-      ${durationNull}, outputTokens, ${noText}, ${noText} FROM (${usageQuery(addition)})
-    UNION ALL
-    SELECT host, sessionId, at, kind, name, durationMs, outputTokens, peerSession, channel FROM (${agentWorkMessagePositions(false)})
-  )`;
+    SELECT host, sessionId, at, kind, name, durationMs, outputTokens, peerSession, channel FROM (${agentWorkMessagePositions(false)})`;
+
+function commandTallies(window: string) {
+  return `SELECT tally.2 AS host, tally.3 AS sessionId, tally.4 AS bucketAt,
+    'command' AS kind, tally.1 AS name, sum(tally.5) AS count, sum(tally.6) AS timed,
+    sumOrNull(tally.7) AS durationMs, ${durationNull} AS outputTokens,
+    ${noText} AS channel, ${noText} AS peerSession, min(tally.8) AS firstAt, max(tally.9) AS lastAt
+  FROM (
+    SELECT arrayMap(label -> arrayMap(bucket -> tupleConcat(tuple(label), bucket), tallies),
+      [${boundedCommandCategory("tool", "bounded")}])[1] AS namedTallies
+    FROM (
+      SELECT tool, bounded, groupArray((host, sessionId, bucketAt, starts, timed, durationMs, firstAt, lastAt)) AS tallies
+      FROM (
+        SELECT host, sessionId, ${quarterAt} AS bucketAt, tool, bounded,
+          count() AS starts, count(c.durationMs) AS timed, sumOrNull(c.durationMs) AS durationMs,
+          min(at) AS firstAt, max(at) AS lastAt
+        FROM (${callQuery(false, addition)}) AS c
+        WHERE ${window}
+        GROUP BY host, sessionId, bucketAt, tool, bounded
+      )
+      GROUP BY tool, bounded
+    )
+  ) ARRAY JOIN namedTallies AS tally
+  GROUP BY host, sessionId, bucketAt, name`;
+}
 
 function aggregateQuery(suffixes: boolean) {
-  return `SELECT host, sessionId,
-    at - modulo(modulo(at, ${agentWorkQuarterMs}) + ${agentWorkQuarterMs}, ${agentWorkQuarterMs}) AS bucketAt,
+  const window = `at >= {bucketFrom:Int64}${suffixes ? " AND at >= mapFromArrays({sessions:Array(String)}, {suffixes:Array(Int64)})[sessionId]" : ""}`;
+  return `${commandTallies(window)}
+  UNION ALL
+  SELECT host, sessionId, ${quarterAt} AS bucketAt,
     kind, name, count() AS count, count(f.durationMs) AS timed, sumOrNull(f.durationMs) AS durationMs,
     sumOrNull(f.outputTokens) AS outputTokens, channel,
     if(uniqExact(f.peerSession) = 1 AND count(f.peerSession) = count(), any(f.peerSession), NULL) AS peerSession,
     min(at) AS firstAt, max(at) AS lastAt
-  FROM (${captured}) AS f
-  WHERE at >= {bucketFrom:Int64}${suffixes ? " AND at >= mapFromArrays({sessions:Array(String)}, {suffixes:Array(Int64)})[sessionId]" : ""}
+  FROM (${nonCommandFacts}) AS f
+  WHERE ${window}
   GROUP BY host, sessionId, bucketAt, kind, name, channel`;
 }
 
@@ -518,7 +547,8 @@ export async function readAgentWorkBucketEvidence(
   const parent = [[host, sessionId]] as const;
   let sources: string;
   if (kind === "command") {
-    sources = `SELECT at, concat('command-', id) AS id, name, coalesce(nullIf(command, ''), intent) AS piece
+    sources = `SELECT at, concat('command-', id) AS id, ${commandCategory} AS name,
+      coalesce(nullIf(command, ''), intent) AS piece
       FROM (${callQuery(true, addition)})`;
   } else if (kind === "model") {
     sources = `SELECT at, concat('model-', id) AS id, coalesce(nullIf(model, ''), 'Unknown model') AS name,

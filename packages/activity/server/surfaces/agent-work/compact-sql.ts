@@ -18,10 +18,24 @@ const envoyDispatch = sqlString("(?m)^ {2}dispatch:$");
 const envoyDirect = sqlString(String.raw`^([^\s()]+)(?:\s+\([^\n]+\))?$`);
 const envoyActor = sqlString(String.raw`(?m)^ {4}actor:\n {6}kind: session\n {6}id: ([^\n]+)$`);
 
-export const commandCategory = `multiIf(empty(ifNull(tool, '')), 'Unknown tool',
-  lowerUTF8(ifNull(tool, '')) IN ('bash', 'shell', 'exec_command', 'terminal', 'run_command'),
-  ${shellCommandSql("ifNull(command, '')")},
-  ifNull(toString(tool), 'Unknown tool'))`;
+const commandLimit = 300;
+
+/** Returns the first 300 characters and whether another character followed them. */
+export function boundCommand(command: string): string {
+  return `arrayMap(sample -> (substringUTF8(sample, 1, ${commandLimit}), lengthUTF8(sample) > ${commandLimit}),
+    [substringUTF8(ifNull(${command}, ''), 1, ${commandLimit + 1})])[1]`;
+}
+
+/** Names a tool call from a bounded command and its clipping flag. */
+export function boundedCommandCategory(tool: string, bounded: string): string {
+  const name = `ifNull(toString(${tool}), '')`;
+  const shell = `lowerUTF8(${name}) IN ('bash', 'shell', 'exec_command', 'terminal', 'run_command')`;
+  return `coalesce(nullIf(arrayMap(shellText -> ${shellCommandSql("shellText", `${bounded}.2`)},
+    if(${shell}, [${bounded}.1], []))[1], ''), nullIf(${name}, ''), 'Unknown tool')`;
+}
+
+export const commandCategory = `arrayMap(bounded -> ${boundedCommandCategory("tool", "bounded")},
+  [${boundCommand("command")}])[1]`;
 
 export const deliveryFunctions = `
   (piece) -> replaceRegexpAll(extract(piece, ${envoyID}), '^"|"$', '') AS envelopeKey,
