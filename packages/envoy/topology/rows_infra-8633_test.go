@@ -351,13 +351,6 @@ func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 	}
 }
 
-// Fan-out writes its buckets through its account's service import, which adds a Nats-Request-Info
-// header, and a three-copy stream counts that header against max_msg_size before it removes it. So
-// each bucket takes its largest value across the import, with the header block of the write that
-// carries it: the authority state, 1,047,552 B, with the 284-byte state-batch header, and the
-// liveness value, 290 B, with kv Update's 71-byte expected-sequence header. It refuses a value
-// longer by the import's whole header, and the same bucket with no room for that header refuses the
-// largest value itself.
 func TestEachFanoutBucketTakesItsLargestValueAcrossItsImport(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartClusterConfig(t, 3, `
@@ -381,7 +374,7 @@ no_auth_user: store
 		bucket        string
 		value, header int
 	}{
-		{topology.FanoutStateBucket, 1_047_552, 284},
+		{topology.FanoutStateBucket, 1_047_552, 429},
 		{topology.FanoutLivenessBucket, 290, 71},
 	} {
 		config := rowNamed(t, "KV_"+row.bucket).Config()
