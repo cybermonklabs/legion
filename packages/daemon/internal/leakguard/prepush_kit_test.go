@@ -29,7 +29,6 @@ const (
 	prepushStandInWrappers     = "PREPUSH_STANDIN_WRAPPERS"
 	prepushStandInLocal        = "PREPUSH_STANDIN_LOCAL"
 	prepushStandInClient       = "PREPUSH_STANDIN_CLIENT"
-	prepushStandInRelease      = "PREPUSH_STANDIN_RELEASE"
 	prepushCheckLog            = "PREPUSH_HARNESS_CHECK_LOG"
 	prepushPushMark            = "PREPUSH_PUSH_MARK"
 	prepushHarnessGit          = "PREPUSH_HARNESS_GIT"

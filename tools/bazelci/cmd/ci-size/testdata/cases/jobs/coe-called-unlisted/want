@@ -1,8 +1,0 @@
-exit 1
-jobs	schedule	2
-FAIL	ci.yaml:daily-report>ci-job-other-report.yaml:daily-report/Download every leg's evidence	continue-on-error: true	no later step fails the job on its outcome, and no advisorySteps entry names it
-FAIL	ci.yaml:pr-title	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci.yaml:targets	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci.yaml:test-arm64	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci.yaml:test-x86_64	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci-job-daily-report.yaml:daily-report	-	advisorySteps entries name steps of this job, and ci-ok does not reach it

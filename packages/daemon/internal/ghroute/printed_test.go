@@ -2,13 +2,12 @@ package ghroute
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -116,12 +115,11 @@ func TestPrintGhRefusalLeavesNoLoginGluedToAToken(t *testing.T) {
 }
 
 func TestReadGitRemotesNamesAnUnreadableLineByItsRemoteAlone(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on PATH")
 	}
 	at := "@"
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	for name, remote := range map[string]string{
 		"a space before the @":     "https://x-access-token:" + madeUpGhToken + " " + at + "github.com/acme/widgets",
 		"a token holding a space":  "https://x-access-token:zq tok0123" + at + "github.com/o/r",
@@ -129,16 +127,12 @@ func TestReadGitRemotesNamesAnUnreadableLineByItsRemoteAlone(t *testing.T) {
 		"a second URL after it":    "https://x-access-token:" + madeUpGhToken + at + "github.com/a/b https://github.com/evilown/y",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			repository := t.TempDir()
-			t.Chdir(repository)
-			for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", remote}} {
-				cmd := exec.Command("git", args...)
-				cmd.Dir = repository
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v: %s", args, err, out)
-				}
-			}
-			_, err := ReadGitRemotes(context.Background(), os.Environ())
+			fixture := fixturegit.Isolated(t, t.TempDir())
+			fixture.Run(repository, "git", "init", "-q")
+			fixture.Run(repository, "git", "remote", "add", "origin", remote)
+			_, err := readGitRemotes(t.Context(), repository, fixture.Env)
 			if err == nil {
 				t.Fatal("ReadGitRemotes = nil error, want the line refused")
 			}

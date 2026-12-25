@@ -70,16 +70,14 @@ func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastT
 func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	started := filepath.Join(dir, "started")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\n: >" + shellprefix.Literal(started) + "\nexec sleep 30\n"
+	script := "#!/bin/sh\n" + announceAndWait + "\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
-	run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go cancelOnceExists(ctx, cancel, started)
+	run := NewRunner(cancelOnCommandReady(t, cancel), time.Minute, map[string]string{"git": fakeGit})
 
 	result, err := run.Run(ctx, Command{Dir: dir, Argv: []string{"git"}, Timeout: time.Minute})
 
@@ -170,12 +168,10 @@ func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
 func TestRunCommandDoesNotReportACommandItsCallerStoppedAsATimeout(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	marker := filepath.Join(dir, "started")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go cancelOnceExists(ctx, cancel, marker)
 
-	_, err := RunCommand(ctx, procgroup.NoReaper, time.Minute, time.Now(), []string{"PATH=" + os.Getenv("PATH")}, dir, nil, []string{"sh", "-c", `: >"$1"; exec sleep 30`, "sh", marker})
+	_, err := RunCommand(ctx, cancelOnCommandReady(t, cancel), time.Minute, time.Now(), []string{"PATH=" + os.Getenv("PATH")}, dir, nil, []string{"sh", "-c", announceAndWait})
 
 	if err == nil || strings.Contains(err.Error(), "timed out") || !strings.HasSuffix(err.Error(), ": signal: terminated") {
 		t.Errorf("RunCommand = %v, want \"run …: signal: terminated\": the caller's context ended the command inside its minute", err)
@@ -294,15 +290,33 @@ func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 	})
 }
 
-func cancelOnceExists(ctx context.Context, cancel context.CancelFunc, path string) {
-	for ctx.Err() == nil {
-		if _, err := os.Stat(path); err == nil {
-			cancel()
-			return
+func cancelOnCommandReady(t *testing.T, cancel context.CancelFunc) procgroup.Starter {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = read.Close()
+		_ = write.Close()
+	})
+	return func(cmd *exec.Cmd) (func(), error) {
+		cmd.ExtraFiles = []*os.File{write}
+		done, err := procgroup.NoReaper(cmd)
+		_ = write.Close()
+		if err == nil {
+			go func() {
+				var ready [1]byte
+				if n, _ := read.Read(ready[:]); n == 1 {
+					cancel()
+				}
+			}()
 		}
-		time.Sleep(10 * time.Millisecond)
+		return done, err
 	}
 }
+
+const announceAndWait = `printf x >&3 || exit 2; exec sleep 30`
 
 func killPIDFile(t *testing.T, pidFile string) {
 	t.Helper()

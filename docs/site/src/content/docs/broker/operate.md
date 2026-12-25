@@ -14,9 +14,9 @@ Secrets Manager or Google Cloud Secret Manager, and it starts nothing else.
 
 The broker ships as `envoy-broker` in `ghcr.io/cybermonklabs/legion/envoy:<commit>`. Run it with
 `--entrypoint envoy-broker`; the image's default entrypoint starts the Envoy listener.
-`.github/workflows/release.yaml` admits a tested `main` commit before calling
-`.github/workflows/release-envoy-listener.yaml` to publish and attest the image. A newer arrival
-can replace a pending release before it builds, so a commit on `main` may have no image tag.
+`.github/workflows/release.yaml` releases from a push to `main`.
+`.github/workflows/release-envoy-listener.yaml` publishes and attests the image.
+A newer push can replace a pending release before it builds, so a commit on `main` may have no image tag.
 Pin by digest and verify the Listener's attestation as [Running Dispatch](/legion/dispatch/running-dispatch/)
 shows. To build it yourself:
 

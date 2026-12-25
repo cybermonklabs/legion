@@ -106,7 +106,7 @@ unread_list_row() {
   want_step_unknown "$step" "$want" "the answer of $list sent as $shape, where $missed would go unseen"
 }
 if row cu; then
-  each unread_list_row webhooks-garbage webhooks-empty webhooks-object service-garbage service-empty \
+  each_split 17 unread_list_row webhooks-garbage webhooks-empty webhooks-object service-garbage service-empty \
     crds-garbage crds-empty crds-object allowlists-garbage allowlists-empty allowlists-object \
     policies-garbage policies-empty policies-object roles-garbage roles-empty roles-object roles-emptylist roles-halflist \
     bindings-garbage bindings-empty bindings-object bindings-halflist serviceaccounts-garbage serviceaccounts-empty serviceaccounts-object \

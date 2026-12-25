@@ -62,7 +62,7 @@ func TestAReaderReadsTheTreeBeforeAnExchangeOrAfterIt(t *testing.T) {
 					}()
 					if launched {
 						if t.Failed() {
-							_, joined = testwait.Within(done, testwait.CleanupShare)
+							_, joined = testwait.Within(done, testwait.CleanupShare())
 							if !joined {
 								t.Errorf("the exchange writer did not stop after its release")
 							}

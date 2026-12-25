@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -32,89 +31,71 @@ import (
 )
 
 const (
-	taskMetadataWriter       = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
 	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	schemaVersion19Migration = 20261220103500
-	schemaVersion20Migration = 20261222135642
-	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
+	taskPullRequestMigration = 20261222135642
 )
 
-const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
-
-const taskWorkspaceWriter = `{"kind": "system", "id": "block-schema-plan-task-workspace"}`
-
-const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
-const taskNeedsWriter = `{"kind": "system", "id": "block-schema-plan-task-needs"}`
-
-func removeTaskNeedsSchema(t *testing.T, ctx context.Context, tx pgx.Tx) {
+func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string) pmdoc.BlockAttributeSchema {
 	t.Helper()
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskNeedsWriter); err != nil {
-		t.Fatal(err)
+	for _, typ := range schema.Types {
+		if typ.Name == "plan_task" {
+			if attr, ok := typ.Attributes.Lookup(name); ok {
+				return attr
+			}
+			break
+		}
 	}
-	if _, err := tx.Exec(ctx, `
-		update graph_nodes set attributes = attributes - 'issue_tree_creatable_since'
-		where kind = 'attribute' and id = 'plan_task/needs'`); err != nil {
-		t.Fatal(err)
-	}
+	t.Fatalf("the schema does not declare plan_task.%s", name)
+	return pmdoc.BlockAttributeSchema{}
 }
 
-func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
+func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store, version int, additionalWriters ...string) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
-	restorePlanTaskPositions(t, ctx, tx)
-	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
+	if _, err := tx.Exec(ctx, `
+		with newer_writers as (
+			select who from graph_tuples
+			where from_kind = 'supertag' and from_id = 'plan_task'
+				and kind = 'version' and to_kind = 'value' and asserted and to_id::int > $1
+			union
+			select unnest($2::jsonb[])
+		), removed_tuples as (
+			delete from graph_tuples where who in (select who from newer_writers)
+			returning from_kind, from_id, kind, to_kind
+		), removed_nodes as (
+			delete from graph_nodes where made_by in (select who from newer_writers)
+		), changed_keys as (
+			select distinct from_kind, from_id, kind from removed_tuples
+			where from_kind in ('supertag', 'attribute') and to_kind = 'value'
+		), restored as (
+			select node.kind, node.id, array_agg(key.kind) as keys,
+				coalesce(jsonb_object_agg(key.kind,
+					case when jsonb_typeof(node.attributes -> key.kind) = 'string'
+						then to_jsonb(previous.to_id) else previous.to_id::jsonb end
+				) filter (where previous.asserted), '{}'::jsonb) as values
+			from changed_keys key
+			join graph_nodes node on node.kind = key.from_kind and node.id = key.from_id
+			left join lateral (
+				select tuple.to_id, tuple.asserted from graph_tuples tuple
+				where tuple.from_kind = key.from_kind and tuple.from_id = key.from_id
+					and tuple.kind = key.kind and tuple.to_kind = 'value'
+					and tuple.who not in (select who from newer_writers)
+				order by tuple.seq desc limit 1
+			) previous on true
+			where node.made_by not in (select who from newer_writers)
+			group by node.kind, node.id
+		)
+		update graph_nodes node
+		set attributes = (node.attributes - restored.keys) || restored.values
+		from restored where node.kind = restored.kind and node.id = restored.id`, version, additionalWriters); err != nil {
+		t.Fatalf("rewind block schema to version %d: %v", version, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func removeSchemaWriters(t *testing.T, ctx context.Context, tx pgx.Tx, writers ...string) {
-	t.Helper()
-	for _, writer := range writers {
-		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func restorePlanTaskPositions(t *testing.T, ctx context.Context, tx pgx.Tx) {
-	t.Helper()
-	if _, err := tx.Exec(ctx, `
-		with positions as (
-			select distinct on (from_id) from_id, to_id, asserted
-			from graph_tuples
-			where from_kind = 'attribute' and from_id like 'plan_task/%'
-				and kind = 'position' and to_kind = 'value'
-			order by from_id, at desc, seq desc
-		)
-		update graph_nodes as node
-		set attributes = jsonb_set(node.attributes, '{position}', to_jsonb(positions.to_id::int))
-		from positions
-		where node.kind = 'attribute' and node.id = positions.from_id and positions.asserted`); err != nil {
-		t.Fatalf("restore plan task attribute positions: %v", err)
-	}
-}
-
-func restoreSchemaMigrations(t *testing.T, ctx context.Context, tx pgx.Tx, versions ...int) {
-	t.Helper()
-	for _, version := range versions {
-		text, err := store.MigrationText(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("restore schema migration %d: %v", version, err)
-		}
 	}
 }
 
@@ -182,23 +163,6 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	}
 	if len(versions) > 0 && schema.Version < versions[len(versions)-1] {
 		t.Errorf("schema version %d reads no declaration of version %d", schema.Version, versions[len(versions)-1])
-	}
-}
-
-func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter)
-	restorePlanTaskPositions(t, ctx, tx)
-	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -495,26 +459,30 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	pair := newPair(t)
+	file := readBlockSchemaFile(t)
 	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
 		held, err := schemanodes.Read(ctx, pair.database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
 		requireTreeSchemaVersions(t, held)
-		requireTreeSchemaVersions(t, readBlockSchemaFile(t))
+		requireTreeSchemaVersions(t, file)
 	}) {
 		return
 	}
-	schemaBeforeTaskMetadata(t, pair.database)
+	metadata := planTaskSchemaAttribute(t, file, "skills")
+	older := schemaNumbers{version: metadata.Since - 1, creatable: 12}
+	current := schemaNumbers{version: metadata.Since, creatable: metadata.CreatableSince}
+	rewindBlockSchema(t, ctx, pair.database, older.version, sizeCreatableWriter)
 	before, err := schemanodes.Read(ctx, pair.database.Pool)
-	if err != nil || before.Version != 15 {
-		t.Fatalf("schema before metadata=%d: %v, want 15", before.Version, err)
+	if err != nil || before.Version != older.version {
+		t.Fatalf("schema before metadata=%d: %v, want %d", before.Version, err, older.version)
 	}
 	for _, typ := range before.Types {
 		if typ.Name == "plan_task" {
 			for _, name := range []string{"size", "skills", "docs"} {
 				if _, present := typ.Attributes.Lookup(name); present {
-					t.Fatalf("schema 15 already has %s", name)
+					t.Fatalf("schema %d already has %s", older.version, name)
 				}
 			}
 		}
@@ -525,17 +493,15 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	pair.a.waitHealthy(t)
 	pair.b.waitHealthy(t)
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		if schema := process.servedSchema(t); schema.Version != 15 {
-			t.Fatalf("process %s serves %d, want 15", pair.name(process), schema.Version)
+		if schema := process.servedSchema(t); schema.Version != older.version {
+			t.Fatalf("process %s serves %d, want %d", pair.name(process), schema.Version, older.version)
 		}
 	}
-	awaitSchemaFleet(t, pair.database, 15, 12)
+	awaitSchemaFleet(t, pair.database, older.version, older.creatable)
 	hold.awaitListen(t, 0)
 	project := uniqueProjectKey(t, "SCH")
 	pair.a.createProject(t, project, "Schema versions")
 	_, document := pair.a.createIssueIn(t, project, "The schema switch", "# Versions\n\n"+schemaPageWords+"\n")
-	older := schemaNumbers{version: 15, creatable: 12}
-	current := schemaNumbers{version: 16, creatable: 16}
 	editor, scope := pair.a.openSchemaPage(t, document, older, crdt.New())
 	if scope != "read-write" {
 		t.Fatalf("before the bump old page is %s, want read-write", scope)
@@ -562,13 +528,15 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pair.a.waitForServedSchema(t, "version 16 task metadata", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
-	testwait.Until(t, "process A to register 16/16", func() ([]processes.Process, bool) {
+	pair.a.waitForServedSchema(t, "schema with task metadata", func(schema pmdoc.BlockSchema) bool { return schema.Version == current.version })
+	testwait.Until(t, fmt.Sprintf("process A to register %d/%d", current.version, current.creatable), func() ([]processes.Process, bool) {
 		live, err := processes.Live(ctx, pair.database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return live, slices.ContainsFunc(live, func(p processes.Process) bool { return p.SchemaVersion == 16 && p.SchemaCreatable == 16 })
+		return live, slices.ContainsFunc(live, func(p processes.Process) bool {
+			return p.SchemaVersion == current.version && p.SchemaCreatable == current.creatable
+		})
 	})
 	for _, page := range []*docstest.Peer{editor, built} {
 		testwait.Receive(t, "the schema switch to close the existing page socket", page.Ended)
@@ -576,8 +544,8 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			t.Errorf("schema switch close=%d, want %d", code, contracts.DocumentSchemaCloseCode)
 		}
 	}
-	if schema := pair.b.servedSchema(t); schema.Version != 15 {
-		t.Fatalf("held process serves schema %d, want stale 15", schema.Version)
+	if schema := pair.b.servedSchema(t); schema.Version != older.version {
+		t.Fatalf("held process serves schema %d, want stale %d", schema.Version, older.version)
 	}
 	stages := 0
 	refused := func(stage string, uninstalled bool) {
@@ -612,16 +580,16 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	hold.awaitListen(t, after)
 	refused("listener reconnect", true)
 	hold.release()
-	pair.b.waitForServedSchema(t, "version 16 after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == 16 })
-	awaitSchemaFleet(t, pair.database, 16, 16)
+	pair.b.waitForServedSchema(t, "schema with task metadata after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == current.version })
+	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
 	pair.b.Terminate(t)
 	pair.b.WaitExit(t, "SIGTERM")
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)
-	if schema := pair.b.servedSchema(t); schema.Version != 16 {
-		t.Fatalf("restarted process serves schema %d, want 16", schema.Version)
+	if schema := pair.b.servedSchema(t); schema.Version != current.version {
+		t.Fatalf("restarted process serves schema %d, want %d", schema.Version, current.version)
 	}
-	awaitSchemaFleet(t, pair.database, 16, 16)
+	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
 	refused("process restart", false)
 	if text := pair.a.documentText(t, document); strings.Contains(text, ":::plan_task{#refused") {
 		t.Errorf("after the refused writes the document still holds a refused task:\n%s", text)
@@ -664,14 +632,16 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 	dispatchSlots.reserve(t, 2)
 	ctx := testwait.Context(t)
 	pair := newPair(t)
-	removeTaskPullRequestSchema(t, ctx, pair.database)
+	readerVersion := planTaskSchemaAttribute(t, readBlockSchemaFile(t), "pull_request").Since
+	earlierVersion := readerVersion - 1
+	rewindBlockSchema(t, ctx, pair.database, earlierVersion)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pair.database.Pool)
 	hold := startSchemaNotifyHold(t, pair.database)
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)
 	hold.awaitListen(t, 0)
-	if schema := pair.b.servedSchema(t); schema.Version != 19 {
-		t.Fatalf("earlier process serves schema %d, want 19", schema.Version)
+	if schema := pair.b.servedSchema(t); schema.Version != earlierVersion {
+		t.Fatalf("earlier process serves schema %d, want %d", schema.Version, earlierVersion)
 	}
 
 	project := uniqueProjectKey(t, "SCH")
@@ -680,7 +650,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 
 	hold.hold()
 	defer hold.release()
-	migration, err := store.MigrationText(schemaVersion20Migration)
+	migration, err := store.MigrationText(taskPullRequestMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,11 +659,11 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 	}
 	pair.a = pair.startProcess(t, nil)
 	pair.a.waitHealthy(t)
-	if schema := pair.a.servedSchema(t); schema.Version != 20 {
-		t.Fatalf("reader process serves schema %d, want 20", schema.Version)
+	if schema := pair.a.servedSchema(t); schema.Version != readerVersion {
+		t.Fatalf("reader process serves schema %d, want %d", schema.Version, readerVersion)
 	}
-	if schema := pair.b.servedSchema(t); schema.Version != 19 {
-		t.Fatalf("earlier process serves schema %d while its notification is held, want 19", schema.Version)
+	if schema := pair.b.servedSchema(t); schema.Version != earlierVersion {
+		t.Fatalf("earlier process serves schema %d while its notification is held, want %d", schema.Version, earlierVersion)
 	}
 
 	edits := "/api/v1/artifacts/" + document + "/edits"

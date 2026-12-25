@@ -77,8 +77,6 @@ SERVICES = {
         env = _nats_urls(NATS_JETSTREAM_POOL),
         data = [],
     ),
-    # The event-store fixture needs JetStream before migration, and takes the reader
-    # binary as data so the test can start and stop it after migration.
     "nats_event_store": struct(
         label = "//bazel/nats:server_event_store",
         env = {
@@ -118,6 +116,60 @@ SERVICES = {
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_migrated": struct(
+        label = "//bazel/clickhouse:server_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_migrated": struct(
+        label = "//bazel/clickhouse:server_volume_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_ci_wait_volume": struct(
+        label = "//bazel/clickhouse:server_volume_ci_wait_volume",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_starting_state": struct(
+        label = "//bazel/clickhouse:server_before_starting_state",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_unknown_intervals": struct(
+        label = "//bazel/clickhouse:server_before_unknown_intervals",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150227",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_before_check_attempts": struct(
+        label = "//bazel/clickhouse:server_volume_before_check_attempts",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
         },
         data = [],
     ),
@@ -210,7 +262,6 @@ def service_data(services, data):
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
 
-                # An inherited data attribute from native.existing_rule is a tuple.
                 data = list(data)
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
@@ -231,7 +282,7 @@ def service_test_tags(tags):
     answers and publishes its containers' ports (in a namespace of its own neither does), and stays
     cacheable, as every requires-docker test: its images are inputs of its key, and CI's runner
     closes every route of its test but to that Docker's networks and to loopback's local port range
-    (.github/actions/setup-bazel/test-docker.sh), where svcinit's ports for its servers are.
+    (bazel/tools/test-docker.sh), where svcinit's ports for its servers are.
 
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it

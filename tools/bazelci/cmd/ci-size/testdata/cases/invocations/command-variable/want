@@ -1,3 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --project=set	1 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/run.sh
-not-followed	bash -c	.github/workflows/w.yaml#e2e / step 1	packages/web		bash -c '$SUITE_COMMAND'	selection not read: code held in a variable ci-size cannot resolve	run by .github/scripts/run.sh

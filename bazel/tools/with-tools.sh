@@ -100,7 +100,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
       exit 2
     fi
   elif [ "${CI:-}" = true ]; then
-    echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
+    echo "with-tools.sh: CI must start isolated test Docker before running a test that names images (LEGION_TEST_DOCKER_HOST is unset)" >&2
     exit 2
   fi
   export RUNFILES_DIR=$runfiles

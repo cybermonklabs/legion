@@ -287,6 +287,7 @@ test("the margin of a document opened at its current name, not its slug, lists t
     artifacts: [...(issue.artifacts ?? []), notes],
   });
   seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, notes.id).queryKey, []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, notes.id), [notesComment]);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -529,7 +530,9 @@ test("Margin surfaces and retries a failed fetch for the issue's asks", async ()
     expect(alert).toHaveTextContent("Could not load this document's asks.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByTestId("ask-ask-1");
-    expect(listIssueAsks).toHaveBeenCalledTimes(2);
+    expect(
+      listIssueAsks.mock.calls.filter(([, , document]) => document !== undefined)
+    ).toHaveLength(2);
   } finally {
     view.unmount();
     listIssueAsks.mockRestore();
@@ -599,6 +602,71 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+    listIssueAsks.mockRestore();
+  }
+});
+
+function OpenConversationTab(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button
+      onClick={() => navigate(buildIssuePath({ key: issue.key, kind: "conversation" }))}
+      type="button"
+    >
+      Open the Conversation tab
+    </button>
+  );
+}
+
+test("a change of an issue's tab keeps the margin's read of the shown document's asks and its Needs you cards, and the margin reads every ask only once the reader reaches for it", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, [
+    askRow(unanchoredAsk),
+  ]);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
+  const getAsk = answerAskThreads(unanchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(unanchoredAsk)]);
+  const everyAskReads = () =>
+    listIssueAsks.mock.calls.filter(
+      ([, state, document]) => state === "all" && document === undefined
+    );
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <OpenConversationTab />
+          <LocationLabel />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(screen.getByRole("button", { name: "Open the Conversation tab" }));
+    expect(screen.getByLabelText("Current path").textContent).toBe(
+      buildIssuePath({ key: issue.key, kind: "conversation" })
+    );
+    await act(async () => {});
+    expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
+    expect(everyAskReads()).toEqual([]);
+
+    await user.click(
+      within(screen.getByTestId("margin-sheet")).getByRole("tab", { name: "Comments" })
+    );
+    await waitFor(() => expect(everyAskReads()).toHaveLength(1));
+    await act(async () => {});
+    expect(await marginAskCard(unanchoredAsk.id, "needs-you")).toBe(card);
+  } finally {
+    view.unmount();
     getAsk.mockRestore();
     getIssue.mockRestore();
     listIssueAsks.mockRestore();

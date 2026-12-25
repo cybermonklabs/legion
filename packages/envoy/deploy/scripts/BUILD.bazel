@@ -63,7 +63,7 @@ exports_files(
 # keep
 exports_files(
     ["compose-2.12.2_test.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 all_files()

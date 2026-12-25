@@ -1,6 +1,0 @@
-exit 1
-jobs	merge_group	2
-FAIL	ci.yaml:test-rig/Run Go tests	go test	runs a command that no rigSetup entry names and that is no Bazel build, test, run or coverage of this leg's rig
-FAIL	ci.yaml:test-rig/Run Bun tests	bun test	runs a command that no rigSetup entry names and that is no Bazel build, test, run or coverage of this leg's rig
-FAIL	ci.yaml:test-rig/step 7	./.github/actions/anything	uses an action that no rigSetup entry names
-FAIL	ci.yaml:test-rig/Run a suite in the image	docker run	runs a command that no rigSetup entry names and that is no Bazel build, test, run or coverage of this leg's rig

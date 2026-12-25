@@ -379,6 +379,7 @@ func TestCensusRunsOnceAndThenEveryTwoSecondsUntilItsContextEnds(t *testing.T) {
 }
 
 func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
+	t.Parallel()
 	pod := newFakePod(t)
 	pod.add(agent(gib))
 	var censuses atomic.Int32
@@ -390,7 +391,16 @@ func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
 		return tester(t)
 	}
 	clock, log := newFakeClock(), &lineLog{}
-	c := newCensusOf(pod, classify, clock, log)
+	off := make(chan struct{}, 1)
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: func(format string, args ...any) {
+		log.logf(format, args...)
+		if strings.HasPrefix(fmt.Sprintf(format, args...), linePrefix+"census off ") {
+			select {
+			case off <- struct{}{}:
+			default:
+			}
+		}
+	}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -400,7 +410,7 @@ func TestCensusTurnsOffForGoodWithOneLineWhereACensusPanics(t *testing.T) {
 	}()
 	w := testwait.Receive[fakeWait](t, "the census's first wait", clock.waits)
 	w.fire <- clock.advance(w.d)
-	testwait.Eventually(t, "the census's off line", func() bool { return len(log.with("census off ")) > 0 })
+	testwait.Receive(t, "the census's off line", off)
 	if off := log.with("census off "); len(off) != 1 || !strings.HasPrefix(off[0], linePrefix+"census off reason=panic: a classifier that fails at ") {
 		t.Fatalf("the census's off lines are %q, want one of the panic", off)
 	}
@@ -534,10 +544,12 @@ func TestCensusDropsALineWhereItsQueueIsFullAndCountsIt(t *testing.T) {
 }
 
 func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
+	t.Parallel()
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}})
 	clock, log := newFakeClock(), &lineLog{}
 	held, release := make(chan struct{}), make(chan struct{})
+	written := make(chan struct{}, 3)
 	var writes atomic.Int32
 	logf := func(format string, args ...any) {
 		if writes.Add(1) == 1 {
@@ -545,6 +557,10 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 			<-release
 		}
 		log.logf(format, args...)
+		select {
+		case written <- struct{}{}:
+		default:
+		}
 	}
 	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
 	c.lines = make(chan string, 1)
@@ -563,11 +579,12 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 	}
 	w := testwait.Receive[fakeWait](t, "the census's rest after three censuses taken while its writer was held", clock.waits)
 	close(release)
-	testwait.Eventually(t, "the held line and the queued one", func() bool { return len(log.with("census ")) == 2 })
+	testwait.Receive(t, "the held line", written)
+	testwait.Receive(t, "the queued line", written)
 	pod.add(fakeProcess{pid: 204, ppid: 200, args: []string{"make"}})
 	at := clock.advance(w.d)
 	w.fire <- at
-	testwait.Eventually(t, "the line after the two dropped", func() bool { return len(log.with("census ")) == 3 })
+	testwait.Receive(t, "the line after the two dropped", written)
 	cancel()
 	testwait.Receive[struct{}](t, "the census's return after its context ended", done)
 	want := []string{
