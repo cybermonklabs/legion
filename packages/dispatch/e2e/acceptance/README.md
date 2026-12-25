@@ -45,6 +45,8 @@ Exit 2 means setup or the scenario failed; do not run the other commands.
 The request sends the controller a read-only query for only those two documents.
 It reads a checkpoint's position, never its contents.
 The last command reports unknown if a document has no rows, a checkpoint exists, or the rows do not cover the complete range the server reported.
+If PostgreSQL compacts the history after the first command records its range, the last command also reports unknown.
+Start a new check with fresh scratch documents and a new evidence directory; do not reuse the old document IDs.
 
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI
