@@ -20,10 +20,15 @@ import (
 
 func pauseTestProject(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	t.Helper()
+	return pauseProjectAt(t, pool, testProject, at)
+}
+
+func pauseProjectAt(t *testing.T, pool *pgxpool.Pool, project string, at time.Time) int64 {
+	t.Helper()
 	var id int64
 	if err := pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ($1, $2, 'operator', 'the model provider is down') returning id`, testProject, at).Scan(&id); err != nil {
-		t.Fatalf("pause %s: %v", testProject, err)
+		values ($1, $2, 'operator', 'the model provider is down') returning id`, project, at).Scan(&id); err != nil {
+		t.Fatalf("pause %s: %v", project, err)
 	}
 	return id
 }

@@ -85,6 +85,54 @@ func TestFlowTickReportsNoAgeOutWake(t *testing.T) {
 	}
 }
 
+func TestFlowPausedPassKeepsTheAgeOutWake(t *testing.T) {
+	t.Parallel()
+	const waiter = "ACME-200"
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	clock := clocktest.New(fixedNow)
+	a.UseClock(clock.Now)
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 2, 2)
+	for issue, age := range map[string]time.Duration{"FLOW-1": 23 * time.Hour, "FLOW-2": 22 * time.Hour} {
+		if _, err := db.Exec(t.Context(), `update flow_runs set delivered_at=$3, ended_at=$4, ended_by='done' where project=$1 and issue=$2`,
+			acmeProject, issue, fixedNow.Add(-age), fixedNow.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	reports := flowWakeReportsOf(a)
+	flowQueue(t, db, acmeProject, waiter, flowRepoA, "A")
+	tickThrough(t, db, a, "tick")
+	if got := flowStarts(t, db, waiter); len(got) != 0 {
+		t.Fatalf("tick with room under the flow limit: got starts %v, want none", got)
+	}
+	pause := pauseProjectAt(t, db, acmeProject, fixedNow)
+	reports.take()
+	first, second := fixedNow.Add(time.Hour), fixedNow.Add(2*time.Hour)
+	ageOut := func(id string, at time.Time) []time.Time {
+		t.Helper()
+		clock.Set(at)
+		seedFixtureRank(t, db, a)
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "flow-deadline", id, intake.FlowDeadline{At: at},
+			Handlers(record.NewStore(), acmeProject, a.engine, a)...)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("apply the flow deadline at %s while paused: got %v with %v, want a committed fact", at, result.Refusal, err)
+		}
+		if got := flowStarts(t, db, waiter); len(got) != 0 {
+			t.Fatalf("flow deadline at %s while paused: got starts %v, want none", at, got)
+		}
+		return reports.take()
+	}
+	if got := ageOut("age-out-1", first); len(got) == 0 || slices.ContainsFunc(got, func(at time.Time) bool { return !at.Equal(second) }) {
+		t.Fatalf("after the first delivery's age-out while paused: got flow wake reports %v, want each %s, the second delivery's age-out", got, second)
+	}
+	if got := ageOut("age-out-2", second); slices.ContainsFunc(got, func(at time.Time) bool { return !at.IsZero() && !at.After(second) }) {
+		t.Fatalf("after the second delivery's age-out while paused: got flow wake reports %v, want none at or before %s", got, second)
+	}
+	endTestPause(t, db, pause, second)
+	flowFactCommitsStart(t, db, a, intake.ProjectResumed{}, waiter)
+}
+
 func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	t.Parallel()
 	const waiter = "ACME-200"
