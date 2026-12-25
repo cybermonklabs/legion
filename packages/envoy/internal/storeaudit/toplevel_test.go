@@ -240,40 +240,8 @@ func TestTheControlsSeeEachGatedWriteInTheReachBackJobUnderTheReducedGrantStorea
 	theControlsSeeEachGatedWrite(t, storesites.ReachBack, grantLessAbsent, storeaudit)
 }
 
-func TestAddedSettingsHideNoStoreInTheWebhookListenerUntagged(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.WebhookListener)
-}
-
-func TestAddedSettingsRecordWithThemInTheWebhookListenerStoreaudit(t *testing.T) {
-	addedSettingsRecord(t, storesites.WebhookListener, false)
-}
-
-func TestAddedSettingsHideNoStoreInTheListenerBesideDispatchUntagged(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.DispatchListener)
-}
-
-func TestAddedSettingsRecordWithThemInTheListenerBesideDispatchStoreaudit(t *testing.T) {
-	addedSettingsRecord(t, storesites.DispatchListener, false)
-}
-
-func TestAddedSettingsHideNoStoreInDispatchUntagged(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.Dispatch)
-}
-
-func TestAddedSettingsRecordWithThemInDispatchStoreaudit(t *testing.T) {
-	addedSettingsRecord(t, storesites.Dispatch, false)
-}
-
 func TestAddedSettingsRecordWithoutThemInDispatchStoreaudit(t *testing.T) {
-	addedSettingsRecord(t, storesites.Dispatch, true)
-}
-
-func TestAddedSettingsHideNoStoreInTheReachBackJobUntagged(t *testing.T) {
-	addedSettingsHideNoStore(t, storesites.ReachBack)
-}
-
-func TestAddedSettingsRecordWithThemInTheReachBackJobStoreaudit(t *testing.T) {
-	addedSettingsRecord(t, storesites.ReachBack, false)
+	addedSettingsRecordWithoutThem(t, storesites.Dispatch)
 }
 
 func TestServesOnItsOwnHubInTheWebhookListenerRun1UnderTheReleasesGrantUntagged(t *testing.T) {

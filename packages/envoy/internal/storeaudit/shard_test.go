@@ -8,9 +8,11 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // shardCluster is the cluster runShard started for the process's runs, nil where it started none.
@@ -27,10 +29,13 @@ func clusterOfShard(t *testing.T) *cluster {
 
 // runShard starts the process's one cluster before run, the process's tests, and stops it after
 // them, so no test case waits for a cluster's start or its first meta leader: it holds a run account
-// for each run any top-level test of topLevels makes, each run of the -test.count, and each test
-// takes its own (cluster.account). It starts none under -test.list, which runs no test, or where
-// -test.run and -test.skip leave no such test to run. A start that fails ends the process with no
-// test run, its log on stderr.
+// for each run the top-level tests of topLevels that -test.run and -test.skip select make, each run
+// of the -test.count, and each test takes its own (cluster.account). Each target runs one test
+// (BUILD.bazel), so its process holds the accounts of that test's runs alone. It starts none under
+// -test.list, which runs no test, or where -test.run and -test.skip leave no such test to run, as
+// in the targets of the tests that make no run. A start that fails ends the process with no test
+// run, its log on stderr; one that succeeds writes to stderr when the cluster was ready and how
+// long its start and its election took, which the test's log keeps where the test passes too.
 func runShard(run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -40,8 +45,8 @@ func runShard(run func() int) int {
 	}
 	main := newMainTB()
 	var tests []topLevel
-	main.do(func() { tests = topLevels(main, register(main)) })
-	if main.Failed() || !selectsATest(tests) {
+	main.do(func() { tests = selected(topLevels(main, register(main))) })
+	if main.Failed() || len(tests) == 0 {
 		main.finish()
 		if main.Failed() {
 			return 1
@@ -57,12 +62,19 @@ func runShard(run func() int) int {
 	for _, test := range tests {
 		accounts += test.accounts
 	}
+	began := time.Now()
 	main.do(func() { shardCluster = startCluster(main, accounts*count) })
 	if main.Failed() {
 		main.finish()
 		fmt.Fprintln(os.Stderr, "storeaudit: the process's cluster did not start, so no test ran")
 		return 1
 	}
+	fresh := ""
+	if shardCluster.Fresh {
+		fresh = ", after a fresh start"
+	}
+	fmt.Fprintf(os.Stderr, "storeaudit: the cluster with %d run accounts was ready at %s, %s after its start began; its members elected their meta leader %s after they were ready%s\n",
+		accounts*count, time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), shardCluster.Elected.Round(time.Millisecond), fresh)
 	code := run()
 	main.finish()
 	if main.Failed() && code == 0 {
@@ -84,15 +96,15 @@ func countFlag() (int, error) {
 	return max(int(count), 1), nil
 }
 
-// selectsATest is whether -test.run and -test.skip leave one of tests to run, as go test matches a
+// selected are those of tests that -test.run and -test.skip leave to run, as go test matches a
 // top-level test's name: by the part of each pattern before its first slash outside brackets and
 // parentheses. A pattern that does not compile selects every test, and go test reports it.
-func selectsATest(tests []topLevel) bool {
+func selected(tests []topLevel) []topLevel {
 	run := regexp.MustCompile("")
 	if pattern := topLevelPart(flag.Lookup("test.run").Value.String()); pattern != "" {
 		compiled, err := regexp.Compile(pattern)
 		if err != nil {
-			return true
+			return tests
 		}
 		run = compiled
 	}
@@ -100,17 +112,14 @@ func selectsATest(tests []topLevel) bool {
 	if pattern := flag.Lookup("test.skip").Value.String(); pattern != "" && topLevelPart(pattern) == pattern {
 		compiled, err := regexp.Compile(pattern)
 		if err != nil {
-			return true
+			return tests
 		}
 		skip = compiled
 	}
-	for _, test := range tests {
+	return slices.DeleteFunc(tests, func(test topLevel) bool {
 		name := "Test" + test.name
-		if run.MatchString(name) && (skip == nil || !skip.MatchString(name)) {
-			return true
-		}
-	}
-	return false
+		return !run.MatchString(name) || (skip != nil && skip.MatchString(name))
+	})
 }
 
 // topLevelPart is pattern up to its first slash outside brackets and parentheses, the part go test

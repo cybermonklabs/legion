@@ -62,8 +62,9 @@ type Config struct {
 	// $JS.API.> and subscribe _INBOX.>: the wait for the cluster reads and probes JetStream as it.
 	AdminSeed string
 	// ElectionBound, where set, bounds the wait for the members' first JetStream meta leader once
-	// each member is ready: a start whose members elect none within it fails, naming that wait.
-	// Unset, that wait gives up with the test's other waits.
+	// each member is ready: a start whose members elect none within it is logged and started
+	// afresh, once, and the fresh start's members electing none within it fails the start, naming
+	// that wait. Unset, that wait gives up with the test's other waits.
 	ElectionBound time.Duration
 }
 
@@ -76,20 +77,34 @@ type Hub struct {
 	// i. A caller may rewrite a member's configuration before it sends the member its reload signal.
 	URLs, Monitors, Confs []string
 	Members               []*cmdtest.Process
-	adminSeed             string
-	electionBound         time.Duration
-	callout               *cmdtest.Process
-	http                  *http.Client
-	ctx                   context.Context
+	// Elected is how long after the members were ready they elected their first meta leader, and
+	// Fresh whether that took a fresh start (Config.ElectionBound), for a caller's report of its
+	// cluster's start.
+	Elected       time.Duration
+	Fresh         bool
+	adminSeed     string
+	electionBound time.Duration
+	callout       *cmdtest.Process
+	http          *http.Client
+	ctx           context.Context
 }
 
 // ErrCalloutRuns is a calloutd's start refused while another calloutd of the hub still runs.
 var ErrCalloutRuns = errors.New("a calloutd of this hub still runs")
 
 // Start writes the cluster's keys and configurations into a temporary directory of its own and
-// starts the members, and returns once the cluster places a three-copy stream (awaitCluster).
-// NATS cannot inherit a listener, and every route must be known before the members start, so a
-// bind lost after LoopbackPorts returns retries the whole start on fresh ports and a fresh host.
+// starts the members, and returns once they elected a meta leader (elected) and the cluster places
+// a three-copy stream (awaitCluster). NATS cannot inherit a listener, and every route must be known
+// before the members start, so a bind lost after LoopbackPorts returns retries the whole start on
+// fresh ports and a fresh host. A member's JetStream starts with its server, before its routes
+// connect, so its meta group's first campaign can reach no peer, and a brand-new group, whose
+// members' logs are empty, elects only on every member's vote, so two members that campaign at once
+// both lose: either way the election waits out raft's election timeout, 4 to 9 s, and a start
+// elects in under a second or after one or more such waits. JetStream turned on later by a
+// configuration reload would start the group with the routes up, but nats-server 2.15.4 records a
+// server's own node only where its configuration has JetStream at start (NewServer), so a member
+// whose JetStream a reload starts never names itself: as meta leader its /jsz names no leader and
+// lists itself offline, and placement reads the same record.
 func Start(t testing.TB, config Config) *Hub {
 	t.Helper()
 	h := &Hub{Binaries: config.Binaries, Dir: t.TempDir(), adminSeed: config.AdminSeed, electionBound: config.ElectionBound, ctx: testwait.Context(t)}
@@ -111,6 +126,21 @@ func Start(t testing.TB, config Config) *Hub {
 			t.Logf("member n%d whole output:\n%s", i+1, p.Output.String())
 		}
 	})
+	for fresh := false; ; fresh = true {
+		h.startMembers(t, config)
+		if h.elected(t, fresh) {
+			break
+		}
+		h.killMembers(t, "a start whose members elected no meta leader")
+	}
+	h.awaitCluster(t)
+	return h
+}
+
+// startMembers starts the members in a directory of their own and returns once each logs that its
+// server is ready.
+func (h *Hub) startMembers(t testing.TB, config Config) {
+	t.Helper()
 	err := testport.RetryAddressInUse(func() error {
 		host, ports, err := testport.LoopbackPorts(9)
 		if err != nil {
@@ -174,19 +204,91 @@ cluster {
 			return fmt.Sprintf("%d of %d members ready", ready, len(h.Members)), ready == len(h.Members)
 		})
 		if failure != nil {
-			for _, p := range h.Members {
-				_ = p.Cmd.Process.Kill()
-				p.WaitExit(t, "a failed cluster start")
-				t.Logf("failed start whole output:\n%s", p.Output.String())
-			}
+			h.killMembers(t, "a failed cluster start")
 		}
 		return failure
 	})
 	if err != nil {
 		t.Fatalf("start three external nats-server processes: %v", err)
 	}
-	h.awaitCluster(t)
-	return h
+}
+
+// electionWait is the wait elected names.
+const electionWait = "one JetStream meta leader holding every member current and online"
+
+// elected waits for the members' first meta leader, which holds its two followers current and
+// online, and logs how long after the members were ready it came. With the hub's ElectionBound, a
+// first start whose members elect none within the bound answers false, logged, so Start starts the
+// cluster afresh; a fresh start's wait, or one the test's own waits end first, fails t at the
+// bound, naming the wait.
+func (h *Hub) elected(t testing.TB, fresh bool) bool {
+	t.Helper()
+	began := time.Now()
+	election := t
+	if h.electionBound > 0 {
+		giveUp, bounded := testwait.GiveUpAt(t)
+		if !fresh && (!bounded || began.Add(h.electionBound).Before(giveUp)) {
+			var reading string
+			if !testwait.Holds(h.electionBound, testwait.Poll, func() bool {
+				var holds bool
+				reading, holds = h.metaLeader()
+				return holds
+			}) {
+				t.Logf("the members elected no %s within %s of being ready (%s): starting the cluster afresh, once", electionWait, h.electionBound, reading)
+				return false
+			}
+			h.Elected, h.Fresh = time.Since(began), fresh
+			t.Logf("%s, %s after the members were ready", reading, h.Elected.Round(time.Millisecond))
+			return true
+		}
+		election = within(t, h.electionBound)
+	}
+	reading := testwait.Until(election, electionWait, h.metaLeader)
+	h.Elected, h.Fresh = time.Since(began), fresh
+	t.Logf("%s, %s after the members were ready", reading, h.Elected.Round(time.Millisecond))
+	return true
+}
+
+// metaLeader reads each member's /jsz: whether they name one meta leader that holds its two
+// followers current and online, and what they name.
+func (h *Hub) metaLeader() (string, bool) {
+	leader, ready := "", 0
+	for i := range h.Monitors {
+		var info struct {
+			Meta struct {
+				Name, Leader string
+				Replicas     []struct {
+					Name             string
+					Current, Offline bool
+				}
+			} `json:"meta_cluster"`
+		}
+		if err := h.Monitor(i, "/jsz", &info); err != nil {
+			return err.Error(), false
+		}
+		if info.Meta.Leader == "" || (leader != "" && leader != info.Meta.Leader) {
+			return fmt.Sprintf("member %d meta: %+v", i, info.Meta), false
+		}
+		leader = info.Meta.Leader
+		if leader == fmt.Sprintf("n%d", i+1) {
+			for _, replica := range info.Meta.Replicas {
+				if replica.Current && !replica.Offline {
+					ready++
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("leader %s holds %d followers current and online", leader, ready), ready == 2
+}
+
+// killMembers kills each member and waits for it to exit, then logs its whole output under why.
+func (h *Hub) killMembers(t testing.TB, why string) {
+	t.Helper()
+	for i, p := range h.Members {
+		_ = p.Cmd.Process.Kill()
+		p.WaitExit(t, why)
+		t.Logf("%s: member n%d whole output:\n%s", why, i+1, p.Output.String())
+	}
 }
 
 // CleanEnvironment is this process's environment without the settings that would change a
@@ -338,51 +440,17 @@ func (h *Hub) admin(t testing.TB, server string) *nats.Conn {
 	return conn
 }
 
-// awaitCluster requires a common meta leader that holds its two followers current and online,
-// primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
-// route, and then waits until the leader places a three-copy stream while every route stays as it
-// was. The leader places copies only on members whose JetStream configuration and statistics it
-// holds, which reach it in each member's STATSZ and which /jsz does not show. A member also forgets
-// both when it registers the first route of a peer's pool (internal/topology's IsMomentary), as
-// each reconnect after a duplicate route does in a cluster's first seconds; until the peer's next
-// STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
-// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady). The wait for the meta
-// leader gives up at the hub's ElectionBound, where it has one.
+// awaitCluster, once the members elected a meta leader (elected), primes the per-member JetStream
+// reply wildcards and waits for those wildcards to reach every route, and then waits until the
+// leader places a three-copy stream while every route stays as it was. The leader places copies
+// only on members whose JetStream configuration and statistics it holds, which reach it in each
+// member's STATSZ and which /jsz does not show. A member also forgets both when it registers the
+// first route of a peer's pool (internal/topology's IsMomentary), as each reconnect after a
+// duplicate route does in a cluster's first seconds; until the peer's next STATSZ a create of a
+// declared store fails "no suitable peers for placement, peer offline" (internal/testnats's
+// statisticsHeld, required by Cluster.AwaitReady).
 func (h *Hub) awaitCluster(t testing.TB) {
 	t.Helper()
-	election := t
-	if h.electionBound > 0 {
-		election = within(t, h.electionBound)
-	}
-	testwait.Until(election, "one JetStream meta leader holding every member current and online", func() (string, bool) {
-		leader, ready := "", 0
-		for i := range h.Monitors {
-			var info struct {
-				Meta struct {
-					Name, Leader string
-					Replicas     []struct {
-						Name             string
-						Current, Offline bool
-					}
-				} `json:"meta_cluster"`
-			}
-			if err := h.Monitor(i, "/jsz", &info); err != nil {
-				return err.Error(), false
-			}
-			if info.Meta.Leader == "" || (leader != "" && leader != info.Meta.Leader) {
-				return fmt.Sprintf("member %d meta: %+v", i, info.Meta), false
-			}
-			leader = info.Meta.Leader
-			if leader == fmt.Sprintf("n%d", i+1) {
-				for _, replica := range info.Meta.Replicas {
-					if replica.Current && !replica.Offline {
-						ready++
-					}
-				}
-			}
-		}
-		return fmt.Sprintf("leader %s holds %d followers current and online", leader, ready), ready == 2
-	})
 	for i, server := range h.URLs {
 		conn := h.admin(t, server)
 		reads := testnats.NewReadLimit()

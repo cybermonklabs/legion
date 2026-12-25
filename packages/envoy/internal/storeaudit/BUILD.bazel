@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load(":targets.bzl", "TESTS")  # keep
 
 # The binaries the audit runs in place of the builds cmdtest would make with the host go: the two
 # programs as the image builds them, which it judges, and their storeaudit builds, which record
@@ -59,9 +60,13 @@ _BINARIES = [
     },
 ]
 
+# Each test of the binary is a test target of its own (targets.bzl, which
+# TestEachRunHasATopLevelTestOfItsOwn holds to the register and the binary): storeaudit_test runs
+# the first, and storeaudit_test_shard_<n> the nth, each through -test.run on the one inner. A target
+# whose test makes runs starts one cluster with an account for each of them (shard_test.go).
 go_test(
     name = "storeaudit_test",
-    timeout = "long",  # keep
+    size = "small",
     srcs = [
         "audit_test.go",
         "cluster_test.go",
@@ -79,7 +84,12 @@ go_test(
         "trace_test.go",
         "verdicts_test.go",
     ],
+    args = [
+        "-test.run",
+        anchored([TESTS[0][0]]),
+    ],  # keep
     data = [
+        "targets.bzl",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy:go_tree",
         "//packages/envoy/cmd/dispatch:dispatch_audited",
@@ -89,20 +99,11 @@ go_test(
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
+    deadline = 60,  # keep
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
     # Dispatch's runs take databases of the Postgres server the target's services start.
     services = ["postgres"],  # keep
-    # 14 shards. A shard takes the tests whose position in the binary's list, file by file in name
-    # order and each file in source order, falls to it modulo 14: audit_test.go's 2 and
-    # verdicts_test.go's 1, which make no run, and toplevel_test.go's 145, each one run but
-    # Dispatch's untagged added-settings pair, which makes its two one after the other. Each shard's
-    # process starts one cluster before its tests (shard_test.go), and its tests took 138 to 256 s
-    # in a run of all 14 on Jobs sharing nodes.
-    shards = 14,  # keep
-    # Each shard's builds Job peaked at 7.58 to 10.12 GiB (the test container, its Bazel build and
-    # the test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
-    # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.
-    tags = ["resources:memory:9600"],  # keep
+    shared_inner = True,  # keep
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
@@ -126,3 +127,22 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
+
+# A target whose test makes runs reserves its measured memory: its cluster, the processes of its runs
+# and the Postgres server. The ci job runs the targets targets.bzl marks, the hub-free tests and each
+# switched process's untagged first-hub and empty-hub runs; the build service runs the rest.
+# keep
+[
+    go_test_part(
+        name = "storeaudit_test_shard_%d" % (n + 1),
+        of = "storeaudit_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        shared = True,
+        tags = ([] if ci else ["manual"]) + (["resources:memory:2500"] if runs else []),
+    )
+    for n, (test, ci, runs) in enumerate(TESTS)
+    if n > 0
+]
