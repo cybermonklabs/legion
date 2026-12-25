@@ -235,6 +235,13 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		requireOnlyPerKindGraphs(t, store, before, nil, "after the second retirement")
 	})
 
+	type injectedReplacement uint8
+	const (
+		missingReplacement injectedReplacement = iota
+		invalidReplacement
+		wrongReplacementDefinition
+	)
+
 	for _, pair := range []struct {
 		name, narrow, replacement, otherNarrow, otherReplacement string
 		dropped, retryDrops                                      []string
@@ -246,19 +253,22 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 	} {
 		t.Run(pair.name, func(t *testing.T) {
 			for _, failure := range []struct {
-				name                     string
-				atCheck, wrongDefinition bool
+				name    string
+				state   injectedReplacement
+				atCheck bool
 			}{
-				{name: "missing covering index"},
-				{name: "covering index becomes invalid at the last check", atCheck: true},
-				{name: "covering index has the wrong definition", wrongDefinition: true},
-				{name: "covering index changes definition at the last check", atCheck: true, wrongDefinition: true},
+				{name: "missing covering index", state: missingReplacement},
+				{name: "covering index becomes invalid at the last check", state: invalidReplacement, atCheck: true},
+				{name: "covering index has the wrong definition", state: wrongReplacementDefinition},
+				{name: "covering index changes definition at the last check", state: wrongReplacementDefinition, atCheck: true},
 			} {
 				t.Run(failure.name, func(t *testing.T) {
 					t.Parallel()
 					store := openTestStore(t)
 					ctx := t.Context()
 					covering := "public." + pair.replacement
+					wantPresent := failure.state != missingReplacement
+					wantReadable := failure.state == wrongReplacementDefinition
 					requireInboxIndexState(t, store, covering, true, true)
 					var definition string
 					if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1))`, covering).Scan(&definition); err != nil {
@@ -274,15 +284,15 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					change := func() {
 						t.Helper()
 						drop()
-						switch {
-						case failure.wrongDefinition:
+						switch failure.state {
+						case wrongReplacementDefinition:
 							if _, err := store.Pool.Exec(ctx, "create index "+pgx.Identifier{pair.replacement}.Sanitize()+" on public.user_threads (thread_id)"); err != nil {
 								t.Fatal(err)
 							}
-						case failure.atCheck:
+						case invalidReplacement:
 							failUnderLockTimeout(t, store, "lock table user_threads in row exclusive mode", build)
 						}
-						requireInboxIndexState(t, store, covering, failure.atCheck || failure.wrongDefinition, failure.wrongDefinition)
+						requireInboxIndexState(t, store, covering, wantPresent, wantReadable)
 					}
 					if !failure.atCheck {
 						change()
@@ -314,10 +324,10 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					otherStillStands := !slices.Contains(pair.dropped, pair.otherNarrow)
 					requireInboxIndexState(t, store, pair.otherNarrow, otherStillStands, otherStillStands)
 					requireInboxIndexState(t, store, pair.otherReplacement, true, true)
-					requireInboxIndexState(t, store, covering, failure.atCheck || failure.wrongDefinition, failure.wrongDefinition)
+					requireInboxIndexState(t, store, covering, wantPresent, wantReadable)
 
 					store.retirementHooks.beforeCheck = nil
-					if failure.atCheck || failure.wrongDefinition {
+					if wantPresent {
 						drop()
 					}
 					if _, err := store.Pool.Exec(ctx, build); err != nil {

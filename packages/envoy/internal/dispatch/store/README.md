@@ -731,30 +731,45 @@ Before rolling back to a build that needs the narrow indexes, first replace all 
 Read the catalog on the primary to find the next action for each narrow index:
 
 ```sql
-with narrow(name, expected_definition) as (
+with narrow(name, expected_definition, covering_name, expected_covering_definition) as (
   values
     ('public.user_threads_unread',
-     'CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread'),
+     'CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread',
+     'public.user_threads_unread_covering',
+     'CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread'),
     ('public.user_threads_dismissed',
-     'CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)')
+     'CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)',
+     'public.user_threads_dismissed_covering',
+     'CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)')
 ), catalog as (
   select name, expected_definition, to_regclass(name) as index_name,
     i.indrelid::regclass as indexed_table, i.indisvalid, i.indisready, i.indislive,
-    pg_get_indexdef(i.indexrelid) as definition
+    pg_get_indexdef(i.indexrelid) as definition, covering_name,
+    exists (
+      select from pg_index c
+      where c.indexrelid = to_regclass(covering_name)
+        and c.indrelid = 'public.user_threads'::regclass
+        and c.indisvalid and c.indisready and c.indislive
+        and pg_get_indexdef(c.indexrelid) = expected_covering_definition
+    ) as covering_usable
   from narrow left join pg_index i on i.indexrelid = to_regclass(name)
 )
-select name, indexed_table, indisvalid, indisready, indislive, definition, case
+select name, indexed_table, indisvalid, indisready, indislive, definition, covering_name, covering_usable, case
   when index_name is null then 'build'
   when indexed_table is distinct from 'public.user_threads'::regclass then 'stop'
-  when indisvalid and indisready and indislive and definition = expected_definition then 'keep'
-  else 'drop'
+  when not (indisvalid and indisready and indislive) then 'drop'
+  when definition = expected_definition then 'keep'
+  when covering_usable then 'drop'
+  else 'stop'
 end as action
 from catalog;
 ```
 
-Leave indexes marked `keep` in place. A correct narrow index may be the only usable index of its pair.
-Stop if either row says `stop`: that name belongs to an object other than an index on `public.user_threads`.
-Drop only an index marked `drop`: it is not valid, ready and live, or its definition does not match the migration.
+Leave indexes marked `keep` in place.
+`covering_usable` means the paired covering index is valid, ready and live on `public.user_threads` and matches its exact definition.
+Drop only an index marked `drop`. A narrow index that is valid, ready and live but has a different definition needs a usable covering index before you drop it.
+If either row says `stop`, resolve the mismatch by hand before continuing.
+For example, a valid, ready and live narrow index with a different `fillfactor` says `stop` when its covering index is absent.
 Run each drop as a separate statement outside a transaction, and read the catalog again afterward.
 
 ```sql
