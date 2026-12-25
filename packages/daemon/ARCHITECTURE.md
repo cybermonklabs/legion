@@ -176,7 +176,7 @@ The daemon is one pipeline, and each stage has one home:
 - When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
   Admission queues a taskless start for the failed architect of a root that holds a slot and has no start queued for its run.
-  A failure does not restart an architect whose issue is waiting on that architect's matching open ask to a person.
+  Failure alone does not restart an architect whose issue waits on that architect's matching open question or approval request.
   The root architect's failure notice waits for the next session even when admission queues the start later.
   A root architect's failure and a missing design gate go to its architect, not to the controller.
 

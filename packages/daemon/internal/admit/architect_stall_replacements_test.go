@@ -132,6 +132,40 @@ func TestAFailedRootArchitectWaitsOnlyForItsDeclaredOpenAsk(t *testing.T) {
 	}
 }
 
+func TestAFailedRootArchitectWaitsForItsOpenSpecReview(t *testing.T) {
+	t.Parallel()
+	const issue, artifact = "LEGION-822", "artifact-LEGION-822"
+	for _, tc := range []struct {
+		name, requestArtifact string
+		open                  bool
+		starts                int
+	}{
+		{name: "matching open review", requestArtifact: artifact, open: true},
+		{name: "matching closed review", requestArtifact: artifact, starts: 1},
+		{name: "unrelated open review", requestArtifact: "artifact-other", open: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			f := architectWakeRoot(issue)
+			f.state, f.task, f.stands, f.registered = supervise.StateFailed, false, phase.AwaitingPerson, true
+			f.awaiting = &record.Awaiting{GateVersion: 1, Artifact: artifact, Since: record.EventMark{Seq: 3, At: fixedNow}}
+			seedArchitectWakeRoot(t, pool, f)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutRootAsk(t.Context(), tx, record.RootAsk{
+					Issue: issue, Ask: "ask-review", Kind: record.AskApproval, Artifact: tc.requestArtifact,
+					Open: tc.open, Seq: 2, WaitingOn: "human", WaitingOnSeq: 3, ByTree: true,
+				}); err != nil {
+					t.Fatalf("record the approval request: %v", err)
+				}
+			})
+			applySweep(t, pool, quiet(t, 1), "failed-spec-review-wait")
+			if starts := architectStartsOf(t, pool, issue); len(starts) != tc.starts {
+				t.Fatalf("admission queued %d starts of the failed architect, want %d", len(starts), tc.starts)
+			}
+		})
+	}
+}
+
 func ageUnattemptedArchitectStarts(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update outbox set created_at = now() - make_interval(secs => $2)

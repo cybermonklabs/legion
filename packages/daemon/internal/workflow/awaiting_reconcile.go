@@ -268,8 +268,8 @@ func decideAwait(v awaitView) awaitDecision {
 func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []record.RootAsk, request bool) {
 	for _, ask := range asks {
 		switch {
-		case gate != nil && ask.GateRequestOf(gate.ArtifactID):
-			request = request || ask.WithHuman() && requestStands(*gate, ask)
+		case !request && gateRequestWithHuman(gate, ask):
+			request = true
 		case ask.ByTree && ask.Question() && ask.WithHuman():
 			questions = append(questions, ask)
 		}
@@ -278,6 +278,10 @@ func withHuman(asks []record.RootAsk, gate *record.DesignGate) (questions []reco
 		return cmp.Or(cmp.Compare(a.WaitingOnSeq, b.WaitingOnSeq), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Ask, b.Ask))
 	})
 	return questions, request
+}
+
+func gateRequestWithHuman(gate *record.DesignGate, ask record.RootAsk) bool {
+	return gate != nil && ask.GateRequestOf(gate.ArtifactID) && ask.WithHuman() && requestStands(*gate, ask)
 }
 
 func requestStands(gate record.DesignGate, ask record.RootAsk) bool {

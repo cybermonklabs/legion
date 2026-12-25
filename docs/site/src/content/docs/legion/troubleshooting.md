@@ -1554,7 +1554,7 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
 
 - **`retry`** (a failed architect): while Legion runs a root's tree, the daemon queues a start for that root's failed architect and retries it on its backoff.
   If a start is already queued, wait for it rather than sending a second task.
-  Failure alone does not queue a start while the root waits on its architect's matching open ask.
+  Failure alone does not queue a start while the root waits on its architect's matching open question or approval request.
   The root architect's next session receives its predecessor's failure, even if admission queues the start later.
   To retry by hand, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a

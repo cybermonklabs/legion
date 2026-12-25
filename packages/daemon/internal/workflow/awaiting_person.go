@@ -51,11 +51,35 @@ func (e *Engine) declare(ctx context.Context, tx pgx.Tx, root record.Issue, mark
 }
 
 func RootWaitsOnDeclaredAsk(ctx context.Context, store record.Store, tx pgx.Tx, root record.Issue) (bool, error) {
-	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil || root.Awaiting.Ask == "" {
+	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 		return false, nil
 	}
-	ask, err := store.RootAsk(ctx, tx, root.Key, root.Awaiting.Ask)
-	return ask != nil && ask.ByTree && ask.Question() && ask.WithHuman(), err
+	waiting := root.Awaiting
+	if waiting.Ask != "" {
+		ask, err := store.RootAsk(ctx, tx, root.Key, waiting.Ask)
+		return ask != nil && ask.ByTree && ask.Question() && ask.WithHuman(), err
+	}
+	if waiting.GateVersion == 0 || waiting.Artifact == "" {
+		return false, nil
+	}
+	gates, err := store.GatesOf(ctx, tx, root.Key)
+	if err != nil {
+		return false, err
+	}
+	gate := gateOfDocument(gates, waiting.Artifact)
+	if gate == nil {
+		return false, nil
+	}
+	asks, err := store.RootAsks(ctx, tx, []string{root.Key})
+	if err != nil {
+		return false, err
+	}
+	for _, ask := range asks[root.Key] {
+		if gateRequestWithHuman(gate, ask) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark, decline *record.AskDecline) error {
