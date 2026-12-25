@@ -420,6 +420,9 @@ type WorkspaceWork struct {
 	PodUID      string
 	MergedHeads []string
 	OriginHeld  []string
+	// SideHeadsRead is the answer's own word that it read the side heads or every head
+	// (shimwire.WorkspaceWorkResult SideHeads or AllHeads), so its list is all the work there is.
+	SideHeadsRead bool
 }
 
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
@@ -451,7 +454,8 @@ func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, r
 	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
 		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
+	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
+		SideHeadsRead: answer.SideHeads || answer.AllHeads}, "", nil
 }
 
 type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error
