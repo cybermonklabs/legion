@@ -47,6 +47,8 @@ go_library(
         "event_log_hooks_control.go",
         "fault_count_at_send.go",
         "fault_count_at_send_prod.go",
+        "fault_drop_after_storage.go",
+        "fault_drop_after_storage_prod.go",
         "followed_wake.go",
         "gap_notice.go",
         "interest_row_held.go",
@@ -682,6 +684,9 @@ go_test(
         "fanout_refusal_reports_test.go",
         "fanout_unresponsive_test.go",
         "fault_count_at_send_test.go",
+        "fault_drop_after_storage_prod_test.go",
+        "fault_drop_after_storage_tagged_test.go",
+        "fault_drop_after_storage_test.go",
         "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
         "first_message_keep_test.go",
@@ -1207,6 +1212,24 @@ _NATSLIVE_BINARIES = json.encode({
         for name, defs in _NATSLIVE_DEFS.items()
     ],
 })
+
+# keep
+go_test_part(
+    name = "listener_harness_drop_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        "^TestStoredDeliveryDiscard",
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    gotags = ["envoyharnessdrop"],
+    services = [],
+    tags = [],
+)
 
 # keep
 go_tagged_test(

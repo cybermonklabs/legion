@@ -14,8 +14,8 @@ import (
 // webhook mark, and answers how many records it changed. The listener folds Dispatch's read of a
 // workflow run so, which tells a record an attempt whose workflow_run delivery it missed.
 func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(contracts.CIHead) func(*State) bool {
-		return identified(observation.Repository, func(st *State) bool { return applySuiteEvent(st, observation) })
+	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(contracts.CIHead) func(*State) bool {
+		return func(st *State) bool { return applySuiteEvent(st, observation) }
 	})
 }
 

@@ -435,7 +435,7 @@ func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 	} else {
 		l.stored = true
 	}
-	if !checkRun || l.observation != "" {
+	if !checkRun || l.observation == eventline.ObservationNew {
 		return
 	}
 	switch decision {
@@ -444,7 +444,9 @@ func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 	case cistore.DecisionTransition:
 		l.observation = eventline.ObservationChange
 	case cistore.DecisionRepeat:
-		l.observation = eventline.ObservationRedelivery
+		if l.observation == "" {
+			l.observation = eventline.ObservationRedelivery
+		}
 	}
 }
 

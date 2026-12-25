@@ -233,7 +233,10 @@ func get(t *testing.T, ctx context.Context, url string) (int, string) {
 		return 0, err.Error()
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return 0, err.Error()
+	}
 	return response.StatusCode, string(body)
 }
 
