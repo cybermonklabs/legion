@@ -80,7 +80,7 @@ func TestForDeploymentCallsTheOtherDeploymentWithTheSameCredential(t *testing.T)
 }
 
 func routingAnswer(w http.ResponseWriter, status int) {
-	w.Header().Set("apim-request-id", "6c975de6-d65d-4dba-9bb6-c98af4d2af6f")
+	w.Header().Set("apim-request-id", "00000000-0000-0000-0000-000000000000")
 	w.Header().Set("x-ms-region", "East US 2")
 	w.Header().Set("x-request-id", strings.Repeat("r", 100))
 	w.Header().Set("x-envoy-upstream-service-time", "381")
@@ -92,7 +92,7 @@ func routingAnswer(w http.ResponseWriter, status int) {
 }
 
 var routingHeaders = map[string]string{
-	"apim-request-id": "6c975de6-d65d-4dba-9bb6-c98af4d2af6f",
+	"apim-request-id": "00000000-0000-0000-0000-000000000000",
 	"x-ms-region":     "East US 2",
 	"x-request-id":    strings.Repeat("r", CallHeaderMax),
 }
@@ -111,11 +111,11 @@ func requireOtherHeaders(t *testing.T, what string, call Call) {
 func TestACallKeepsTheNamesOfTheAnswersOtherHeadersWithinItsBounds(t *testing.T) {
 	t.Parallel()
 	header := http.Header{}
-	header.Set("Apim-Request-Id", "6c975de6-d65d-4dba-9bb6-c98af4d2af6f")
+	header.Set("Apim-Request-Id", "00000000-0000-0000-0000-000000000000")
 	header.Set("X-Envoy-Upstream-Service-Time", "381")
 	header["date"] = []string{"Fri, 18 Dec 2026 22:16:20 GMT"}
 	kept, others := callHeadersOf(header)
-	if !maps.Equal(kept, map[string]string{"apim-request-id": "6c975de6-d65d-4dba-9bb6-c98af4d2af6f"}) ||
+	if !maps.Equal(kept, map[string]string{"apim-request-id": "00000000-0000-0000-0000-000000000000"}) ||
 		!slices.Equal(others, []string{"date", "x-envoy-upstream-service-time"}) {
 		t.Errorf("kept %v and the names %v, want apim-request-id's value and the two other names, lower-cased and sorted", kept, others)
 	}
