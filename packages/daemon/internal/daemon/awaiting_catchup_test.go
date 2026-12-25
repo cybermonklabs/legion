@@ -842,8 +842,8 @@ func slottedCapture(t *testing.T, pool *store.Pool, cursor *int64) {
 func assertCaptureKeptItsSlot(t *testing.T, pool *store.Pool) *record.Issue {
 	t.Helper()
 	got := readIssue(t, pool, "CAPTURE-100")
-	if got == nil || got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("root after the catch-up = %#v, want it at its first phase, planning, with no wait", got)
+	if got == nil || got.Phase != phase.Admitted || got.Awaiting != nil {
+		t.Fatalf("root after the catch-up = %#v, want it admitted with no wait", got)
 	}
 	var slotted []string
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -962,8 +962,8 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 		if got := assertCaptureKeptItsSlot(t, pool); got.DeclaredSeq != 0 {
 			t.Fatalf("declared_seq = %d, want the answered hand-back taken in", got.DeclaredSeq)
 		}
-		if notices := captureNotices(t, pool); !slices.Equal(notices, []string{"notice:phase-finished"}) {
-			t.Fatalf("notices = %v, want only the admitted phase's end as the first phase starts", notices)
+		if notices := captureNotices(t, pool); len(notices) != 0 {
+			t.Fatalf("notices = %v, want none", notices)
 		}
 	})
 	t.Run("a second question left with the person", func(t *testing.T) {
