@@ -180,6 +180,19 @@ jobs:
               printf '//...\n' > "$selected"
             fi
           fi
+          # Both graph reads share the staged range history, so equal endpoint hashes do not prove
+          # that removed crossing identities stayed retired.
+          if [[ "$REGISTRY_MODE" == merged-range ]]; then
+            history_target='//packages/envoy/cmd/dispatch-modules:crossing_check'
+            sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+            history_match=0
+            grep -qxF -e '//...' -e "$history_target" "$scratch/normalized-targets.txt" || history_match=$?
+            if (( history_match > 1 )); then
+              exit "$history_match"
+            elif (( history_match == 1 )); then
+              printf '%s\n' "$history_target" >> "$selected"
+            fi
+          fi
           selected_count=$(wc -l < "$selected")
           printf 'Selected %s affected target patterns.\n' "$selected_count"
           # The build step accepts "no eligible tests" only for a selection this step completed.

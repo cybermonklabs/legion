@@ -535,7 +535,6 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 		{"an unknown check argument", "", []string{"check", "--fast"}, 2, "unknown check argument"},
 		{"a base without a value", "", []string{"check", "--base"}, 2, "--base requires a comparison input"},
 		{"an empty base value", "", []string{"check", "--base", ""}, 2, "--base requires a comparison input"},
-		{"two base inputs", "", []string{"check", "--base", "main", "--base-state", "state"}, 2, "use --base or --base-state, not both"},
 		{"an argument to patterns", "", []string{"patterns", "extra"}, 2, "patterns takes no argument"},
 		{"an argument to lint but --exact and --golangci-lint", "", []string{"lint", "extra"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
 		{"--golangci-lint with no path", "", []string{"lint", "--golangci-lint"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},

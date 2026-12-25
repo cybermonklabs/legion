@@ -33,22 +33,15 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 		case "--crossing":
 			options.crossingOnly = true
 			args = args[1:]
-		case "--base", "--base-state":
+		case "--base":
 			if len(args) < 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
 				return fmt.Errorf("%w: %s requires a comparison input", errUsage, args[0])
 			}
-			if args[0] == "--base" {
-				options.base = args[1]
-			} else {
-				options.baseState = args[1]
-			}
+			options.base = args[1]
 			args = args[2:]
 		default:
 			return fmt.Errorf("%w: unknown check argument %q", errUsage, args[0])
 		}
-	}
-	if options.base != "" && options.baseState != "" {
-		return fmt.Errorf("%w: use --base or --base-state, not both", errUsage)
 	}
 	repo, err := findRepository(dir)
 	if err != nil {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -42,18 +41,14 @@ func TestCheckBaseValidatesCarriedMapInputs(t *testing.T) {
 
 func TestCarriedRewritePreservesTheCrossingRule(t *testing.T) {
 	t.Parallel()
-	from := baselineLine{"cmd/dispatch/one.go", "internal/bus", reachesRule, "rm-cut-rest"}
-	to := baselineLine{"cmd/dispatch/two.go", "internal/bus", cipherRule, "rm-cut-rest"}
-	mm := moveMap{Kind: "file_rename", Sources: []string{tables.EnvoyTree + "/cmd/dispatch/one.go"}, Destinations: []string{tables.EnvoyTree + "/cmd/dispatch/two.go"}}
-	if rewrites([]moveMap{mm}, from, to) {
-		t.Fatal("a carried map changed the crossing rule")
+	from := originImport{"packages/envoy/cmd/dispatch/one.go", "packages/envoy/internal/bus"}
+	to := originImport{"packages/envoy/cmd/dispatch/two.go", "packages/envoy/internal/bus"}
+	origin := mapOrigins{Imports: []originChange{{From: from, To: []originImport{to}}}}
+	got := carryCrossings(map[crossingIdentity]bool{{from, reachesRule}: true}, origin, true)
+	if !got[crossingIdentity{to, reachesRule}] || got[crossingIdentity{to, cipherRule}] {
+		t.Fatalf("carried identities = %v; want the renamed import under its original rule", got)
 	}
-	to.Rule = from.Rule
-	if !rewrites([]moveMap{mm}, from, to) {
-		t.Fatal("an exact file rename with unchanged rule/remover was refused")
-	}
-	to.Key = strings.Replace(from.Key, "rest", "listener", 1)
-	if rewrites([]moveMap{mm}, from, to) {
-		t.Fatal("a carried map changed the remover")
+	if got[crossingIdentity{from, reachesRule}] {
+		t.Fatal("a rename retained its old identity")
 	}
 }

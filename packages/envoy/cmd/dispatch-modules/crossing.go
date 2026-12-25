@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/bits"
 	"path"
 	"slices"
 	"strings"
@@ -210,7 +211,7 @@ func (c *checker) checkCrossingFiles(pol *policy, lines []baselineLine, kits, fi
 			product = 4
 		}
 		for _, imp := range imports {
-			if target, own := pol.packageDir(imp); own && allowed[target] {
+			if target, own := pol.packageDir(imp); own && allowed[target] && path.Dir(file) != target {
 				products[imp] |= product
 			}
 			rules, err := pol.crossingRefusals(file, imp, allowed)
@@ -244,16 +245,23 @@ func (c *checker) checkCrossingFiles(pol *policy, lines []baselineLine, kits, fi
 			c.fail("%s: the kit %s is product-owned", kitsFile, kit)
 		case !pol.importable[dir]:
 			c.fail("%s: the kit %s is no importable package", kitsFile, kit)
-		case importers&2 == 0:
-			c.fail("%s: no file of Dispatch's code imports the kit %s, and the kit list only shrinks: a change that removes the last import deletes the kit", kitsFile, kit)
-		case importers&5 == 0:
+		case bits.OnesCount8(importers) < 2:
 			c.fail("%s: the kit %s has importers in fewer than two products", kitsFile, kit)
 		}
 	}
 }
 
+var cipherSourceRoots = []string{
+	"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen",
+	"cipheraddr", "cipherappops", "cipherclient", "cipheroauth", "ciphertest", "cipherwire",
+}
+
 func cipherSource(file string) bool {
-	return cipherPackage(path.Dir(file)) || slices.ContainsFunc([]string{"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen"}, func(tree string) bool {
-		return under(file, tables.EnvoyTree+"/"+tree)
+	if cipherPackage(path.Dir(file)) {
+		return true
+	}
+	relative, ok := strings.CutPrefix(file, tables.EnvoyTree+"/")
+	return ok && slices.ContainsFunc(cipherSourceRoots, func(tree string) bool {
+		return under(relative, tree)
 	})
 }
