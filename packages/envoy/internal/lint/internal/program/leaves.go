@@ -52,6 +52,18 @@ func HoldsError(t types.Type) bool {
 	return holdsError(t, map[types.Type]bool{})
 }
 
+// ContextFunc reports whether t is a func type package context declares (CancelFunc,
+// CancelCauseFunc): a call through a value of it runs context's own code, and no function of the
+// module in the call (a function context.AfterFunc holds runs on a goroutine of its own).
+func ContextFunc(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "context" {
+		return false
+	}
+	_, isFunc := named.Underlying().(*types.Signature)
+	return isFunc
+}
+
 func holdsError(t types.Type, seen map[types.Type]bool) bool {
 	t = types.Unalias(t)
 	if seen[t] {

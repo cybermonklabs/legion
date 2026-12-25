@@ -33,12 +33,17 @@ type corpusTable struct {
 	notFoundReads   map[string]string
 	mappings        []corpusMapping
 	atCalls         map[corpusSite][]string
+	atCallReasons   map[string]string
 	resolution      []corpusWrite
 	builtReads      map[corpusSite]BuiltRead
 	paramSent       map[string]ParamSent
 	callbacks       map[string]corpusCallback
 	writerReads     map[string]corpusWriterRead
 	views           map[string][]string
+	requestScoped   map[string]string
+	requestStrips   map[string]string
+	rowIndependent  map[string]string
+	renderings      map[string]CarryEntry
 }
 
 const paramSentReason = "the corpus's timeouts.queueAround hands its func value three transaction-local set_config calls (is_local true) of " +
@@ -458,6 +463,13 @@ var corpusTables = map[string]corpusTable{
 			{"api.tablesAtCall", "ruleAtCallOf", 1}:              {"api.laterMapper"},
 			{"api.tablesNeverAtCall", "ruleAtCallOf", 1}:         {"api.laterMapper"},
 		},
+		atCallReasons: map[string]string{
+			"api.claimRefusal":         "a corpus rule of the judgecarry tree",
+			"api.askedAboveRefusal":    "a corpus rule of the judgecarry tree",
+			"api.heldClaimRefusal":     "a corpus rule of the judgecarry tree",
+			"api.droppedAnchorRefusal": "a corpus rule of the judgecarry tree",
+			"api.laterMapper":          "a corpus rule of the judgecarry tree",
+		},
 		views: map[string][]string{"moves_view": nil},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleContexts": {"": {count: 2, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
@@ -776,6 +788,10 @@ var corpusTables = map[string]corpusTable{
 			{function: "api.server.judgeUnnamed", form: "ruleAtCallOf", ordinal: 1}: {"api.checkProvedByCI"},
 			{function: "api.server.judgeNamed", form: "ruleAtCallOf", ordinal: 1}:   {"api.checkProvedByCI", "api.refuseAfterProofNamed"},
 		},
+		atCallReasons: map[string]string{
+			"api.checkProvedByCI":       "a corpus rule of the route tree",
+			"api.refuseAfterProofNamed": "a corpus rule of the route tree",
+		},
 	},
 	"atcall": {
 		statusAnswerers: frameStatusAnswerers,
@@ -787,6 +803,14 @@ var corpusTables = map[string]corpusTable{
 			{function: "api.server.judgeMarked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Mark"},
 			{function: "api.server.sealAtCall", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Seal"},
 			{function: "api.server.judgeLocked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Lock"},
+			{function: "api.server.judgeNoted", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Note"},
+		},
+		atCallReasons: map[string]string{
+			"plantstore.Store.Hold":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Stamp": "a corpus rule of the atcall tree",
+			"plantstore.Store.Mark":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Seal":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Lock":  "a corpus rule of the atcall tree",
 		},
 	},
 	"holds": {
@@ -868,6 +892,10 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		renderings: map[string]CarryEntry{
+			"api.namingLost.Error": {Code: "c85022b30069c1db", Reason: "viewerReads only filters which people of the project it renders; " +
+				"it returns a string and makes no refusal"},
+		},
 		mappings: []corpusMapping{
 			frameNoRows,
 		},
@@ -902,5 +930,27 @@ var corpusTables = map[string]corpusTable{
 			"api.namedLostPeople": {reason: "it reads whether the project the lost edit names holds people only where viewerReads admits that " +
 				"project, and the error's text says only that", code: "259e3f19452b1e84"},
 		},
+	},
+	"shared": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+		requestScoped: map[string]string{
+			"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains a route's step onto its request's context, which only that " +
+				"request's own path holds",
+		},
+		requestStrips: map[string]string{
+			"store.WithoutRequestWriteCommit": "store.beforeRequestWriteCommitKey",
+		},
+	},
+	"readfirst": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+		// The tree's handlers run nothing before their read check but what the rows plant, so no
+		// function is admitted before it; a non-nil table turns the READ-FIRST rule on.
+		rowIndependent: map[string]string{},
 	},
 }

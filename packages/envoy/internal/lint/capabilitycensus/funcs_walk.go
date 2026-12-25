@@ -32,9 +32,12 @@ func (r *reader) readFuncCallees() {
 					}
 				}
 				unread = r.walkFuncs(c, r.funcsOf(n, through, false, true, map[any]bool{}))
+				c.throughUnread = unread && !r.contextThrough(c)
 			}
 			for _, index := range r.funcArguments(n, c) {
-				unread = r.walkFuncs(c, r.funcsOf(n, r.funcArgument(n, c, index), false, true, map[any]bool{})) || unread
+				if r.walkFuncs(c, r.funcsOf(n, r.funcArgument(n, c, index), false, true, map[any]bool{})) {
+					unread, c.argsUnread = true, true
+				}
 			}
 			if unread {
 				for _, fn := range c.callees {
@@ -311,41 +314,14 @@ func (r *run) scopedSetterFaults() []finding {
 }
 
 func (c *checker) requestPath() map[*node]bool {
-	path := map[*node]bool{}
-	var queue []*node
-	visit := func(n *node) {
-		if n != nil && !path[n] {
-			path[n] = true
-			queue = append(queue, n)
-		}
-	}
+	var roots []*node
 	for _, declared := range c.read.Declared {
 		if declared.Handler != nil {
-			visit(c.nodeOf(declared.Handler))
+			roots = append(roots, c.nodeOf(declared.Handler))
 		}
 	}
-	visit(c.apiNode(routeLayersName))
-	for len(queue) > 0 {
-		n := queue[0]
-		queue = queue[1:]
-		for _, each := range n.calls {
-			if each.goes {
-				continue
-			}
-			for _, fn := range each.walk {
-				visit(fn)
-			}
-			for _, passed := range each.startup {
-				for _, fn := range passed.fns {
-					visit(fn)
-				}
-			}
-		}
-		for _, literal := range n.literals {
-			visit(literal)
-		}
-	}
-	return path
+	roots = append(roots, c.apiNode(routeLayersName))
+	return c.reach(roots, installView, func(each edgeTo) bool { return each.call == nil || !each.call.goes }, installerWalk)
 }
 
 // contextEscape is how the context a setter's call answers can outlive the run that makes it, ""
@@ -568,22 +544,33 @@ func (r *reader) convertedBy(n *node) []string {
 
 func (r *reader) readImplements(c *call) {
 	c.callees = slices.DeleteFunc(c.callees, func(callee *node) bool { return !r.inProduction(callee) })
-	if !outsideInterfaceCall(c.site) {
+	if !outsideInterfaceCall(c.site) && !errorInterfaceCall(c.site) {
 		return
 	}
-	c.implements = map[*node][]string{}
-	c.callees = slices.DeleteFunc(c.callees, func(callee *node) bool {
+	if c.implements == nil {
+		c.implements = map[*node][]string{}
+	}
+	gated := func(callee *node) bool {
 		kept, ok := r.implementing(c.site, callee.fn)
 		if !ok {
 			return false
 		}
 		c.implements[callee] = kept
 		return len(kept) == 0
-	})
+	}
+	c.callees = slices.DeleteFunc(c.callees, gated)
+	c.renders = slices.DeleteFunc(c.renders, gated)
 }
 
 func outsideInterfaceCall(site *program.CallSite) bool {
 	return site != nil && len(site.Implementers) > 0 && site.Callee.Path != "" && !report.InModule(site.Callee.Path)
+}
+
+func errorInterfaceCall(site *program.CallSite) bool {
+	if site == nil || len(site.Implementers) == 0 || site.Call.Names.Func != 0 || site.Call.Names.Interface == 0 {
+		return false
+	}
+	return site.Func.Package.Interfaces[site.Call.Names.Interface-1].Key == "error"
 }
 
 func (r *reader) implementing(site *program.CallSite, fn *program.Func) ([]string, bool) {

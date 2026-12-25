@@ -280,6 +280,9 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 				record.Funcs = append(record.Funcs, ArgFrom{Index: -1, From: b.reads(n, n.sink.FuncOrigins(receiver))})
 			}
 			if b.calledFunction(c.expr) == nil {
+				if ContextFunc(b.pass.TypesInfo.TypeOf(c.expr.Fun)) {
+					record.Flags |= ThroughContext
+				}
 				record.Through = b.reads(n, n.sink.FuncOrigins(c.expr.Fun))
 				record.Arguments = b.reads(n, n.sink.passed(c.expr, map[*types.Var]bool{}))
 			}

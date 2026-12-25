@@ -11,7 +11,7 @@ import (
 
 const atCallForm = "ruleAtCallOf"
 
-func (c *checker) readAtCalls(table map[SiteKey][]string) []finding {
+func (c *checker) readAtCalls(table map[SiteKey][]string, reasons map[string]string) []finding {
 	c.atCallRules = map[*ast.CallExpr][]*node{}
 	var faults []finding
 	made := map[string]int{}
@@ -55,6 +55,10 @@ func (c *checker) readAtCalls(table map[SiteKey][]string) []finding {
 					if len(named) == 0 {
 						fault("the entry of its ruleAtCallOf call %d in Census.AtCalls names %s, which is no function of package api or of a package it imports", key.Ordinal, name)
 					}
+					if reasons[name] == "" {
+						fault("the entry of its ruleAtCallOf call %d in Census.AtCalls names %s, which has no reason in Census.AtCallReasons: say there why "+
+							"that rule cannot be judged before the call", key.Ordinal, name)
+					}
 					rules = append(rules, named...)
 				}
 				c.atCallRules[call] = rules
@@ -66,6 +70,18 @@ func (c *checker) readAtCalls(table map[SiteKey][]string) []finding {
 		if key.Form != atCallForm || key.Ordinal < 1 || key.Ordinal > made[key.Function] {
 			faults = append(faults, c.stopAt(key.Function, checkAtCall, fmt.Sprintf("Census.AtCalls names its %s call %d, and it makes %d ruleAtCallOf calls: "+
 				"point the entry at the call it names", key.Form, key.Ordinal, made[key.Function])))
+		}
+	}
+	named := map[string]bool{}
+	for _, names := range table {
+		for _, name := range names {
+			named[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(reasons)) {
+		if !named[name] {
+			faults = append(faults, c.stopAt(name, checkAtCall, "Census.AtCallReasons gives a reason for "+name+", which no entry of Census.AtCalls names: "+
+				"take the reason out"))
 		}
 	}
 	return faults

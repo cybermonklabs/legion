@@ -2,7 +2,6 @@ package capabilitycensus
 
 import (
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -24,7 +23,7 @@ func (r *run) writerReadFaults(entries map[string]WriterRead) []finding {
 		_, named := entries[n.name]
 		return !named && !writers[n.name]
 	}
-	reads := c.readsBeneath(c.writerEdges, passes)
+	reads := c.readsBeneath(c.successors(everyView), passes)
 	met := map[string]bool{}
 	seen := map[*node]bool{}
 	var queue []*node
@@ -44,7 +43,7 @@ func (r *run) writerReadFaults(entries map[string]WriterRead) []finding {
 					faults = append(faults, c.findingAt(n, checkStop, "it is an error writer (api."+writerListName+") and reads rows itself: "+writerReadAdvice))
 				}
 				for _, each := range n.calls {
-					for _, callee := range c.writerCallees(each) {
+					for _, callee := range c.callEdges(each, everyView) {
 						if slices.Contains(own, callee) || !passes(callee) || !reads[callee] {
 							continue
 						}
@@ -60,7 +59,9 @@ func (r *run) writerReadFaults(entries map[string]WriterRead) []finding {
 	for len(queue) > 0 {
 		n := queue[0]
 		queue = queue[1:]
-		for callee := range c.writerEdges(n) {
+		c.meet(n, writerWalk)
+		for each := range c.edges(n, everyView) {
+			callee := each.callee
 			if _, named := entries[callee.name]; named {
 				met[callee.name] = met[callee.name] || reads[callee]
 				continue
@@ -101,37 +102,29 @@ func (r *run) beneathFaults(named []*node, pins map[string]string, passes func(*
 	for _, n := range named {
 		seen[n] = true
 	}
-	visit := func(callee *node) {
-		if seen[callee] || !passes(callee) || !reads[callee] {
-			return
-		}
-		seen[callee] = true
-		queue = append(queue, callee)
-		holder := callee
-		if declaring := c.declaringOf(callee); len(declaring) > 0 {
-			holder = declaring[len(declaring)-1]
-		}
-		if slices.Contains(named, holder) || !passes(holder) {
-			return
-		}
-		hashes := now[holder.name]
-		if hash := r.entryCode(c.code, holder); hash != "" && !slices.Contains(hashes, hash) {
-			hashes = append(hashes, hash)
-		}
-		now[holder.name] = hashes
-	}
 	for len(queue) > 0 {
 		n := queue[0]
 		queue = queue[1:]
-		for _, each := range n.calls {
-			if !databaseCall(each.site) {
-				for _, callee := range c.writerCallees(each) {
-					visit(callee)
-				}
+		c.meet(n, writerReadWalk)
+		for each := range c.edges(n, everyView) {
+			callee := each.callee
+			if each.call != nil && databaseCall(each.call.site) || seen[callee] || !passes(callee) || !reads[callee] {
+				continue
 			}
-		}
-		for _, literal := range n.literals {
-			visit(literal)
+			seen[callee] = true
+			queue = append(queue, callee)
+			holder := callee
+			if declaring := c.declaringOf(callee); len(declaring) > 0 {
+				holder = declaring[len(declaring)-1]
+			}
+			if slices.Contains(named, holder) || !passes(holder) {
+				continue
+			}
+			hashes := now[holder.name]
+			if hash := r.entryCode(c.code, holder); hash != "" && !slices.Contains(hashes, hash) {
+				hashes = append(hashes, hash)
+			}
+			now[holder.name] = hashes
 		}
 	}
 	var faults []finding
@@ -155,44 +148,6 @@ func (r *run) beneathFaults(named []*node, pins map[string]string, passes func(*
 		}
 	}
 	return faults
-}
-
-func (r *reader) writerEdges(n *node) iter.Seq[*node] {
-	return func(yield func(*node) bool) {
-		for _, c := range n.calls {
-			for _, callee := range r.writerCallees(c) {
-				if !yield(callee) {
-					return
-				}
-			}
-		}
-		for _, literal := range n.literals {
-			if !yield(literal) {
-				return
-			}
-		}
-	}
-}
-
-func (r *reader) writerCallees(c *call) []*node {
-	callees := c.callees
-	if c.site == nil {
-		return callees
-	}
-	add := func(fn *program.Func) {
-		if n := r.nodes[fn]; n != nil && n.renders && !slices.Contains(callees, n) {
-			callees = append(slices.Clip(callees), n)
-		}
-	}
-	for fn := range c.site.Targets() {
-		add(fn)
-	}
-	for _, hook := range c.site.Hooks {
-		for _, fn := range hook.Funcs {
-			add(fn)
-		}
-	}
-	return callees
 }
 
 func databaseCall(site *program.CallSite) bool {

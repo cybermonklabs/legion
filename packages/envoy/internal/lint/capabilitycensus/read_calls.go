@@ -21,10 +21,10 @@ func (r *reader) readCalls(n *node) {
 		return
 	}
 	for _, site := range n.fn.Calls {
-		c := &call{site: site, goes: site.Call.Flags&program.InGo != 0}
+		c := &call{site: site, goes: site.Call.Flags&program.InGo != 0, named: site.Call.Names.Interface == 0}
 		for callee := range site.Targets() {
-			if each := r.nodes[callee]; each != nil && !each.renders && r.rowCallee(site, each) {
-				c.callees = append(c.callees, each)
+			if each := r.nodes[callee]; each != nil && (each.rendering() || r.rowCallee(site, each)) {
+				c.add(each)
 			}
 		}
 		r.hookCallees(c)
@@ -34,13 +34,29 @@ func (r *reader) readCalls(n *node) {
 	for _, fn := range r.held[n.fn] {
 		n.literals = append(n.literals, r.nodes[fn])
 	}
+	n.handedRenders = r.outsideRenders(n.fn)
+}
+
+func (c *call) add(callee *node) {
+	switch {
+	case callee.rendering():
+		if !slices.Contains(c.renders, callee) {
+			c.renders = append(c.renders, callee)
+		}
+	case !slices.Contains(c.callees, callee):
+		c.callees = append(c.callees, callee)
+	}
+}
+
+func (n *node) rendering() bool {
+	return n.renders || n.object != nil && program.Rendering(n.object)
 }
 
 func (r *reader) hookCallees(c *call) {
 	for _, hook := range c.site.Hooks {
 		for _, fn := range hook.Funcs {
-			if each := r.nodes[fn]; each != nil && !each.renders && !slices.Contains(c.callees, each) {
-				c.callees = append(c.callees, each)
+			if each := r.nodes[fn]; each != nil {
+				c.add(each)
 			}
 		}
 	}
@@ -98,10 +114,17 @@ func (r *reader) readOwnCalls(n *node) {
 func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSite) *call {
 	fn := r.calledFunc(c)
 	each := &call{expr: c, called: fn}
+	method := fn
+	if method == nil {
+		method = universeMethod(r.pass.TypesInfo, c)
+	}
 	if site, arity, ok := r.callPlace(c); ok {
 		name := ""
-		if fn != nil {
+		switch {
+		case fn != nil:
 			name = r.siteName(fn)
+		case method != nil:
+			name = method.Name()
 		}
 		for _, held := range sites[site] {
 			if held.Name == name && held.Call.Arity == arity {
@@ -110,7 +133,25 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 			}
 		}
 	}
-	if fn != nil && program.Rendering(fn) {
+	if fn != nil && !report.InModule(fn.Pkg().Path()) {
+		r.argumentRenders(each, fn)
+	}
+	if method != nil && program.Rendering(method) {
+		each.named = fn != nil && !types.IsInterface(fn.Signature().Recv().Type())
+		switch {
+		case each.site != nil:
+			for callee := range each.site.Targets() {
+				if node := r.nodes[callee]; node != nil {
+					each.add(node)
+				}
+			}
+		case fn != nil:
+			if node := r.byObject[fn.Origin()]; node != nil {
+				each.renders = append(each.renders, node)
+			}
+		}
+		each.callees = nil
+		r.readImplements(each)
 		return each
 	}
 	if each.site == nil {
@@ -128,13 +169,29 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 		targets = each.site.Runs()
 	}
 	for callee := range targets {
-		if node := r.nodes[callee]; node != nil && !node.renders && r.rowCallee(each.site, node) {
-			each.callees = append(each.callees, node)
+		if node := r.nodes[callee]; node != nil && (node.rendering() || r.rowCallee(each.site, node)) {
+			each.add(node)
 		}
 	}
 	r.hookCallees(each)
 	r.readImplements(each)
 	return each
+}
+
+func universeMethod(info *types.Info, c *ast.CallExpr) *types.Func {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	selection, ok := info.Selections[selector]
+	if !ok {
+		return nil
+	}
+	fn, _ := selection.Obj().(*types.Func)
+	if fn == nil || fn.Pkg() != nil {
+		return nil
+	}
+	return fn
 }
 
 func (r *reader) rangeCall(x *ast.RangeStmt) *ast.CallExpr {
@@ -177,7 +234,7 @@ func (r *reader) siteName(fn *types.Func) string {
 }
 
 func (r *reader) readReads() {
-	for n := range r.readsBeneath(calledBy, func(*node) bool { return true }) {
+	for n := range r.readsBeneath(r.successors(everyView), func(*node) bool { return true }) {
 		n.reads = true
 	}
 	for _, n := range r.all {
@@ -258,18 +315,6 @@ func (r *reader) readsBeneath(edges func(*node) iter.Seq[*node], passes func(*no
 	return reads
 }
 
-func calledBy(n *node) iter.Seq[*node] {
-	return func(yield func(*node) bool) {
-		for _, c := range n.calls {
-			for _, callee := range c.callees {
-				if !yield(callee) {
-					return
-				}
-			}
-		}
-	}
-}
-
 func (r *reader) readsItself(n *node) bool {
 	if n.api {
 		return slices.ContainsFunc(n.calls, func(c *call) bool { return r.readCall(c.expr) })
@@ -298,7 +343,7 @@ func (r *reader) reaches(c *call) bool {
 	if c.expr != nil && r.readCall(c.expr) {
 		return true
 	}
-	return slices.ContainsFunc(c.callees, func(callee *node) bool { return callee.reads })
+	return slices.ContainsFunc(r.callEdges(c, everyView), func(callee *node) bool { return callee.reads })
 }
 
 func (r *reader) readsIn(n *node, expression ast.Expr) bool {

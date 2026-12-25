@@ -73,3 +73,12 @@ func (s *server) handleLocked(w http.ResponseWriter, r *http.Request) {
 func (s *server) judgeLocked(input string) (*ruleAtCall, error) {
 	return ruleAtCallOf(apicode.PreconditionFailed, "only the store's write decides it", (*plantstore.Store).Lock), nil
 }
+
+func (s *server) handleNoted(w http.ResponseWriter, r *http.Request) {
+	s.writeEach(w, r, store.Note(r.Method))
+}
+
+// corpus: atcall/rule-with-no-reason
+func (s *server) judgeNoted(input string) (*ruleAtCall, error) {
+	return ruleAtCallOf(apicode.PreconditionFailed, "only the store's write decides it", (*plantstore.Store).Note), nil
+}

@@ -96,6 +96,7 @@ func servedPass(pass *analysis.Pass, table Census) error {
 	}
 	servedFollows(pass, prog, served, api, pass.ResultOf[routes.Analyzer].(*routes.Result).Table, table)
 	mainStores(pass, prog, table)
+	depsReadFaults(pass, prog, table)
 	servedImplementers(pass, prog, served, table)
 	if apiContext {
 		return nil
@@ -250,6 +251,104 @@ func mainStores(pass *analysis.Pass, prog *program.Program, table Census) {
 		report.Absence(pass, 0, "%s: %s: Census.MainHashes pins main's functions that store it at %q, and they hash to %q (%s): read them again against "+
 			"the entry's reason in Census.DepsFields, then pin %q", checkUnread, name, table.MainHashes[name], got, mainStoresNames(stores[name]), got)
 	}
+}
+
+func depsReadFaults(pass *analysis.Pass, prog *program.Program, table Census) {
+	held := map[*program.Func][]*program.Func{}
+	for _, fn := range prog.Functions {
+		if fn.Within != nil {
+			held[fn.Within] = append(held[fn.Within], fn)
+		}
+	}
+	code := newBuiltCode(prog)
+	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
+		var roots []*program.Func
+		seen := map[string]bool{}
+		queue := depsFieldKeys(prog, name)
+		for len(queue) > 0 {
+			key := queue[0]
+			queue = queue[1:]
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			funcs, _, _, _ := prog.StoredIn(key)
+			roots = append(roots, funcs...)
+			queue = append(queue, prog.StoredCopies(key)...)
+		}
+		now := programReads(roots, held, code)
+		if maps.Equal(now, table.DepsReads[name]) {
+			continue
+		}
+		report.Absence(pass, 0, "%s: %s: Census.DepsReads pins the code beneath main's implementation of it that reads rows as %s, and it now "+
+			"hashes to %s: read that code again against the entry's reason in Census.DepsFields, and each reason that leans on it, then pin it",
+			checkUnread, name, pinsText(table.DepsReads[name]), pinsText(now))
+	}
+}
+
+func programReads(roots []*program.Func, held map[*program.Func][]*program.Func, code *builtCode) map[string]string {
+	callers := map[*program.Func][]*program.Func{}
+	reached := map[*program.Func]bool{}
+	queue := slices.Clone(roots)
+	var reading []*program.Func
+	for len(queue) > 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		if fn == nil || reached[fn] || strings.HasSuffix(fn.Package.Name, "test") {
+			continue
+		}
+		reached[fn] = true
+		if slices.ContainsFunc(fn.Function.Census, func(site program.CensusSite) bool {
+			return site.Kind == program.ReadsRows && slices.Contains(readReceivers, fn.Package.Strings[site.Name])
+		}) {
+			reading = append(reading, fn)
+		}
+		var next []*program.Func
+		for _, c := range fn.Calls {
+			if !outsideInterfaceCall(c) {
+				next = append(next, slices.Collect(c.Targets())...)
+			}
+			for _, hook := range c.Hooks {
+				next = append(next, hook.Funcs...)
+			}
+		}
+		next = append(next, held[fn]...)
+		for _, callee := range next {
+			callers[callee] = append(callers[callee], fn)
+			queue = append(queue, callee)
+		}
+	}
+	reads := map[*program.Func]bool{}
+	for len(reading) > 0 {
+		fn := reading[0]
+		reading = reading[1:]
+		if reads[fn] {
+			continue
+		}
+		reads[fn] = true
+		reading = append(reading, callers[fn]...)
+	}
+	pins := map[string]string{}
+	for fn := range reads {
+		for fn.Function.Name == "" && fn.Declaring != nil {
+			fn = fn.Declaring
+		}
+		if fn.Function.Name != "" {
+			pins[censusName(fn)] = code.ownCode(fn.Package.Path + "." + fn.Function.Name)
+		}
+	}
+	return pins
+}
+
+func pinsText(pins map[string]string) string {
+	if len(pins) == 0 {
+		return "none"
+	}
+	var held []string
+	for _, name := range slices.Sorted(maps.Keys(pins)) {
+		held = append(held, name+" "+pins[name])
+	}
+	return strings.Join(held, ", ")
 }
 
 func depsFieldKeys(prog *program.Program, name string) []string {

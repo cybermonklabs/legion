@@ -54,3 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/atcall/locked", Handler: s.handleLocked, Versions: onlyV2}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/atcall/noted", Handler: s.handleNoted, Versions: onlyV2}
+})

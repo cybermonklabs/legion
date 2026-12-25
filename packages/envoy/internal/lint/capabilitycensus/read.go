@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -133,19 +134,26 @@ type node struct {
 	readLocals                                     map[*types.Var]token.Pos
 	takesStore, takesRow, takesWriter, callsAccess bool
 	renders                                        bool
+	handedRenders                                  []*node
 	unwraps                                        string
 }
 
 type call struct {
-	expr       *ast.CallExpr
-	called     *types.Func
-	site       *program.CallSite
-	callees    []*node
-	atCall     bool
-	walk       []*node
-	startup    []passedAt
-	implements map[*node][]string
-	goes       bool
+	expr          *ast.CallExpr
+	called        *types.Func
+	site          *program.CallSite
+	callees       []*node
+	atCall        bool
+	walk          []*node
+	startup       []passedAt
+	implements    map[*node][]string
+	goes          bool
+	renders       []*node
+	named         bool
+	viewEdges     [viewCount][]*node
+	edgesRead     bool
+	argsUnread    bool
+	throughUnread bool
 }
 
 type passedAt struct {
@@ -228,6 +236,10 @@ type reader struct {
 	code               *builtCode
 	keyer              *program.Keyer
 	callers            map[*node][]caller
+	reverse            map[*node][]caller
+	renderers          map[string][]*node
+	met                map[*node]walkKind
+	packages           map[string]string
 	taken              map[string]bool
 	interfaces         *interfaceValues
 	convertedRun       map[*program.Func]bool
@@ -285,7 +297,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		mainWired: table.DepsFields, mainMet: map[string]bool{}, storedNames: map[string]string{},
 		batchCallbacks: table.BatchCallbacks, batchMet: map[string]bool{}, requestScopedTypes: table.RequestScoped,
 		implementers: table.Implementers, implementersMet: map[string]bool{}, callbacks: table.Callbacks,
-		notFoundReads: table.NotFoundReads, noRowsRead: map[*node]bool{}, noRowsHeld: map[string]bool{},
+		notFoundReads: table.NotFoundReads, noRowsRead: map[*node]bool{}, noRowsHeld: map[string]bool{}, packages: table.Packages,
 	}
 	for _, pkg := range prog.Packages {
 		for _, each := range pkg.Converted {
@@ -400,7 +412,7 @@ func (r *reader) declare(files []*ast.File) {
 				continue
 			}
 		}
-		n := &node{name: censusName(fn), fn: fn}
+		n := &node{name: r.programName(fn), fn: fn}
 		n.renders = fn.Function.Shape&program.Renders != 0
 		n.takesWriter = fn.Function.Shape&program.TakesWriter != 0
 		if fn.Function.Unwraps > 0 {
@@ -439,6 +451,44 @@ func censusName(fn *program.Func) string {
 		where = fn.Declaring.Name
 	}
 	return literalName(fn.Function.Ordinal, where)
+}
+
+func (r *reader) programName(fn *program.Func) string {
+	if path, mapped := r.packages[fn.Package.Name]; !mapped || path == fn.Package.Path {
+		return censusName(fn)
+	}
+	if fn.Function.Name != "" {
+		return fn.Package.Path + "." + fn.Function.Name
+	}
+	where := packageWhere(fn.Package.Path, fn.Package.Site(fn.Function.At).Path)
+	if fn.Declaring != nil {
+		where = r.programName(fn.Declaring)
+	}
+	return literalName(fn.Function.Ordinal, where)
+}
+
+func (c *checker) packageFaults(table Census) []finding {
+	paths := map[string][]string{}
+	for _, pkg := range c.prog.Packages {
+		if c.productionPath(pkg.Path) {
+			paths[pkg.Name] = append(paths[pkg.Name], pkg.Path)
+		}
+	}
+	var faults []finding
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		if _, mapped := table.Packages[name]; len(paths[name]) > 1 && !mapped {
+			faults = append(faults, finding{check: checkInput, subject: name, message: "package api's program holds more than one package of this " +
+				"name (" + strings.Join(paths[name], ", ") + "), so a name of the census that begins with it can mean either: give the path it means " +
+				"in Census.Packages"})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.Packages)) {
+		if !slices.Contains(paths[name], table.Packages[name]) {
+			faults = append(faults, finding{check: checkStop, subject: name, message: "Census.Packages gives it the path " + table.Packages[name] +
+				", which is no package of that name in package api's program: point it at the package the census's names mean, or take the entry off"})
+		}
+	}
+	return faults
 }
 
 func parameters(signature *types.Signature) ([]*types.Var, []types.Type) {

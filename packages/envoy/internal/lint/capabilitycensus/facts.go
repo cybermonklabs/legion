@@ -16,7 +16,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -31,13 +30,14 @@ type Facts struct {
 	// reads, the hash of that code and of the code its statements' text is built from
 	// (builtCode.pinned).
 	Code map[string]string
-	// Deleters and Inserters name, by table, the only functions of the module whose statements
-	// delete or truncate its rows, or insert them (factFaults). No foreign key of a table Deleters
-	// names deletes its row with the row it references, and no trigger or rule of the schema
-	// deletes its rows (package schemaclaims, DeletedTables).
+	// Deleters and Inserters name, by table, the only functions of the server's code (cmd/dispatch
+	// and the packages under internal/dispatch, serverCode) whose statements delete or truncate
+	// its rows, or insert them (factFaults). No foreign key of a table Deleters names deletes its
+	// row with the row it references, and no trigger or rule of the schema deletes its rows
+	// (package schemaclaims, DeletedTables).
 	Deleters, Inserters map[string][]string
-	// Callers name, by function, the only functions of the module that call it or name it as a
-	// value (factFaults).
+	// Callers name, by function, the only functions of the server's code that call it or name it
+	// as a value (factFaults).
 	Callers map[string][]string
 	// ForeignKeys are the foreign keys the reason leans on, which package schemaclaims holds the
 	// migrated schema to (ForeignKeys).
@@ -143,7 +143,7 @@ func writes(table Census) []tableWrite {
 }
 
 func factFaults(pass *analysis.Pass, table Census) {
-	if strings.HasSuffix(pass.Pkg.Name(), "test") {
+	if strings.HasSuffix(pass.Pkg.Name(), "test") || !serverCode(pass.Pkg.Path()) {
 		return
 	}
 	limits := writes(table)
@@ -178,7 +178,8 @@ func factFaults(pass *analysis.Pass, table Census) {
 			}
 			byPath := pass.Pkg.Path() + strings.TrimPrefix(holder, pass.Pkg.Name())
 			for _, limit := range limits {
-				if slices.Contains(limit.allowed, holder) || slices.Contains(limit.allowed, byPath) || !limit.pattern.MatchString(statement.Text) {
+				if slices.Contains(limit.allowed, holder) && table.means(holder, pass.Pkg.Path()) || slices.Contains(limit.allowed, byPath) ||
+					!limit.pattern.MatchString(statement.Text) {
 					continue
 				}
 				report.Reportf(pass, statement.Expr.Pos(), "%s: %s: it %ss rows of %s, and %s: take the statement out, or read the claim "+
@@ -187,7 +188,7 @@ func factFaults(pass *analysis.Pass, table Census) {
 		}
 	}
 	if slices.ContainsFunc(limits, func(limit tableWrite) bool { return limit.verb == "delete" }) {
-		unreadDeleteFaults(pass, table.UnreadDeletes, name)
+		unreadDeleteFaults(pass, table, name)
 	}
 	if len(called) == 0 {
 		return
@@ -213,9 +214,12 @@ func factFaults(pass *analysis.Pass, table Census) {
 				if !ok || used.Pkg() == nil || !report.InModule(used.Pkg().Path()) {
 					return true
 				}
-				callee := shortName(program.TextName(used.Origin()))
+				callee := funcName(used.Origin())
+				if !table.means(callee, used.Pkg().Path()) {
+					return true
+				}
 				for _, limit := range called[callee] {
-					if callee == holder || slices.Contains(limit.allowed, holder) {
+					if callee == holder || slices.Contains(limit.allowed, holder) && table.means(holder, pass.Pkg.Path()) {
 						continue
 					}
 					report.Reportf(pass, ident.Pos(), "%s: %s: it calls %s, and %s: read the stop again, and name the caller in its facts "+
@@ -236,7 +240,13 @@ type UnreadDelete struct {
 	Code   map[string]string
 }
 
-func unreadDeleteFaults(pass *analysis.Pass, unread map[string]UnreadDelete, name func(string) string) {
+func unreadDeleteFaults(pass *analysis.Pass, table Census, name func(string) string) {
+	unread := map[string]UnreadDelete{}
+	for function, entry := range table.UnreadDeletes {
+		if table.means(function, pass.Pkg.Path()) {
+			unread[function] = entry
+		}
+	}
 	fold := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	found := map[string]bool{}
 	declarations := map[string]ast.Node{}
@@ -326,6 +336,10 @@ func declarationHash(fset *token.FileSet, node ast.Node) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+func serverCode(path string) bool {
+	return path == serverPath || strings.HasPrefix(path, report.ModulePath+"/internal/dispatch/")
+}
+
 func mayDo(what string, allowed []string) string {
 	if len(allowed) == 0 {
 		return "no function of the module may " + what
@@ -333,7 +347,8 @@ func mayDo(what string, allowed []string) string {
 	return "only " + strings.Join(allowed, " and ") + " may " + what
 }
 
-func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
+func scopedEscapes(pass *analysis.Pass, table Census) {
+	scoped := table.RequestScoped
 	if len(scoped) == 0 || strings.HasSuffix(pass.Pkg.Name(), "test") {
 		return
 	}
@@ -348,14 +363,14 @@ func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(scoped)) {
 		pkg, typeName, _ := strings.Cut(name, ".")
-		if _, ok := pass.Pkg.Scope().Lookup(typeName).(*types.TypeName); pkg == pass.Pkg.Name() && !ok {
+		if _, ok := pass.Pkg.Scope().Lookup(typeName).(*types.TypeName); pkg == pass.Pkg.Name() && table.means(name, pass.Pkg.Path()) && !ok {
 			report.Reportf(pass, files[0].Package, "%s: %s: Census.RequestScoped names it, and package %s declares no type of that name: take the entry off, "+
 				"or point it at the type", checkStop, name, pkg)
 		}
 	}
 	info := pass.TypesInfo
 	fault := func(at token.Pos, t types.Type, how string) {
-		if held := scopedIn(t, scoped, map[types.Type]bool{}); held != "" {
+		if held := scopedIn(t, table, map[types.Type]bool{}); held != "" {
 			report.Reportf(pass, at, "%s: %s: a value of it can outlive the run that makes it here, %s, and Census.RequestScoped names it a type only that "+
 				"run holds: keep the value in its run, or take the entry off", checkStop, held, how)
 		}
@@ -375,7 +390,7 @@ func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
 						}
 					}
 				case *ast.TypeSpec:
-					if _, named := scoped[pass.Pkg.Name()+"."+spec.Name.Name]; named {
+					if _, named := table.scopedType(info.Defs[spec.Name]); named {
 						continue
 					}
 					declaredType := info.TypeOf(spec.Name)
@@ -422,40 +437,37 @@ func scopedEscapes(pass *analysis.Pass, scoped map[string]string) {
 	}
 }
 
-func scopedIn(t types.Type, scoped map[string]string, seen map[types.Type]bool) string {
+func scopedIn(t types.Type, table Census, seen map[types.Type]bool) string {
 	if t == nil || seen[t] {
 		return ""
 	}
 	seen[t] = true
 	switch x := types.Unalias(t).(type) {
 	case *types.Named:
-		if object := x.Obj(); object.Pkg() != nil {
-			name := object.Pkg().Name() + "." + object.Name()
-			if _, ok := scoped[name]; ok {
-				return name
-			}
+		if name, scoped := table.scopedType(x.Obj()); scoped {
+			return name
 		}
 		for index := range x.TypeArgs().Len() {
-			if held := scopedIn(x.TypeArgs().At(index), scoped, seen); held != "" {
+			if held := scopedIn(x.TypeArgs().At(index), table, seen); held != "" {
 				return held
 			}
 		}
 	case *types.Pointer:
-		return scopedIn(x.Elem(), scoped, seen)
+		return scopedIn(x.Elem(), table, seen)
 	case *types.Slice:
-		return scopedIn(x.Elem(), scoped, seen)
+		return scopedIn(x.Elem(), table, seen)
 	case *types.Array:
-		return scopedIn(x.Elem(), scoped, seen)
+		return scopedIn(x.Elem(), table, seen)
 	case *types.Chan:
-		return scopedIn(x.Elem(), scoped, seen)
+		return scopedIn(x.Elem(), table, seen)
 	case *types.Map:
-		if held := scopedIn(x.Key(), scoped, seen); held != "" {
+		if held := scopedIn(x.Key(), table, seen); held != "" {
 			return held
 		}
-		return scopedIn(x.Elem(), scoped, seen)
+		return scopedIn(x.Elem(), table, seen)
 	case *types.Struct:
 		for index := range x.NumFields() {
-			if held := scopedIn(x.Field(index).Type(), scoped, seen); held != "" {
+			if held := scopedIn(x.Field(index).Type(), table, seen); held != "" {
 				return held
 			}
 		}

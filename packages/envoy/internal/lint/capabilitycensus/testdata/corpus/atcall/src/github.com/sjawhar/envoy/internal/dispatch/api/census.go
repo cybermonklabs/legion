@@ -100,6 +100,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/atcall/marked", (*server).judgeMarked)
 	declareCapabilityJudge("POST /api/v2/atcall/sealed", (*server).judgeSealed)
 	declareCapabilityJudge("POST /api/v2/atcall/locked", (*server).judgeLocked)
+	declareCapabilityJudge("POST /api/v2/atcall/noted", (*server).judgeNoted)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

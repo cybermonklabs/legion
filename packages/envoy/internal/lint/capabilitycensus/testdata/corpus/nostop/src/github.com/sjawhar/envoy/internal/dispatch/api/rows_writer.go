@@ -31,6 +31,7 @@ func init() {
 		(*server).writeReadingEdit, (*server).writeDeferredEdit, (*server).writePinnedEdit, (*server).writeQuietEdit,
 		(*server).writeRenderedEdit, (*server).writeLiteralEdit, (*server).writeRelayedEdit, (*server).writeStoringEdit,
 		(*server).writeBeneathEdit, (*server).writeNamingEdit,
+		(*server).writeInterfaceTextEdit, (*server).writeConcreteTextEdit, (*server).writePrintedEdit, (*server).writePrintedTextEdit,
 	} {
 		handlerErrorWriters[fmt.Sprintf("%p", writer)] = true
 	}
@@ -442,6 +443,76 @@ func (s *server) writeNamingEdit(w http.ResponseWriter, r *http.Request, err err
 	var lost *namingLost
 	if errors.As(err, &lost) {
 		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+type textLost struct{ project string }
+
+// corpus+: writerreads/writer-renders-a-reading-error-through-the-error-interface
+// corpus+: writerreads/writer-renders-a-reading-error-through-its-type
+func (e *textLost) Error() string {
+	rows, err := participantsPool.Query(context.Background(), "select login from people where project = $1", e.project)
+	if err == nil {
+		rows.Close()
+	}
+	return "the edit was lost to a concurrent change"
+}
+
+// The writer renders the error it is handed through the error interface, err.Error(), whose
+// method the census reads no callee of; the error is a textLost, whose Error reads rows.
+// corpus: writerreads/writer-renders-a-reading-error-through-the-error-interface
+func (s *server) writeInterfaceTextEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *textLost
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, err.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// The same rendering through the error's own type, lost.Error().
+// corpus: writerreads/writer-renders-a-reading-error-through-its-type
+func (s *server) writeConcreteTextEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *textLost
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, lost.Error())
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+type printedLost struct{ project string }
+
+// corpus+: writerreads/writer-prints-a-reading-error
+// corpus+: writerreads/writer-prints-the-text-of-a-reading-error
+func (e *printedLost) Error() string {
+	rows, err := participantsPool.Query(context.Background(), "select login from people where project = $1", e.project)
+	if err == nil {
+		rows.Close()
+	}
+	return "the edit was lost to a concurrent change"
+}
+
+// The writer prints the error, fmt.Sprint(lost), and fmt renders it through its Error, which
+// reads rows; the census reads no callee of fmt.Sprint that renders it.
+// corpus: writerreads/writer-prints-a-reading-error
+func (s *server) writePrintedEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *printedLost
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, fmt.Sprint(lost))
+		return
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+// The writer prints the error's text, fmt.Sprint(lost.Error()), whose Error call it makes itself.
+// corpus: writerreads/writer-prints-the-text-of-a-reading-error
+func (s *server) writePrintedTextEdit(w http.ResponseWriter, r *http.Request, err error) {
+	var lost *printedLost
+	if errors.As(err, &lost) {
+		writeError(w, r, apicode.PreconditionFailed, fmt.Sprint(lost.Error()))
 		return
 	}
 	s.writeHandlerError(w, r, err)

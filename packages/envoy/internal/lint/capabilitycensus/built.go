@@ -132,6 +132,13 @@ func (code *builtCode) functionCode(name string) string {
 	return ""
 }
 
+func (code *builtCode) ownCode(name string) string {
+	if fn := code.funcs[name]; fn != nil {
+		return fn.Code
+	}
+	return code.hashes[name]
+}
+
 func (code *builtCode) funcCode(fn *program.TextFunc) string {
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 	for _, text := range fn.Built {

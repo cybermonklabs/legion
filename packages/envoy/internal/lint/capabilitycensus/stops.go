@@ -62,6 +62,11 @@ type Census struct {
 	// entry, an entry that names no call, and an entry that names no rule or a name that is no
 	// function of package api or of a package it imports, are faults.
 	AtCalls map[SiteKey][]string
+	// AtCallReasons are, by the census's name of each rule an entry of AtCalls names, why that
+	// rule cannot be judged before the call: what it reads or writes that only the call itself
+	// reads or writes. An entry of AtCalls that names a rule with no reason here, and a reason
+	// of a rule no entry names, are faults.
+	AtCallReasons map[string]string
 	// Callbacks are, by a function outside the module ("<import path>.<name>", a method as
 	// "<type>.<method>"), the func parameter it hands the callback a call of it passes (Arg, the
 	// callback's index among the call's arguments; Param, that parameter's index in the callback),
@@ -71,10 +76,10 @@ type Census struct {
 	Callbacks map[string]Callback
 	// Undeleted are the tables no statement of the module deletes a row of, each with the stops
 	// ("route <METHOD> <pattern> <function>") and the verdict-matrix states ("state <key>") whose
-	// reasons lean on that, as a later read of a row an earlier read found cannot miss it: every
-	// package's pass holds its non-test files to the list (factFaults), and package schemaclaims
-	// holds the migrated schema to deleting none of their rows by a foreign key's delete action, a
-	// trigger or a rule (DeletedTables).
+	// reasons lean on that, as a later read of a row an earlier read found cannot miss it: the pass
+	// of each package of the server's code (serverCode) holds its non-test files to the list
+	// (factFaults), and package schemaclaims holds the migrated schema to deleting none of their
+	// rows by a foreign key's delete action, a trigger or a rule (DeletedTables).
 	Undeleted map[string][]string
 	// UnreadDeletes are the functions of the module that delete or truncate rows of a table they
 	// name at run time, which the census cannot read, by the census's name of the function, each
@@ -144,9 +149,10 @@ type Census struct {
 	// RowIndependent are the functions a route that sets HidesRow, or one of its shared workers,
 	// may call before its own read check (readFirst), by the census's name for each, with why it
 	// depends on no stored row: it reads the request's shape, or the caller's class and scopes; one
-	// handed the http.ResponseWriter answers only a refusal. A field ("<package>.<type>.<field>")
-	// is a flag that a condition reads, and "<function> under <flag>" admits the function only in a branch
-	// whose condition holds the flag as a conjunct.
+	// handed the http.ResponseWriter answers only a refusal. A method of the module that a call
+	// outside it runs on a value it is handed (fmt.Sprint runs String) counts as called there. A
+	// field ("<package>.<type>.<field>") is a flag that a condition reads, and "<function> under
+	// <flag>" admits the function only in a branch whose condition holds the flag as a conjunct.
 	RowIndependent map[string]string
 	// WriterReads are the functions an error writer (api.handlerErrorWriters) calls that read
 	// rows, by the census's name for each (WriterRead). A writer's stop holds that it answers an
@@ -155,9 +161,11 @@ type Census struct {
 	// reads decides no refusal and answers nothing of a row the caller may not read, wherever a
 	// writer runs it. The writer's stop counts nothing in or beneath such a function
 	// (Census.Held). A function reads rows where it makes a read call itself, or where a function
-	// it runs reads rows outside the error writers and these functions: one it calls, a method
-	// that renders or unwraps a value (program.Rendering) among them, or a function literal it
-	// declares. The census reports each call an error writer makes, in its body or a function
+	// it runs reads rows outside the error writers and these functions: each one the census's
+	// edge iterator reaches from it (edges.go), one it calls, one a func value it calls or passes
+	// holds, a method that renders or unwraps a value (program.Rendering), one that a call outside
+	// the module runs on a value it is handed among them, and a function literal it declares. The
+	// census reports each call an error writer makes, in its body or a function
 	// literal of it, of a function that is no error writer and reads rows; each read of a
 	// writer's own; and an entry that no error writer runs, through functions that are neither,
 	// as a function that reads rows.
@@ -256,6 +264,18 @@ type Census struct {
 	// entry whose functions hash otherwise, so a change to what main wires in is read again against
 	// the entry's reason.
 	MainHashes map[string]string
+	// DepsReads pins, for each entry of DepsFields, what main's implementation of the field reads:
+	// by the census's name of each declared function beneath what main stores there (its calls,
+	// what they store, pass and hook, and its literals, but not the implementations of another
+	// module's interface a call runs, such as the ServeHTTP of an http.Handler the code is handed,
+	// which are its caller's code) that reads rows, itself or beneath, the hash of its own code,
+	// which no build tag of another file changes (builtCode.ownCode), leaving out the test helper
+	// packages (a name ending "test"), which only tests link. Package api's walks stop at the field, so an
+	// entry's reason, and a reason that leans on it (a WriterRead's among them), reads that code;
+	// the pass of cmd/dispatch reports an entry whose functions hash otherwise, or that misses a
+	// function or pins one that reads nothing, so a change to a statement main's implementation
+	// runs fails the entry until it is read again.
+	DepsReads map[string]map[string]string
 	// Implementers are, for an interface of the module whose values an assertion of any or of
 	// error makes, or whose values only main makes (each one the program cannot list from package
 	// api's pass), by its name ("events.ownerLastSeqPayload"), the types of the module ("<package
@@ -265,6 +285,15 @@ type Census struct {
 	// pass of cmd/dispatch, which holds the server's whole program, reports a type that the list
 	// misses and one it names that is no such type there.
 	Implementers map[string][]string
+	// Packages is the import path a census name means by each package name that more than one
+	// package of package api's program carries ("store": the server's store package): a name
+	// that begins with it ("store.bindBatch") names a member of that package alone, and the
+	// census names a function of each other package of that name by its import path. Every
+	// pass matches an entry to its own package by its path, so an entry of another package of
+	// the same name is never this package's. Package api's pass reports a name its program's
+	// packages share that the map does not give a path for, and a path the map gives that is no
+	// package of that name in the program.
+	Packages map[string]string
 	// RequestScoped are the types of the module whose values only the run that makes one holds (a
 	// request, a background pass, a startup step), by the census's name ("docs.Ledger"), each with
 	// why: where every value is made, and that none is kept past its run. A function a setter's
@@ -280,29 +309,36 @@ type Census struct {
 	// it over must not commit under that request's steps. So the test pass of package api reports,
 	// in each function of the module on the walk of a route whose own path calls a setter of such a
 	// key (its handler, routeLayers where the route admits its installers, and the steps the
-	// setters' callers install, following go statements too; the setters' callers are the
-	// census's own list, scopedSetterFaults'), each function value that a go statement starts,
-	// that is handed to a method of a singleflight.Group, handed to sync.Once.Do on a value that
-	// is not the function's own, sent on a channel, or stored in anything but the function's own
-	// (a local, a field of a struct value a local holds, or a field of a value of a type
-	// RequestScoped names), where the value hands a context on to anything but one of these
-	// functions. Each package of the Dispatch server (internal/dispatch, cmd/dispatch) finds its
-	// own such values and hands them to package api's pass as a fact (sharedWorkFaults); a package
-	// that imports api, and cmd/dispatch, is on no walk that pass reads.
+	// setters' callers install, following go statements too, each walked forward and back on the
+	// census's one edge iterator; the setters' callers are the census's own list,
+	// scopedSetterFaults'), each function value that a go statement starts, that is handed to
+	// singleflight.Group's Do or DoChan, handed to sync.Once.Do on a value that is not the
+	// function's own, sent on a channel, or stored in anything but the function's own (a local, a
+	// field of a struct value a local holds, or a field of a value of a type RequestScoped names),
+	// where the value hands a context on to anything but one of these functions. A runner is
+	// matched by its types.Func, called as a method or as a method expression, and the value by the
+	// type of the parameter it is handed to. Each package of the module finds its own such values
+	// and hands them to package api's pass as a fact (sharedWorkFaults), which reads those of the
+	// packages on such a walk; a package that imports api, and cmd/dispatch, is on no walk that pass
+	// reads.
 	// A context is a context.Context, an *http.Request, or a struct, or a pointer to one, that
 	// holds either in a field or in a field of a struct value it holds.
 	// The value hands one on where a function literal it holds captures one, where a go statement
-	// hands its function one, as an argument or as the receiver, that no such function has taken
-	// the steps off, and where a method value's receiver is one. The census follows each use
-	// through field reads, context derivations and calls of its package's own functions and
-	// methods: a comparison, a method of a context whose result holds none and a read of a field
-	// that holds none hand nothing on, and any other use, such as a return, a store or a call of a
-	// function of another package, does. A function value the census cannot follow to function
-	// literals, or to a function or method whose code it reads (a parameter, a field, a call's
-	// result, a range variable), and a runner's method taken as a value, are faults too. A literal
-	// held by a local counts, and so does one in a composite literal, an append or a
-	// sync.OnceFunc, OnceValue or OnceValues; a value of another type, such as a pointer to a
-	// struct with function fields, is followed through those alone and held to nothing elsewhere.
+	// hands its function one, as an argument, as a result of a call whose results its arguments
+	// spread, or as the receiver (the first argument of a method expression), that no such
+	// function has taken the steps off, and where a method value's receiver is one. The census
+	// follows each use through field reads, context derivations and calls of its package's own
+	// functions and methods: a comparison, a method context.Context or net/http.Request declares
+	// whose result holds none, a method whose receiver holds none, and a read of a field that holds
+	// none hand nothing on, and any other use, such as a return, a store, a method of another
+	// package on a value that holds a context, or a call of a function of another package, does. A
+	// function value the census cannot follow to function literals, or to a function or method
+	// whose code it reads (a parameter, a field, a call's result, a result of a spread call, a
+	// method value of an interface, a range variable), and a runner's method taken as a value, are
+	// faults too. A literal held by a local counts, and so does one in a composite literal, an
+	// append or a sync.OnceFunc, OnceValue or OnceValues; a value of another type, such as a
+	// pointer to a struct with function fields, is followed through those alone and held to
+	// nothing elsewhere.
 	// The pass of the package that declares a key reports an entry of it that names no
 	// function of that package, one with a return that is not context.WithValue of its parameter,
 	// the key and nil, wrapped only in context.WithValue of a key of another named type or in
@@ -310,13 +346,25 @@ type Census struct {
 	RequestStrips map[string]string
 	// UnsharedWork names, by the census's name of a function ("store.bindBatch"), why the work
 	// that function starts with a go statement, or hands on as a function value, reaches no
-	// request but the one that runs it, and pins the function's code (Unshared). An entry
-	// silences each fault of RequestStrips in its function, a go statement's and a handed
-	// value's alike, that package api's pass finds on the walk of a route that installs a
-	// request's steps, while the function's code hashes to its pin. A pin that no longer
-	// matches is a fault, and so is an entry of a function with no such fault on such a walk,
-	// an entry that names no function among them.
-	UnsharedWork map[string]Unshared
+	// request but the one that runs it, read against the function's code, and pins that code
+	// (CarryEntry, declarationHash). An entry silences each fault of RequestStrips in its
+	// function, a go statement's and a handed value's alike, that package api's pass finds on
+	// the walk of a route that installs a request's steps, while the function's code hashes to
+	// its pin. A pin that no longer matches is a fault, and so is an entry of a function with no
+	// such fault on such a walk, an entry that names no function among them.
+	UnsharedWork map[string]CarryEntry
+	// Unfollowed are the functions of the program in which a static walk (the read order's, the
+	// installers', their callers') meets a call it cannot follow, by the census's name, each with
+	// what such a call can run and where every walk enters that code all the same (a literal of a
+	// function the walk meets), and the hash of the function's code (CarryEntry). An entry
+	// settles those faults while the code hashes to its pin; a pin that no longer matches is a
+	// fault, and so is an entry of a function in which no static walk meets such a call.
+	Unfollowed map[string]CarryEntry
+	// Renderings are the methods that render or unwrap a value (program.Rendering) and reach a
+	// code, which the judges' and the routes' walks leave out, by the census's name, each with
+	// why no refusal comes of the code, and the hash of the method's code. Any other such method
+	// is a fault, as is a pin that no longer matches and an entry of a method that reaches none.
+	Renderings map[string]CarryEntry
 	// Admission is why the walk of routeLayers that answers a covered route whose declaration
 	// names no controller rule leaves out routeLayers' installers (Admission).
 	Admission Admission
@@ -448,10 +496,10 @@ type ResultCarry struct {
 	Reason, Code string
 }
 
-// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts or Rewrites: Reason, why the
-// entry holds, and Code, the hash of the code of the entry's function that the reason reads,
-// which it pins as a Translation does: a helper's own function or literal, and the function that
-// holds a site.
+// CarryEntry is an entry of Census.CarryHelpers, Joins, Contexts, Rewrites or UnsharedWork:
+// Reason, why the entry holds, and Code, the hash of the code of the entry's function that the
+// reason reads, which it pins as a Translation does: a helper's own function or literal, the
+// function that holds a site, and the function whose work UnsharedWork names.
 type CarryEntry struct {
 	Reason, Code string
 }
@@ -469,14 +517,6 @@ type CarryEntry struct {
 type WriterRead struct {
 	Reason, Code string
 	Beneath      map[string]string
-}
-
-// Unshared is an entry of Census.UnsharedWork: Reason, why the results of the work its
-// function starts with a go statement or hands on as a function value reach no other
-// request, read against the function's code, and Code, the hash of that code
-// (declarationHash), which package api's pass holds it to.
-type Unshared struct {
-	Reason, Code string
 }
 
 // Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
@@ -720,6 +760,7 @@ var Stops = Census{
 	SameRead:        sameReadStops,
 	Routes:          routeStops,
 	AtCalls:         atCalls,
+	AtCallReasons:   atCallReasons,
 	Callbacks:       callbacks,
 	Undeleted:       undeletedTables,
 	UnreadDeletes:   unreadDeletes,
@@ -760,6 +801,8 @@ var Stops = Census{
 	RequestScoped:  requestScoped,
 	RequestStrips:  requestStrips,
 	UnsharedWork:   unsharedWork,
+	Unfollowed:     unfollowedCalls,
+	Renderings:     renderings,
 	Admission:      admission,
 	NotFoundReads:  notFoundReads,
 	Mappings:       mappings,
@@ -770,7 +813,9 @@ var Stops = Census{
 	Contexts:       carryContexts,
 	DepsFields:     depsFields,
 	MainHashes:     mainHashes,
+	DepsReads:      depsReads,
 	Implementers:   implementers,
+	Packages:       censusPackages,
 }
 
 //go:embed stops_held.txt
@@ -817,6 +862,12 @@ func ForeignKeys() []ForeignKey {
 		return cmp.Or(strings.Compare(x.Column, y.Column), strings.Compare(x.Key, y.Key))
 	})
 	return keys
+}
+
+func (census Census) means(name, path string) bool {
+	pkg, _, _ := strings.Cut(name, ".")
+	held, named := census.Packages[pkg]
+	return !named || held == path
 }
 
 func (census Census) insertTables(upserts bool) []string {

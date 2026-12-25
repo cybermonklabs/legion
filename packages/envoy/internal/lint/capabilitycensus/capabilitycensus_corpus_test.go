@@ -22,9 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
+// corpusRow is one row of the corpus: its kind and form, the check its report is of (ckAdmitted
+// for no report), the tree it lives in where that is not its kind, the subject its report names
+// where that is not the function or variable that carries the row's line (the go and handed-value
+// rule names the context key, Census.RequestStrips), and what the report must name besides.
 type corpusRow struct {
-	kind, form, check, tree string
-	naming                  []string
+	kind, form, check, tree, subject string
+	naming                           []string
 }
 
 func (row corpusRow) treeName() string {
@@ -47,6 +51,10 @@ const (
 	ckWrites   = "writes"
 	ckLayers   = "layers"
 )
+
+// corpusRequestKey is the key of the shared tree's request-write step (corpusTables["shared"]),
+// which each report of the go and handed-value rule names as its subject.
+const corpusRequestKey = "store.beforeRequestWriteCommitKey"
 
 type corpusPlace struct {
 	subject string
@@ -315,7 +323,11 @@ func corpusOutcome(row corpusRow, place corpusPlace, found []corpusDiagnostic) (
 	if row.check == ckAdmitted {
 		return len(found) == 0, "no report"
 	}
-	prefix := "capabilitycensus: " + row.check + ": " + place.subject
+	subject := place.subject
+	if row.subject != "" {
+		subject = row.subject
+	}
+	prefix := "capabilitycensus: " + row.check + ": " + subject
 	want := "a report starting " + strconv.Quote(prefix)
 	if len(row.naming) > 0 {
 		want += " that names " + strings.Join(row.naming, " and ")
@@ -802,6 +814,8 @@ var corpusRows = []corpusRow{
 	{kind: "atcall", form: "result-dropped", check: ckRule},
 	{kind: "atcall", form: "dropped-one-up", check: ckRule},
 	{kind: "atcall", form: "same-code", check: ckRule},
+	{kind: "atcall", form: "rule-with-no-reason", check: ckAtCall, naming: []string{"plantstore.Store.Note", "Census.AtCallReasons"}},
+	{kind: "nostop", form: "rendering-method-makes-a-refusal", check: ckRule, naming: []string{"a method that renders or unwraps a value makes 404 NOT_FOUND"}},
 	{kind: "holds", form: "admitted", check: ckAdmitted},
 	{kind: "holds", form: "admitted-found", check: ckAdmitted},
 	{kind: "holds", form: "nc13-new-refusal", check: ckHeld},
@@ -887,4 +901,41 @@ var corpusRows = []corpusRow{
 	{kind: "writerreads", form: "callee-pin-not-beneath", check: ckStop, tree: "nostop", naming: []string{"pins the code of api.server.keptNames in Beneath", "take the pin out"}},
 	{kind: "writerreads", form: "admitted-reader-through-the-module-pool", check: ckAdmitted, tree: "nostop"},
 	{kind: "writerreads", form: "admitted-entry-beneath-an-error-a-writer-renders", check: ckAdmitted, tree: "nostop"},
+	{kind: "writerreads", form: "writer-renders-a-reading-error-through-the-error-interface", check: ckStop, tree: "nostop"},
+	{kind: "writerreads", form: "writer-renders-a-reading-error-through-its-type", check: ckStop, tree: "nostop", naming: []string{"calls api.textLost.Error, which reads rows"}},
+	{kind: "writerreads", form: "writer-prints-a-reading-error", check: ckStop, tree: "nostop"},
+	{kind: "writerreads", form: "writer-prints-the-text-of-a-reading-error", check: ckStop, tree: "nostop", naming: []string{"calls api.printedLost.Error, which reads rows"}},
+	{kind: "shared", form: "go-hands-a-tuple", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement"}},
+	{kind: "shared", form: "go-hands-a-context-and-its-cancel", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement", "receives derived"}},
+	{kind: "shared", form: "runner-fed-a-tuple", check: ckStop, subject: corpusRequestKey, naming: []string{"handed to singleflight.Group.Do"}},
+	{kind: "shared", form: "runner-fed-its-key-and-function", check: ckStop, subject: corpusRequestKey, naming: []string{"handed to singleflight.Group.Do", "is commit"}},
+	{kind: "shared", form: "go-literal-calls-a-method-of-a-context-embedding-value", check: ckStop, subject: corpusRequestKey,
+		naming: []string{"started by a go statement", "captures j"}},
+	{kind: "shared", form: "go-starts-a-method-of-a-context-embedding-value", check: ckStop, subject: corpusRequestKey,
+		naming: []string{"started by a go statement", "receives its receiver j"}},
+	{kind: "shared", form: "go-starts-an-interface-method-value", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement"}},
+	{kind: "shared", form: "go-starts-a-concrete-method-value", check: ckStop, subject: corpusRequestKey,
+		naming: []string{"started by a go statement", "receives its receiver j"}},
+	{kind: "shared", form: "once-method-expression", check: ckStop, subject: corpusRequestKey, naming: []string{"handed to sync.Once.Do"}},
+	{kind: "shared", form: "once-method-call", check: ckStop, subject: corpusRequestKey, naming: []string{"handed to sync.Once.Do on shareOnce", "captures ctx"}},
+	{kind: "shared", form: "go-starts-a-method-expression", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement"}},
+	{kind: "shared", form: "go-starts-a-method-value-with-its-argument", check: ckStop, subject: corpusRequestKey,
+		naming: []string{"started by a go statement", "receives its receiver j"}},
+	{kind: "shared", form: "go-inside-a-called-string-method", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement", "captures l"}},
+	{kind: "shared", form: "go-inside-a-called-method", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement", "captures l"}},
+	{kind: "shared", form: "installed-through-a-helper-that-calls-its-parameter", check: ckStop, subject: corpusRequestKey,
+		naming: []string{"started by a go statement", "captures ctx"}},
+	{kind: "shared", form: "installed-by-a-direct-call", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement", "captures ctx"}},
+	{kind: "shared", form: "go-in-a-module-package-outside-dispatch", check: ckStop, subject: corpusRequestKey,
+		naming: []string{"started by a go statement", "captures ctx"}},
+	{kind: "shared", form: "go-in-a-dispatch-package", check: ckStop, subject: corpusRequestKey, naming: []string{"started by a go statement", "captures ctx"}},
+	{kind: "shared", form: "error-method-starts-a-goroutine", check: ckRule, naming: []string{"a method that renders or unwraps a value starts a goroutine"}},
+	{kind: "shared", form: "error-method-calls-a-singleflight-group", check: ckRule,
+		naming: []string{"a method that renders or unwraps a value calls a shared runner, shareFlights.Do"}},
+	{kind: "readfirst", form: "literal-called-in-the-check-arguments", check: ckRule, naming: []string{"comes before its read check"}},
+	{kind: "readfirst", form: "literal-called-before-the-check", check: ckRule, naming: []string{"a call through a value", "comes before its read check"}},
+	{kind: "readfirst", form: "rendering-through-fmt-before-the-check", check: ckRule, naming: []string{"comes before its read check"}},
+	{kind: "readfirst", form: "rendering-method-called-before-the-check", check: ckRule, naming: []string{"a call of api.noteLabel.String", "comes before its read check"}},
+	{kind: "nostop", form: "not-found-after-a-read-through-a-rendering-method", check: ckRule, naming: []string{"404 NOT_FOUND", "is not reached from its judge"}},
+	{kind: "nostop", form: "not-found-after-a-read-through-a-named-method", check: ckRule, naming: []string{"404 NOT_FOUND", "is not reached from its judge"}},
 }
