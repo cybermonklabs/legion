@@ -8,7 +8,8 @@
 /// writer's term (section 1), the tombstone, the refused write's write-back to `prior`, the reconcile's table
 /// (section 2), the gate (section 3), the pending view and its fenced decision, the restore wake (section 4), and
 /// INFRA-9512's deposed partition owner, whose record put lands after a takeover or a restart. The role service is
-/// cut down to `limit.<sid>`, `taken.<sid>` and its move's re-read of `mark.*`. README.md names the actors, the
+/// cut down to `limit.<sid>`, its claims (contract v3 row 10: claims free once `mark.<sid>` reads ended or absent) and its
+/// move's re-read of `mark.*`; `taken.<sid>` is cut, as contract v3 has none. README.md names the actors, the
 /// invariants and what this module leaves out.
 module mark_copy {
   // ===== Bounds =====
@@ -43,10 +44,8 @@ module mark_copy {
   /// end.<owner>.<sid> and end.<owner>.<sid>.op: `at` when written, `ans` the time of fan-out's answer (-1 none).
   type EndKey = { has: bool, g: int, n: int, at: int, ans: int, kind: str }
   type Limit = { has: bool, charges: int }
-  /// taken.<sid> names N alone; `g` is the model's record of the binding it was taken under.
-  type Taken = { has: bool, g: int, n: int }
   /// envoy_session_marks. `prev` is each record before its last write, which a forced recovery can fall back to.
-  type Marks = { recs: str -> MarkRec, prev: str -> MarkRec, limits: str -> Limit, taken: str -> Taken, fidSeen: int, seq: int, id: int }
+  type Marks = { recs: str -> MarkRec, prev: str -> MarkRec, limits: str -> Limit, fidSeen: int, seq: int, id: int }
   /// envoy_fanout: the copies, `marks-identity` (midSeen), `marks-reconciled` (recMid, recFid), the ends identity it
   /// last saw, the partition's owner key (its revision `okRev`, its takeover counter `ctr`) and its checkpoint `cp`.
   type Fan = {
@@ -76,8 +75,10 @@ module mark_copy {
   type Head = { live: bool, g: int }
   /// An answer on the owner's lane; it echoes the request.
   type Ans = { s: str, what: str, g: int, n: int, res: str, id: int }
-  /// The role service: the protection flag it keeps for each session, and the marks identity its move last ran under.
-  type RS = { prot: str -> bool, moveMid: int }
+  /// The role service: the protection flag it keeps for each session, the marks identity its move last ran under, the
+  /// claims each session holds under its binding, and the last ended record it read for each session.
+  type Claim = { has: bool, g: int, n: int }
+  type RS = { prot: str -> bool, moveMid: int, claims: str -> Claim, seenEnd: str -> Claim }
   type World = {
     mk: Marks, fn: Fan, en: Ends, fo: FanOut, ow: str -> Own, heads: str -> Head, stream: List[Msg],
     lane: Set[Ans], flights: Set[Flight], rs: RS, ids: int, nextAns: int, mkFull: bool,
@@ -88,7 +89,7 @@ module mark_copy {
   type Act = { name: str, why: str, s: str, n: int }
   type Ghost = {
     appliedAfterAbandon: bool, appliedNoHead: bool, endedUntrue: bool, recordBeforeKey: bool, versionLowered: bool,
-    deposedCopy: bool, anchoredSuspended: bool, deletedUntaken: bool, mEndWithHead: bool, refusedForward: bool,
+    deposedCopy: bool, anchoredSuspended: bool, releasedWhileStanding: bool, mEndWithHead: bool, refusedForward: bool,
     refused: Set[(str, int, int)], refusedExempt: Set[(str, int, int)], deleted: str -> Set[(int, int)],
     realEnded: str -> Set[(int, int)], copyLost: Set[str], paths: Set[str],
   }
@@ -103,7 +104,7 @@ module mark_copy {
   }
   pure val NOEND: EndKey = { has: false, g: 0, n: 0, at: 0, ans: -1, kind: "" }
   pure val NOLIMIT: Limit = { has: false, charges: 0 }
-  pure val NOTAKEN: Taken = { has: false, g: 0, n: 0 }
+  pure val NOCLAIM: Claim = { has: false, g: 0, n: 0 }
   pure val NOWORK: Work = {
     has: false, s: "", op: "", step: "", recRev: 0, copyRev: 0, rec: NOREC, copy: NOCOPY, wb: NOCOPY,
     msg: false, key: "",
@@ -121,7 +122,7 @@ module mark_copy {
 
   pure val W0: World = {
     mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), limits: SESSIONS.mapBy(s => NOLIMIT),
-          taken: SESSIONS.mapBy(s => NOTAKEN), fidSeen: 1, seq: 0, id: 1 },
+          fidSeen: 1, seq: 0, id: 1 },
     fn: { copies: SESSIONS.mapBy(s => NOCOPY), prev: SESSIONS.mapBy(s => NOCOPY), midSeen: 1, recMid: 1, recFid: 1,
           endsSeen: 1, seq: 0, id: 1, okRev: 0, ctr: 0, cp: 0 },
     en: { own: SESSIONS.mapBy(s => NOEND), op: SESSIONS.mapBy(s => NOEND), id: 1 },
@@ -129,7 +130,8 @@ module mark_copy {
           pendv: SESSIONS.mapBy(s => NOPEND) },
     ow: SESSIONS.mapBy(s => { g: 1, n: 0, phase: "run", intent: "", endKind: "", held: false, wake: false }),
     heads: SESSIONS.mapBy(s => { live: true, g: 1 }),
-    stream: List(), lane: Set(), flights: Set(), rs: { prot: SESSIONS.mapBy(s => false), moveMid: 1 },
+    stream: List(), lane: Set(), flights: Set(),
+    rs: { prot: SESSIONS.mapBy(s => false), moveMid: 1, claims: SESSIONS.mapBy(s => NOCLAIM), seenEnd: SESSIONS.mapBy(s => NOCLAIM) },
     ids: 1, nextAns: 1, mkFull: false,
   }
   action init = all {
@@ -141,7 +143,7 @@ module mark_copy {
     budget' = 0,
     gh' = {
       appliedAfterAbandon: false, appliedNoHead: false, endedUntrue: false, recordBeforeKey: false,
-      versionLowered: false, deposedCopy: false, anchoredSuspended: false, deletedUntaken: false, mEndWithHead: false,
+      versionLowered: false, deposedCopy: false, anchoredSuspended: false, releasedWhileStanding: false, mEndWithHead: false,
       refusedForward: false,
       refused: Set(), refusedExempt: Set(), deleted: SESSIONS.mapBy(s => Set()), realEnded: SESSIONS.mapBy(s => Set()),
       copyLost: Set(), paths: Set(),
@@ -231,11 +233,10 @@ module mark_copy {
     m.recs.get(s).rev == expRev and (not(m.recs.get(s).has) or r.ver > m.recs.get(s).ver)
   pure def putRec(m: Marks, s: str, r: MarkRec): Marks =
     { ...m, seq: m.seq + 1, recs: m.recs.set(s, { ...r, rev: m.seq + 1 }), prev: m.prev.set(s, m.recs.get(s)) }
-  /// Row 3 and fan-out's answer on v89, point 1: the removal deletes a zero `limit.<sid>` (or one that a repair brought
-  /// back beside a tombstone), then `taken.<sid>`, then the record by sequence.
+  /// Fan-out's answer on v89, point 1: the removal deletes a zero `limit.<sid>` (or one that a repair brought back beside
+  /// a tombstone), then the record by sequence.
   pure def delRec(m: Marks, s: str): Marks =
-    { ...m, recs: m.recs.set(s, NOREC), prev: m.prev.set(s, m.recs.get(s)), limits: m.limits.set(s, NOLIMIT),
-      taken: m.taken.set(s, NOTAKEN) }
+    { ...m, recs: m.recs.set(s, NOREC), prev: m.prev.set(s, m.recs.get(s)), limits: m.limits.set(s, NOLIMIT) }
   pure def answer(x: World, s: str, what: str, g: int, n: int, res: str): World =
     { ...x, lane: x.lane.union(Set({ s: s, what: what, g: g, n: n, res: res, id: x.nextAns })), nextAns: x.nextAns + 1 }
   /// Fan-out's answer to an end key: the answer time starts the key's keep.
@@ -408,7 +409,6 @@ module mark_copy {
         if (rec(s).rev == k.recRev and rec(s).has)
           emit(A("fanDeletesRecord", s, rec(s).n), withWork({ ...w, mk: delRec(w.mk, s) }, NOWORK),
             { ...addPath(gh, "recordDeleted"), deleted: gh.deleted.set(s, gh.deleted.get(s).union(Set((rec(s).g, rec(s).n)))),
-              deletedUntaken: gh.deletedUntaken or not(w.mk.taken.get(s).g == rec(s).g and w.mk.taken.get(s).n == rec(s).n),
               recordBeforeKey: gh.recordBeforeKey or
                 (rec(s).kind == "a" and ownKey(s).has and ownKey(s).g == rec(s).g and ownKey(s).n == rec(s).n and (ownKey(s).ans < 0 or now < ownKey(s).ans + KEEP))
                 or (rec(s).kind == "b" and opKey(s).has and opKey(s).g == rec(s).g and opKey(s).n == rec(s).n and (opKey(s).ans < 0 or now < opKey(s).ans + KEEP)) })
@@ -573,9 +573,9 @@ module mark_copy {
         if (key == "op") { ...w, en: { ...w.en, op: w.en.op.set(s, NOEND) } } else { ...w, en: { ...w.en, own: w.en.own.set(s, NOEND) } }, gh),
     }
   }
-  /// The record goes when nothing kept under it remains: no `limit.<sid>`, row 13's end taken at its N, and its time
-  /// passed: for (a) and (b) the later of `EndKeyKeep` after the write that ended it and fan-out's delete of the
-  /// end's key; for (c) and (m) the stream's age. The copy becomes a tombstone first, then the record is deleted.
+  /// The record goes when no `limit.<sid>` remains and its time has passed: for (a) and (b) the later of `EndKeyKeep`
+  /// after the write that ended it and fan-out's delete of the end's key; for (c) and (m) the stream's age. The copy
+  /// becomes a tombstone first, then the record is deleted.
   def keyGone(s: str, g: int, n: int): bool =
     not(ownKey(s).has and ownKey(s).g == g and ownKey(s).n == n) and not(opKey(s).has and opKey(s).g == g and opKey(s).n == n)
   action fanDelete(s: str): bool = {
@@ -583,7 +583,6 @@ module mark_copy {
     val c = cpy(s)
     all {
       free, canAct(s), r.has, r.ended, not(w.mk.limits.get(s).has), not(w.fo.pendv.get(s).has), not(recordNewer(s)),
-      w.mk.taken.get(s).has and w.mk.taken.get(s).n == r.n,
       if (r.kind == "a" or r.kind == "b") now >= r.endAt + KEEP and keyGone(s, r.g, r.n) else now >= r.endAt + AGE,
       emit(A("fanRemoves", s, r.n), withWork(w, { ...NOWORK, has: true, s: s, op: "delete", step: "copy",
         recRev: r.rev, copyRev: c.rev, rec: r, copy: tombOf(r, imax(r.ver, c.ver) + 1, w.fo.term, now), wb: NOCOPY }), gh),
@@ -769,11 +768,27 @@ module mark_copy {
     w.mk.limits.get(s).charges > 0,
     emit(A("rsReceives", s, 0), { ...w, mk: { ...w.mk, limits: w.mk.limits.set(s, { has: true, charges: 0 }) } }, gh),
   }
-  /// The end's apply step: the role service anchors the protection, then puts `taken.<sid>` naming N.
-  action rsTakesEnd(s: str): bool = all {
-    marksCurrent, rec(s).has, rec(s).ended, not(w.mk.taken.get(s).has and w.mk.taken.get(s).n == rec(s).n),
-    emit(A("rsTakesEnd", s, rec(s).n), { ...w, mk: { ...w.mk, taken: w.mk.taken.set(s, { has: true, g: rec(s).g, n: rec(s).n }) },
-      rs: { ...w.rs, prot: w.rs.prot.set(s, false) } }, gh),
+  /// A session holds role claims under its binding while its head is live.
+  action rsClaims(s: str): bool = all {
+    w.heads.get(s).live, not(w.rs.claims.get(s).has),
+    emit(A("rsClaims", s, w.heads.get(s).g), { ...w, rs: { ...w.rs, claims: w.rs.claims.set(s, { has: true, g: w.heads.get(s).g, n: 0 }) } }, gh),
+  }
+  /// Contract v3 row 10: nothing records the end for the role service. A decision on S's claims reads `mark.<sid>`:
+  /// while a mark of the claims' binding stands they stay; once it reads ended, or absent with the leader's
+  /// confirmation, or a record of another binding stands, they are free (a suspended session has no live presence by
+  /// then; the model leaves presence out). The role service releases only the claims of the end's binding.
+  action rsDecides(s: str): bool = {
+    val r = rec(s)
+    val c = w.rs.claims.get(s)
+    val stands = r.has and not(r.ended) and r.g == c.g
+    all {
+      marksCurrent, c.has,
+      emit(A(if (stands) "rsKeepsClaims" else "rsReleasesClaims", s, c.g),
+        { ...w, rs: { ...w.rs, claims: if (stands) w.rs.claims else w.rs.claims.set(s, NOCLAIM),
+                                seenEnd: if (r.has and r.ended) w.rs.seenEnd.set(s, { has: true, g: r.g, n: r.n }) else w.rs.seenEnd } },
+        { ...(if (stands) gh else addPath(gh, if (c.g > 1) "otherBindingReleased" else "claimsReleased")),
+          releasedWhileStanding: gh.releasedWhileStanding or (not(stands) and r.has and not(r.ended) and r.g == c.g) }),
+    }
   }
   /// The move after a new identity of `envoy_session_marks` re-reads `mark.*` only once `marks-reconciled` names the
   /// current identities, and turns the protection of each mark that no record holds into an anchor.
@@ -781,7 +796,7 @@ module mark_copy {
     w.rs.moveMid != w.mk.id, marksCurrent,
     val gone = SESSIONS.filter(s => w.rs.prot.get(s) and not(rec(s).has and not(rec(s).ended)))
     emit(A("rsMovesAfterMarksRepair", "", w.mk.id),
-      { ...w, rs: { prot: SESSIONS.mapBy(s => w.rs.prot.get(s) and not(gone.contains(s))), moveMid: w.mk.id } },
+      { ...w, rs: { ...w.rs, prot: SESSIONS.mapBy(s => w.rs.prot.get(s) and not(gone.contains(s))), moveMid: w.mk.id } },
       { ...gh, anchoredSuspended: gh.anchoredSuspended or gone.exists(s => believed(s) and w.heads.get(s).live) }),
   }
 
@@ -817,7 +832,7 @@ module mark_copy {
     val x = stopped(w)
     emitD(A("emptyMarks", "", x.ids + 1),
       { ...x, mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), limits: SESSIONS.mapBy(s => NOLIMIT),
-                    taken: SESSIONS.mapBy(s => NOTAKEN), fidSeen: 0, seq: 0, id: x.ids + 1 }, ids: x.ids + 1 }, gh),
+                    fidSeen: 0, seq: 0, id: x.ids + 1 }, ids: x.ids + 1 }, gh),
   }
   action repairFanout: bool = all {
     bk.has,
@@ -870,7 +885,7 @@ module mark_copy {
         fanStarts,
         all { w.flights != Set(), nondet fl = w.flights.oneOf() any { flightLands(fl), flightRefused(fl), flightLost(fl) } },
       },
-      any { rsCharges(s), rsReceives(s), rsTakesEnd(s), rsMoves },
+      any { rsCharges(s), rsReceives(s), rsClaims(s), rsDecides(s), rsMoves },
       any {
         tick, fanStops, takeover, takeBackup, quorumPoint(fm), fills, roomFrees, repairMarks, emptyMarks, repairFanout,
         forcedRecovery(fm, ff), wholeRestore, restoreEnds,
@@ -915,8 +930,9 @@ module mark_copy {
       not(gh.deleted.get(s).exists(d => d._1 == rec(s).g and rec(s).n <= d._2)))
   /// R2-G5: no `limit.<sid>` stands without its mark.
   val limitHasMark = SESSIONS.forall(s => (marksCurrent and w.mk.limits.get(s).has) implies rec(s).has)
-  /// A record goes only after the role service took its own end (row 13): `taken.<sid>` of its binding and N.
-  val takenBeforeDelete = not(gh.deletedUntaken)
+  /// Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims'
+  /// binding, so it keeps those claims while that mark stands.
+  val claimsKeptWhileStanding = not(gh.releasedWhileStanding)
   /// A record never goes before its end key, and no write of fan-out lowers a record's version.
   val recordAfterKey = not(gh.recordBeforeKey)
   val versionRises = not(gh.versionLowered)
@@ -929,7 +945,7 @@ module mark_copy {
   /// A refused mark's copy is never written forward unless `envoy_session_marks` has a new identity.
   val refusedNotForward = not(gh.refusedForward)
   val allInvariants = settledAgree and appliedOnlyLive and endedIsTrue and believedMarkStands and clearedEndHolds
-    and refusedNeverStands and tombstoneHolds and limitHasMark and takenBeforeDelete and recordAfterKey and versionRises
+    and refusedNeverStands and tombstoneHolds and limitHasMark and claimsKeptWhileStanding and recordAfterKey and versionRises
     and moveKeepsProtection and noDeposedCopy and caseMOnlyWithoutHead and refusedNotForward
 
   // ===== Witnesses =====

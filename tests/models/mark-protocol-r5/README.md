@@ -117,3 +117,9 @@ and witnesses from the model. `tools/tracediff.py` prints an ITF trace as each s
 - Legacy actions (M1.6), the open-key read's bound (M1.7), byte sizes, alerts, and more than two sessions, roles,
   projects or role messages.
 - Exhaustive checking: `quint run` draws random traces, so a pass proves nothing about traces it did not draw.
+
+> **History.** The sections above describe round 5a, which modelled mechanism v13's booking design (the
+> `limit.<sid>` charge, `taken.<sid>`, the lease's flag and anchor, the gate markers and M4.6). INFRA-6725 v30 removed
+> that design, so `mark_protocol.qnt`'s round-5a results are history (dispatch://INFRA-8633/comment/92ab55f5-f067-4b33-a618-10a2d87d0222).
+> Round 5b governs, on INFRA-7055's mark contract v3, INFRA-9512's spec v19 and copy rules v7, and INFRA-7055's spec
+> v88 (R11).

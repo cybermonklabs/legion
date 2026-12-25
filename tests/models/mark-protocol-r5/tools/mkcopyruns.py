@@ -171,15 +171,18 @@ RUNS = {
         MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[:4]
         + DELETE[5:] + ['repairMarks'] + GATED,
         'not(w.mk.limits.get("S").has)', "limitHasMark"),
-    # Counterexamples against the design.
-    "cxTakenOfOtherBindingTest": (
-        "Counterexample against contract v88 row 3 (taken.<sid> names N alone): S's binding 1 mark N=1 ends and the role\n"
-        "  /// service takes it; the session returns under binding 2, whose first mark, N=1, takes the kept record again;\n"
-        "  /// that mark ends, and fan-out counts the old taken.<sid> (N=1) as row 13's end taken, so it deletes the record\n"
-        "  /// before the role service took binding 2's end.",
-        MARK + END + ['rsTakesEnd("S")', 'headRetires("S")', 'sessionReturns("S")'] + MARK + END
-        + ['tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")', 'fanCopy', 'fanRecord'],
-        'not(takenBeforeDelete)', "CX"),
+    # Contract v3's case for finding F2's history (dispatch://INFRA-8633/comment/37cda35b-3fff-439a-9c36-fa2762203b71).
+    "otherBindingReturnTest": (
+        "Contract v3 case: S holds claims under binding 1, its mark N=1 ends and its claims are released; the session\n"
+        "  /// returns under binding 2, whose suspend numbers start again at 1; its first mark takes the kept record again;\n"
+        "  /// while that mark stands the role service keeps binding 2's claims, never taking binding 1's ended state as\n"
+        "  /// its end; then that mark ends, the claims are released, and the record is deleted. Target of control\n"
+        "  /// claims-end-by-n-alone.",
+        ['rsClaims("S")'] + MARK + END + ['rsDecides("S")', 'headRetires("S")', 'sessionReturns("S")', 'rsClaims("S")']
+        + MARK + ['rsDecides("S")'] + END + ['rsDecides("S")', 'tick', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+                                         'fanDelete("S")', 'fanCopy', 'fanRecord'],
+        'not(w.rs.claims.get("S").has) and not(rec("S").has) and cpy("S").g == 2 and gh.paths.contains("otherBindingReleased")',
+        "claimsKeptWhileStanding"),
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-

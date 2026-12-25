@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Writes round 5b's planted faults of mark_copy (faults/copy-<name>.patch) and its variant
-(variants/copy-replay-before-settle.patch) as unified diffs of mark_copy.qnt that apply with -p1 from the repository
+"""Writes round 5b's planted faults of mark_copy (faults/copy-<name>.patch) and its variants (variants/copy-*.patch)
+as unified diffs of mark_copy.qnt that apply with -p1 from the repository
 root, and tools/copy-faults.json: for each fault, the control of the copy design it plants, the property it violates and
 the scripted run of mark_copy_test.qnt that fails on it.
 
@@ -66,6 +66,14 @@ VARIANTS = {
         [("      canAct(s), not(w.fo.pendv.get(s).has),\n",
           "      w.fo.up, not(gated), w.fo.recon != \"del\", w.fo.recon != \"fwd\", not(w.fo.pendv.get(s).has),\n")]),
 }
+
+FAULTS["claims-end-by-n-alone"] = (
+    "a role service that matches an end by N alone: it takes the ended state of binding 1's mark N, which it read, as "
+    "the end of binding 2's standing mark of the same N (contract v3's case for F2's history)",
+    "claimsKeptWhileStanding", "otherBindingReturnTest",
+    [("    val stands = r.has and not(r.ended) and r.g == c.g\n",
+      "    val stands = r.has and not(r.ended) and r.g == c.g\n"
+      "      and not(w.rs.seenEnd.get(s).has and w.rs.seenEnd.get(s).n == r.n)\n")])
 
 
 def patch(name, rule, reps, src, sub):

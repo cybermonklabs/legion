@@ -1,7 +1,7 @@
 # copy-replay-before-settle: the replay at P of a session's mark at a start or a takeover before the reconcile has settled that session (the design states the wait for ends and retire's end (m) only).
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -355,7 +355,7 @@
+@@ -356,7 +356,7 @@
      val m = w.stream[w.fn.cp]
      val s = m.s
      all {
