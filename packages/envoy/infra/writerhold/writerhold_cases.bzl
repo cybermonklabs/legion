@@ -241,6 +241,9 @@ PARTS = [
         "TestHoldTheFirstHoldOfAHubWithNoJournaledLimit",
     ],
     [
+        "TestHoldTheBarrierIsCapturedOnlyBehindTheAuthFloor",
+    ],
+    [
         "TestHoldMeasurePrintsTheLargestMessageAsTheStreamsLimitCountsIt",
     ],
     [

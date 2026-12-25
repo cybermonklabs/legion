@@ -11,6 +11,18 @@ load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
+    "streams_lower_drain_refusals_test": [
+        "TestStreamsLowerDrainsOnlyThroughTheDeclaredConsumer",
+        "TestStreamsLowerEndsAtADrainTheGrantRefuses",
+        "TestStreamsLowerRefusesASourceItCannotDrain",
+        "TestStreamsLowerStopsAtASourceItDidNotDrain",
+    ],
+    "streams_lower_drain_test": [
+        "TestStreamsLowerCountsNoCopyBelowTheSourcesFloor",
+        "TestStreamsLowerDrainsBeforeAMessageSizeLimit",
+        "TestStreamsLowerDrainsTheContextSourceBeforeItReads",
+        "TestStreamsLowerSaysWhyItDrainedNothing",
+    ],
     "streams_lower_test": [
         "TestStreamsLowerCountsAReadingOnlyAtItsBarrier",
         "TestStreamsLowerRefusesALimitBelowWhatIsStored",

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -84,7 +85,15 @@ func (w *heldWord) lower() HeldCommand {
 				Publishes: func(subject string) bool {
 					return slices.ContainsFunc(held.Publish, func(entry string) bool { return bus.SubjectContains(entry, subject) })
 				},
+				DrainWithin: streams.DrainWait,
 			})
+			switch drain := result.Drain; {
+			case drain.Skipped != "":
+				fmt.Fprintln(w.stdout, "NOT DRAINED: "+drain.Skipped)
+			case drain.CopySeq > 0:
+				fmt.Fprintf(w.stdout, "DRAINED %s%s through %s: the sync record at %d, its copy at %d in %s\n",
+					kvStreamPrefix, native.ContextRecordsBucket, drain.Consumer, drain.SyncSeq, drain.CopySeq, bus.Stream)
+			}
 			for _, reading := range result.Readings {
 				fmt.Fprintln(w.stdout, lowerLine(reading))
 			}
@@ -153,6 +162,9 @@ func lowerLeft(result streams.LowerResult, barriers *lowerBarriers, err error) e
 	for _, stream := range barriers.streams {
 		left = append(left, fmt.Sprintf("%s (hold %s) in %s", kvrecords.HoldBarrierKey, barriers.holdID, stream))
 	}
+	if result.Drain.Sent {
+		left = append(left, fmt.Sprintf("%s (hold %s) in %s", native.ContextSyncKey, barriers.holdID, kvStreamPrefix+native.ContextRecordsBucket))
+	}
 	for _, reading := range result.Readings {
 		if len(reading.Lowered) > 0 {
 			left = append(left, reading.Store+" lowered: "+strings.Join(reading.Lowered, ", "))
@@ -189,6 +201,7 @@ func lowerLine(r streams.LowerReading) string {
 const (
 	topologyVersionKey = "topology_version"
 	topologyInputsKey  = "topology_inputs"
+	contextDrainKey    = "context_drain"
 	lowerReadingPrefix = "reading."
 )
 
@@ -201,12 +214,16 @@ func streamsBinding(settings streamset.Settings) map[string]string {
 
 func lowerOutputs(binding map[string]string, result streams.LowerResult) map[string]string {
 	outputs := maps.Clone(binding)
-	for _, reading := range result.Readings {
-		record, err := json.Marshal(reading)
+	record := func(key string, value any) {
+		encoded, err := json.Marshal(value)
 		if err != nil {
 			panic(err) // numbers and strings always encode
 		}
-		outputs[lowerReadingPrefix+reading.Store] = string(record)
+		outputs[key] = string(encoded)
+	}
+	record(contextDrainKey, result.Drain)
+	for _, reading := range result.Readings {
+		record(lowerReadingPrefix+reading.Store, reading)
 	}
 	return outputs
 }
