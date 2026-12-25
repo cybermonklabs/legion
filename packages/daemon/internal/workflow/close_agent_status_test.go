@@ -206,6 +206,28 @@ func TestAPersonsTodoResumesAParkedVerifyingRoot(t *testing.T) {
 	}
 }
 
+func TestAReconciledReadLeavesAParkedVerifyingRootParked(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-root", waitRootMerge)))
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: status, Title: waitRoot,
+				Rank: "V", ActorSession: "session-controller", Requester: claim.RoleController, StatusChanged: true})
+			rig.stands(waitRoot, phase.Verifying, status)
+
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitRoot, Rank: "V", StatusChanged: true})
+
+			rig.stands(waitRoot, phase.Verifying, status)
+			if got := rig.reassertions(waitRoot, PhaseStatus(phase.Verifying)); got != 0 {
+				t.Fatalf("%s holds %d re-assertions of its verifying status after a read that carries no person, want none: a parked root resumes only on a person's own move", waitRoot, got)
+			}
+		})
+	}
+}
+
 func TestTheControllersTodoResumesAParkedVerifyingChild(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
