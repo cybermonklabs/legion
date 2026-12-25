@@ -223,6 +223,26 @@ for (const [name, replay] of [
   });
 }
 
+test("the B control gives no credit to B already stored before the delete", () => {
+  const scenario = run("delete_count_fence_off");
+  for (const doc of scenario.documents) {
+    doc.bReplay = writableSend;
+  }
+  const check = scenario.documents[1].checks.find(
+    ({ name }) => name === "B saved offline at count 0"
+  );
+  if (!check) throw new Error("The scenario has no pre-delete B observation");
+  check.passed = false;
+  check.observed = "marker row stamped 0: true; absent from server text: false";
+  const result = verdict(
+    scenario,
+    output(...scenario.documents.flatMap((doc) => rows(doc, ["A", "C", "B"])))
+  );
+  expect(result.documents.map(({ texts }) => texts?.B)).toEqual([true, true]);
+  expect(result.verdict).toBe("NORESULT");
+  expect(result.reasons).toEqual([expect.stringContaining("cli: B saved offline at count 0")]);
+});
+
 test("earlier-page control without a writable socket and sent update is NORESULT", () => {
   const scenario = run("capability_check_off");
   scenario.documents[0].rawSocket = { status: 101, scope: "readonly", sent: false };

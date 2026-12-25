@@ -205,8 +205,10 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
 
   if (scenario.control !== "none") {
     const marker = mutations[scenario.control];
+    const prerequisites =
+      marker === "B" ? [...lifecycleChecks, "B saved offline at count 0"] : lifecycleChecks;
     for (const { path, checks, bReplay } of scenario.documents) {
-      for (const name of lifecycleChecks) {
+      for (const name of prerequisites) {
         const check = checks.find((entry) => entry.name === name);
         if (!check?.passed) {
           reasons.push(
