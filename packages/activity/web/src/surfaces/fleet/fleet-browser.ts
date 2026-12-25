@@ -92,6 +92,15 @@ const leaf: FleetTreeRow = {
   starter: null,
   hasChildren: false,
 };
+// The store's title can be older than the registry's: the selected session shows the roster's.
+const selectedNode: FleetTreeRow = {
+  host,
+  id: "session-901",
+  title: "Recorded title of the stuck build",
+  parent: { host, id, title },
+  starter: null,
+  hasChildren: false,
+};
 const requests: URL[] = [];
 const evidence = process.argv[2];
 
@@ -200,7 +209,7 @@ function respond(url: URL): { status: number; body: unknown } {
           rows: cursor ? [{ ...leaf, id: "leaf-902", title: "Fleet fixture last helper" }] : [leaf],
           next: cursor ? null : "branch-page-2",
         }
-      : { rows: [branch], next: null },
+      : { rows: [branch, selectedNode], next: null },
   };
   return { status: 200, body };
 }
@@ -314,6 +323,16 @@ try {
   const close = `Close launch tree for ${stale.title}`;
   await click(open);
   await text(branch.title);
+  assert.equal(
+    await evaluate(
+      `[...document.querySelectorAll('.fleet-tree .fleet-member-heading')].find(h => h.textContent.includes('Selected session'))?.querySelector('strong')?.textContent ?? null`
+    ),
+    stale.title
+  );
+  assert.equal(
+    await evaluate(`document.body.textContent.includes(${JSON.stringify(selectedNode.title)})`),
+    false
+  );
   await text("1 of 4 sessions priced · 3 priced responses");
   await text("$0.00");
   assert.equal(treeRequests().length, 1, "Opening a row loads only the initial level");

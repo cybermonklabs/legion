@@ -41,7 +41,7 @@ function TreeMember({
     <li>
       <div className="fleet-member" style={{ paddingInlineStart: `min(${depth * 16}px, 12%)` }}>
         <div className="fleet-member-heading">
-          <strong>{node.title}</strong>
+          <strong>{selected ? tree.placement.title : node.title}</strong>
           {selected && <span className="fleet-status">Selected session</span>}
           {!root && node.hasChildren && (
             <Button
