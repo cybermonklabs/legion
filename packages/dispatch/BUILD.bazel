@@ -1260,6 +1260,8 @@ _CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows:|three t
 
 _CROSS_BUILD_TRANSPORT = "works against the server|while a writer holds the document|safe delete: store across processes:"
 
+_CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
+
 _CROSS_BUILD_PHASES = [
     # Keep rollback, saved edits, and the unknown event row under the original label.
     (
@@ -1269,11 +1271,13 @@ _CROSS_BUILD_PHASES = [
             _CROSS_BUILD_SAFE_DELETE,
             _CROSS_BUILD_EARLIER_INPUT,
             _CROSS_BUILD_TRANSPORT,
+            _CROSS_BUILD_RELOAD,
         ]),
     ),
     ("_safe_delete", "--grep", _CROSS_BUILD_SAFE_DELETE),
     ("_earlier_input", "--grep", _CROSS_BUILD_EARLIER_INPUT),
     ("_transport", "--grep", _CROSS_BUILD_TRANSPORT),
+    ("_reload", "--grep", _CROSS_BUILD_RELOAD),
 ]
 
 # If this test fails because it is brittle, delete it.
