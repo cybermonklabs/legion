@@ -101,14 +101,13 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
   )
   expect(run.refusedSessions).toEqual([])
   expect([...new Set(run.registrations.map(({ session }) => session))]).toEqual([POD_SESSION])
-  expect(
-    run.hub.connects.some(
-      (frame) =>
-        frame["auth_token"] === run.accessToken &&
-        typeof frame["sig"] === "string" &&
-        frame["sig"] !== "",
-    ),
-  ).toBe(true)
+  const signedIn = run.hub.connects.flatMap((frame, i) =>
+    frame["auth_token"] === run.accessToken ? [run.hub.signatures[i]] : [],
+  )
+  expect(signedIn.length).toBeGreaterThan(0)
+  // The hub checks each proof: signed by the key it carries, over the nonce the hub sent, and
+  // bound to the token of the same CONNECT. A proof that signs none of those fails here.
+  expect(await Promise.all(signedIn)).toEqual(signedIn.map(() => true))
 
   await run.record(B, "beta")
   await until(run, () => scannedBy().length > 0, "the owner to scan both loaded threads")
@@ -268,8 +267,9 @@ test.each([true, false])(
       main.registrations.some(({ dir }) => dir === join(second.root, "beta"))
     const refusal = await second.callTool("envoy_whoami", B)
     const named = (toolCallError(refusal).match(/\d+/g) ?? []).map(Number)
-    expect(named).toContain(main.app.pid)
-    expect(named).toContain(second.app.pid)
+    // The registrant the marker names comes first, this Codex second, so a refusal that swaps them
+    // and tells the reader the wrong process to look at fails here.
+    expect(named).toEqual([main.app.pid, second.app.pid])
     main.send(POD_SESSION, 1, "for the main process", "_INBOX.main")
     await until(
       main,
