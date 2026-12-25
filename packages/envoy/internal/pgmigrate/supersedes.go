@@ -21,9 +21,8 @@ func readSupersedes(name, sql string) (*Identity, error) {
 	seen := map[int]bool{}
 	statement := false
 	check := func(text string, at int, comment bool) {
-		line := lineOf(sql, at)
 		if isMarkerComment(text, "supersedes:") {
-			problems = append(problems, fmt.Errorf("migration %s line %d: -- supersedes: declares nothing; write -- pgmigrate:supersedes <name> sha256:<64 lower-case hex digits> before the first statement", name, line))
+			problems = append(problems, fmt.Errorf("migration %s line %d: -- supersedes: declares nothing; write -- pgmigrate:supersedes <name> sha256:<64 lower-case hex digits> before the first statement", name, lineOf(sql, at)))
 			return
 		}
 		if !isMarkerComment(text, "pgmigrate:") {
@@ -39,16 +38,16 @@ func readSupersedes(name, sql string) (*Identity, error) {
 			return
 		case supersedesMarker:
 		default:
-			problems = append(problems, fmt.Errorf("migration %s line %d: unknown directive %q; the loader refuses an unknown -- pgmigrate: directive so a misspelling cannot run a migration meant to be skipped", name, line, directive))
+			problems = append(problems, fmt.Errorf("migration %s line %d: unknown directive %q; the loader refuses an unknown -- pgmigrate: directive so a misspelling cannot run a migration meant to be skipped", name, lineOf(sql, at), directive))
 			return
 		}
 		match := supersedesForm.FindStringSubmatch(text)
 		if !comment || statement || match == nil || at > 0 && sql[at-1] != '\n' {
-			problems = append(problems, fmt.Errorf("migration %s line %d: a supersedes line must stand alone on its line, outside every literal and comment body, before the first statement: -- pgmigrate:supersedes <name> sha256:<64 lower-case hex digits>", name, line))
+			problems = append(problems, fmt.Errorf("migration %s line %d: a supersedes line must stand alone on its line, outside every literal and comment body, before the first statement: -- pgmigrate:supersedes <name> sha256:<64 lower-case hex digits>", name, lineOf(sql, at)))
 			return
 		}
 		if identity != nil {
-			problems = append(problems, fmt.Errorf("migration %s line %d: a migration may declare only one supersedes line", name, line))
+			problems = append(problems, fmt.Errorf("migration %s line %d: a migration may declare only one supersedes line", name, lineOf(sql, at)))
 			return
 		}
 		identity = &Identity{Name: match[1], Checksum: match[2]}

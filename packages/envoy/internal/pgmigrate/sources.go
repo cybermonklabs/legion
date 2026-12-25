@@ -88,9 +88,27 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 
 func statementSpans(text string) [][2]int {
 	var spans [][2]int
-	from := 0
+	from, atomicDepth := 0, 0
+	afterBegin := false
 	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
+		if token.kind == sqlSpace || token.kind == sqlComment {
+			return
+		}
+		if token.kind == sqlWord {
+			word := text[token.start:token.end]
+			switch {
+			case afterBegin && strings.EqualFold(word, "atomic"):
+				atomicDepth++
+			case atomicDepth > 0 && strings.EqualFold(word, "case"):
+				atomicDepth++
+			case atomicDepth > 0 && strings.EqualFold(word, "end"):
+				atomicDepth--
+			}
+			afterBegin = strings.EqualFold(word, "begin")
+		} else {
+			afterBegin = false
+		}
+		if atomicDepth == 0 && token.kind == sqlOther && text[token.start:token.end] == ";" {
 			spans = append(spans, [2]int{from, token.start})
 			from = token.end
 		}

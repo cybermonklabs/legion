@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -18,7 +18,8 @@ import (
 type supersedeWriteOutcome struct {
 	operation string
 	state     string
-	row       map[string]json.RawMessage
+	row       map[string]*string
+	event     supersedeValueEvent
 }
 
 type supersedeWriteTarget struct {
@@ -109,6 +110,9 @@ func supersedeEndWrites(t *testing.T, ctx context.Context, databases []supersede
 	if err != nil {
 		return err
 	}
+	if err := supersedeFreezeDefaults(ctx, connections[0], plans); err != nil {
+		return err
+	}
 	parents := make([]map[string]map[string][][]string, len(databases))
 	writePlans := make([][]supersedeWritePlan, len(databases))
 	var snapshotting sync.WaitGroup
@@ -119,7 +123,7 @@ func supersedeEndWrites(t *testing.T, ctx context.Context, databases []supersede
 			defer snapshotting.Done()
 			parents[i], parentErrors[i] = supersedeParentSnapshot(ctx, conn, order)
 			if parentErrors[i] == nil {
-				writePlans[i], parentErrors[i] = supersedeSnapshotWritePlans(ctx, conn, plans)
+				writePlans[i], databases[i].events, parentErrors[i] = supersedeSnapshotWritePlans(ctx, conn, plans, databases[i].events)
 			}
 		}(i, conn)
 	}
@@ -148,29 +152,31 @@ func supersedeEndWrites(t *testing.T, ctx context.Context, databases []supersede
 			return err
 		}
 	}
-	for _, table := range order {
-		if err := supersedeWriteDifference(table, outcomes[0][table.name], outcomes[len(databases)-1][table.name], varying[table.name]); err != nil {
-			if varying[table.name] == nil {
-				varying[table.name] = map[string]bool{}
-			}
-			for i, a := range outcomes[0][table.name] {
-				if i >= len(outcomes[len(databases)-1][table.name]) {
-					break
-				}
-				b := outcomes[len(databases)-1][table.name][i]
-				for _, column := range table.columns {
-					x, y := string(a.row[column.name]), string(b.row[column.name])
-					if x != y && (x == "null") == (y == "null") {
-						varying[table.name][column.name] = true
-					}
+	for i, conn := range connections {
+		var until time.Time
+		if err := conn.QueryRow(ctx, "select clock_timestamp()").Scan(&until); err != nil {
+			return err
+		}
+		for _, plan := range writePlans[i] {
+			for _, outcome := range outcomes[i][plan.table.name] {
+				if !outcome.event.start.IsZero() {
+					event := outcome.event
+					event.label = "end write " + plan.table.name + " " + outcome.operation
+					databases[i].events = append(databases[i].events, event)
 				}
 			}
 		}
-		for i := 1; i < len(databases); i++ {
-			if err := supersedeWriteDifference(table, outcomes[0][table.name], outcomes[i][table.name], varying[table.name]); err != nil {
-				return fmt.Errorf("end writes before listed removals for %s against %s: %w", databases[0].history, databases[i].history, err)
+		slices.SortFunc(databases[i].events, func(a, b supersedeValueEvent) int { return a.start.Compare(b.start) })
+		for j := range databases[i].events {
+			if databases[i].events[j].until.IsZero() {
+				databases[i].events[j].until = until
+				if j+1 < len(databases[i].events) {
+					databases[i].events[j].until = databases[i].events[j+1].start
+				}
 			}
 		}
+		databases[i].writes = outcomes[i]
+		databases[i].writeTables = order
 	}
 	t.Logf("supersede: persistent insert/update/delete checked %d common tables using intersection columns", len(order))
 	return nil
@@ -305,13 +311,14 @@ func supersedeParentSnapshot(ctx context.Context, conn *pgx.Conn, order []*seedT
 	return parents, nil
 }
 
-func supersedeSnapshotWritePlans(ctx context.Context, conn *pgx.Conn, plans []supersedeWritePlan) ([]supersedeWritePlan, error) {
+func supersedeSnapshotWritePlans(ctx context.Context, conn *pgx.Conn, plans []supersedeWritePlan, events []supersedeValueEvent) ([]supersedeWritePlan, []supersedeValueEvent, error) {
 	type request struct {
 		plan, row int
 		columns   []string
 	}
 	snapshots := slices.Clone(plans)
 	batch := &pgx.Batch{}
+	batch.Queue("select now(), pg_current_xact_id()::text")
 	var requests []request
 	for i, plan := range plans {
 		snapshots[i].rows = make([]map[string]string, len(plan.rows))
@@ -329,16 +336,22 @@ func supersedeSnapshotWritePlans(ctx context.Context, conn *pgx.Conn, plans []su
 			}
 		}
 	}
+	batch.Queue("select clock_timestamp()")
 	for _, plan := range plans {
 		batch.Queue("select tableoid::text, ctid::text, " + supersedeKeyExpr(plan.keys) +
 			" from " + plan.table.name + " order by " + plan.orderExpr + " limit 1")
 	}
 	results := conn.SendBatch(ctx, batch)
+	event := supersedeValueEvent{label: "frozen end-write inputs"}
+	if err := results.QueryRow().Scan(&event.start, &event.xid); err != nil {
+		_ = results.Close()
+		return nil, events, err
+	}
 	for _, request := range requests {
 		var literals []string
 		if err := results.QueryRow().Scan(&literals); err != nil {
 			_ = results.Close()
-			return nil, fmt.Errorf("snapshot the end-write values of %s row %d: %w", plans[request.plan].table.name, request.row+1, err)
+			return nil, events, fmt.Errorf("snapshot the end-write values of %s row %d: %w", plans[request.plan].table.name, request.row+1, err)
 		}
 		row := make(map[string]string, len(request.columns))
 		for i, column := range request.columns {
@@ -346,6 +359,11 @@ func supersedeSnapshotWritePlans(ctx context.Context, conn *pgx.Conn, plans []su
 		}
 		snapshots[request.plan].rows[request.row] = row
 	}
+	if err := results.QueryRow().Scan(&event.until); err != nil {
+		_ = results.Close()
+		return nil, events, err
+	}
+	events = append(events, event)
 	for i, plan := range plans {
 		var oid, physical string
 		var keyValues []*string
@@ -356,18 +374,28 @@ func supersedeSnapshotWritePlans(ctx context.Context, conn *pgx.Conn, plans []su
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			_ = results.Close()
-			return nil, fmt.Errorf("snapshot the fallback row of %s: %w", plan.table.name, err)
+			return nil, events, fmt.Errorf("snapshot the fallback row of %s: %w", plan.table.name, err)
 		}
 	}
 	if err := results.Close(); err != nil {
-		return nil, fmt.Errorf("snapshot every end-write entry's values: %w", err)
+		return nil, events, fmt.Errorf("snapshot every end-write entry's values: %w", err)
 	}
-	return snapshots, nil
+	return snapshots, events, nil
 }
 
 func supersedeWriteClone(ctx context.Context, conn *pgx.Conn, plans []supersedeWritePlan, parents map[string]map[string][][]string, targets map[string]supersedeWriteTarget, outcomes map[string][]supersedeWriteOutcome) error {
 	for _, plan := range plans {
 		table := plan.table
+		for _, key := range table.keys {
+			if key.parent == table.name || !seedWritesKey(table, key) || len(parents[table.name][key.name]) > 0 {
+				continue
+			}
+			rows, err := parentKeys(ctx, conn, key)
+			if err != nil {
+				return fmt.Errorf("end writes of %s: read the parent rows of %s for key %s: %w", table.name, key.parent, key.name, err)
+			}
+			parents[table.name][key.name] = rows
+		}
 		var target supersedeWriteTarget
 		for attempt, row := range plan.rows {
 			insert, args, err := seedInsert(table, row, 3, parents[table.name])
@@ -463,11 +491,18 @@ func supersedeTargetFor(keys []supersedeKeyColumn, oid, physical string, keyValu
 }
 
 func supersedeRunWrite(ctx context.Context, conn *pgx.Conn, table *seedTable, sql string, args []any, keys []supersedeKeyColumn) (supersedeWriteOutcome, supersedeWriteTarget, error) {
-	var rowText, physical, oid string
+	var physical, oid *string
+	var stored []*string
 	var keyValues []*string
+	outcome := supersedeWriteOutcome{state: "accepted"}
+	var cells []string
+	for _, column := range table.columns {
+		cells = append(cells, pgx.Identifier{column.name}.Sanitize()+"::text")
+	}
 	query := "with written as (" + sql + " returning tableoid::text as __supersede_oid, ctid::text as __supersede_tid, " + supersedeKeyExpr(keys) + " as __supersede_keys, *) " +
-		"select (to_jsonb(written) - '{__supersede_oid,__supersede_tid,__supersede_keys}'::text[])::text, __supersede_oid, __supersede_tid, __supersede_keys from written limit 1"
-	err := conn.QueryRow(ctx, query, args...).Scan(&rowText, &oid, &physical, &keyValues)
+		"select w.*, now(), pg_current_xact_id()::text from (values (1)) marker(n) left join lateral (" +
+		"select array[" + strings.Join(cells, ", ") + "]::text[], __supersede_oid, __supersede_tid, __supersede_keys from written limit 1) w on true"
+	err := conn.QueryRow(ctx, query, args...).Scan(&stored, &oid, &physical, &keyValues, &outcome.event.start, &outcome.event.xid)
 	if err != nil {
 		if pg := ReadSQLState(err).PgError(); pg != nil {
 			return supersedeWriteOutcome{state: pg.Code}, supersedeWriteTarget{}, nil
@@ -477,14 +512,18 @@ func supersedeRunWrite(ctx context.Context, conn *pgx.Conn, table *seedTable, sq
 		}
 		return supersedeWriteOutcome{}, supersedeWriteTarget{}, fmt.Errorf("end write of %s: %w", table.name, err)
 	}
-	outcome := supersedeWriteOutcome{state: "accepted"}
-	if err := json.Unmarshal([]byte(rowText), &outcome.row); err != nil {
-		return supersedeWriteOutcome{}, supersedeWriteTarget{}, err
+	if oid == nil {
+		outcome.state = "no row"
+		return outcome, supersedeWriteTarget{}, nil
 	}
-	return outcome, supersedeTargetFor(keys, oid, physical, keyValues), nil
+	outcome.row = make(map[string]*string, len(table.columns))
+	for i, column := range table.columns {
+		outcome.row[column.name] = stored[i]
+	}
+	return outcome, supersedeTargetFor(keys, *oid, *physical, keyValues), nil
 }
 
-func supersedeWriteDifference(table *seedTable, first, other []supersedeWriteOutcome, varying map[string]bool) error {
+func supersedeWriteDifference(table *seedTable, first, other []supersedeWriteOutcome, values [2]*supersedeValueHistory) error {
 	if len(first) != len(other) {
 		return fmt.Errorf("writes of %s accepted different insert attempts", table.name)
 	}
@@ -494,15 +533,12 @@ func supersedeWriteDifference(table *seedTable, first, other []supersedeWriteOut
 			return fmt.Errorf("%s %s outcomes differ: %s / %s", table.name, a.operation, a.state, b.state)
 		}
 		for _, column := range table.columns {
-			x, y := string(a.row[column.name]), string(b.row[column.name])
-			if varying[column.name] {
-				if (x == "null") == (y == "null") {
-					continue
-				}
-			} else if x == y {
+			x := values[0].writeCell(table.name, i, column.name)
+			y := values[1].writeCell(table.name, i, column.name)
+			if x == y {
 				continue
 			}
-			return fmt.Errorf("%s %s column %s stored %s / %s", table.name, a.operation, column.name, x, y)
+			return fmt.Errorf("%s %s column %s stored %s / %s", table.name, a.operation, column.name, supersedeCellText(a.row[column.name]), supersedeCellText(b.row[column.name]))
 		}
 	}
 	return nil

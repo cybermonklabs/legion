@@ -151,6 +151,105 @@ func supersedeCraftedCases() []supersedeCraftedCase {
 		e["0004_new.up.sql"] = e["0003_new.up.sql"]
 		delete(e, "0003_new.up.sql")
 	})
+	for _, differentParent := range []bool{false, true} {
+		name := "initially empty later parents support NOT NULL child end writes"
+		var want []string
+		if differentParent {
+			name = "different later parent rows fail child end writes"
+			want = []string{"end writes", "late_child", "parent_id"}
+		}
+		add(name, func(f map[string]string, _ map[string]supersedecases.Entry) {
+			f["0004_later.up.sql"] = `create table late_parent (id text primary key);
+				create table late_child (id text primary key, parent_id text not null references late_parent(id));`
+			if differentParent {
+				f["0004_later.up.sql"] += `do $$begin if not exists (select from information_schema.columns
+					where table_schema='public' and table_name='t' and column_name='old') then
+					insert into late_parent values ('different'); end if; end$$;`
+			}
+		}, want...)
+	}
+	for _, shifted := range []string{"", "clock", "stored default", "default expression", "default copy"} {
+		name := "generated clock values remain comparable"
+		var want []string
+		switch shifted {
+		case "clock":
+			name = "a repeated history cannot hide a one day clock corruption"
+			want = []string{"t", "seen_at"}
+		case "stored default":
+			name = "a repeated history cannot hide a one day backfilled default corruption"
+			want = []string{"t", "expires_at"}
+		case "default expression":
+			name = "backfilled defaults retain their source expression offset"
+			want = []string{"t", "expires_at"}
+		case "default copy":
+			name = "backfilled defaults retain copied cell relationships"
+			want = []string{"t", "copied_expiry_at"}
+		}
+		add(name, func(f map[string]string, _ map[string]supersedecases.Entry) {
+			f["0001_rows.up.sql"] = `create table t (id text primary key, body text,
+				seen_at timestamptz not null default clock_timestamp(),
+				prefix_expires_at timestamptz not null default (now() + interval '90 days'));`
+			f["0003_new.up.sql"] += " update t set seen_at = clock_timestamp()"
+			if shifted == "clock" {
+				f["0003_new.up.sql"] += ` + case when exists (select from information_schema.columns
+					where table_schema='public' and table_name='t' and column_name='old')
+					then interval '0' else interval '1 day' end`
+			}
+			f["0003_new.up.sql"] += ";"
+			f["0004_expiry.up.sql"] = `alter table t add column expires_at timestamptz not null default (now() + interval '90 days');
+				alter table t add column copied_expiry_at timestamptz;
+				alter table t add column refreshed_at timestamptz;
+				update t set refreshed_at = now() - interval '30 days';`
+			switch shifted {
+			case "stored default":
+				f["0004_expiry.up.sql"] += `do $$begin if not exists (select from information_schema.columns
+					where table_schema='public' and table_name='t' and column_name='old') then
+					update t set expires_at = expires_at + interval '1 day'; end if; end$$;`
+			case "default expression":
+				f["0004_expiry.up.sql"] += `update t set expires_at = now() + interval '91 days'
+					where not exists (select from information_schema.columns
+						where table_schema='public' and table_name='t' and column_name='old');`
+			}
+			f["0004_expiry.up.sql"] += " update t set copied_expiry_at = expires_at;"
+			if shifted == "default copy" {
+				f["0005_copy.up.sql"] = `update t set copied_expiry_at = now() + interval '90 days'
+					where not exists (select from information_schema.columns
+						where table_schema='public' and table_name='t' and column_name='old');`
+			}
+		}, want...)
+	}
+	for _, broken := range []bool{false, true} {
+		name := "generated clocks retain copied cell relationships"
+		var want []string
+		if broken {
+			name = "generated clocks cannot hide a broken copied cell relationship"
+			want = []string{"t", "copied_at"}
+		}
+		add(name, func(f map[string]string, _ map[string]supersedecases.Entry) {
+			f["0001_rows.up.sql"] = `create table t (id text primary key, body text,
+				seen_at timestamptz not null default clock_timestamp(), copied_at timestamptz);`
+			f["0003_new.up.sql"] += " update t set seen_at = clock_timestamp(); update t set copied_at = seen_at;"
+			if broken {
+				f["0003_new.up.sql"] += ` do $$begin if not exists (select from information_schema.columns
+					where table_schema='public' and table_name='t' and column_name='old') then
+					update t set copied_at = clock_timestamp(); end if; end$$;`
+			}
+		}, want...)
+	}
+	add("a varying clock column retains its stable stored payload", func(f map[string]string, _ map[string]supersedecases.Entry) {
+		f["0001_rows.up.sql"] = `create table t (id text primary key, body text,
+			seen_at timestamptz not null default clock_timestamp());`
+		f["0003_new.up.sql"] += ` update t set seen_at = case when id = (select min(id) from t)
+			then '2001-02-03'::timestamptz else clock_timestamp() end;
+			do $$begin if not exists (select from information_schema.columns
+				where table_schema='public' and table_name='t' and column_name='old') then
+				update t set seen_at = '2002-02-03' where id = (select min(id) from t);
+			end if; end$$;`
+	}, "t", "seen_at")
+	add("unsupported generated payload fails with a cell source", func(f map[string]string, _ map[string]supersedecases.Entry) {
+		f["0001_rows.up.sql"] = "create table t (id text primary key, body text, sample double precision);"
+		f["0003_new.up.sql"] += " update t set sample = random();"
+	}, "t", "sample", "source", "random")
 	add("missing rows are not moved", func(f map[string]string, _ map[string]supersedecases.Entry) {
 		f["0003_new.up.sql"] = supersedeDirective("0002_old.up.sql", f["0002_old.up.sql"]) + "create table notes (id text primary key, body text);"
 	}, "notes", "rows")

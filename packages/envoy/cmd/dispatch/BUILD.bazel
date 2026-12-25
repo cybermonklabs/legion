@@ -440,7 +440,6 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             data = [":dispatch_test_plain"] + glob(["testdata/supersede-server/*.sql"]),
             deadline = 60,
-            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
             shared = True,
             tools = ["postgresql"],
         ),

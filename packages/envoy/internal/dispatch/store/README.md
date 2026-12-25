@@ -165,6 +165,8 @@ An exception is not proof that arbitrary future releases can drop the object.
 `TestASupersedingMigrationAgreesOnEveryDatabase` runs in `ci` for each pull request that adds a migration while the newest baseline does not cover a superseding pair.
 It compares every reachable applied/skipped mix for up to three pairs; above three, it compares none skipped, all skipped, each one skipped alone and each all-but-one skipped.
 It seeds every table, applies the entry's rows at N's place, exercises inserts, updates and deletes with listed objects still present, then compares schema including column order, rows and sequences apart from the listed differences.
+Generated test inputs are coherent across histories; a repeated history does not make arbitrary values in a varying column equivalent.
+The comparison preserves stable payloads and relationships between generated values, and refuses unresolved variation rather than treating it as equality.
 Where N has a down script, it tries it at N's place on both histories, requires the schema before N, and applies N again.
 The upgrade half of `baseline prove` uses the same listed object removals and sequence allowances; it does not mask accidental losses.
 A broker migration that supersedes another brings its own test of these requirements.

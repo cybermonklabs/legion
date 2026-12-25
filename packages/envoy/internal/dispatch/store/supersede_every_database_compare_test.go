@@ -29,8 +29,11 @@ type supersedePairCase struct {
 }
 
 type supersedeDatabase struct {
-	store   *Store
-	history string
+	store       *Store
+	history     string
+	events      []supersedeValueEvent
+	writes      map[string][]supersedeWriteOutcome
+	writeTables []*seedTable
 }
 
 func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry) error {
@@ -109,7 +112,7 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			history, err := runSupersedeHistory(t, ctx, admin, databases[i].store, set, pairs, skipped, i == len(mixes)-1)
+			history, err := runSupersedeHistory(t, ctx, admin, &databases[i], set, pairs, skipped, i == len(mixes)-1)
 			if err != nil {
 				runErrors[i] = fmt.Errorf("supersede %s: %w", history, err)
 				return
@@ -142,7 +145,8 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	if err != nil {
 		return err
 	}
-	if err := addSequenceVarying(ctx, databases[0].store.Pool, varying, allowed); err != nil {
+	sequences := runVaryingColumns{}
+	if err := addSequenceVarying(ctx, databases[0].store.Pool, sequences, allowed); err != nil {
 		return err
 	}
 	if err := supersedeEndWrites(t, ctx, databases, varying); err != nil {
@@ -170,17 +174,6 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	if schema, err = readSupersedeSchemaFacts(ctx, databases[0].store.Pool); err != nil {
 		return err
 	}
-	afterWrites, err := supersedeVaryingColumns(ctx, schema, databases[0].store.Pool, databases[len(databases)-1].store.Pool)
-	if err != nil {
-		return err
-	}
-	for table, columns := range varying {
-		if afterWrites[table] == nil {
-			afterWrites[table] = map[string]bool{}
-		}
-		maps.Copy(afterWrites[table], columns)
-	}
-	varying = supersedeVaryingHeld(schema, afterWrites)
 	snapshots := make([]supersedeFinalSnapshot, len(databases))
 	snapshotErrors := make([]error, len(databases))
 	var reading sync.WaitGroup
@@ -188,7 +181,7 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 		reading.Add(1)
 		go func(i int, database supersedeDatabase) {
 			defer reading.Done()
-			snapshots[i], snapshotErrors[i] = readSupersedeFinalSnapshot(ctx, schema, database, varying, allowed)
+			snapshots[i], snapshotErrors[i] = readSupersedeFinalSnapshot(ctx, schema, database, sequences, allowed)
 		}(i, database)
 	}
 	reading.Wait()
@@ -199,6 +192,9 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	}
 	for i, database := range databases {
 		requireEveryTable(t, ctx, database.store.Pool, snapshots[i].tables)
+	}
+	if err := supersedeCompareValues(ctx, set, databases, snapshots, sequences); err != nil {
+		return err
 	}
 	for i, database := range databases[1:] {
 		if err := supersedeDatabaseDifference(databases[0], snapshots[0], database, snapshots[i+1]); err != nil {
@@ -265,6 +261,7 @@ func buildSupersedeSeed(t *testing.T, ctx context.Context, admin url.URL, prefix
 		return "", fmt.Errorf("open the supersede seed: %w", err)
 	}
 	defer func() { store.Pool.Close() }()
+	withTestDeadline(t, store)
 	if err := store.migrate(ctx, prefix); err != nil {
 		return "", fmt.Errorf("migrate the supersede seed through its exact prefix: %w", err)
 	}
@@ -403,8 +400,9 @@ func supersedeHistoryName(pairs []supersedePairCase, skipped []bool) string {
 	return fmt.Sprintf("applied=%v skipped=%v", appliedNames, skippedNames)
 }
 
-func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, store *Store, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
+func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
 	t.Helper()
+	store := database.store
 	history := supersedeHistoryName(pairs, skipped)
 	recorded, err := store.prepareVersionTable(ctx, set)
 	if err != nil {
@@ -444,7 +442,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, store
 				}
 			}
 			if !skipped[ni] && pair.entry.OldRows != "" {
-				if _, err := store.Pool.Exec(ctx, pair.entry.OldRows); err != nil {
+				if err := supersedeEntryWrite(ctx, database, pair.next.Name, pair.entry.OldRows); err != nil {
 					return history, fmt.Errorf("%s old-form rows before %s: %w", pair.old.Name, m.Name, err)
 				}
 			}
@@ -461,6 +459,17 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, store
 			}
 			return history, fmt.Errorf("apply %s: %w", m.Name, err)
 		}
+		label := m.Name
+		for _, pair := range pairs {
+			if m.Version == pair.old.Version {
+				label = pair.next.Name
+			}
+		}
+		event, err := supersedeMigrationEvent(ctx, store.Pool, m.Version, label)
+		if err != nil {
+			return history, err
+		}
+		database.events = append(database.events, event)
 		if li >= 0 && !repeated {
 			if afterL[m.Version], err = readSupersedeCatalog(ctx, store.Pool); err != nil {
 				return history, err
@@ -529,7 +538,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, store
 			supersedeDiscard(t, admin, preN)
 		}
 		if skipped[ni] && pair.entry.NewRows != "" {
-			if _, err := store.Pool.Exec(ctx, pair.entry.NewRows); err != nil {
+			if err := supersedeEntryWrite(ctx, database, pair.next.Name, pair.entry.NewRows); err != nil {
 				return history, fmt.Errorf("%s new-form rows after %s: %w", pair.old.Name, m.Name, err)
 			}
 		}
@@ -575,7 +584,7 @@ func openSupersedeStore(t *testing.T, admin url.URL, template string) *Store {
 			testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 		}
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 func supersedeCopy(t *testing.T, ctx context.Context, admin url.URL, store *Store) (*Store, error) {
@@ -797,9 +806,11 @@ type supersedeFinalSnapshot struct {
 	rows      map[string]rowDigest
 	tables    []string
 	sequences map[string]string
+	compared  map[string]string
+	columns   map[string][]string
 }
 
-func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts, database supersedeDatabase, varying runVaryingColumns, allowed []supersedecases.Entry) (supersedeFinalSnapshot, error) {
+func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts, database supersedeDatabase, sequenceColumns runVaryingColumns, allowed []supersedecases.Entry) (supersedeFinalSnapshot, error) {
 	dump, err := dbcompare.SchemaDump(ctx, database.store.Pool.Config().ConnString())
 	if err != nil {
 		return supersedeFinalSnapshot{}, err
@@ -808,7 +819,7 @@ func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts
 	if err != nil {
 		return supersedeFinalSnapshot{}, err
 	}
-	rows, err := supersedeRowDigests(ctx, database.store.Pool, schema, varying, allowed)
+	rows, err := supersedeRowDigests(ctx, database.store.Pool, schema, sequenceColumns, allowed)
 	if err != nil {
 		return supersedeFinalSnapshot{}, err
 	}
@@ -825,7 +836,15 @@ func readSupersedeFinalSnapshot(ctx context.Context, schema supersedeSchemaFacts
 			delete(sequences, name)
 		}
 	}
-	return supersedeFinalSnapshot{schema: dump, rows: rows, tables: schema.tables, sequences: sequences}, nil
+	losses, err := supersedeLosses(ctx, database.store.Pool, schema, allowed)
+	if err != nil {
+		return supersedeFinalSnapshot{}, err
+	}
+	compared := make(map[string]string, len(schema.tables))
+	for _, table := range schema.tables {
+		compared[table] = supersedeComparedRows(table, schema.columns[table], sequenceColumns[table], losses[table])
+	}
+	return supersedeFinalSnapshot{schema: dump, rows: rows, tables: schema.tables, sequences: sequences, compared: compared, columns: schema.columns}, nil
 }
 
 func supersedeDatabaseDifference(first supersedeDatabase, base supersedeFinalSnapshot, other supersedeDatabase, snap supersedeFinalSnapshot) error {
@@ -836,7 +855,7 @@ func supersedeDatabaseDifference(first supersedeDatabase, base supersedeFinalSna
 		return fmt.Errorf("compared tables differ for %s", other.history)
 	}
 	for _, table := range base.tables {
-		if base.rows[table] != snap.rows[table] {
+		if table == versionTable && base.rows[table] != snap.rows[table] {
 			return fmt.Errorf("rows of %s differ for %s against %s: %d rows / %d rows; digest %s / %s", table, first.history, other.history, base.rows[table].rows, snap.rows[table].rows, base.rows[table].md5, snap.rows[table].md5)
 		}
 	}
@@ -880,23 +899,7 @@ func readSupersedeSchemaFacts(ctx context.Context, q pgmigrate.Querier) (superse
 	return facts, nil
 }
 
-func supersedeVaryingHeld(schema supersedeSchemaFacts, varying runVaryingColumns) runVaryingColumns {
-	held := runVaryingColumns{}
-	for table, columns := range varying {
-		for column := range columns {
-			if !slices.Contains(schema.columns[table], column) {
-				continue
-			}
-			if held[table] == nil {
-				held[table] = map[string]bool{}
-			}
-			held[table][column] = true
-		}
-	}
-	return held
-}
-
-func supersedeComparedRows(table string, columns []string, varying map[string]bool, losses []supersedecases.Loss) string {
+func supersedeComparedRows(table string, columns []string, sequences map[string]bool, losses []supersedecases.Loss) string {
 	selected := make([]string, 0, len(columns))
 	for _, column := range columns {
 		if table == versionTable && (column == "applied_at" || column == "applied_checksum") {
@@ -904,7 +907,7 @@ func supersedeComparedRows(table string, columns []string, varying map[string]bo
 		}
 		quoted := pgx.Identifier{column}.Sanitize()
 		value := quoted
-		if varying[column] {
+		if sequences[column] {
 			value = "(" + quoted + " is null)"
 		}
 		var masks []string
@@ -956,14 +959,14 @@ func supersedeLosses(ctx context.Context, q pgmigrate.Querier, schema supersedeS
 	return losses, nil
 }
 
-func supersedeRowDigests(ctx context.Context, q supersedeBatcher, schema supersedeSchemaFacts, varying runVaryingColumns, entries []supersedecases.Entry) (map[string]rowDigest, error) {
+func supersedeRowDigests(ctx context.Context, q supersedeBatcher, schema supersedeSchemaFacts, sequences runVaryingColumns, entries []supersedecases.Entry) (map[string]rowDigest, error) {
 	losses, err := supersedeLosses(ctx, q, schema, entries)
 	if err != nil {
 		return nil, err
 	}
 	batch := &pgx.Batch{}
 	for _, table := range schema.tables {
-		rows := supersedeComparedRows(table, schema.columns[table], varying[table], losses[table])
+		rows := supersedeComparedRows(table, schema.columns[table], sequences[table], losses[table])
 		batch.Queue(`select count(*), md5(coalesce(string_agg(r.*::text, E'\n' order by r.*::text collate "C"), '')) from (` + rows + `) r`)
 	}
 	results := q.SendBatch(ctx, batch)
@@ -983,13 +986,21 @@ func supersedeRowDigests(ctx context.Context, q supersedeBatcher, schema superse
 }
 
 func supersedeVaryingColumns(ctx context.Context, schema supersedeSchemaFacts, first, second supersedeBatcher) (runVaryingColumns, error) {
-	one, err := supersedeColumnDigests(ctx, schema, first)
-	if err != nil {
-		return nil, err
+	var one, other map[string]map[string]string
+	var firstErr, otherErr error
+	var reading sync.WaitGroup
+	reading.Add(1)
+	go func() {
+		defer reading.Done()
+		one, firstErr = supersedeColumnDigests(ctx, schema, first)
+	}()
+	other, otherErr = supersedeColumnDigests(ctx, schema, second)
+	reading.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
-	other, err := supersedeColumnDigests(ctx, schema, second)
-	if err != nil {
-		return nil, err
+	if otherErr != nil {
+		return nil, otherErr
 	}
 	varying := runVaryingColumns{}
 	for _, table := range schema.tables {
