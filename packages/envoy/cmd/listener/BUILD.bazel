@@ -555,6 +555,7 @@ go_test(
         "deployed_dispatch_compatibility_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
+        "dispatch_listener_reply_test.go",
         "dispatch_post_keep_test.go",
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
