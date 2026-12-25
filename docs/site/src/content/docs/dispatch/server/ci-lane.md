@@ -214,7 +214,8 @@ So before the first serve in a deployment, and before any release that deletes t
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
    Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
-   It passes when the CI intake records the gap, each head that a missed object belongs to reads whole again in the record, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
+   It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
+   The gap also leaves each commit status stored before it reading `status_before_lane_gap`, so a head reads whole again only after `ci-backfill --statuses-only`, whose reads count under `ci_backfill`, not `ci_repair`.
 
 ## An outage nobody planned
 
