@@ -421,7 +421,7 @@ func testGateServingSwitch(t *testing.T) {
 	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
 	require("after reactivation, an older activation's stored pass", false, "k1")
 
-	if err := cievents.SetServing(ctx, pool, 3, false); err != nil {
+	if err := cievents.SetServing(ctx, pool, nil, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	requireWrongMode("after rollback, an old event snapshot")

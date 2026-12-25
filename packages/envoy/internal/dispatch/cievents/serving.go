@@ -36,7 +36,26 @@ var ErrServingRefused = errors.New("CI serving mode refused")
 
 // SetServing selects event evidence after a full backfill, or returns to legacy without stopping
 // the CI intake. A concurrent activation cannot inherit a previous generation's selection.
-func SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
+//
+// Event evidence needs, besides the current activation's completed full backfill, proof that a lane
+// gap under it can clear: the activation is above the generation recorded at the receipt-first
+// migration (ci_lane_receipt_first) and was published more than 5 minutes after that migration, no
+// receipt without the receipt_first mark was stored from 5 minutes before the activation on
+// (ci_lane_copy_first), and the receipt ledger can prove a loss range's receipt coverage: the receipt
+// durable that receipts reads is the one the topology declares, and the receipt intake's position on
+// that stream incarnation and durable has no unproved floor and a ledger that starts before the
+// stream's first retained receipt. Legacy evidence reads none of it, and receipts may be nil.
+func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, generation int64, event bool, wakes ...string) error {
+	var ledger string
+	if event {
+		if receipts == nil {
+			return errors.New("cievents: event serving needs a reader of the receipt stream")
+		}
+		var err error
+		if ledger, err = receiptLedgerRefusal(ctx, pool, receipts); err != nil {
+			return err
+		}
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -47,12 +66,15 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 	}
 	var current int64
 	var op string
-	var backed, serving bool
+	var backed, serving, afterMigration, copyFirst bool
 	err = tx.QueryRow(ctx, `select c.generation, c.op,
 		c.backfill_completed_at is not null and exists (
 			select from ci_event_positions p where p.durable = $1 and p.worker = 0 and p.stream_epoch = c.stream_epoch
-		), c.serving from ci_lane_controls c order by c.generation desc limit 1`,
-		cievidence.NotificationsDurable).Scan(&current, &op, &backed, &serving)
+		), c.serving,
+		exists (select from ci_lane_receipt_first f where c.generation > f.generation and c.published_at > f.migrated_at + interval '5 minutes'),
+		exists (select from ci_lane_copy_first s where s.published_at >= c.recorded_at - interval '5 minutes')
+		from ci_lane_controls c order by c.generation desc limit 1`,
+		cievidence.NotificationsDurable).Scan(&current, &op, &backed, &serving, &afterMigration, &copyFirst)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -62,6 +84,14 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 			return fmt.Errorf("%w: generation %d is not the current activation", ErrServingRefused, generation)
 		case !backed:
 			return fmt.Errorf("%w: activation %d has no completed full backfill", ErrServingRefused, generation)
+		case !afterMigration:
+			return fmt.Errorf("%w: activation %d was not published more than 5 minutes after the migration to the release that stores each receipt before its copy, "+
+				"so no lane gap under it clears: suspend the lane and activate it again", ErrServingRefused, generation)
+		case copyFirst:
+			return fmt.Errorf("%w: a listener that stores copies before their receipts wrote under activation %d, so no lane gap under it clears: "+
+				"suspend the lane and activate it again more than 5 minutes after every such listener has gone", ErrServingRefused, generation)
+		case ledger != "":
+			return fmt.Errorf("%w: the receipt ledger cannot prove a lane gap's receipt coverage: %s", ErrServingRefused, ledger)
 		}
 	}
 	if serving != event {

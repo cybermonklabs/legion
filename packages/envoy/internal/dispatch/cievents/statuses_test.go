@@ -1143,6 +1143,103 @@ func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
 	}
 }
 
+// A delivery taken again after its copy stream was replaced holds a receipt row in each copy
+// stream incarnation. A read that settles its row in one incarnation was made after the delivery
+// reached the listener, so it settles the delivery: its row in the replaced incarnation reads
+// settled too, and the context reads the status the read holds. It settles no other delivery:
+// another delivery's row of the context in the replaced incarnation stays unread, and so does a
+// later delivery's receipt into that incarnation, which takes no answered sequence from it there.
+// An answer a build before this one applies during the roll records no settlement, and its
+// answered row settles the delivery all the same.
+// Mutants: only the answered incarnation's row settled (the replaced row keeps ci/x
+// ci_copy_not_applied; fails); every row of the context settled whatever its delivery (the other
+// delivery reads settled; fails); the delivery's replaced row answered through the read's boundary
+// (the later delivery takes that sequence and reads settled; fails); an answered row of the
+// delivery read as settling only itself (the rolled delivery stays unread; fails); the settlement
+// record never written (the row of the settled delivery reads unread once its answered sibling is
+// gone; fails).
+func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("7", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, seq.take()))
+	replaced, current := testEpoch+5, testEpoch+6
+	registry := NewRegistry(StatusHandler())
+	apply := func(raw Raw) {
+		t.Helper()
+		if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply the message at %d: %+v", raw.StreamSeq, r)
+		}
+	}
+	receipt := func(delivery, context string, epoch int64, rawSeq uint64) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":%q,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true}`,
+			sha, context, cievidence.CopiesStream, epoch, rawSeq)
+		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.success",
+			Payload: payload, DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, testEpoch+200, seq.take())
+		raw.Stream = cievidence.ReceiptsStream
+		apply(raw)
+	}
+	unread := func() string {
+		t.Helper()
+		var got string
+		if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '@' || (stream_epoch - $2), ' ' order by delivery_guid, stream_epoch), '')
+			from ci_receipt_uncovered where head_sha = $1`, sha, testEpoch).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	receipt("taken-again", "ci/x", replaced, 6)
+	receipt("taken-again", "ci/x", current, 3)
+	receipt("present", "ci/other", replaced, 7)
+	if got := unread(); got != "present@5 taken-again@5 taken-again@6" {
+		t.Fatalf("control: the receipts read unread as %q, want one row of the delivery in each incarnation and the other delivery's", got)
+	}
+	newer := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
+	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+		Reason: contracts.RepairColdStart, Boundary: 3, BoundaryEpoch: current, ReadAt: stamp(60), BackfillStartedAt: stamp(60), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{newer.rest()}),
+	}), testEpoch+100, seq.take())
+	raw.Stream = bus.Stream
+	apply(raw)
+	head := readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newer.served()}) {
+		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
+			gap, ok, statusesOf(head, "ci/x"), unread())
+	}
+	var settled string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '/' || context, ' ' order by delivery_guid), '')
+		from ci_receipt_settlements where head_sha = $1`, sha).Scan(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled != "taken-again/ci/x" {
+		t.Errorf("the read recorded the settlements %q, want the answered delivery's object alone", settled)
+	}
+	receipt("other", "ci/x", replaced, 4)
+	receipt("later", "ci/x", replaced, 2)
+	if got := unread(); got != "later@5 other@5 present@5" {
+		t.Errorf("after the read settled taken-again, the unread receipts are %q; want the other deliveries' and the one stored before the read", got)
+	}
+	receipt("rolled", "ci/rolled", replaced, 9)
+	receipt("rolled", "ci/rolled", current, 5)
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set answered_through = raw_seq
+		where delivery_guid = 'rolled' and stream_epoch = $1`, current); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); strings.Contains(got, "rolled") {
+		t.Errorf("an answer a build before this one writes, which records no settlement, left %q unread; want the delivery settled by its answered row", got)
+	}
+	if _, err := pool.Exec(ctx, `delete from ci_receipt_debts where delivery_guid = 'taken-again' and stream_epoch = $1`, current); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); strings.Contains(got, "taken-again") {
+		t.Errorf("the row of the settled delivery reads unread as %q once its answered sibling is gone; want the settlement record keeping it settled", got)
+	}
+}
+
 // The merge window's view of a head is current only while the lane gap end it was read at still
 // marks the same statuses: a view read before a covered loss range cleared the gap no longer is, so
 // a delayed write of it cannot replace the view read after the clear, which is current.
