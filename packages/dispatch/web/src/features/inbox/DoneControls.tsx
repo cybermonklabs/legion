@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
@@ -54,6 +54,34 @@ export interface DoneView {
 }
 
 export const DoneViewContext = createContext<DoneView | undefined>(undefined);
+
+/** The Done view for `done`, kept while its state holds; the presses call the newest render's. */
+export function useDoneView(
+  done: boolean,
+  state: Pick<DoneView, "changeEnded" | "changeOpened" | "changeOwed" | "changing" | "marks">,
+  presses: Pick<DoneView, "changeAnswer" | "keepPlace">
+): DoneView | undefined {
+  const latest = useRef(presses);
+  useLayoutEffect(() => {
+    latest.current = presses;
+  });
+  const { changeEnded, changeOpened, changeOwed, changing, marks } = state;
+  return useMemo<DoneView | undefined>(
+    () =>
+      done
+        ? {
+            changeAnswer: (answered, pressed) => latest.current.changeAnswer(answered, pressed),
+            changeEnded,
+            changeOpened,
+            changeOwed,
+            changing,
+            keepPlace: (answered) => latest.current.keepPlace(answered),
+            marks,
+          }
+        : undefined,
+    [changeEnded, changeOpened, changeOwed, changing, done, marks]
+  );
+}
 
 export function DoneControl({ done, onPress }: { done: boolean; onPress: () => void }): ReactNode {
   return (
