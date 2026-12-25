@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +23,7 @@ with listed as (
 ), readable as (
 	select '' as project, '' as named_in
 	union
-	select project, case when $3 or project = any($4::text[]) then project else '' end
+	select project, case when ` + access.ProjectClause("project", "$3") + ` then project else '' end
 	from listed
 )
 select l.id::text, l.project, null::text from listed l
@@ -36,7 +38,7 @@ func queuePastWaitingOn(ctx context.Context, b *pgx.Batch, ids []string) func(as
 	}
 	projects := make(map[string]string, len(ids))
 	named := map[string]map[string]bool{}
-	b.Queue(pastWaitingOnStatement, ids, viewer.Person, viewer.All, viewer.Sees).Query(func(rows pgx.Rows) error {
+	b.Queue(pastWaitingOnStatement, ids, viewer.Person, json.RawMessage(access.VisibilityArgument(viewer))).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var id, email *string
 			var project string
