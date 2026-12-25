@@ -17,18 +17,15 @@ filegroup(
 # keep
 lake_library(
     name = "model",
-    srcs = glob(
-        ["**"],
-        exclude = [
-            ".lake/**",
-            "BUILD.bazel",
-            "README.md",
-            "axioms.sh",
-            "doc.go",
-            "lake-manifest.json",
-            "link.go",
-        ],
-    ) + ["//packages/envoy/leanwire:lean_srcs"],
+    # Exactly the files the model's sources are: every .lean of the package, its lakefile and its
+    # toolchain, and the wire the lakefile's LeanWire library reads from the envoy package. The
+    # runner holds the build's verdict to that same set, so a file more, such as .gitignore, makes
+    # every leg refuse the verdict.
+    srcs = glob([
+        "**/*.lean",
+        "lakefile.*",
+        "lean-toolchain",
+    ]) + ["//packages/envoy/leanwire:lean_srcs"],
     archives = [
         "Classify",
         "LeanWire",
