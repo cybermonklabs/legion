@@ -33,7 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// MintFailedMessage is logged, at ERROR, each time a type secret's minter fails a release,
+// MintFailedMessage is logged, at ERROR, when a type secret's minter fails a release or a Google
+// session grant's creation check,
 // followed by name=<the secret's name>, type=<its type>, class=<secrets.MintErrorClass of the
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
 // failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
@@ -1213,9 +1214,9 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (gitHubScope), the person the session acts for (releasePerson; "" for Create's check, which
 // mints for no session), and, from the policy snapshot the release was checked against, the
 // tier, the owner and the Google OAuth scopes (the profile's google block, else its source's
-// scopes tag). Create's check builds its request here too and sets Check on it (checkMint), which
-// is the whole worth of the check: it asks GitHub about the same profile, with the same scope, as
-// the release it stands for.
+// scopes tag). Create builds its request here too and sets Check on it (checkMint).
+// The GitHub check uses the release's effective profile scope, and the Google session
+// check validates the stored value and deployment binding without signing.
 func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope, person string) secrets.MintRequest {
 	return secrets.MintRequest{
 		Name:         name,

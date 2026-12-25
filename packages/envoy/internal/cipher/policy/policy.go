@@ -574,10 +574,9 @@ type TagSet struct {
 //     administrator's credential is named, never left to owner and tier alone.
 //   - ReasonTypeHumanTier: an anthropic-federation secret is not human tier. Its token can be an
 //     organization administrator's, which a person approves each release of.
-//   - ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-//     anthropic-federation one sets no max-grant or one longer than an hour. Such a grant is
-//     reviewed while it is live, so it lasts an hour at most. A secret that merely lists its
-//     requesters keeps its own cap, or none.
+//   - ReasonTypeAgentTier: a google-session secret is not agent tier.
+//   - ReasonMaxGrantRequired: an admin, google-service-account, google-session or
+//     anthropic-federation secret lacks a max-grant of one hour or less.
 //   - ReasonRequestersNotOwner: a condition of RequesterRule refuses the secret's requesters —
 //     a google-service-account or anthropic-federation secret whose owner is neither a person
 //     nor a group, one whose list names a service below human tier, or one whose list does not
@@ -640,7 +639,7 @@ func ActsAsGitHubApp(secretType string) bool {
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
 // github-app, github-app-kms, github-installations, google-login, google-service-account,
-// anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
+// google-session, anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
 // tokens, and swapped in (proxyrules.WayMint), and an azure-login secret's is exchanged at
 // Microsoft's token endpoint
 // (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret

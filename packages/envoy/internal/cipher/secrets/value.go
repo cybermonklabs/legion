@@ -59,11 +59,11 @@ type GoogleServiceAccountValue struct {
 }
 
 type GoogleSessionValue struct {
-	KeyVersion string            `json:"kms_key_version"`
-	Issuer     string            `json:"issuer"`
-	Audience   string            `json:"audience"`
-	Kid        string            `json:"kid"`
-	Accounts   map[string]string `json:"accounts"`
+	KeyVersion string              `json:"kms_key_version"`
+	Issuer     string              `json:"issuer"`
+	Audience   string              `json:"audience"`
+	Kid        string              `json:"kid"`
+	Accounts   map[string][]string `json:"accounts"`
 }
 
 type AzureLoginValue struct {
@@ -306,11 +306,16 @@ func parseGoogleSession(value string) (GoogleSessionValue, error) {
 		return refuse("audience and kid must both be set")
 	}
 	if len(parsed.Accounts) == 0 {
-		return refuse("accounts must map at least one broker service to a Google account slug")
+		return refuse("accounts must list the Google account slugs of at least one broker service")
 	}
-	for service, account := range parsed.Accounts {
-		if !googleSessionOwner.MatchString(service) || !googleSessionAccount.MatchString(account) {
-			return refuse("accounts must map broker services to dev-box-<project> or legion-<project>-worker slugs")
+	for service, accounts := range parsed.Accounts {
+		if !googleSessionOwner.MatchString(service) || len(accounts) == 0 {
+			return refuse("accounts must give each broker service a nonempty list of account slugs")
+		}
+		for _, account := range accounts {
+			if !googleSessionAccount.MatchString(account) {
+				return refuse("account slugs must be dev-box-<project> or legion-<project>-worker")
+			}
 		}
 	}
 	return parsed, nil

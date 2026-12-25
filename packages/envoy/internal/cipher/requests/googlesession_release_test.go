@@ -51,7 +51,7 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 			if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id='Enrolled-42' where id=$1`, enrollmentID); err != nil {
 				t.Fatal(err)
 			}
-			value := strings.Replace(policytest.TypeValue("google-session"), `"fleet":"dev-box-acme-dev"`, `"example-service":"`+row.runtime+`"`, 1)
+			value := strings.Replace(policytest.TypeValue("google-session"), `"fleet":["dev-box-acme-dev"]`, `"example-service":["dev-box-acme-dev","legion-acme-dev-worker"]`, 1)
 			secret := policytest.TypeSecret(name, policy.OwnerShared, policy.TierAgent, "google-session", value)
 			secret.Tags[policy.TagRequesters] = fixtureService
 			plain := policytest.Secret(plainName, policy.OwnerShared, policy.TierAgent, "fixture-plain")
@@ -123,11 +123,26 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 			if release.Expires == nil || claims.Subject != row.subject || claims.Account != row.runtime || claims.Expiry != release.Expires.Unix() {
 				t.Fatalf("claims = %+v, grant ends %v, want subject %s, account %s and grant expiry", claims, release.Expires, row.subject, row.runtime)
 			}
-			secret.Value = strings.Replace(value, row.runtime, "dev-box-other-dev", 1)
+			secret.Value = strings.Replace(value, `["dev-box-acme-dev","legion-acme-dev-worker"]`, `["dev-box-other-dev"]`, 1)
 			retag(t, m, secret)
 			refused, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 			if class := secrets.MintErrorClass(err); class != "refused" || refused.Values != nil || len(kms.Asked()) != 1 {
 				t.Fatalf("release after the policy changes projects returned class %s and values %t, with %d total signatures", class, refused.Values != nil, len(kms.Asked()))
+			}
+			if row.kind == "session" {
+				const approvalName = "GOOGLE_APPROVAL"
+				waiting := policytest.TypeSecret(approvalName, otherPerson, policy.TierAgent, policy.TypeGoogleSession, value)
+				waiting.Tags[policy.TagRequesters] = fixtureService
+				retag(t, m, waiting)
+				minter.KeyVersions[approvalName] = version
+				pending, err := m.Create(t.Context(), principal, signRequestFor(t, m, requester, 300, approvalName), "Caller-Supplied")
+				if err != nil || pending.RecordID == nil || pending.State != "pending" {
+					t.Fatalf("Create with another owner returned state %s and error %v, want pending", pending.State, err)
+				}
+				approved, err := m.ApplyDecision(t.Context(), *pending.RecordID, true, otherPerson)
+				if err != nil || approved.GrantID == "" {
+					t.Fatalf("the owner's approval returned grant %q with error %v, want the verified VM's grant", approved.GrantID, err)
+				}
 			}
 		})
 	}

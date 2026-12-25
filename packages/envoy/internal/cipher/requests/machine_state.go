@@ -760,8 +760,8 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
 }
 
-// requesterFor combines the authenticated principal with live withheld names and restriction
-// facts. Policy and request.created audit use the same person and service.
+// requesterFor adds live withheld names, restriction facts and the service
+// eligible to request a Google session assertion to the authenticated principal.
 func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
@@ -3056,10 +3056,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := tx.QueryRow(ctx, `select e.id,
 			e.dormant_since is not null or (e.revoked_at is null
 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
-			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,''), c.subject
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID, &enr.LauncherSubject); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testAdoptionHook != nil {

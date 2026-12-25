@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,12 +94,12 @@ func (m GoogleSession) claims(req MintRequest, value GoogleSessionValue) (google
 	if len(subject) > 127 {
 		return refuse("the Google Workload Identity Federation subject exceeds 127 bytes")
 	}
-	account := value.Accounts[req.Service]
-	if account == "" {
+	accounts := value.Accounts[req.Service]
+	if len(accounts) == 0 {
 		return refuse("the verified service has no account in the stored policy")
 	}
-	if account != req.Runtime {
-		return refuse("the account in the stored policy is outside the verified runtime's project or role")
+	if !slices.Contains(accounts, req.Runtime) {
+		return refuse("the verified runtime's account is not allowed for its service")
 	}
 	now := time.Now()
 	if m.Now != nil {
@@ -111,6 +112,6 @@ func (m GoogleSession) claims(req MintRequest, value GoogleSessionValue) (google
 	}
 	return googleSessionClaims{
 		Issuer: value.Issuer, Audience: value.Audience, Subject: subject,
-		IssuedAt: issued, Expires: expires, Account: account,
+		IssuedAt: issued, Expires: expires, Account: req.Runtime,
 	}, nil
 }

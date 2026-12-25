@@ -16,9 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
+func TestGoogleSessionSelectsOneAccountForASharedService(t *testing.T) {
+	minter, req, kms, _ := googleSessionFixture(t)
+	req.Value = strings.Replace(req.Value, `"fleet":["dev-box-acme-dev"]`, `"fleet":["dev-box-acme-dev","dev-box-other-dev"]`, 1)
+	for _, account := range []string{"dev-box-acme-dev", "dev-box-other-dev"} {
+		req.Runtime = account
+		got, err := minter.Mint(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Mint for %s: %v", account, err)
+		}
+		_, claims, _, _ := googleSessionParts(t, got)
+		if claims["account"] != account {
+			t.Errorf("account = %v, want %s", claims["account"], account)
+		}
+	}
+	req.Runtime = "dev-box-unlisted-dev"
+	assertGoogleSessionRefusal(t, minter, req, kms, "refused")
+}
+
 const (
 	googleSessionKey   = "projects/acme/locations/us-central1/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/1"
-	googleSessionValue = `{"kms_key_version":"` + googleSessionKey + `","issuer":"https://broker.example.com","audience":"https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker","kid":"sessions-1","accounts":{"fleet":"dev-box-acme-dev","other-fleet":"dev-box-other-dev","legion-worker":"legion-acme-dev-worker"}}`
+	googleSessionValue = `{"kms_key_version":"` + googleSessionKey + `","issuer":"https://broker.example.com","audience":"https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker","kid":"sessions-1","accounts":{"fleet":["dev-box-acme-dev"],"other-fleet":["dev-box-other-dev"],"legion-worker":["legion-acme-dev-worker"]}}`
 )
 
 func googleSessionFixture(t *testing.T) (secrets.GoogleSession, secrets.MintRequest, *kmssigntest.Server, *rsa.PublicKey) {

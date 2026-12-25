@@ -132,7 +132,7 @@ func TypeValue(secretType string) string {
 	case policy.TypeSlackLogin:
 		return `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`
 	case policy.TypeGoogleSession:
-		return `{"kms_key_version":"` + FixtureGoogleSessionKeyVersion + `","issuer":"https://issuer.example.com","audience":"https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker","kid":"sessions-1","accounts":{"fleet":"dev-box-acme-dev"}}`
+		return `{"kms_key_version":"` + FixtureGoogleSessionKeyVersion + `","issuer":"https://issuer.example.com","audience":"https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker","kid":"sessions-1","accounts":{"fleet":["dev-box-acme-dev"]}}`
 	case policy.TypeUserData:
 		fields["service_account"], fields["bucket"], fields["domain"] = "robot-1@acme-deployment.iam.gserviceaccount.com", "acme-user-data", "example.com"
 	default:
