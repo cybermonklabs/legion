@@ -1,7 +1,8 @@
 # writerhold: the NATS writer hold
 
-`writerhold` is `envoy-infra hold` and the held commands of `envoy-infra buckets` and
-`envoy-infra streams update|lower|census`. It works on the clustered hub only, the StatefulSet
+`writerhold` is `envoy-infra hold` and the held commands of `envoy-infra buckets`,
+`envoy-infra streams update|lower|lanes|session-age|census` and `envoy-infra store held-delete`.
+It works on the clustered hub only, the StatefulSet
 `envoy-nats` in namespace `envoy`.
 
 While a hold is set, three things are true:
@@ -86,8 +87,8 @@ also need:
 The channel servers of `@sjawhar/claude-envoy` and `@sjawhar/codex-envoy` from 4.7.0 to 4.15.2 exit
 when a hold refuses their first dial, and nothing restarts one. So every hold begins with a read of
 each entry of `envoy_sessions`, which names its session's plugin and version. The read runs in the
-one start that `hold prepare`, `hold set --workflow` and each `buckets` or `streams` command with no
-`--hold` share (`startHold`), under the operator's `released` grant and before the row's move to
+one start that `hold prepare`, `hold set --workflow` and each `buckets`, `streams` or `store` command
+with no `--hold` share (`startHold`), under the operator's `released` grant and before the row's move to
 `prepare`: a refusal leaves the row `released`, takes no hold id and needs no `hold abort`.
 
 - The hold is refused (exit 1), naming each session and its build, while an entry names either
@@ -324,6 +325,7 @@ A hold has one workflow. Its journal admits only that workflow's commands, in or
 | `buckets-restore` | `buckets backup`, `buckets restore --from` |
 | `streams-update` | `streams update --barrier-capture` (repeatable), `streams lower`, which runs only after it, then `streams update`, which runs with or without the two |
 | `streams-census` | `streams census` |
+| `held-delete` | `store held-delete` |
 | `hub-restore` | `hold prove` (repeatable), `streams census`, `hold abort` |
 | `measure` | `hold measure`, which prepares the hold and aborts it. `hold set` is refused in it, so it never reaches `held`. |
 
@@ -378,8 +380,9 @@ It refuses, naming the store:
 - a byte or message limit that does not hold what the store stores with a reserve for later hold
   barriers: three barrier records on a store of more than one copy, two on a store of one;
 - a byte or message limit of a store on which the hold puts no barrier (any but a barrier bucket,
-  `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`), and of one the server itself writes: a source, a
-  mirror, a message schedule or a delete marker. No reading says what such a store stores;
+  `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`), and of one the server itself writes: a source other
+  than the context source below, a mirror, a message schedule or a delete marker. No reading says
+  what such a store stores;
 - every run while a row's `max_msg_size` waits for its owner's input, before it sets a hold. In this
   build `ENVOY_NOTIFICATIONS`' row does, so every `streams lower` is refused.
 
@@ -388,10 +391,47 @@ is below the acknowledged barrier is no answer: the command ends UNKNOWN and low
 grant holds no publish of the barrier subjects on `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`, so a
 byte or message lowering of either ends there.
 
+### The context source
+
+`ENVOY_NOTIFICATIONS` can take the context heads of `KV_envoy_context_records` through one source,
+which nats-server runs with no client, so the hold stops none of its copies. Before `streams lower`
+sets a lower byte, message or message size limit on the stream it drains that source: it puts a sync
+record on `$KV.envoy_context_records.h.sync` and waits, at most two minutes, until the stream holds
+the record's copy and the source's consumer, `envoy_context_heads_<epoch>`, acknowledges the record.
+Only then does it put the hold's barrier and read what the stream stores. The done entry records the
+drain under `context_drain`, or why there was none, as on a hub whose stream has no source.
+
+A drain that fails or does not end in time leaves the command UNKNOWN, with no store changed; its
+stop names the sync record. The held grant holds neither the put of the sync record nor the read of
+that consumer yet, so with the source in place the command ends there. A source of any other shape is
+refused as above. `hold set`'s preflight and the postcheck of every held command still refuse a
+protected stream with any source, this one included, so no hold reaches the drain on such a hub until
+they admit it.
+
+### The auth floor
+
+`streams update`, `streams lower`, `streams lanes` and `streams session-age` require `--auth-floor`,
+the full id of a commit of `main`.
+It identifies the first auth-service build whose grants deny the relevant captured subjects to
+clients other than their declared publishers.
+A missing or malformed one is a usage error before the command takes a hold.
+
 `streams update --barrier-capture` adds the capture of `notifications.envoy.hold.barrier` to
-`ENVOY_NOTIFICATIONS`, and nothing else, once it has read that the deployed auth service denies the
-subject to every other client (`Deps.BarrierDeny`). This build has no such read, so on a hub whose
-stream lacks the capture it refuses, and `streams lower` does not start.
+`ENVOY_NOTIFICATIONS`, and nothing else, behind two reads:
+
+- the auth service's builds (`Deps.AuthBuilds`, `authreplicas.FloorGate`): each ReplicaSet of each
+  auth Deployment that has a running or terminating pod, listed twice a termination grace period
+  apart, runs only images whose revision GitHub compares as the floor or ahead of it;
+- then the deny itself (`Deps.BarrierDeny`), right before the capture: the hub's static users and the
+  auth service refuse the subject to every other client.
+
+Where either does not pass, the stream stays as it was and `streams lower` does not start. This build
+has neither read, so on a hub whose stream lacks the capture the command refuses.
+
+Each also takes `--paused-consumer-floor`, the commit from which every build reads a hold row that
+lists paused consumers ([Paused consumers](../docs/writer-hold.md#paused-consumers-a-hold-resumes)).
+A malformed one is refused as the auth floor is.
+No command of this release writes such a row.
 
 ### The limits the journals record
 
@@ -401,10 +441,119 @@ store update and the confirmed limits after, so a run cut between the two leaves
 Each new hold copies the record from the hold that the released row names. When that journal is
 missing or does not verify, the new hold records no limit of any store.
 
+Beside the limits it records `max_msg_size_since`: the broker's time once the first `streams lower`
+that left the store under a message size limit had completed. Every message larger than that limit was
+stored before it. It is written once, and later holds and lowers keep it. A program that copies from
+`ENVOY_NOTIFICATIONS` into a stream sized for that limit starts only when the first message that
+`ENVOY_NOTIFICATIONS` stores is newer than that time plus 15 minutes.
+
 `streams update` compares each row with the larger of the two, never with the hub's answer, which a
 server that has not applied the newest update gives from an older configuration. It refuses a run
 with a row below that, or with any finite limit of a store that has no confirmed one, before it
 writes any store. Only `streams lower` records a store for the first time on a hub that has it.
+
+## What an update records
+
+Each `streams update`, `--barrier-capture` apart, writes its run to the ConfigMap that the input
+`ENVOY_TOPOLOGY_REPORT` names as `<namespace>/<name>`, and writes none where the input is empty. The
+start is written inside the hold before the first change to the hub, and a start that cannot be
+written ends the run with nothing changed. The end is written before the hold ends: `passed`,
+`refused` or `failed`, with what the run refused and left owed. A run that ends passed or refused also
+records `session-max-age`, where it applied the age, and `lanes`, where it was given `--lanes`. An
+update without `--lanes` never writes `lanes`. [The record](../docs/topology.md) states each key.
+
+## An update that an apply follows: `streams lanes` and `streams session-age`
+
+A deployment's program renders the lane key and the session age that the record holds. So each of
+the two words runs one `streams update` in a `streams-update` hold of its own, records its end, ends
+the hold by `hold release` or `hold abort`, and only then is the `envoy-cluster/` apply made, since the
+topology Job that it starts cannot connect under a hold.
+
+- `streams lanes --lanes` captures `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>`
+  on `ENVOY_NOTIFICATIONS`. Without `--lanes` it is a usage error.
+- `streams session-age --session-max-age D` applies a longer age of `KV_envoy_sessions`. No command
+  shortens the age: the run changes no store, makes no apply and exits 1.
+
+Both take exactly one of two forms, and refuse neither and both before they set a hold:
+
+| Form | Who makes the apply |
+|---|---|
+| `--program-dir D --stack S --applier-credentials F` | The command. Before the hold it checks the Pulumi CLI's version and that the checkout is clean. After the hold it previews the program, applies that plan, and runs the plain `envoy-topology-check` CronJob as its read-back. |
+| `--apply-by-caller --stack S --commit C` | The caller. The command runs no Pulumi and prints one line, `OWED apply commit=C stack=S`. |
+
+The apply also follows an update that ended refused, since that run recorded its keys. With
+`--program-dir` the refusal is then the command's exit code. With `--apply-by-caller` the command names
+it on standard error and exits 0, so that its caller goes on to the apply. No apply follows an update
+that failed, whose keys the record does not hold.
+
+`--lanes`, on any of the words that take it, captures both lanes in one stream update or neither. It
+captures neither while a consumer that no declaration names reads one of them, or while their deny is
+not read back (`Deps.LaneDeny`). It then prints why, with the command to run again, on standard error,
+leaves the lanes owed in the record and exits 0. A listener's durable and a session's consumer of its
+own session's subjects are the lanes' readers; one in a fresh name counts only while a selection record
+names it. This build has no read of the deny, so it captures no lane.
+
+## The inputs of a held job: `--inputs` and `--list-inputs`
+
+`streams update`, `lower`, `lanes` and `session-age` read their inputs from the file that `--inputs`
+names, one `name=value` per line, where a name is a flag without its dashes. `--list-inputs` prints
+each name with `required`, `optional` or `repeated`, and does nothing else. A name that the word does
+not list is refused, and so is one given on the command line too. These come from the command line
+alone: the credentials files, `--reason`, `--hold`, `--barrier-capture`, `--retention-row`, the
+apply's form and the census's flags.
+
+`ENVOY_TOPOLOGY_REPORT` is an input with no flag. A run with `--inputs` takes it from the file, and
+any other run from the environment. A run with `--inputs` and no `--reason` records its word and
+`GITHUB_RUN_ID` as the reason.
+
+## Replacing ClickHouse's consumer: `envoy-infra store held-delete`
+
+`clickhouse-notifications` on `ENVOY_NOTIFICATIONS` is made by the topology Job alone, which changes
+no consumer in place. So a change of its row reaches the hub in three steps, which one run of
+`store held-delete` makes in this order: it deletes the consumer in a `held-delete` hold of its own
+and ends the hold, the deployment's `envoy-cluster/` apply replaces the topology Job, which makes the
+consumer again, and the read-back checks it against its row.
+
+The run deletes the consumer only where all of this holds:
+
+- the consumer is on the hub and differs from its row;
+- the live Job's pod template label `envoy.theorem.dev/topology-job-key` is absent or is another
+  string than the run's key, `held-delete-key` of the `--inputs` file. The label is read from the Job,
+  never from a pod;
+- a preview of the program with `ENVOY_RUN_HELD_DELETE=1` replaces or creates the Job. A replace alone
+  is not enough: each rollout of the auth service replaces the Job too.
+
+Otherwise it deletes nothing and prints `KEPT` with the reason, or `MISSING` for a consumer that is
+owed to the Job. It then sets no hold, and goes on to the apply and the read-back.
+
+Before the delete it reads the stream's retention. At interest retention a deleted consumer takes the
+messages that it alone still wants, so the run first sets the stream to its row's limits retention.
+Where the hub refuses that, the run deletes nothing and exits 1. It prints the consumer's settings,
+floors and pending counts on a `BEFORE` line, and records them in the hold's done entry.
+
+Exactly one of two forms says who makes the apply. The run refuses neither and both before its hold.
+
+- `--program-dir D --stack S --applier-credentials C`: the command runs the pinned Pulumi CLI itself.
+  Where the consumer is to be made again, it applies the previewed plan, whose run input raises the
+  key. Where it was kept, it applies the program without the run input, so the key stays as last
+  rendered. Then it makes a Job from the CronJob `envoy-topology-check` and judges the lines of
+  `clickhouse-notifications` alone: a missing or differing consumer, or a check that did not complete,
+  exits 1, and another row's difference does not.
+- `--apply-by-caller --stack S --commit C --preview F --preview-commit C`: the command runs no Pulumi
+  and no read-back. It judges the caller's `pulumi preview --json` output, which names no commit, so
+  the caller states it. It prints `OWED apply commit=C stack=S`, with `ENVOY_RUN_HELD_DELETE=1` at the
+  end of the line only where the consumer is to be made again. The caller's apply sets the variable
+  exactly then.
+
+A run that was cut is run again:
+
+- while its hold stands, a run with no `--hold` is refused and names the hold. Run the command again
+  with `--hold ID`: it goes on from what that hold's journal records, and ends the hold;
+- after its hold has ended, run the command again as before. A consumer that is missing is owed to the
+  Job, so the apply still raises the key.
+
+This build has no inventory of the protected consumers (`Deps.HeldGrant`), by which the command knows
+that the hub takes its delete. So every run is refused before it opens the broker or the hub.
 
 ## Abort
 

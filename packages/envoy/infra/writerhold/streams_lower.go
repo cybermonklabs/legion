@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -74,17 +75,22 @@ func (w *heldWord) lower() HeldCommand {
 				return nil, nil, err
 			}
 			barriers := &lowerBarriers{nc: nc, js: js, holdID: holdID, changes: map[string]Change{}}
-			held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
 			result, err := streams.Lower(ctx, nc, streams.LowerInput{
-				Declared:   w.declared,
-				Phase:      w.phase,
-				Ledger:     holdLedger{records: w.records, holdID: holdID, command: CommandStreamsLower},
-				HasBarrier: hasBarrier,
-				Barrier:    barriers.put,
-				Publishes: func(subject string) bool {
-					return slices.ContainsFunc(held.Publish, func(entry string) bool { return bus.SubjectContains(entry, subject) })
-				},
+				Declared:    w.declared,
+				Phase:       w.phase,
+				Ledger:      holdLedger{records: w.records, holdID: holdID, command: CommandStreamsLower},
+				HasBarrier:  hasBarrier,
+				Barrier:     barriers.put,
+				Publishes:   heldPublishes(),
+				DrainWithin: streams.DrainWait,
 			})
+			switch drain := result.Drain; {
+			case drain.Skipped != "":
+				fmt.Fprintln(w.stdout, "NOT DRAINED: "+drain.Skipped)
+			case drain.CopySeq > 0:
+				fmt.Fprintf(w.stdout, "DRAINED %s%s through %s: the sync record at %d, its copy at %d in %s\n",
+					kvStreamPrefix, native.ContextRecordsBucket, drain.Consumer, drain.SyncSeq, drain.CopySeq, bus.Stream)
+			}
 			for _, reading := range result.Readings {
 				fmt.Fprintln(w.stdout, lowerLine(reading))
 			}
@@ -99,6 +105,13 @@ func (w *heldWord) lower() HeldCommand {
 			}
 			return barriers.changes, lowerOutputs(binding, result), nil
 		},
+	}
+}
+
+func heldPublishes() func(subject string) bool {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	return func(subject string) bool {
+		return slices.ContainsFunc(held.Publish, func(entry string) bool { return bus.SubjectContains(entry, subject) })
 	}
 }
 
@@ -153,6 +166,9 @@ func lowerLeft(result streams.LowerResult, barriers *lowerBarriers, err error) e
 	for _, stream := range barriers.streams {
 		left = append(left, fmt.Sprintf("%s (hold %s) in %s", kvrecords.HoldBarrierKey, barriers.holdID, stream))
 	}
+	if result.Drain.Sent {
+		left = append(left, fmt.Sprintf("%s (hold %s) in %s", native.ContextSyncKey, barriers.holdID, kvStreamPrefix+native.ContextRecordsBucket))
+	}
 	for _, reading := range result.Readings {
 		if len(reading.Lowered) > 0 {
 			left = append(left, reading.Store+" lowered: "+strings.Join(reading.Lowered, ", "))
@@ -189,6 +205,7 @@ func lowerLine(r streams.LowerReading) string {
 const (
 	topologyVersionKey = "topology_version"
 	topologyInputsKey  = "topology_inputs"
+	contextDrainKey    = "context_drain"
 	lowerReadingPrefix = "reading."
 )
 
@@ -201,12 +218,16 @@ func streamsBinding(settings streamset.Settings) map[string]string {
 
 func lowerOutputs(binding map[string]string, result streams.LowerResult) map[string]string {
 	outputs := maps.Clone(binding)
-	for _, reading := range result.Readings {
-		record, err := json.Marshal(reading)
+	record := func(key string, value any) {
+		encoded, err := json.Marshal(value)
 		if err != nil {
 			panic(err) // numbers and strings always encode
 		}
-		outputs[lowerReadingPrefix+reading.Store] = string(record)
+		outputs[key] = string(encoded)
+	}
+	record(contextDrainKey, result.Drain)
+	for _, reading := range result.Readings {
+		record(lowerReadingPrefix+reading.Store, reading)
 	}
 	return outputs
 }
@@ -257,16 +278,27 @@ func (w *heldWord) lowerRoute(ctx context.Context, stores StreamIDWriter) error 
 	if id == "" {
 		return failed
 	}
+	if err := w.endHold(ctx, stores, id, commands[at], failed); err != nil {
+		return errors.Join(failed, w.unrecorded, err)
+	}
+	if w.unrecorded != nil {
+		return errors.Join(failed, w.unrecorded)
+	}
+	return failed
+}
+
+// A canceled command must still release or abort the hold it began.
+func (w *heldWord) endHold(ctx context.Context, stores StreamIDWriter, id string, c HeldCommand, failed error) error {
 	ending, cancel := uninterrupted(ctx, holdEndWithin)
 	defer cancel()
 	end := options{holdID: id, reason: w.o.reason}
 	if failed == nil {
 		return release(ending, w.records, w.op, end, w.stdout)
 	}
-	if err := w.abortRoute(ending, stores, end, commands[at], failed); err != nil {
-		return errors.Join(failed, fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err))
+	if err := w.abortRoute(ending, stores, end, c, failed); err != nil {
+		return fmt.Errorf("hold %s is still set, since its abort failed: end it with envoy-infra hold abort --hold %s --reason R --nats URL...: %w", id, id, err)
 	}
-	return failed
+	return nil
 }
 
 // abortRoute aborts end's hold after c failed with cause. The table admits the abort of a set hold

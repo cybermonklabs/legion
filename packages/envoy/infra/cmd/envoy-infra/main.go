@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
 	// deps are a real run's Deps of the writer hold's commands: hold, streams update and census,
-	// and buckets. hub-restore's abort and the census reconcile the daemon stores' stream ids with
+	// store and buckets. hub-restore's abort and the census reconcile the daemon stores' stream ids with
 	// the writer deps.Readers.Stores names, and the census reads the recorded session consumers and
 	// fresh names with the others. They are envoy-infra consumer-names', which this build does not
 	// carry, so it sets no deps.Readers: every census, and an abort that has daemon stores to
@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, routes, topology, roles, streams, buckets or hold, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, routes, topology, roles, streams, store, buckets or hold, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -74,6 +74,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	heldcmd.Run(ctx, "hold", []string{"--help"}, stdout, stderr, deps)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
+	heldcmd.Run(ctx, "store", []string{"--help"}, stdout, stderr, deps)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
 	if help {

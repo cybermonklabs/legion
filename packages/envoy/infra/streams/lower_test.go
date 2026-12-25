@@ -85,9 +85,22 @@ func asDeclared(declared []streamset.Stream) *memoryLedger {
 	return ledger
 }
 
-// heldUpdate is one update of declared in a held row, whose hold's ledger is asDeclared.
+// heldInput is an update of declared in a held row, whose hold's ledger is asDeclared, under the held
+// operator's grant.
+func heldInput(declared []streamset.Stream) streams.UpdateInput {
+	return streams.UpdateInput{Declared: declared, Phase: phase(natsgrant.OperatorPhaseHeld), Ledger: asDeclared(declared),
+		Publishes: publishes(natsgrant.Operator(natsgrant.OperatorPhaseHeld))}
+}
+
+// publishes reports whether grant's publish list holds subject.
+func publishes(grant natsgrant.Permissions) func(string) bool {
+	return func(subject string) bool {
+		return slices.ContainsFunc(grant.Publish, func(entry string) bool { return bus.SubjectContains(entry, subject) })
+	}
+}
+
 func heldUpdate(ctx context.Context, conn *natsgo.Conn, declared []streamset.Stream) (streams.Report, error) {
-	return streams.Update(ctx, conn, declared, phase(natsgrant.OperatorPhaseHeld), asDeclared(declared))
+	return streams.Update(ctx, conn, heldInput(declared))
 }
 
 // declaredWith is the declared stream name at one copy, its max_msg_size resolved where the table
@@ -188,7 +201,7 @@ func (l *lowerHub) input(t *testing.T, ledger streams.Ledger, declared ...stream
 	require.NoError(t, err)
 	l.barriers = nil
 	return streams.LowerInput{
-		Declared: declared, Phase: phase(natsgrant.OperatorPhaseHeld), Ledger: ledger,
+		Declared: declared, Phase: phase(natsgrant.OperatorPhaseHeld), Ledger: ledger, DrainWithin: 15 * time.Second,
 		HasBarrier: func(stream string) bool { return stream == lowerStore || stream == bus.Stream },
 		Barrier: func(ctx context.Context, stream string) (uint64, error) {
 			l.barriers = append(l.barriers, stream)

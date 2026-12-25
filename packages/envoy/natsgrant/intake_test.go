@@ -86,7 +86,7 @@ func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 		walked++
 		t.Run(call, func(t *testing.T) {
 			grant := grants[call]
-			if call == "Topology()" {
+			if call == "Topology()" || call == "Operator(held)" {
 				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool {
 					switch subject {
 					case "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",

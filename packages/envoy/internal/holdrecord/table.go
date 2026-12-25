@@ -21,18 +21,23 @@ type rules struct {
 	ReleasedPrepareAbort   bool
 	ReleasedNoJournalAbort bool
 	StreamsLower           bool
+	HeldDelete             bool
 }
 
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true, StreamsLower: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true, HeldDelete: true}
 
 var current = tableFor(currentRules)
 
 const commandBackup = "buckets backup"
 
 const commandBarrierCapture = "streams update --barrier-capture"
+
+const commandHeldDelete = "store held-delete"
+
+const commandStreamsLower = "streams lower"
 
 type entry struct {
 	name              string
@@ -92,7 +97,7 @@ func tableFor(r rules) table {
 	}
 	update := []entry{{name: "streams update", final: true}}
 	if r.StreamsLower {
-		update = append([]entry{{name: commandBarrierCapture, repeatable: true}, {name: "streams lower", requires: []string{commandBarrierCapture}}}, update...)
+		update = append([]entry{{name: commandBarrierCapture, repeatable: true}, {name: commandStreamsLower, requires: []string{commandBarrierCapture}}}, update...)
 	}
 	rows := map[Workflow][]entry{
 		WorkflowCutover:           cut,
@@ -104,6 +109,9 @@ func tableFor(r rules) table {
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
 		WorkflowMeasure:           {{name: CommandMeasure, final: true, skipsSet: true}},
+	}
+	if r.HeldDelete {
+		rows[WorkflowHeldDelete] = []entry{{name: commandHeldDelete, final: true}}
 	}
 	if r.WayOut {
 		for w := range rows {

@@ -60,10 +60,12 @@ func (h *heldStack) streamsRunUntil(ctx context.Context, readers CensusReaders, 
 	return code, stdout.String(), stderr.String()
 }
 
-// streamsArgs are args with the hold's flags of the stack, and a reason unless they give one.
 func (h *heldStack) streamsArgs(args ...string) []string {
 	full := append(append([]string{}, args...), commonArgs...)
 	full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
+	if args[0] != "census" {
+		full = append(full, authFloorInput, floorCommit)
+	}
 	if !strings.Contains(strings.Join(args, " "), "--reason") {
 		full = append(full, "--reason", "the row's streams "+args[0])
 	}

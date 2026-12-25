@@ -179,6 +179,8 @@ type Options struct {
 	// stream creates and updates included, as a hub does before every program reads its streams
 	// made, so a listener's own grant can change a protected bucket's stream before a hold.
 	StreamsNotOperatorMade bool
+	// StaticUsers are fixture-only identities that do not pass through the auth service.
+	StaticUsers []testnats.StaticUser
 }
 
 // Start runs the stack, stopped when t ends.
@@ -216,7 +218,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 
 	keys := testnats.NewCalloutKeys(t)
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
-	cluster := StartCluster(t, keys)
+	cluster := StartCluster(t, keys, opts.StaticUsers...)
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
 		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
 		services: services, schema: schema}

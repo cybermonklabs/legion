@@ -11,6 +11,18 @@ load("//bazel/go:required_cases.bzl", "selected_cases_check")
 
 _PARTS = {
     "streams_check_test": ["TestStreamsCheckChangesNothing"],
+    "streams_lower_drain_refusals_test": [
+        "TestStreamsLowerDrainsOnlyThroughTheDeclaredConsumer",
+        "TestStreamsLowerEndsAtADrainTheGrantRefuses",
+        "TestStreamsLowerRefusesASourceItCannotDrain",
+        "TestStreamsLowerStopsAtASourceItDidNotDrain",
+    ],
+    "streams_lower_drain_test": [
+        "TestStreamsLowerCountsNoCopyBelowTheSourcesFloor",
+        "TestStreamsLowerDrainsBeforeAMessageSizeLimit",
+        "TestStreamsLowerDrainsTheContextSourceBeforeItReads",
+        "TestStreamsLowerSaysWhyItDrainedNothing",
+    ],
     "streams_lower_test": [
         "TestStreamsLowerCountsAReadingOnlyAtItsBarrier",
         "TestStreamsLowerRefusesALimitBelowWhatIsStored",
@@ -30,6 +42,24 @@ _PARTS = {
     "streams_unknown_test": [
         "TestStreamsCensusThatCannotListIsUnknown",
         "TestStreamsUpdateIsUnknownWhenAWriteDrawsNoAnswer",
+    ],
+    "streams_update_consumers_test": [
+        "TestAnUpdatesOutcomeNamesWhatItRefused",
+        "TestHeldStreamsUpdateKeepsAChangedConsumer",
+        "TestHeldStreamsUpdateMakesTheDeclaredConsumers",
+    ],
+    "streams_update_lanes_test": [
+        "TestStreamsUpdateCapturesNoLaneAnUndeclaredConsumerReads",
+        "TestStreamsUpdateCapturesNoLaneOnAReadThatFails",
+        "TestStreamsUpdateCapturesTheLanesOnlyWhenGivenThem",
+        "TestStreamsUpdateIsUnknownWhenTheLanesWriteDrawsNoAnswer",
+    ],
+    "streams_update_retention_test": [
+        "TestAReportNamesARetentionChangeWhoseReadBackFails",
+        "TestSetRetentionChangesTheRetentionAlone",
+        "TestStreamsUpdateKeepsTheRetentionOfARowWhoseConsumerItMayNotMake",
+        "TestStreamsUpdateReturnsTheNotificationStreamToLimits",
+        "TestStreamsUpdateSetsTheNamedRowsRetention",
     ],
 }
 

@@ -31,7 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const cliVersion = "3.268.0"
+// CLIVersion is the one release of the Pulumi CLI that the package runs.
+const CLIVersion = "3.268.0"
 
 // CensusCredentials is the environment variable that names the file with which a program's census
 // signs in. The program that reads it is in another repository, so the two change together.
@@ -98,8 +99,8 @@ func New(ctx context.Context, program Program) (*Runner, error) {
 }
 
 func pinned(version string) error {
-	if strings.TrimPrefix(version, "v") != cliVersion {
-		return fmt.Errorf("version %q, and this envoy-infra runs Pulumi %s alone", version, cliVersion)
+	if strings.TrimPrefix(version, "v") != CLIVersion {
+		return fmt.Errorf("version %q, and this envoy-infra runs Pulumi %s alone", version, CLIVersion)
 	}
 	return nil
 }
@@ -213,16 +214,27 @@ func (p *Plan) Change(typ, name string) (Change, error) {
 		return Absent, nil
 	case found > 1:
 		return "", fmt.Errorf("the plan holds %d resources of type %s named %s", found, typ, name)
-	case slices.Contains(steps, apitype.OpCreateReplacement):
-		return Replaced, nil
-	case slices.Contains(steps, apitype.OpCreate):
-		return Created, nil
-	case slices.Contains(steps, apitype.OpSame), slices.Contains(steps, apitype.OpUpdate):
-		return Kept, nil
-	case slices.Contains(steps, apitype.OpDelete):
-		return Absent, nil
 	}
-	return "", fmt.Errorf("the plan's steps for the %s named %s are %q, which say neither what stays nor what goes", typ, name, steps)
+	change, known := changeOf(steps)
+	if !known {
+		return "", fmt.Errorf("the plan's steps for the %s named %s are %q, which say neither what stays nor what goes", typ, name, steps)
+	}
+	return change, nil
+}
+
+// changeOf is what steps, all of one resource's, come to, and false where they say none of the four.
+func changeOf(steps []apitype.OpType) (Change, bool) {
+	switch {
+	case slices.Contains(steps, apitype.OpCreateReplacement):
+		return Replaced, true
+	case slices.Contains(steps, apitype.OpCreate):
+		return Created, true
+	case slices.Contains(steps, apitype.OpSame), slices.Contains(steps, apitype.OpUpdate):
+		return Kept, true
+	case slices.Contains(steps, apitype.OpDelete):
+		return Absent, true
+	}
+	return "", false
 }
 
 // Apply applies the plan. Pulumi previews again first, and changes nothing where a step now exceeds

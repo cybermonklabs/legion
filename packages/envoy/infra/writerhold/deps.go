@@ -3,20 +3,26 @@ package writerhold
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 
+	"github.com/sjawhar/envoy/infra/authreplicas"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // ErrNoKeyStore is a `hold keygen` run whose Deps name no key store.
 var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 
-// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|lower|census` and
-// `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
-// routes and the hub that HubFlags names. NewDeps composes the same from another key store, hub
-// reach and serving broker's read. A test, of this package or of infra/buckets, gives its own to
-// Command, StreamsCommand or buckets.Command. The hold's flags are required and checked whatever
-// Deps a run takes; a test's functions need not read them.
+// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams` but its check,
+// `envoy-infra store held-delete` and `envoy-infra buckets`, reach outside the process. RealDeps
+// gives a real run's: the broker's routes and the hub that HubFlags names. NewDeps composes the
+// same from another key store, hub reach and serving broker's read. A test, of this package or of
+// infra/buckets, gives its own to Command, StreamsCommand, StoreCommand or buckets.Command. The
+// hold's flags are required and checked whatever Deps a run takes; a test's functions need not
+// read them.
 type Deps struct {
 	// Records opens the operator's client of the broker's hold routes h names, with the signing key
 	// when signing.
@@ -39,18 +45,52 @@ type Deps struct {
 	// Table is the topology table the streams words apply for a deployment's inputs; nil for the
 	// build's own (topology.DeclaredFor).
 	Table func(inputs topology.Inputs) []topology.Store
-	// BarrierDeny reads whether the hub's static users and the deployed auth service refuse every
-	// client but the held operator the hold barrier's subject on ENVOY_NOTIFICATIONS, which `streams
-	// update --barrier-capture` needs before it has the stream store what is published there. RealDeps
-	// sets none, since this build has no such read, so the capture is never added.
-	BarrierDeny func(ctx context.Context) error
+	// BarrierDeny reads whether the static users of the hub h names and the auth service, at authFloor
+	// or a later commit, refuse every client but the held operator the hold barrier's subject on
+	// ENVOY_NOTIFICATIONS. A missing read leaves the capture refused.
+	BarrierDeny func(ctx context.Context, h HubFlags, authFloor string) error
+	// AuthBuilds supplies the deployed auth ReplicaSets and their images' revisions and comparisons.
+	// RealDeps has neither read, so no floor passes.
+	AuthBuilds func(ctx context.Context, h HubFlags) (authreplicas.Reader, authreplicas.Release, error)
+	// LaneDeny reads the static users' and deployed auth services' deny of lanes at authFloor or
+	// later, including the applied accounts layout proof. A missing read leaves the lanes owed.
+	LaneDeny func(ctx context.Context, h HubFlags, authFloor string, lanes []string) error
+	// HeldGrant supplies the inventory-filtered held grant. RealDeps leaves it nil because this
+	// build has no protected-consumer inventory, so held-delete refuses before opening the hub.
+	HeldGrant func() (natsgrant.Permissions, error)
 }
 
-func (d Deps) barrierDeny(ctx context.Context) error {
-	if d.BarrierDeny == nil {
-		return ErrNoDenyRead
+// ErrNoLaneDenyRead is an update given --lanes in a build with no read of the lanes' deny.
+var ErrNoLaneDenyRead = errors.New("this build has no read of the deployed auth services' deny of the lanes, so it captures none")
+
+func (d Deps) laneDeny(h HubFlags, authFloor string) func(context.Context, []string) error {
+	return func(ctx context.Context, lanes []string) error {
+		if d.LaneDeny == nil {
+			return ErrNoLaneDenyRead
+		}
+		return d.LaneDeny(ctx, h, authFloor, lanes)
 	}
-	return d.BarrierDeny(ctx)
+}
+
+// ErrNoConsumerInventory is a held-delete run with no inventory-filtered grant.
+var ErrNoConsumerInventory = errors.New("this build has no inventory of the protected consumers, so it cannot tell whether the hub takes the delete of one")
+
+// A refused request is answered on the connection alone. Only the exact inventory-approved row
+// proves this delete is admitted; the generic consumer wildcard does not.
+func (d Deps) mayDelete(stream, consumer string) error {
+	if d.HeldGrant == nil {
+		return ErrNoConsumerInventory
+	}
+	grant, err := d.HeldGrant()
+	if err != nil {
+		return fmt.Errorf("the held operator's grant: %w", err)
+	}
+	subject := consumerDeleteSubject(stream, consumer)
+	covers := func(entry string) bool { return bus.SubjectContains(entry, subject) }
+	if !slices.Contains(grant.Publish, subject) || slices.ContainsFunc(grant.PublishDeny, covers) {
+		return refusef(StepPreflight, "the held operator's grant does not admit %s, so the hub would refuse the delete", subject)
+	}
+	return nil
 }
 
 // RealDeps are a real run's Deps (NewDeps): the hold key from Secret Manager (openKeys), the hub

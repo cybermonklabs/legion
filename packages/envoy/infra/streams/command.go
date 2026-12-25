@@ -27,8 +27,8 @@ const CheckUsage = `usage:
 
 check runs as the measurement job: the token file holds the platform token the hub's auth service
 admits it by (user service); a static hub's measurement user connects by its nkey seed instead. It
-compares each stream with its row of the topology table. streams update, lower and census are the
-writer hold's held commands, registered with it, which write the hold journal's entries.
+compares each stream with its row of the topology table. streams' other words are the writer hold's
+held commands, registered with it, which write the hold journal's entries.
 Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
 settings: --session-max-age (ENVOY_SESSION_MAX_AGE),
           --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)`
