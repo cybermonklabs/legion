@@ -139,3 +139,89 @@ if run command > "$scratch/command.log" 2>&1; then
   exit 1
 fi
 grep -F 'not one literal bun test command' "$scratch/command.log"
+
+memory_need_kib=1048576
+mkdir "$scratch/stub-bin" "$scratch/memory" "$scratch/disk"
+cat > "$scratch/stub-bin/df" <<EOF
+#!/usr/bin/env bash
+available=\$(<"$scratch/df-available")
+printf 'Filesystem Type 1024-blocks Used Available Capacity Mounted on\n'
+printf 'stub tmpfs 2097152 0 %s 0%% %s\n' "\$available" "$scratch/memory"
+EOF
+chmod +x "$scratch/stub-bin/df"
+
+tmpdir_run() (
+  name=$1 memory_root=$2
+  printf '%s\n' "$3" > "$scratch/df-available"
+  shift 3
+  export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/tmpdir-$name PATH="$scratch/stub-bin:$PATH"
+  export BUN_RUNNER_TEST_ONLY_MEMORY_ROOT=$memory_root BUN_RUNNER_TEST_ONLY_DISK_ROOT=$scratch/disk
+  mkdir "$TEST_TMPDIR"
+  bash "$runner" bun - pkg --tmpdir-left-empty -- bash -c "$@" > "$scratch/tmpdir-$name.log" 2>&1
+)
+record='printf %s "$TMPDIR" > "$1"'
+
+tmpdir_under() {
+  local recorded
+  recorded=$(<"$scratch/tmpdir-$1.path")
+  if [[ $recorded != "$2/bun-test."?????? ]]; then
+    echo "$1: TMPDIR was $recorded, not a bun-test.XXXXXX directory under $2"
+    return 1
+  fi
+  if [[ -e $recorded ]]; then
+    echo "$1: the runner left its TMPDIR $recorded"
+    return 1
+  fi
+  if [[ -n $(ls -A "$scratch/memory") ]]; then
+    echo "$1: the runner left $(ls -A "$scratch/memory") in the memory root"
+    return 1
+  fi
+}
+
+tmpdir_memory() {
+  tmpdir_run memory "$scratch/memory" "$memory_need_kib" "$record" _ "$scratch/tmpdir-memory.path" ||
+    { echo "memory: the runner failed: $(<"$scratch/tmpdir-memory.log")"; return 1; }
+  tmpdir_under memory "$scratch/memory"
+}
+
+tmpdir_small() {
+  tmpdir_run small "$scratch/memory" "$((memory_need_kib - 1))" "$record" _ "$scratch/tmpdir-small.path" ||
+    { echo "small: the runner failed: $(<"$scratch/tmpdir-small.log")"; return 1; }
+  tmpdir_under small "$scratch/disk"
+}
+
+tmpdir_absent() {
+  tmpdir_run absent "$scratch/no-memory-root" "$memory_need_kib" "$record" _ "$scratch/tmpdir-absent.path" ||
+    { echo "absent: the runner failed: $(<"$scratch/tmpdir-absent.log")"; return 1; }
+  tmpdir_under absent "$scratch/disk"
+}
+
+tmpdir_full() {
+  local status=0 recorded
+  tmpdir_run roomy "$scratch/memory" "$memory_need_kib" "$record; exit 3" _ "$scratch/tmpdir-roomy.path" || status=$?
+  if [[ $status != 3 ]] || grep -qF ENOSPC "$scratch/tmpdir-roomy.log"; then
+    echo "full: a command that failed with room left ended $status, with: $(<"$scratch/tmpdir-roomy.log")"
+    return 1
+  fi
+  status=0
+  tmpdir_run full "$scratch/memory" "$memory_need_kib" "$record; printf 0 > \"\$2\"; exit 3" _ \
+    "$scratch/tmpdir-full.path" "$scratch/df-available" || status=$?
+  recorded=$(<"$scratch/tmpdir-full.path")
+  if [[ $status != 3 ]] || ! grep -qFx "runner.sh: the command failed with its TMPDIR, $recorded, on the tmpfs file system at $scratch/memory, which has 0 KiB free: a write that found it full (ENOSPC) may be why" "$scratch/tmpdir-full.log"; then
+    echo "full: a command that filled the memory root ended $status, with: $(<"$scratch/tmpdir-full.log")"
+    return 1
+  fi
+  if [[ -e $recorded ]]; then
+    echo "full: the runner left its TMPDIR $recorded"
+    return 1
+  fi
+}
+
+failed=()
+for tmpdir_case in tmpdir_memory tmpdir_small tmpdir_absent tmpdir_full; do
+  "$tmpdir_case" || failed+=("$tmpdir_case")
+done
+if [[ ${#failed[@]} != 0 ]]; then
+  echo "TMPDIR cases failed: ${failed[*]}" >&2
+  exit 1
+fi
