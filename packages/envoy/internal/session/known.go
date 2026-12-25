@@ -588,12 +588,22 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	})
 }
 
-func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, registration SessionEntry, removed bool, sent kvchunk.Sent) error {
+// ReconcileTopicsWithin takes off the session's known-session record each topic its interest row
+// no longer holds. It reads the record from the bucket's leader before it calls row, since every
+// topic on a record was on its registration's row first, and writes the record with only its
+// topics changed, conditional on the revision and the bucket it read, reading both again when
+// either moved. rowChanged says the caller's own write changed the row: the record is then written
+// even where its topics stay as they are, so a registration's write held since before that change
+// finds the record written since. That write, and one over a record past KnownSessionRefreshAge,
+// moves the record's time where the record is inside the retention and its recorded scope covers
+// registration. It writes nothing where the leader holds no record or one this build cannot
+// decode, or where row reports that it cannot judge the row.
+func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent) error {
 	watcher := s.watch()
-	if record.SessionID == "" || watcher == nil {
+	if sessionID == "" || watcher == nil {
 		return nil
 	}
-	return s.writeOverLeader(ctx, watcher, record.SessionID, "record the interest change on", knownWrite{kind: knownInterest, registration: registration, read: true, record: record, removed: removed}, sent)
+	return s.writeOverLeader(ctx, watcher, sessionID, "reconcile the topics of", knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row}, sent)
 }
 
 func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
@@ -604,7 +614,7 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	now := s.now().UnixMilli()
 	kv, epoch := watcher.Handle()
 	held, unknown, _, holds := s.cachedAt(record.SessionID, epoch)
-	if holds && storedWithinRefresh(held.session(), record, unknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
+	if !admission.wroteRow && storedWithinRefresh(admission.admitted, record, admission.admittedUnknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
 		return nil
 	}
 	at := knownHeld{kv: kv, epoch: epoch, record: held.session(), found: holds, unknown: unknown, layout: held.stored(), revision: admission.revision}

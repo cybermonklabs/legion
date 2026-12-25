@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,9 +50,8 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 				held, found := known.Get(sessionID)
 				return found && held.LastSeen == stored.LastSeen
 			})
-			change := KnownSession{SessionID: sessionID, Title: "the interest change's", Capabilities: []string{"steer"}, Topics: []string{kept, added}}
 			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.RecordWithin(testwait.Context(t), change, entry, false, nil); err != nil {
+			if err := removeTo(testwait.Context(t), known, sessionID, []string{kept, added}, entry); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			got, found, err := known.Read(testwait.Context(t), sessionID)
@@ -105,7 +105,7 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			if err != nil {
 				t.Fatalf("admit the later registration: %v", err)
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), false, nil); err != nil {
+			if err := removeTo(ctx, known, sessionID, []string{kept}, registrationNaming("PUB")); err != nil {
 				t.Fatalf("record the unsubscribe: %v", err)
 			}
 			got, found, err := known.Read(ctx, sessionID)
@@ -164,7 +164,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if err != nil {
 				t.Fatalf("admit the registration: %v", err)
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{kept}}, registrationNaming("PUB"), false, nil); err != nil {
+			if err := removeTo(ctx, known, sessionID, []string{kept}, registrationNaming("PUB")); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			wantSeen := old.LastSeen
@@ -185,7 +185,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 	}
 }
 
-func TestAnInterestChangeOverADamagedRecordOfARegistrationWithNoCredentialRecordsNoScope(t *testing.T) {
+func TestAnInterestChangeOverADamagedRecordOfARegistrationWithNoCredentialKeepsItsOwnScope(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_known_damaged_no_credential"
 	topics := kvchunktest.Topics("uncredentialed", 400)
@@ -215,15 +215,18 @@ func TestAnInterestChangeOverADamagedRecordOfARegistrationWithNoCredentialRecord
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: topics[:len(topics)-1]}, entry, false, nil); err != nil {
+			if err := removeTo(ctx, known, sessionID, topics[:len(topics)-1], entry); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			record, found, err := known.Read(ctx, sessionID)
 			if err != nil || !found {
 				t.Fatalf("Read after the interest change = %t, %v; want the record", found, err)
 			}
-			if len(record.ScopeProjects()) != 0 || row.damaged && (record.Scope != nil || record.ScopeRecorded()) {
-				t.Errorf("the record holds the scope %v, recorded %t; want no project, and over the damaged record no scope at all", record.ScopeProjects(), record.ScopeRecorded())
+			if len(record.ScopeProjects()) != 0 || !record.ScopeRecorded() {
+				t.Errorf("the record holds the scope %v, recorded %t; want the head's own, recorded with no project", record.ScopeProjects(), record.ScopeRecorded())
+			}
+			if extra := slices.DeleteFunc(slices.Clone(record.Topics), func(topic string) bool { return slices.Contains(topics, topic) }); len(extra) > 0 {
+				t.Errorf("the record holds %v, which the head did not; want no topic the head lacked", extra)
 			}
 			if !record.PrincipalRecorded || record.Principal != "" {
 				t.Errorf("the record names %q, recorded %t; want the registration's none, recorded", record.Principal, record.PrincipalRecorded)
@@ -259,7 +262,7 @@ const (
 	copyOther
 )
 
-func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegistrationAndTopics(t *testing.T) {
+func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopyHold(t *testing.T) {
 	t.Parallel()
 	const kept, other, unsubscribed = "notifications.team.kept", "notifications.team.other", "notifications.team.unsubscribed"
 	const principal, title = "person:ada@example.com", "the record's own"
@@ -280,8 +283,8 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 		{"the same registration, which this store's copy holds at an earlier revision", title, aside, []string{kept}, []string{kept}, copyLagging, true},
 		{"the same registration, which this store's copy catches up to during the leader read", title, aside, []string{kept}, []string{kept}, copyCatchesUp, true},
 		{"the same registration, where this store's copy at the leader's revision holds another registration's record, as after a recreated bucket", title, aside, []string{kept}, []string{kept}, copyOther, true},
-		{"control: the same registration with the record's own topics", title, aside, []string{kept}, []string{kept}, copyCurrent, false},
-		{"control: the same registration, whose record holds no topics and whose row holds none", title, aside, []string{}, []string{}, copyCurrent, false},
+		{"control: a reconcile that names no removal, over the record's own topics, writes nothing", title, aside, []string{kept}, []string{kept}, copyCurrent, false},
+		{"control: a reconcile that names no removal, over a record and a row with no topics, writes nothing", title, aside, []string{}, []string{}, copyCurrent, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -349,14 +352,17 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 				reads.before.Store(&catchUp)
 			}
 			entry := SessionEntry{Title: row.title, Capabilities: append([]string{}, row.capabilities...), Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
-			if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: row.topics}, entry, false, nil); err != nil {
-				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
-			}
 			if !row.fenced {
+				if err := reconcileTo(ctx, known, sessionID, row.topics); err != nil {
+					t.Fatalf("reconcile the record: %v", err)
+				}
 				if head, err := known.watch().KV().Get(sessionID); err != nil || head.Revision() != before {
-					t.Errorf("control: an interest change of the record's own registration and topics inside the refresh age left %v, %v; want revision %d, no write", head, err, before)
+					t.Errorf("control: a reconcile that names no removal and changes nothing left %v, %v; want revision %d, no write", head, err, before)
 				}
 				return
+			}
+			if err := removeTo(ctx, known, sessionID, row.topics, entry); err != nil {
+				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			registered := KnownSession{SessionID: sessionID, Title: row.title, Capabilities: row.capabilities, Topics: append(slices.Clone(row.topics), unsubscribed), Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
@@ -367,4 +373,261 @@ func TestAnInterestChangeInsideTheRefreshAgeSkipsItsWriteOnlyForTheEntrysOwnRegi
 			}
 		})
 	}
+}
+
+func knownStreamLastSeq(t *testing.T, conn *nats.Conn) uint64 {
+	t.Helper()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("read the known-session stream: %v", err)
+	}
+	return info.State.LastSeq
+}
+
+func TestAPrincipalClearOverAForgedHeadDeletesNoChunkItsManifestNames(t *testing.T) {
+	t.Parallel()
+	const sessionID, generation = "ses_clear_forged_head", "VICTIMCHUNKVICTIMCHUNKVICT"
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	ctx := testwait.Context(t)
+	if err := register(t, known, KnownSession{SessionID: sessionID, Title: "the earlier principal's", Topics: []string{"notifications.team.forged"}, Principal: "person:mallory@example.com"}); err != nil {
+		t.Fatalf("record the earlier principal's registration: %v", err)
+	}
+	kv := rawKnown(t, conn)
+	whole, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := kvchunk.Prefix + generation + ".0"
+	if _, err := kv.Put(orphan, []byte("a chunk no record of this session wrote")); err != nil {
+		t.Fatalf("plant the orphan chunk: %v", err)
+	}
+	head := []byte(`{"chunked":{"generation":"` + generation + `","chunks":50,"bytes":4096,"sha256":"` + strings.Repeat("0", 64) + `"},` + string(whole.Value()[1:]))
+	if _, err := kv.Put(sessionID, head); err != nil {
+		t.Fatalf("store the forged head: %v", err)
+	}
+	before := knownStreamLastSeq(t, conn)
+	if _, err := known.AdmitRegistration(ctx, sessionID, "person:ada@example.com", nil, nil); err != nil {
+		t.Fatalf("admit another principal's registration: %v", err)
+	}
+	if sent := knownStreamLastSeq(t, conn) - before; sent != 1 {
+		t.Errorf("the principal clear stored %d messages; want its one write of the head and no delete of a chunk the forged manifest names", sent)
+	}
+	if _, err := kv.Get(orphan); err != nil {
+		t.Errorf("after the principal clear the chunk under the forged generation reads %v; want it standing", err)
+	}
+}
+
+func TestAReconcileOverADamagedHeadKeepsNoTopicWithoutACopyOfItsGeneration(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_reconcile_damaged_unverified"
+	topics := kvchunktest.Topics("unverified", 400)
+	conn := kvchunktest.SmallPayloadNATS(t)
+	ctx := testwait.Context(t)
+	if err := register(t, openKnownOn(t, conn, stillNow()), KnownSession{SessionID: sessionID, Title: "the PUB registration's", Topics: topics, Principal: "person:ada@example.com", Scope: NewKnownScope("person:ada@example.com", []string{"PUB"})}); err != nil {
+		t.Fatalf("record the registration: %v", err)
+	}
+	kv := rawKnown(t, conn)
+	head, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view struct {
+		Topics []string `json:"topics"`
+	}
+	if err := json.Unmarshal(head.Value(), &view); err != nil || len(view.Topics) == 0 {
+		t.Fatalf("setup: the head's view holds %v (%v); want the topics its manifest shows", view.Topics, err)
+	}
+	chunks := kvchunktest.LiveChunkKeys(t, kv)
+	if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+		t.Fatalf("delete a chunk: %v", err)
+	}
+	known := openKnownOn(t, conn, stillNow())
+	if err := reconcileTo(ctx, known, sessionID, append(slices.Clone(topics), view.Topics...)); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	record := storedRecord(t, known, sessionID)
+	if len(record.Topics) != 0 {
+		t.Errorf("the reconcile over a damaged head this store holds no copy of wrote %d topics; want none, since a manifest's view is no registration's evidence", len(record.Topics))
+	}
+	if record.Principal != "person:ada@example.com" || !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), []string{"PUB"}) {
+		t.Errorf("the reconcile wrote %+v; want the head's own principal and scope", record)
+	}
+}
+
+func TestAReconcileWritesNothingOverARecordOfABucketCreatedAgainSinceItsRead(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_reconcile_recreated"
+	const kept, otherTopic = "notifications.team.recreated-kept", "notifications.team.recreated-other"
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	ctx := testwait.Context(t)
+	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{kept, "notifications.team.recreated-left"}, Principal: "person:ada@example.com", KeyThumbprint: "key-ada"}); err != nil {
+		t.Fatalf("record the first registration: %v", err)
+	}
+	recreated := false
+	err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+		if !recreated {
+			recreated = true
+			js, err := conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+				t.Fatalf("delete the known-session bucket: %v", err)
+			}
+			if err := register(t, openKnownOn(t, conn, stillNow()), KnownSession{SessionID: sessionID, Topics: []string{otherTopic}, Principal: "person:grace@example.com", KeyThumbprint: "key-grace"}); err != nil {
+				t.Fatalf("record another principal's registration in the bucket created again: %v", err)
+			}
+		}
+		return []string{kept, otherTopic}, true, nil
+	}, nil)
+	t.Logf("the reconcile answered %v", err)
+	stored, err := rawKnown(t, conn).Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the record from the bucket created again: %v", err)
+	}
+	var record KnownSession
+	if err := json.Unmarshal(stored.Value(), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Principal != "person:grace@example.com" || record.KeyThumbprint != "key-grace" || slices.Contains(record.Topics, kept) {
+		t.Errorf("the bucket created again holds %+v; want the later registration's principal, key and topics, nothing of the record the reconcile read before the bucket was created again", record)
+	}
+}
+
+func TestARemovalKeepsARecordReadableForTheRetentionFromTheRemoval(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal = "ses_removal_time", "person:ada@example.com"
+	const kept, removed = "notifications.team.time-kept", "notifications.team.time-removed"
+	for _, row := range []struct {
+		name  string
+		scope *KnownScope
+		moves bool
+	}{
+		{"a record whose recorded scope covers the entry", NewKnownScope(principal, []string{"PUB"}), true},
+		{"control: a record with no scope keeps its time", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			clock := &knownClock{at: start}
+			known := openKnown(t, clock.Now)
+			ctx := testwait.Context(t)
+			record := KnownSession{SessionID: sessionID, Topics: []string{kept, removed}, LastSeen: start.UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: row.scope}
+			value, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := known.watch().KV().Put(sessionID, value); err != nil {
+				t.Fatal(err)
+			}
+			clock.set(start.Add(5 * time.Minute))
+			if err := removeTo(ctx, known, sessionID, []string{kept}, registrationNaming("PUB")); err != nil {
+				t.Fatalf("record the removal: %v", err)
+			}
+			clock.set(start.Add(KnownSessionRetention + time.Minute))
+			_, found, err := known.Read(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found != row.moves {
+				t.Errorf("a minute past the retention from the registration, four minutes inside it from the removal, Read found the record %t; want %t", found, row.moves)
+			}
+		})
+	}
+}
+
+func TestARegistrationThatChangedTheRowWritesItsRecordWhereItsBytesMatch(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal = "ses_registration_wrote_row", "person:ada@example.com"
+	topics := []string{"notifications.team.readded-g", "notifications.team.readded-t"}
+	for _, row := range []struct {
+		name     string
+		wroteRow bool
+		stale    bool
+	}{
+		{"a registration that re-added the topics a paused reconcile read as gone", true, false},
+		{"a registration whose copy holds the record before the reconcile's write", false, true},
+		{"control: an unchanged registration inside the refresh age writes nothing", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			known := openKnown(t, stillNow())
+			ctx := testwait.Context(t)
+			record := KnownSession{SessionID: sessionID, Title: "the registration's", Topics: topics, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			if err := register(t, known, record); err != nil {
+				t.Fatalf("record the registration: %v", err)
+			}
+			if row.stale {
+				if err := reconcileTo(ctx, known, sessionID, nil); err != nil {
+					t.Fatalf("the reconcile after the delete: %v", err)
+				}
+				watcher := known.watch()
+				_, epoch := watcher.Handle()
+				revision := storedRevision(t, known, sessionID)
+				known.mu.Lock()
+				stale := record
+				stale.markRegistration()
+				stale.LastSeen = stillNow()().UnixMilli()
+				known.records.Put(watcher, epoch, sessionID, newKnownRow(stale, kvchunk.Layout{}), revision+1)
+				known.mu.Unlock()
+				admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
+					t.Fatalf("the registration: %v", err)
+				}
+				if got := storedRecord(t, known, sessionID); !slices.Equal(got.Topics, topics) {
+					t.Errorf("the registration over the emptied record, its copy behind, left %v; want %v", got.Topics, topics)
+				}
+				return
+			}
+			registered := storedRevision(t, known, sessionID)
+			calls := 0
+			err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+				calls++
+				if calls > 1 {
+					return topics, true, nil
+				}
+				admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.wroteRow {
+					admission = admission.WroteRow()
+				}
+				if err := known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
+					t.Fatalf("the later registration: %v", err)
+				}
+				if !row.wroteRow {
+					if revision := storedRevision(t, known, sessionID); revision != registered {
+						t.Errorf("control: an unchanged registration moved the record from revision %d to %d; want no write", registered, revision)
+					}
+					return topics, true, nil
+				}
+				return nil, true, nil
+			}, nil)
+			if err != nil {
+				t.Fatalf("the reconcile: %v", err)
+			}
+			if got := storedRecord(t, known, sessionID); !slices.Equal(got.Topics, topics) {
+				t.Errorf("after the later registration re-added %v the record holds %v; want them, since the reconcile's write over the earlier revision must not land", topics, got.Topics)
+			}
+		})
+	}
+}
+
+func storedRevision(t *testing.T, known *KnownSessions, sessionID string) uint64 {
+	t.Helper()
+	entry, err := known.watch().KV().Get(sessionID)
+	if err != nil {
+		t.Fatalf("read %s's record: %v", sessionID, err)
+	}
+	return entry.Revision()
 }

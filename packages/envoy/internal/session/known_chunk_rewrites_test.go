@@ -55,7 +55,7 @@ func newRewriteRig(t *testing.T) rewriteRig {
 func (r rewriteRig) rewrite(t *testing.T, n, want int) {
 	t.Helper()
 	r.clock.set(r.clock.Now().Add(KnownSessionRefreshAge))
-	if err := r.known.RecordWithin(testwait.Context(t), r.record, registrationNaming(), false, nil); err != nil {
+	if err := register(t, r.known, r.record); err != nil {
 		t.Fatalf("rewrite %d: %v", n, err)
 	}
 	due := testwait.Until(t, fmt.Sprintf("the watcher to deliver the deletes of the %d chunks rewrite %d replaced", r.chunks, n), func() (int, bool) {

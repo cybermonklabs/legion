@@ -82,7 +82,7 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 			if err := known.RecordRegistrationWithin(ctx, admission, record, nil); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				t.Fatalf("a registration's write over the lost bucket = %v, want %v", err, session.ErrKnownSessionsUnavailable)
 			}
-			if err := known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: record.Topics}, session.SessionEntry{}, false, nil); err != nil {
+			if err := reconcileKnown(ctx, known, record.SessionID, record.Topics, session.SessionEntry{}, false); err != nil {
 				t.Fatalf("an interest change's write over the lost bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 			}
 			if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {

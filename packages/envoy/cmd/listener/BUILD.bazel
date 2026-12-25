@@ -771,6 +771,7 @@ go_test(
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "registration_memory_test.go",
+        "registration_reconcile_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_detach_wait_test.go",

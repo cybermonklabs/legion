@@ -111,7 +111,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	const denied = "ses_denied_bucket"
 	topic := "notifications.team.deploy-squad"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}, registrationNaming(), false, nil); err != nil {
+	if err := reconcileTo(context.Background(), known, denied, []string{topic}); err != nil {
 		t.Fatalf("RecordWithin over a bucket that is not open: %v, want nil", err)
 	}
 	if record, ok := known.Get(denied); ok {

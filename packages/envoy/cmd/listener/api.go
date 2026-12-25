@@ -1725,7 +1725,7 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 	return row
 }
 
-func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string, tookTopic bool) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions) http.HandlerFunc {
+func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string, rowChanged bool) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -1825,7 +1825,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				return
 			}
 			if removed != nil {
-				if err := removed(ctx, sessionID, removal.TookTopic); err != nil {
+				if err := removed(ctx, sessionID, removalChangedRow(removal)); err != nil {
 					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 					return
 				}
@@ -3335,6 +3335,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey, ProofHash: proofHash,
 			Scope: session.NewKnownScope(principal, projects),
 		}
+		if registered.rowRevision != registered.plan.Revision {
+			admission = admission.WroteRow()
+		}
 		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
@@ -3549,26 +3552,6 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	switch {
 	case err == nil:
-		if d.known != nil && !admission.Found() {
-			followCtx, cancelFollow := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
-			defer cancelFollow()
-			if followErr := followRowAfterFirstRecord(followCtx, d, record); followErr != nil {
-				logger.Warn("listener could not take the topics its interest row lost off a first registration's known-session record; the registration is refused with the store's answer",
-					slog.String("session_id", record.SessionID), slog.String("error", followErr.Error()))
-				d.registrationRefusals.writeStoreError(followCtx, w, r, refusedAnswerStoreError, followErr, http.StatusServiceUnavailable)
-				return false
-			}
-		}
-		if d.known != nil && record.KeyThumbprint != "" {
-			bucketCtx, cancelBucket := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordLeaderRead)
-			bucket := d.known.RegistrationBucket(bucketCtx, admission)
-			cancelBucket()
-			if bucket != "" {
-				answer.RegistrationProof = proof
-				answer.RegistrationProofRevision = new(admission.Revision())
-				answer.RegistrationProofBucket = bucket
-			}
-		}
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
@@ -3587,6 +3570,28 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		d.registrationRefusals.writeStoreError(answered, w, r, refusedAnswerStoreError, err, http.StatusServiceUnavailable)
 		return false
 	}
+	if d.known != nil && (err == nil || errors.Is(err, session.ErrRecordStands)) {
+		reconcileCtx, cancelReconcile := d.clk().WithDeadline(r.Context(), final)
+		reconciled := reconcileRegisteredTopics(reconcileCtx, d, record.SessionID, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+		cancelReconcile()
+		if reconciled != nil {
+			logger.Warn("listener could not reconcile the known-session record's topics with the session's interest row; the registration is refused with the retryable 503",
+				slog.String("session_id", record.SessionID), slog.String("error", reconciled.Error()))
+			w.Header().Set("Retry-After", "1")
+			d.registrationRefusals.writeError(w, r, refusedAnswerStoreError, http.StatusServiceUnavailable, reconciled.Error())
+			return false
+		}
+	}
+	if err == nil && d.known != nil && record.KeyThumbprint != "" {
+		bucketCtx, cancelBucket := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordLeaderRead)
+		bucket := d.known.RegistrationBucket(bucketCtx, admission)
+		cancelBucket()
+		if bucket != "" {
+			answer.RegistrationProof = proof
+			answer.RegistrationProofRevision = new(admission.Revision())
+			answer.RegistrationProofBucket = bucket
+		}
+	}
 	notice.answeredOK()
 	move.answeredOK()
 	if answer.RegistrationProof != "" {
@@ -3596,20 +3601,6 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
 	return err == nil && d.known != nil
-}
-
-func followRowAfterFirstRecord(ctx context.Context, d *listenerDeps, record session.KnownSession) error {
-	row, _, err := d.registry.FromLeader(ctx, record.SessionID)
-	switch {
-	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest):
-		return nil
-	case err != nil:
-		return err
-	case !slices.ContainsFunc(record.Topics, func(topic string) bool { return !slices.Contains(row.Topics, topic) }):
-		return nil
-	}
-	entry, _ := d.sessions.Get(record.SessionID)
-	return d.known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: row.Topics}, entry, true, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 }
 
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
@@ -3656,7 +3647,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// the record with no topics, so the retry removes nothing more from it and answers 200
 		// once its own filter update is answered; one that goes unanswered again is the same
 		// 503.
-		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), removal.TookTopic, logger)
+		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), removalChangedRow(removal), logger)
 		err = d.consumers.refollow(ctx, d, body.SessionID)
 		if d.beforeUnsubscribeAnswer != nil {
 			d.beforeUnsubscribeAnswer(body.SessionID)
@@ -3681,8 +3672,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
 	v1.HandleFunc("/v1/legion/projects/", legionProjectHandler(d, logger))
 
-	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string, tookTopic bool) error {
-		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), tookTopic, logger)
+	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string, rowChanged bool) error {
+		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), rowChanged, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known))
 	v1.Handle("/v1/sessions", sessionsHandler(d))

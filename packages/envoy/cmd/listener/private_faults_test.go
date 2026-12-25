@@ -776,21 +776,16 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				deleteRow(t, rig)
 			}
 			var lost atomic.Bool
-			if late {
-				holdInterestCopyBy(t, rig.harness.registry, sessionID, func(int32) (natsgo.KeyValueEntry, error) {
-					if lost.CompareAndSwap(false, true) {
-						deleteRow(t, rig)
-					}
-					return nil, natsgo.ErrKeyNotFound
-				})
-			}
 			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
 				generation := rig.deps.consumers.registrations.begin(sessionID)
 				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
+				if late && lost.CompareAndSwap(false, true) {
+					deleteRow(t, rig)
+				}
 			})
 			requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration refused while its listener's session cache misses")
 			if late && !lost.Load() {
-				t.Error("the cold-cache refusal returned before its record stage read the interest row, so no late deletion or ordered judgement ran")
+				t.Error("the cold-cache refusal made no leader read of the row, so no deletion ran before its record stage's leader read and no ordered judgement ran")
 			}
 			if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
 				t.Errorf("the refusal changed the filter to %v, want %v", got, beforeFilter)
@@ -933,31 +928,26 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	t.Run("record_read_unanswered_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, true, public)
-		var gets *atomic.Int32
+		var reads *atomic.Int32
 		rig.deps.consumers.afterFilterUpdate = func() {
-			if gets == nil {
-				gets = holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
-					if n == 1 {
-						return nil, nil
-					}
-					return nil, natsgo.ErrTimeout
-				})
+			if reads == nil {
+				reads = failLeaderReadsAfter(t, rig.harness.registry, sessionID, 0)
 			}
 		}
 		refused := refuse(t, rig, token)
 		rig.deps.consumers.afterFilterUpdate = nil
 		retryable(t, refused, logs, "write the known-session record's topics")
-		if gets == nil || gets.Load() < 2 {
-			t.Fatalf("UNKNOWN: the record write's read of the row never failed, so the case tests nothing")
+		if reads == nil || reads.Load() < 1 {
+			t.Fatalf("UNKNOWN: the record write's leader read of the row never failed, so the case tests nothing")
 		}
 	})
 	t.Run("record_read_unanswered_no_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, false, public)
-		gets := holdInterestCopyBy(t, rig.harness.registry, sessionID, func(int32) (natsgo.KeyValueEntry, error) { return nil, natsgo.ErrTimeout })
+		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
 		retryable(t, refuse(t, rig, token), logs, "write the known-session record's topics")
-		if gets.Load() == 0 {
-			t.Fatalf("UNKNOWN: the record write made no direct read of the row, so the case tests nothing")
+		if reads.Load() < 2 {
+			t.Fatalf("UNKNOWN: the record write made no leader read of the row after the refusal's own, so the case tests nothing")
 		}
 	})
 	copyMisses := func(t *testing.T, consumer bool) {
@@ -984,8 +974,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		refused := refuse(t, rig, token)
 		rig.deps.consumers.afterFilterUpdate = nil
 		requireStatus(t, refused, http.StatusForbidden, "the registration refused while a copy misses the row the leader holds")
-		if gets == nil || gets.Load() < reads {
-			t.Fatalf("UNKNOWN: the record write's direct read of the row never reached the copy that misses it, so the case tests nothing")
+		if gets != nil && gets.Load() >= reads {
+			t.Errorf("the record write read the row from the copy that misses it (%d direct reads); want it read from the bucket's leader alone", gets.Load())
 		}
 		if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
 			t.Errorf("after the refusal while a copy missed the row the known-session record names %v, want %s gone and %s kept, as the leader's row holds them", got, stored, public)
