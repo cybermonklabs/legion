@@ -77,7 +77,7 @@ func (s *labelStand) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func labelRig(t *testing.T) (*accountsessiontest.Rig, *labelStand, *brokertokens.Client) {
 	t.Helper()
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 	stand := &labelStand{rig: rig, labels: map[string][]string{"acme/widgets/issues/7": {"priority"}}}
 	rig.Upstream("api.github.test", stand)
 	return rig, stand, rigBroker(t, rig)
@@ -86,7 +86,7 @@ func labelRig(t *testing.T) (*accountsessiontest.Rig, *labelStand, *brokertokens
 func rigBroker(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 	t.Helper()
 	return brokerOf(t, bootConfig{MergeBotBroker: brokertokens.Config{
-		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: exampleBrokerServiceAccount, IAMCredentialsURL: rig.IAMURL,
 	}})
 }
 
@@ -193,12 +193,12 @@ func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
 // credential was taken out of it, so the proxy's echo reached it.
 func TestMergeWindowLabelWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 	proxy := &echoingProxy{seen: map[string]bool{}}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	broker := brokerOf(t, bootConfig{MergeBotBroker: brokertokens.Config{
-		BrokerURL: rig.BrokerURL, ProxyURL: server.URL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+		BrokerURL: rig.BrokerURL, ProxyURL: server.URL, CAFile: rig.CAFile, Account: exampleBrokerServiceAccount, IAMCredentialsURL: rig.IAMURL,
 	}})
 	labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "http://"+brokerGitHubHost, nil)
 	if err != nil {

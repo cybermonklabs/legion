@@ -35,13 +35,15 @@ const brokerBotRepo = "cybermonklabs/legion"
 
 const brokerGitHubHost = "api.github.test"
 
+const exampleBrokerServiceAccount = "merge-writer@example-project.iam.gserviceaccount.com"
+
 func brokerBoot(rig *accountsessiontest.Rig, mode string) bootConfig {
 	return bootConfig{
 		GitHubAPIBase:      "https://" + brokerGitHubHost,
 		MergeBotModes:      mergebot.Modes{brokerBotRepo: mode},
 		MergeBotGroupSizes: mergebot.GroupSizes{brokerBotRepo: 4},
 		MergeBotBroker: brokertokens.Config{
-			BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+			BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: exampleBrokerServiceAccount, IAMCredentialsURL: rig.IAMURL,
 		},
 	}
 }
@@ -110,8 +112,30 @@ func (g *brokerGitHub) last() brokerCall {
 	return g.calls[len(g.calls)-1]
 }
 
+func TestMergeBotBrokerAccountReachesTheSession(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
+	boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+		"DISPATCH_BROKER_URL":             rig.BrokerURL,
+		"DISPATCH_BROKER_PROXY_URL":       rig.ProxyURL,
+		"DISPATCH_BROKER_CA_FILE":         rig.CAFile,
+		"DISPATCH_BROKER_SERVICE_ACCOUNT": exampleBrokerServiceAccount,
+		"DISPATCH_TEST_HOOKS":             "1",
+		"DISPATCH_TEST_BROKER_IAM_URL":    rig.IAMURL,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := brokerOf(t, boot)
+	if broker == nil {
+		t.Fatal("a complete broker configuration opened no session")
+	}
+	if _, err := broker.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE); err != nil {
+		t.Fatal("the broker did not release the stage profile to the configured account")
+	}
+}
+
 func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 	github := newBrokerGitHub(rig)
 	boot := brokerBoot(rig, mergebot.ModeLand)
 	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
@@ -354,7 +378,7 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 	const stageRepo, landRepo = "cybermonklabs/stage-only", brokerBotRepo
 	for _, deniedOn := range []string{stageRepo, landRepo} {
 		t.Run("denied on "+deniedOn, func(t *testing.T) {
-			rig := accountsessiontest.NewRig(t, brokertokens.Account)
+			rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 			rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 				repo, _ := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -432,7 +456,7 @@ func (p *echoingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 	proxy := &echoingProxy{seen: map[string]bool{}}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
@@ -509,7 +533,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 		}
 		for _, refused := range brokertokens.Profiles {
 			t.Run(mode+"/"+refused, func(t *testing.T) {
-				rig := accountsessiontest.NewRig(t, brokertokens.Account)
+				rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 				rig.GitHub(brokerGitHubHost)
 				rig.Refuse(refused, "requester-not-listed")
 				var logged logtest.Buffer
@@ -545,7 +569,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	})
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode+" asks nothing", func(t *testing.T) {
-			rig := accountsessiontest.NewRig(t, brokertokens.Account)
+			rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 			boot := brokerBoot(rig, mode)
 			writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
@@ -556,7 +580,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 }
 
 func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleBrokerServiceAccount)
 	var connects atomic.Int64
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
@@ -579,7 +603,7 @@ func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker, err := brokertokens.New(brokertokens.Config{
-				BrokerURL: rig.BrokerURL, ProxyURL: tc.proxy, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL, Log: slog.New(slog.DiscardHandler),
+				BrokerURL: rig.BrokerURL, ProxyURL: tc.proxy, CAFile: rig.CAFile, Account: exampleBrokerServiceAccount, IAMCredentialsURL: rig.IAMURL, Log: slog.New(slog.DiscardHandler),
 			})
 			if err != nil {
 				t.Fatal(err)

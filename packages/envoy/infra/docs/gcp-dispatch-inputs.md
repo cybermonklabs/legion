@@ -86,9 +86,14 @@ GitHub's queue capacity, concurrent builds and the merge-window queue cap are se
 `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` name the secrets broker the merge bot takes its GitHub tokens from, set together or not at all.
 The component renders `brokerUrl` in `DISPATCH_BROKER_URL` and `brokerProxyUrl` in `DISPATCH_BROKER_PROXY_URL`, as given.
 It mounts the key `ca.crt` of the ConfigMap `brokerCaConfigMap` names, in Dispatch's namespace, read-only at `/etc/dispatch/broker-ca/ca.crt`, and renders that path in `DISPATCH_BROKER_CA_FILE`: the airlock authority's certificate, which the proxy's certificate for each GitHub host chains to.
-Unset is the default: the component renders none of the three and mounts nothing.
-Each URL must be an absolute http(s) URL with no user, password, query or fragment, `brokerUrl` an https URL or http on a loopback host (Dispatch sends its identity token there) with no path (Dispatch builds every broker request on it), and the ConfigMap's name a Kubernetes object name; the component refuses a partial set, either URL or the name otherwise, and the three with `clusterOnly`, naming the input and never its value.
-Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them, and Dispatch refuses to start while a profile its mode needs is not served (the merge bot site guide describes the profiles).
+The optional `brokerServiceAccount` names the Google service account that the broker already serves as `dispatch-writer`; the component renders it as `DISPATCH_BROKER_SERVICE_ACCOUNT` in the Dispatch app.
+This input grants no permissions and requires the other three broker inputs.
+With all inputs unset, the component renders no broker variables and mounts nothing.
+Each URL must be an absolute http(s) URL with no user, password, query or fragment, `brokerUrl` an https URL or http on a loopback host (Dispatch sends its identity token there) with no path, and the ConfigMap's name a Kubernetes object name.
+The component refuses a partial URL, proxy and CA set, a blank named account, or any broker input with `clusterOnly`, naming the input and never its value.
+Set `brokerServiceAccount` before updating `envoyImage` to a version that requires it.
+If `migrateStep` is on, the image's `migrate` command must recognize the new setting before it can run with it.
+Dispatch requires all four settings when the broker is configured, and will not start the merge bot in stage, drain or land mode without the broker and the profiles that mode needs.
 
 `mergeBotStacks` is an optional list of the repositories whose stack route is proven, rendered in `DISPATCH_MERGE_BOT_STACKS` as the names in their order, separated by commas.
 Until a repository is in it, land mode leaves every layer of a GitHub stack, its bottom layer included, out of its groups with the reason `stack_not_proven`; print and stage take stacks whatever it says.

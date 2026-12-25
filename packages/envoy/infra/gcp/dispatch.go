@@ -157,9 +157,10 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	BrokerUrl         string `pulumi:"brokerUrl,optional"`
-	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
-	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+	BrokerUrl            string `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl       string `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap    string `pulumi:"brokerCaConfigMap,optional"`
+	BrokerServiceAccount string `pulumi:"brokerServiceAccount,optional"`
 
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
@@ -267,6 +268,10 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.BrokerServiceAccount,
+		"Google service account Dispatch uses for the merge bot's broker session. "+
+			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
+			"Renders DISPATCH_BROKER_SERVICE_ACCOUNT in the Dispatch app container and grants no permission.")
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
 			"When true (the default when unset), the component generates the RandomPassword "+
@@ -397,6 +402,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"brokerUrl", args.BrokerUrl},
 		{"brokerProxyUrl", args.BrokerProxyUrl},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap},
+		{"brokerServiceAccount", args.BrokerServiceAccount},
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
@@ -950,6 +956,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
+		{"brokerServiceAccount", args.BrokerServiceAccount != ""},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},

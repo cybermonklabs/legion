@@ -1,11 +1,11 @@
 // Package brokertokens obtains GitHub tokens for Dispatch from the secrets broker.
 //
 // The broker serves the profiles Dispatch writes to GitHub with to one requester, dispatch-writer,
-// which it maps from the identity token of Account. Dispatch's own Kubernetes ServiceAccount may
-// mint that token at IAM Credentials and nothing else, so the token is the whole of what makes a
-// session Dispatch's. Each profile is held behind the broker's airlock proxy: a release hands over
-// a placeholder, never the token, and a GitHub call or a git push reaches GitHub only through the
-// proxy, which swaps the placeholder for the token it holds.
+// which it maps from the identity token of the configured Google service account. Dispatch's
+// Kubernetes ServiceAccount may mint that token at IAM Credentials and nothing else, so the token
+// is what makes a session Dispatch's. Each profile is held behind the broker's airlock proxy:
+// a release hands over a placeholder, never the token, and a GitHub call or a git push reaches
+// GitHub only through the proxy, which swaps the placeholder for the token it holds.
 package brokertokens
 
 import (
@@ -43,10 +43,6 @@ var Profiles = []string{
 	GITHUB_DISPATCH_CHECKS, GITHUB_MERGE_WINDOW_LABEL,
 }
 
-// Account is the service account whose identity token Dispatch trades: the broker lists it as the
-// one account of the service dispatch-writer.
-const Account = "dispatch-cipher@theorem-agent-infra.iam.gserviceaccount.com"
-
 // SessionName is the session every trade of Dispatch's names. The broker's entry for a VM service
 // fixes no session, and refuses a machine's trade that names none.
 const SessionName = "dispatch-merge-bot"
@@ -82,7 +78,9 @@ type Config struct {
 	// CAFile is DISPATCH_BROKER_CA_FILE: the airlock authority's certificate, which the proxy's
 	// certificate for each GitHub host chains to.
 	CAFile string
-	// IAMCredentialsURL is where Account's identity token is minted: Google's own when empty.
+	// Account is DISPATCH_BROKER_SERVICE_ACCOUNT, the Google account the broker serves as dispatch-writer.
+	Account string
+	// IAMCredentialsURL is where the account's identity token is minted: Google's own when empty.
 	IAMCredentialsURL string
 	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
 	HTTP *http.Client
@@ -127,7 +125,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
-		Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
+		Broker: broker, Account: strings.TrimSpace(cfg.Account), Session: SessionName, Reason: requestReason,
 		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
 	})
 	if err != nil {

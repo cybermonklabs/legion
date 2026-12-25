@@ -18,10 +18,11 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_BROKER_URL":          TestMergeBotBrokerSettings,
-	"DISPATCH_BROKER_PROXY_URL":    TestMergeBotBrokerSettings,
-	"DISPATCH_BROKER_CA_FILE":      TestMergeBotBrokerSettings,
-	"DISPATCH_TEST_BROKER_IAM_URL": TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_URL":             TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_PROXY_URL":       TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_CA_FILE":         TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_SERVICE_ACCOUNT": TestMergeBotBrokerSettings,
+	"DISPATCH_TEST_BROKER_IAM_URL":    TestMergeBotBrokerSettings,
 })
 
 func TestMergeBotBrokerSettings(t *testing.T) {
@@ -39,44 +40,57 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	for _, row := range []struct {
 		name              string
 		url, proxy, file  string
+		account           string
 		iam               string
 		hooks             bool
 		want              brokertokens.Config
 		refusal, withheld string
 	}{
 		{name: "unset"},
-		{name: "all three", url: brokerURL + "/", proxy: proxyURL, file: ca,
-			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca}},
+		{name: "all four", url: brokerURL + "/", proxy: proxyURL, file: ca, account: " " + exampleBrokerServiceAccount + " ",
+			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca, Account: exampleBrokerServiceAccount}},
+		{name: "the account omitted", url: brokerURL, proxy: proxyURL, file: ca,
+			refusal: "DISPATCH_BROKER_SERVICE_ACCOUNT is unset"},
+		{name: "the account is only whitespace", url: brokerURL, proxy: proxyURL, file: ca, account: " \t ",
+			refusal: "DISPATCH_BROKER_SERVICE_ACCOUNT is unset"},
+		{name: "the account alone", account: exampleBrokerServiceAccount,
+			refusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are unset", withheld: exampleBrokerServiceAccount},
 		{name: "the broker alone", url: brokerURL,
-			refusal: "DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are unset"},
+			refusal: "DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE and DISPATCH_BROKER_SERVICE_ACCOUNT are unset"},
 		{name: "the certificate alone", file: ca,
-			refusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL are unset"},
-		{name: "a broker URL with a password", url: "https://user:hunter2-broker@secrets.internal.example", proxy: proxyURL, file: ca,
+			refusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_SERVICE_ACCOUNT are unset"},
+		{name: "a broker URL with a password", url: "https://user:hunter2-broker@secrets.internal.example", proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount,
 			refusal: "DISPATCH_BROKER_URL", withheld: "hunter2-broker"},
-		{name: "a proxy URL that is no http(s) URL", url: brokerURL, proxy: "socks5://secrets.internal.example:1080", file: ca,
+		{name: "a proxy URL that is no http(s) URL", url: brokerURL, proxy: "socks5://secrets.internal.example:1080", file: ca, account: exampleBrokerServiceAccount,
 			refusal: "DISPATCH_BROKER_PROXY_URL"},
-		{name: "a plain-http broker on the network", url: "http://secrets.example", proxy: proxyURL, file: ca,
+		{name: "a plain-http broker on the network", url: "http://secrets.example", proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount,
 			refusal: "DISPATCH_BROKER_URL must be an https URL, or http on a loopback host"},
-		{name: "a plain-http broker on loopback", url: "http://127.0.0.1:8443", proxy: proxyURL, file: ca,
-			want: brokertokens.Config{BrokerURL: "http://127.0.0.1:8443", ProxyURL: proxyURL, CAFile: ca}},
-		{name: "a broker URL with a path", url: "https://secrets.example/v1", proxy: proxyURL, file: ca,
+		{name: "a plain-http broker on loopback", url: "http://127.0.0.1:8443", proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount,
+			want: brokertokens.Config{BrokerURL: "http://127.0.0.1:8443", ProxyURL: proxyURL, CAFile: ca, Account: exampleBrokerServiceAccount}},
+		{name: "a broker URL with a path", url: "https://secrets.example/v1", proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount,
 			refusal: "expected an absolute http(s) URL with no path"},
-		{name: "a broker URL with a trailing slash", url: brokerURL + "/", proxy: proxyURL, file: ca,
-			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca}},
-		{name: "a certificate file with no certificate", url: brokerURL, proxy: proxyURL, file: empty,
+		{name: "a broker URL with a trailing slash", url: brokerURL + "/", proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount,
+			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca, Account: exampleBrokerServiceAccount}},
+		{name: "a certificate file with no certificate", url: brokerURL, proxy: proxyURL, file: empty, account: exampleBrokerServiceAccount,
 			refusal: "DISPATCH_BROKER_CA_FILE holds no PEM certificate"},
-		{name: "a certificate file that is not there", url: brokerURL, proxy: proxyURL, file: filepath.Join(dir, "missing.crt"),
+		{name: "a certificate file that is not there", url: brokerURL, proxy: proxyURL, file: filepath.Join(dir, "missing.crt"), account: exampleBrokerServiceAccount,
 			refusal: "DISPATCH_BROKER_CA_FILE cannot be read", withheld: "missing.crt"},
-		{name: "a stand-in IAM under the test hooks", url: brokerURL, proxy: proxyURL, file: ca, iam: iamURL, hooks: true,
-			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca, IAMCredentialsURL: iamURL}},
-		{name: "a stand-in IAM without the test hooks", url: brokerURL, proxy: proxyURL, file: ca, iam: iamURL,
+		{name: "a stand-in IAM under the test hooks", url: brokerURL, proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount, iam: iamURL, hooks: true,
+			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca, Account: exampleBrokerServiceAccount, IAMCredentialsURL: iamURL}},
+		{name: "a stand-in IAM without the test hooks", url: brokerURL, proxy: proxyURL, file: ca, account: exampleBrokerServiceAccount, iam: iamURL,
 			refusal: "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BROKER_IAM_URL"},
 		{name: "a stand-in IAM beside no broker", iam: iamURL, hooks: true,
 			refusal: "DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{}
-			for name, value := range map[string]string{"DISPATCH_BROKER_URL": row.url, "DISPATCH_BROKER_PROXY_URL": row.proxy, "DISPATCH_BROKER_CA_FILE": row.file, "DISPATCH_TEST_BROKER_IAM_URL": row.iam} {
+			for name, value := range map[string]string{
+				"DISPATCH_BROKER_URL":             row.url,
+				"DISPATCH_BROKER_PROXY_URL":       row.proxy,
+				"DISPATCH_BROKER_CA_FILE":         row.file,
+				"DISPATCH_BROKER_SERVICE_ACCOUNT": row.account,
+				"DISPATCH_TEST_BROKER_IAM_URL":    row.iam,
+			} {
 				if value != "" {
 					env[name] = value
 				}
