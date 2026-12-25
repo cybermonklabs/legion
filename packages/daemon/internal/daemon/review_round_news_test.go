@@ -9,11 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -65,109 +63,6 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) 
 		t.Fatalf("send the reviewer's held task again: %v", err)
 	}
 	wantRoundLast(t, "the reviewer's task sent again", resent, own, round)
-}
-
-func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		reviewed  string
-		submitted bool
-		want      string
-	}{
-		{name: "a reviewed commit", reviewed: roundNewsHead, submitted: true, want: roundNewsHead},
-		{name: "an unproven commit", reviewed: roundNewsHead},
-		{name: "no reviewed commit"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newNewsReconcileRig(t)
-			r.told(reconcileRoot, record.AudienceHolder, 4)
-			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
-			at := time.Now().UTC().Add(-time.Minute)
-			var run record.Run
-			submitted := &record.SubmittedReview{
-				Request: strings.Repeat("a", 64), Issue: reconcileRoot, Repo: "acme/widgets", Number: 42,
-				Head: roundNewsHead, Event: record.ReviewApprove, Claim: token, Session: "ses", Entry: 2,
-				ReviewID: 1, RecordedAt: at.Add(time.Second), SubmittedAt: at.Add(2 * time.Second),
-			}
-			r.inTx(func(tx pgx.Tx) error {
-				var err error
-				run, err = recordtest.SeedEntry(r.ctx, tx, r.records, reconcileRoot, claim.RoleReviewer,
-					record.RunEntry{Entry: 2, Task: "Review the previous change."}, at)
-				if err != nil {
-					return err
-				}
-				if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer,
-					Claim: token, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(), ReviewedHead: tc.reviewed}); err != nil {
-					return err
-				}
-				if err := r.records.PutPullRequest(r.ctx, tx, record.PullRequest{Issue: reconcileRoot, Repo: "acme/widgets", Number: 42,
-					Branch: claim.IssueBranch(reconcileRoot), HeadSHA: roundNewsHead, State: record.PullRequestOpen}); err != nil {
-					return err
-				}
-				if tc.submitted {
-					return r.records.PutSubmittedReview(r.ctx, tx, *submitted)
-				}
-				return nil
-			})
-			if tc.reviewed != "" {
-				fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: submitted.ReviewID,
-					State: "APPROVED", CommitID: submitted.Head, HeadSHA: submitted.Head, Author: reviewReadApp,
-					Body: "Approved.", SubmittedAt: submitted.SubmittedAt}
-				if tc.submitted {
-					fact.Submitted = submitted
-				}
-				engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
-				result, err := intake.ApplyFact(r.ctx, r.pool, "test", "review:entry-2", fact, engine)
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("apply the review: %+v, %v", result.Refusal, err)
-				}
-			}
-			r.inTx(func(tx pgx.Tx) error {
-				rows, err := r.records.Phases(r.ctx, tx, reconcileRoot)
-				if err != nil {
-					return err
-				}
-				row, _ := record.StepRowOf(rows, claim.RoleReviewer, run.Ref.Task().String(), run.Ref.Position())
-				if got := row.Reviews[token]; tc.submitted && got != (record.ReviewRead{Head: roundNewsHead, Entry: 2}) {
-					t.Fatalf("the submitted review's recorded history = %+v, want its head and entry 2", got)
-				}
-				if !tc.submitted && len(row.Reviews) != 0 {
-					t.Fatalf("a review without submission provenance recorded history: %+v", row.Reviews)
-				}
-				if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, tc.reviewed); err != nil {
-					return err
-				}
-				kept := run.Kept
-				started := at.Add(time.Minute)
-				_, err = r.records.StartRun(r.ctx, tx, run.Ref.Task(), run.Ref.Place().TaskPlace(),
-					record.RunStart{Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 3, Task: "Review the change."},
-						Record: func(ref record.StepRef) record.StepRecord {
-							kept.ID, kept.StartedAt = workflow.StepID(reconcileRoot, 1, ref.Place(), ref.Starts()), &started
-							return kept
-						}})
-				return err
-			})
-			if err := r.reconcile(0); err != nil {
-				t.Fatalf("reconcile the tree's news: %v", err)
-			}
-			starts := r.newsStarts()
-			if got := startsTo(starts); len(got) != 1 || got[0] != reconcileRoot+"/reviewer@reviewing" {
-				t.Fatalf("the news-only starts = %v, want the reviewer's", got)
-			}
-
-			machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
-			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-				t.Fatalf("run the news-only start: %v", err)
-			}
-			task, _ := pendingNews(t, machine)
-			if pending := machine.Claim().Pending; !pending.NewsOnly || !pending.RoundNamed {
-				t.Fatalf("the reviewer holds %+v, want a task of news alone that says it names its round", pending)
-			}
-			wantRoundLast(t, "the reviewer's news-only task", task, "", reviewround.RoundSentence(tc.want))
-		})
-	}
 }
 
 const reviewStepRole claim.Role = "critic"

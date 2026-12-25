@@ -3,9 +3,7 @@ package admit
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
@@ -101,37 +99,4 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 		testProject, rmImplementing).Scan(&endedAtBoot); err != nil || !endedAtBoot {
 		t.Fatalf("pre-record end observed at first boot: got %t (%v), want true", endedAtBoot, err)
 	}
-}
-
-func TestFlowUnseededRunStaysUnseededOnNextChange(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Verifying, "testing", 1))
-	mnwSnapshot(t, pool, mnwRoot)
-	mnwGate(t, pool, mnwRoot)
-	seedLifecycle(t, pool, mnwRoot)
-	ctx := t.Context()
-	if _, err := applyRankedFact(t, ctx, pool, "daemon", "first-flow-boot", intake.DaemonBooted{Boot: 1}, admission.engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	assertUnseeded := func(when string) {
-		t.Helper()
-		var marked bool
-		var runs int
-		err := pool.QueryRow(ctx, `select
-			exists (select 1 from flow_unseeded where project=$1 and issue=$2),
-			(select count(*) from flow_runs where project=$1 and issue=$2)`, testProject, mnwRoot).Scan(&marked, &runs)
-		if err != nil || !marked || runs != 0 {
-			t.Fatalf("%s: got unseeded=%t and %d flow rows (%v), want an unseeded run and no flow row", when, marked, runs, err)
-		}
-	}
-	assertUnseeded("first boot")
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "controller"))
-	mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, claim.RoleController)
-	tick(t, pool, admission, "promote-next-change")
-	if got := issue(t, pool, mnwRoot); got.Phase != phase.Planning || !holdsSlot(t, pool, mnwRoot) {
-		t.Fatalf("next change did not promote into planning with a slot: %+v", got)
-	}
-	assertUnseeded("after promoting generation two")
 }

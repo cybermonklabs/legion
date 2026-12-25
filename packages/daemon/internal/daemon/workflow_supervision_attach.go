@@ -53,7 +53,6 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
-	runner.closeReadClock = w.clockNow
 	if w.taskIssues != nil {
 		runner.readAffectedIssue = w.readAffectedTaskIssue
 	}
@@ -80,10 +79,10 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.completeReport = api.NewReportCompleter(api.Options{
 		Pool: w.pool, Record: w.records, Handlers: w.handlers,
 		Project: w.projectID, Completions: w.runner,
-		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
+		Tokens: w.apps, GitHubAPI: w.githubAPI, Log: w.log,
 		Stopping:          supervision.stopping,
 		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
-		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
+		WorkingCopyArg: w.engine.WorkingCopyArg,
 	})
 	w.outbox.readRunReport = w.readRunReport
 	w.outbox.prepareReport = w.prepareReport
@@ -92,15 +91,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
-	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
-	w.outbox.followHead = w.followHead
-	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
-	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
-	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
-	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)

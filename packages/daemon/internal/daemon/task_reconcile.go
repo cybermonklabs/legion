@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -387,6 +389,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
+	if err := w.closeDelivered(ctx, snapshot); err != nil {
+		return err
+	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -481,4 +486,50 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
 	})
 	return err
+}
+
+func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
+	if !snapshot.Open || snapshot.Status == record.DoneStatus || len(snapshot.Tasks) == 0 || len(snapshot.PullRequests) == 0 {
+		return false
+	}
+	attempts := make(map[string]dispatch.WorkflowAttempt, len(snapshot.Attempts))
+	for _, attempt := range snapshot.Attempts {
+		attempts[attempt.ID] = attempt
+	}
+	delivered := false
+	for _, slot := range snapshot.Tasks {
+		if slot.Cancelled {
+			continue
+		}
+		attempt, held := attempts[slot.Attempt]
+		if !held || !attempt.Delivered && !attempt.PassStands {
+			return false
+		}
+		delivered = delivered || attempt.Delivered
+	}
+	for _, pull := range snapshot.PullRequests {
+		if pull.State != "merged" || !pull.Protected {
+			return false
+		}
+	}
+	for _, set := range snapshot.Checks {
+		if !set.Current {
+			continue
+		}
+		for _, check := range set.Checks {
+			if check.State != "yes" {
+				return false
+			}
+		}
+	}
+	return delivered
+}
+
+func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if w.engine == nil || !closesDelivered(snapshot) {
+		return nil
+	}
+	return store.TransactScoped(ctx, w.pool, "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
+	})
 }

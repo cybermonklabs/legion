@@ -157,8 +157,8 @@ business.
    look; after that the agent names its own next look on each `pending` report, and nothing a
    deployment publishes wakes it. A project that sets `off` opens no check.
 8. The coordinator closes the issue when each check of its Verification document passes, with its
-   production check: it is Done. A check that fails after the merge starts the next change of the
-   same issue. Repository work needs a new pull request on the same branch.
+   production check: it is Done. A check that fails after the merge is a defect Dispatch records,
+   and the architect plans a new task of the same issue. Repository work needs a new pull request on the same branch.
    A change with no own pull request and only an external record corrected can use
    [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 

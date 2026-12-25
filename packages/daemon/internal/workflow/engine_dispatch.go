@@ -52,9 +52,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
-		return intake.Result{}, err
-	}
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
@@ -66,14 +63,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
-		return intake.Result{}, err
-	}
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links)
 		if err != nil || moved {
 			return intake.Result{}, err
 		}
@@ -95,9 +86,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
-		return intake.Result{}, err
-	}
 	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
 		return intake.Result{}, err
 	}
@@ -105,35 +93,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
-		if issue.Phase == phase.Done {
-			if kept, err := e.closedHistoryMove(ctx, tx, *issue, fact); err != nil || kept {
-				return intake.Result{}, err
-			}
-		}
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus {
-			switch {
-			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
-					return intake.Result{}, err
-				}
-			case issue.Phase == phase.Done:
-				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
-					return intake.Result{}, err
-				}
-			}
-			if closedAgain {
-				return intake.Result{}, nil
-			}
+		if fact.Status == record.DoneStatus && closedAgain {
+			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
-	}
-	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
-		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
-			return intake.Result{}, err
-		}
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -173,32 +139,6 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	controller := controllerStatusWrite(fact)
-	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
-		return false, nil
-	}
-	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus {
-		var err error
-		if controller {
-			waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		} else {
-			waits, err = e.closesByChecks(ctx, tx, issue)
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	if !waits {
-		return false, nil
-	}
-	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-		return false, err
-	}
-	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
-}
-
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
 }
@@ -228,7 +168,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 			return false, err
 		}
-		return true, e.askCloseRead(ctx, tx, issue)
+		return true, nil
 	}
 	return false, nil
 }
@@ -326,17 +266,6 @@ func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
 		}
 	}
 	return false
-}
-
-func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	recordedParent := ""
-	if issue.Parent != nil {
-		recordedParent = *issue.Parent
-	}
-	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
-		return e.askAncestorsRead(ctx, tx, issue)
-	}
-	return nil
 }
 
 func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {

@@ -3,7 +3,9 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -168,4 +170,19 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+func logLines(t *testing.T, logged *bytes.Buffer, level slog.Level, text string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+		if entry["level"] == level.String() && strings.Contains(entry["msg"].(string), text) {
+			lines = append(lines, entry)
+		}
+	}
+	return lines
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -33,7 +32,6 @@ type completionWork struct {
 	tokens           appauth.Source
 	serving          func(ghrepo.Repository) ghrepo.Repository
 	githubAPI        string
-	streamPoint      func(context.Context) (intake.StreamPoint, error)
 	workingCopyArg   func(record.Issue, string) string
 	waitForRequester func(context.Context, intake.Fact)
 	handoffCompleted func(string, string)
@@ -62,8 +60,8 @@ func reportWork(opts Options) completionWork {
 	return completionWork{
 		completionLocation: completionLocation{pool: opts.Pool, records: opts.Record, project: opts.Project, renames: opts.RepositoryRenames},
 		handlers:           opts.Handlers, completions: opts.Completions, tokens: opts.Tokens,
-		serving:   opts.Serving,
-		githubAPI: opts.GitHubAPI, streamPoint: opts.StreamPoint,
+		serving:        opts.Serving,
+		githubAPI:      opts.GitHubAPI,
 		workingCopyArg: opts.WorkingCopyArg, handoffCompleted: opts.HandoffCompleted,
 		now: opts.Now, log: cmp.Or(opts.Log, slog.Default()),
 		stopping: cmp.Or(opts.Stopping, context.Background()),
@@ -89,18 +87,11 @@ func retryingCompletion(status int, code, message string) *completionProblem {
 
 func (p *completionProblem) Error() string { return p.refusal.Code + ": " + p.refusal.Message }
 
-func (p *completionWork) completionEvidence(ctx context.Context, position completionPosition, req HandoffCompleteRequest, role claim.Role, eventID string, exactHead bool) (bool, *completionProblem) {
-	if role != claim.RoleImplementer || position.phase != phase.Implementing || position.lingers || req.Report == "" {
-		return false, nil
-	}
-	return p.implementationPullRequest(ctx, position, req.Commit, eventID, exactHead)
-}
-
-func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, githubUnread bool, receivedAt time.Time) intake.HandoffComplete {
+func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, receivedAt time.Time) intake.HandoffComplete {
 	issue := position.issue
 	return intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task, Place: position.runStep(),
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread, Report: req.Report,
+		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, Report: req.Report,
 		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, Received: receivedAt}
 }
 

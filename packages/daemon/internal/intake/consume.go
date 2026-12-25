@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -21,14 +20,10 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsversion"
-	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -57,20 +52,11 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 }
 
 type ConsumerSpec struct {
-	Project      string
-	Repositories []ghrepo.Repository
+	Project string
 
 	RankWatch func(key string, blockers []string) bool
 
-	Renames ghrepo.Renames
-
-	WatchedWorkflows []config.WatchedWorkflow
-	watched          watchedRuns
-
-	Alerts *alertline.Route
-
-	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
-	AckWait            time.Duration
+	AckWait time.Duration
 
 	NakDelay    time.Duration
 	NakDelayCap time.Duration
@@ -86,14 +72,11 @@ type ConsumerSpec struct {
 
 	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
-	GitHubGap    func(context.Context) error
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
 
 	Clock Clock
-
-	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
 
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
 
@@ -102,8 +85,6 @@ type ConsumerSpec struct {
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
-
-	KeptSweepTicks <-chan time.Time
 
 	Names consumernames.Mode
 
@@ -126,13 +107,12 @@ type Consumers struct {
 	stream          jetstream.Stream
 	dispatch        jetstream.Consumer
 	dispatchStarted jetstream.ConsumeContext
-	github          jetstream.Consumer
 
 	wake jetstream.Consumer
 
 	names consumerNaming
 
-	progress struct{ dispatch, github, wake *consumerProgress }
+	progress struct{ dispatch, wake *consumerProgress }
 
 	maxAge time.Duration
 
@@ -140,13 +120,11 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
-	mu    sync.Mutex
-	repos []ghrepo.Repository
-	links *linkIndex
+	mu sync.Mutex
 }
 
 type consumerNaming interface {
-	open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error)
+	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	watch(ctx context.Context) error
 	close()
@@ -177,8 +155,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, err
 	}
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
-		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery,
-		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), names: names}
+		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery, names: names}
 	opened := false
 	defer func() {
 		if !opened {
@@ -189,10 +166,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec, nil))
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
-	}
-	consumers.github, err = names.open(ctx, githubConsumerConfig(spec, spec.Repositories), true)
-	if err != nil {
-		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
 	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
 		Durable:       WakeConsumerName(spec.Project),
@@ -205,7 +178,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	now := spec.Clock.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
-	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -256,7 +228,7 @@ func (c *Consumers) Close() {
 }
 
 func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	return c.names.open(ctx, config, false)
+	return c.names.open(ctx, config)
 }
 
 func (c *Consumers) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -324,45 +296,11 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	return nil
 }
 
-func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
-	watched := spec.watched.filters(repositories)
-	filters := watched
-	if len(repositories) > 0 || len(watched) == 0 {
-		filters = append(githubFilters(repositories), watched...)
-	}
-	return jetstream.ConsumerConfig{
-		Durable:        githubConsumerName(spec.Project),
-		FilterSubjects: filters,
-		AckPolicy:      jetstream.AckExplicitPolicy,
-		AckWait:        spec.AckWait,
-	}
-}
-
-func (c *Consumers) SetRepositories(ctx context.Context, repositories []ghrepo.Repository) error {
-	if slices.ContainsFunc(repositories, ghrepo.Repository.IsZero) {
-		return fmt.Errorf("GitHub intake cannot hear a zero repository")
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	github, err := c.open(ctx, githubConsumerConfig(c.spec, repositories))
-	if err != nil {
-		return fmt.Errorf("update the GitHub durable consumer's repositories: %w", err)
-	}
-	c.repos, c.github = slices.Clone(repositories), github
-	return nil
-}
-
-func (c *Consumers) repositories() []ghrepo.Repository {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.repos
-}
-
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
+	return Records{Pool: c.pool, Spec: c.spec}
 }
 
-func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
+func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	existing, err := stream.Consumer(ctx, config.Durable)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
@@ -370,39 +308,9 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	if err != nil {
 		return nil, err
 	}
-	if checkExistingGap && spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
-		if err := recoverExistingGitHubGap(ctx, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
-			return nil, err
-		}
-	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
-}
-
-func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
-	position, stored, err := storedStreamTime(ctx, pool, durable)
-	if err != nil {
-		return err
-	}
-	fresh, err := js.Stream(ctx, notificationStream)
-	if err != nil {
-		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
-	}
-	retained := fresh.CachedInfo().State
-	floor := info.AckFloor.Stream
-	if start := info.Config.OptStartSeq; start > 0 && start-1 > floor {
-		floor = start - 1
-	}
-	hasPosition := floor != 0 || !retained.FirstTime.IsZero() && info.Created.Before(retained.FirstTime)
-	pastFloor := hasPosition && retained.FirstSeq > 1 && floor < retained.FirstSeq-1
-	pastStored := stored && position.Before(retained.FirstTime.Truncate(time.Microsecond))
-	if pastFloor || pastStored {
-		if err := recoverReads(ctx); err != nil {
-			return fmt.Errorf("record reads owed by GitHub consumer %s after a gap: %w", durable, err)
-		}
-	}
-	return nil
 }
 
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
@@ -412,9 +320,6 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, err
 	}
 	if !stored {
-		if err := spec.beforeGitHubGap(ctx, config.Durable); err != nil {
-			return nil, err
-		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
 		consumer, err := stream.CreateConsumer(ctx, config)
 		if err == nil {
@@ -432,11 +337,6 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	info := fresh.CachedInfo()
 	first := info.State.FirstTime
 	gap := start.Before(first.Truncate(time.Microsecond))
-	if gap {
-		if err := spec.beforeGitHubGap(ctx, config.Durable); err != nil {
-			return nil, err
-		}
-	}
 	config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
 	consumer, err := stream.CreateConsumer(ctx, config)
 	if err != nil {
@@ -456,13 +356,6 @@ func (spec ConsumerSpec) toldOfGap(durable string) {
 	if spec.HandoffIssue == nil && spec.DispatchGap != nil && durable == dispatchConsumerName(spec.Project) {
 		spec.DispatchGap()
 	}
-}
-
-func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) error {
-	if spec.GitHubGap != nil && durable == githubConsumerName(spec.Project) {
-		return spec.GitHubGap(ctx)
-	}
-	return nil
 }
 
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
@@ -496,31 +389,6 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
 	}
 	return position, nil
-}
-
-type GitHubCatchUp struct {
-	CaughtUp bool
-	Waiting  uint64
-}
-
-func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCatchUp, error) {
-	position, waiting, info, unconfirmed, err := c.consumerPosition(ctx, githubConsumerName(c.spec.Project), "GitHub")
-	if err != nil {
-		return GitHubCatchUp{}, err
-	}
-	if unconfirmed != nil {
-		position.Idle = false
-	}
-	if position.Reached(through) {
-		return GitHubCatchUp{CaughtUp: true, Waiting: waiting}, nil
-	}
-	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
-	defer cancel()
-	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
-	if err != nil {
-		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the GitHub consumer's first message after its ack floor: %w", err)
-	}
-	return GitHubCatchUp{CaughtUp: first == nil || int64(first.Sequence) > through, Waiting: waiting}, nil
 }
 
 func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
@@ -592,7 +460,7 @@ func (p *consumerProgress) lastHandled() time.Time {
 }
 
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
-	progress := []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake}
+	progress := []*consumerProgress{c.progress.dispatch, c.progress.wake}
 	lags := make([]ConsumerLag, len(progress))
 	var reads sync.WaitGroup
 	for i, consumer := range progress {
@@ -706,7 +574,7 @@ func (c *Consumers) StartDispatch(ctx context.Context, handlers ...Handler) erro
 
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
-	dispatch, github := c.dispatch, c.github
+	dispatch := c.dispatch
 	dispatchStarted := c.dispatchStarted
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
@@ -717,16 +585,10 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
-	})
-	group.Go(func() error {
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
-	})
-	group.Go(func() error {
-		return c.sweepKeptFacts(consumeContext)
 	})
 	group.Go(func() error { return c.names.watch(consumeContext) })
 	return group.Wait()
@@ -743,11 +605,10 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 func (c *Consumers) beginConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) (jetstream.ConsumeContext, error) {
 	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
-	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
 	handle := func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-			remade: c.remade, refused: refused, applied: applied}
+		run := consumerRun{spec: c.spec, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
+			remade: c.remade, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
 		}
@@ -844,22 +705,6 @@ const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded 
 
 const unreadFieldLine = "unreadable field taken as absent"
 
-type SettlementIdentity struct {
-	Repo       string
-	Number     int
-	Head       string
-	Generation int64
-	Snapshot   string
-}
-
-func (c PullRequestChecks) Identity() SettlementIdentity {
-	return SettlementIdentity{Repo: c.Repo, Number: c.Number, Head: c.HeadSHA, Generation: c.Generation, Snapshot: c.Snapshot}
-}
-
-func (s SettlementIdentity) Attributes() []any {
-	return []any{"repo", s.Repo, "number", s.Number, "head", s.Head, "generation", s.Generation, "snapshot", s.Snapshot}
-}
-
 type RecentKeys[K comparable] struct {
 	mu    sync.Mutex
 	bound int
@@ -920,28 +765,9 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
+	decoded, err := decodeMessage(message.Subject(), spec.Project, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
-	}
-
-	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
-	if watched && completed.Conclusion == "success" {
-		spec.watched.folds.end(completed, spec.Clock.Now)
-	}
-	if watched && completed.failed() {
-		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
-		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		var err error
-		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
-			err = spec.Alerts.Deliver(work, alert)
-		}
-		stop()
-		cancel()
-		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
-				"nak the failed watched run whose alert was not delivered", err))
-		}
 	}
 
 	if decoded.Source != "dispatch" || decoded.Fact == nil {
@@ -950,19 +776,6 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 
-	if decoded.Refused != nil && run.refused.Add(decoded.EventID) {
-		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
-		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
-	}
-
-	if foreign := decoded.ForeignHead; foreign != nil {
-		level := slog.LevelInfo
-		if foreign.headRepo == "" {
-			level = slog.LevelWarn
-		}
-		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
-			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
-	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Clock.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
@@ -993,7 +806,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	}
 	started := time.Now()
-	outcome := handleMessage(run.streamMessage(work, message, metadata), log, position, spec, run.pool, decoded, handlers)
+	outcome := handleMessage(work, log, position, spec, run.pool, decoded, handlers)
 	took := time.Since(started)
 	stop()
 
@@ -1086,18 +899,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		decoded = stored
 	}
 
-	recorded, err := recordedPullRequest(work, spec, pool, decoded.Fact)
-	if err != nil {
-		return nakOutcome("read whether the pull request is recorded", "nak the pull request read", err)
-	}
-	if !recorded {
-		if _, keeps := streamMessageOf(work); !keeps {
-			log(slog.LevelDebug, "a review of a pull request the daemon does not record, with no stream position, is acknowledged without a fact transaction",
-				"event_id", decoded.EventID)
-			return ackOutcome()
-		}
-		work = context.WithValue(work, unresolvedReviewKey{}, true)
-	}
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
@@ -1108,13 +909,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
 	decoded.Fact = prepared
-	if recorded {
-		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
-		if err != nil {
-			return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
-		}
-		decoded.Fact = fact
-	}
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
@@ -1249,21 +1043,6 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 	return metadata.Consumer
 }
 
-func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return true, nil
-	}
-	repo, number := review.Repo, review.Number
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return ghrepo.Under(spec.Renames, repo, func(name string) (bool, error) {
-		return store.ReadOnly(read, pool, fmt.Sprintf("read whether %s#%d is recorded", name, number), func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return record.PullRequestRecorded(ctx, tx, name, number)
-		})
-	})
-}
-
 func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
 	issue, ok := fact.(DispatchIssue)
 	if !ok || spec.PrepareRepository == nil {
@@ -1282,32 +1061,6 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return spec.PrepareArtifact(read, artifact)
-}
-
-func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	review, err := ResolveAuthorCanWrite(read, review, spec.ReviewPermission)
-	if err != nil {
-		return nil, err
-	}
-	return review, nil
-}
-
-func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	if permission == nil || review.Author == "" || !review.Decides() && !strings.EqualFold(review.State, "dismissed") {
-		return review, nil
-	}
-	canWrite, err := permission(ctx, review)
-	if err != nil {
-		return review, err
-	}
-	review.AuthorCanWrite = canWrite
-	return review, nil
 }
 
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, delivered uint64, eventID string, outcome messageOutcome) {
@@ -1348,9 +1101,6 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if strings.TrimSpace(spec.Project) == "" {
 		return ConsumerSpec{}, fmt.Errorf("intake consumer project is required")
 	}
-	if slices.ContainsFunc(spec.Repositories, ghrepo.Repository.IsZero) {
-		return ConsumerSpec{}, fmt.Errorf("intake consumer repository is required")
-	}
 	if spec.AckWait <= 0 {
 		spec.AckWait = defaultAckWait
 	}
@@ -1378,10 +1128,6 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Clock == nil {
 		spec.Clock = clock.Real()
 	}
-	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
-	if spec.Alerts == nil {
-		spec.Alerts, _ = alertline.NewRoute(context.Background(), spec.Logger, spec.Project, "")
-	}
 	switch spec.Names {
 	case "":
 		spec.Names = consumernames.ModeFixed
@@ -1395,31 +1141,8 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	return spec, nil
 }
 
-const githubHearsNoRepository = "notifications.github.-.-"
-
-func githubFilters(repositories []ghrepo.Repository) []string {
-	if len(repositories) == 0 {
-		return []string{githubHearsNoRepository}
-	}
-	var filters []string
-	for _, repo := range repositories {
-		prefix := GitHubRepositoryPrefix(repo)
-		filters = append(filters, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
-		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>")
-	}
-	return filters
-}
-
-func GitHubRepositoryPrefix(repo ghrepo.Repository) string {
-	return "notifications.github." + strings.ReplaceAll(repo.Owner(), ".", "_") + "." + strings.ReplaceAll(repo.Name(), ".", "_")
-}
-
 func dispatchConsumerName(project string) string {
 	return "legion-go-" + project + "-dispatch"
-}
-
-func githubConsumerName(project string) string {
-	return "legion-go-" + project + "-github"
 }
 
 func WakeConsumerName(project string) string {
@@ -1427,5 +1150,5 @@ func WakeConsumerName(project string) string {
 }
 
 func previousConsumerNames(project string) []string {
-	return []string{"legion-go-" + project + "-dispatch-server"}
+	return []string{"legion-go-" + project + "-dispatch-server", "legion-go-" + project + "-github"}
 }

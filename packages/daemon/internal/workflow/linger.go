@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -39,9 +40,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
 	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
-		return err
-	}
-	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
 		return err
 	}
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
@@ -191,7 +189,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	above := record.Above(issue, members)
 	var root *record.Issue
 	for i := range members {
 		if members[i].Key == issue.Tree {
@@ -220,21 +217,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, openNames, members)}); err != nil {
 		return err
 	}
-	for _, ancestor := range above {
-		current, err := e.store.Issue(ctx, tx, ancestor.Key)
-		if err != nil {
-			return err
-		}
-		if current == nil || current.Phase != phase.Verifying {
-			continue
-		}
-		if err := e.askCloseRead(ctx, tx, *current); err != nil {
-			return err
-		}
-		if err := e.judgeClose(ctx, tx, *current); err != nil {
-			return err
-		}
-	}
 	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
 		return err
 	}
@@ -253,32 +235,7 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status stri
 	if err != nil || issue == nil {
 		return err
 	}
-	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
-	if err != nil {
-		return err
-	}
-	if !used {
-		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
-			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
-			return err
-		}
-	}
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
-}
-
-func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, kind record.OutboxKind, line string) error {
-	for {
-		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, kind)
-		if err != nil || !found {
-			return err
-		}
-		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
-		if err != nil || !dropped {
-			return err
-		}
-		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status,
-			"leave", status)
-	}
 }
 
 func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
@@ -610,201 +567,6 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
-type judgedMerge struct {
-	moved bool
-	holds []heldLink
-	waits bool
-}
-
-func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, applied *record.PullRequest, why string) (judgedMerge, error) {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return judgedMerge{}, err
-	}
-	if issue.Phase == phase.Verifying {
-		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
-	}
-	if !InWorkflow(*issue) {
-		return judgedMerge{}, nil
-	}
-	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
-}
-
-func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	held, err := storedWaitOf(issue)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if len(holds) == 0 {
-		merge, err := e.newestMergeOfRun(ctx, tx, issue, applied)
-		if err != nil {
-			return judgedMerge{}, err
-		}
-		if merge != nil {
-			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge, false)
-			if err != nil {
-				return judgedMerge{}, err
-			}
-			if changed {
-				e.logOnCommit(ctx, "workflow: a merge of the set that GitHub made later is the merge an issue in verifying waits on", "issue", issue.Key,
-					"pullRequest", prName(merge.Repo, merge.Number), "mergeCommit", issue.Merge.SHA, "why", why)
-				return judgedMerge{}, e.reenterVerifying(ctx, tx, issue)
-			}
-		}
-	}
-	if err := e.judgeClose(ctx, tx, issue); err != nil {
-		return judgedMerge{}, err
-	}
-	now, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if now == nil || now.Phase != phase.Verifying {
-		return judgedMerge{moved: true, holds: holds}, nil
-	}
-	if len(holds) == 0 && len(held.PullRequests) > 0 {
-		e.logOnCommit(ctx, "workflow: the last pull request that held the close of an issue in verifying holds it no more; its checks are read again at once",
-			"issue", issue.Key, "held", len(held.PullRequests), "why", why)
-		if err := e.askCloseRead(ctx, tx, *now); err != nil {
-			return judgedMerge{}, err
-		}
-	}
-	if len(holds) == 0 {
-		waits, err := e.awaitsBoot(ctx, tx)
-		if err != nil {
-			return judgedMerge{}, err
-		}
-		if waits {
-			view, err := e.closeWait(ctx, tx, *now)
-			if err != nil {
-				return judgedMerge{}, err
-			}
-			return judgedMerge{waits: view.wait.Done()}, nil
-		}
-	}
-	return judgedMerge{holds: holds}, nil
-}
-
-func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
-		return err
-	}
-	now := e.now()
-	entering, err := enteredAt(issue, now)
-	if err != nil {
-		return err
-	}
-	view, err := e.closeWaitFrom(ctx, tx, issue, entering)
-	if err != nil {
-		return err
-	}
-	if err := e.enterWait(&issue, view, nil, now); err != nil {
-		return err
-	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	return e.waitEntered(ctx, tx, issue, view, nil)
-}
-
-func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	if !awaitsMerge(merged) {
-		if !merged.Merge.Merged() {
-			return judgedMerge{}, nil
-		}
-		stored, err := e.store.Plan(ctx, tx, merged.Key, merged.Generation)
-		if err != nil {
-			return judgedMerge{}, err
-		}
-		if stored == nil || !slices.ContainsFunc(stored.Tasks, stored.TaskDelivered) {
-			return judgedMerge{}, nil
-		}
-	}
-	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if len(rows) == 0 {
-		s, pr, err := e.linkedMergeWithoutOwn(ctx, tx, merged, applied)
-		if err != nil || pr == nil {
-			return judgedMerge{}, err
-		}
-		holds, err := e.closeMerged(ctx, tx, s, pr, applied)
-		if err != nil || len(holds) > 0 {
-			return judgedMerge{holds: holds}, err
-		}
-	} else {
-		held, err := e.CloseHeld(ctx, tx, merged)
-		if err != nil {
-			return judgedMerge{}, err
-		}
-		if !held {
-			newest, err := e.newestMergeOfRun(ctx, tx, merged, applied)
-			if err != nil {
-				return judgedMerge{}, err
-			}
-			if newest != nil {
-				if _, err := e.keepMergeOfRun(ctx, tx, &merged, *newest, newest.Linked && newest.Task == ""); err != nil {
-					return judgedMerge{}, err
-				}
-			}
-			for i := range rows {
-				pr := &rows[i]
-				if !record.IssueMerged(pr) {
-					continue
-				}
-				s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
-				if err != nil {
-					return judgedMerge{}, err
-				}
-				if task, _ := s.plan.TaskOf(s.Task()); !s.awaitsMerge() && !s.plan.TaskDelivered(task) {
-					continue
-				}
-				if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
-					return judgedMerge{}, err
-				}
-			}
-		}
-	}
-	now, err := e.store.Issue(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if now == nil || now.Phase == phase.Verifying || !InWorkflow(*now) {
-		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again", "issue", merged.Key, "why", why)
-		return judgedMerge{moved: true}, nil
-	}
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, merged.Key)
-	if err != nil || len(holds) > 0 {
-		return judgedMerge{holds: holds}, err
-	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	return judgedMerge{waits: waits}, err
-}
-
-func (e *Engine) linkedMergeWithoutOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (TaskScope, *record.PullRequest, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return TaskScope{}, nil, err
-	}
-	task, merges := stored.MergingTask()
-	if !merges {
-		return TaskScope{}, nil, nil
-	}
-	row, _ := stored.TaskOf(task)
-	s := scopeOfTask(issue, stored, row)
-	pr, err := e.linkedMergeOfTask(ctx, tx, s, applied, false)
-	if err != nil || pr == nil {
-		return TaskScope{}, nil, err
-	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, pr, err
-}
-
 func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, applied *record.PullRequest, ownAbsenceKnown bool) (*record.PullRequest, error) {
 	if s.plan == nil || !s.walk.Merges || !s.awaitsMerge() || s.plan.Implements(s.Task()) {
 		return nil, nil
@@ -1117,4 +879,17 @@ func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue
 	}
 	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
 		"ref", ref, "root", root, "issue", issue, "where", where)
+}
+
+func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool {
+	if !issue.Merge.Merged() || issue.Merge.Number != number {
+		return false
+	}
+	named := cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo)
+	return named == "" || e.sameRepository(named, repo)
+}
+
+func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
+	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
+		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
 }

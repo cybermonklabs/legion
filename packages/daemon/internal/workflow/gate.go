@@ -542,9 +542,6 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.verificationChanged(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
-	}
 	handover, err := e.personHandover(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err

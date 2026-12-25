@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -826,44 +825,6 @@ func TestABootThatStillLacksTheModelStopsATaskWhoseStartWasRefused(t *testing.T)
 	}
 }
 
-func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	defined := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(deploymentChecker), "reviewer")
-	move(t, pool, defined, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, defined, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, defined, root.Key, phase.Step, stepPlace(2))
-	move(t, pool, defined, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, defined, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, defined, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-	if row, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !row.open() {
-		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open", root.Key, row, found)
-	}
-	checkers := len(roleStartsOf(t, pool, root.Key, deploymentChecker))
-
-	loseCheckersModel(t, pool, root.Key)
-	engine := lostChecker()
-	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
-
-	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != checkers {
-		t.Fatalf("the merger's move back started the checker %+v, want no new start: the deployment no longer lists its model", starts[checkers:])
-	}
-	why := lostCheckerWhy(2)
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
-		t.Fatalf("task a after the move back = %s (%q) at %+v, want stopped at its merge with %q", task.State, task.StoppedReason, task.Place, why)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Merging {
-		t.Fatalf("%s after the move back stands in %s with hold %+v, want held from merging for its stopped task", root.Key, issue.Phase, issue.Hold)
-	}
-	row, found := runRetroOf(t, pool, root.Key, root.Generation)
-	if !found || row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndReturn {
-		t.Fatalf("the run_retros row of %s after the move back = %+v (found %t), want its retro beside the merge ended stopped by %q", root.Key, row, found, record.RetroEndReturn)
-	}
-}
-
 func TestABootStopsATaskWhoseModelTheDeploymentLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1445,88 +1406,6 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 			assertTask(t, tasks, "b", record.TaskRunning, tc.place)
 		})
 	}
-}
-
-func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
-	t.Parallel()
-	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}
-	t.Run("a merged child", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := closingTree(t, pool, "")
-		applyRefusingNothing(t, pool, engine, merged)
-		readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
-		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", "")
-	})
-	t.Run("a merged child with a production check", func(t *testing.T) {
-		pool := migratedPool(t)
-		applyRefusingNothing(t, pool, closingTree(t, pool, claim.RoleTester), merged, intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
-			Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
-		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", claim.RoleTester)
-	})
-	t.Run("a child moved to backlog", func(t *testing.T) {
-		pool := migratedPool(t)
-		applyRefusingNothing(t, pool, closingTree(t, pool, ""), intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
-		wantEachRole(t, superviseRequests(t, pool, "suspend"), "LEGION-209", "")
-		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
-			t.Fatalf("issue_close rows %v, want none for a move to backlog", closed)
-		}
-	})
-	t.Run("a root", func(t *testing.T) {
-		pool := migratedPool(t)
-		root := stepRoot(t, pool, phase.Merging)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
-		applyRefusingNothing(t, pool, returnEngine(), intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
-			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
-		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
-			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
-		}
-	})
-}
-
-func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := closingTreeOn(t, pool, "", func(child record.Issue) {
-		seedIssue(t, pool, child)
-		seedStepsPlan(t, pool, child.Key, child.Generation, "implementer")
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
-		})
-		standAsRows(t, pool, child.Key)
-	})
-
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
-
-	if closed := superviseRequests(t, pool, "issue_close"); closed["LEGION-209/checker"] != 1 {
-		t.Fatalf("issue_close rows %v, want one for the checker, whose task the plan in force no longer holds", closed)
-	}
-}
-
-func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Merging)
-	seedAt(t, pool, root, phase.Merging)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Repositories: testRepositories,
-		Clock: func() time.Time { return stepClock }}, nil, testCore)
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
-		passingRead(root.Key, root.Generation))
-
-	applyRefusingNothing(t, pool, engine, intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
-
-	wantEachRole(t, superviseRequests(t, pool, "tree_close"), root.Key, "")
-}
-
-func passingRead(key string, generation uint64) intake.CloseChecksRead {
-	return intake.CloseChecksRead{Issue: key, Generation: generation, ReadAt: stepClock.Add(time.Second),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}
 }
 
 func closingTree(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role) *Engine {

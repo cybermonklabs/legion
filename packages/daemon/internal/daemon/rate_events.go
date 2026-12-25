@@ -27,11 +27,10 @@ import (
 )
 
 var rateCallers = []string{
-	callerPullRequestReads, callerMergeStateReads, callerOutbox, callerReviewPermission,
-	callerDefaultBranch, callerRoleFile, callerWatchedRun, callerBootLinks, callerProjectVisibility,
+	callerPullRequestReads, callerOutbox,
+	callerDefaultBranch, callerRoleFile, callerProjectVisibility,
 	callerRepositoryRefresh, callerAppLogins, callerAppKeyProof, callerIntakePrepare, callerBootRename,
 	callerRateReading, callerPodUpdate,
-	api.HandoffPullRequestCaller,
 	api.ControllerCredentialCaller, api.CloseRootReadCaller, appauth.TokenIdentityCaller, appauth.TokenMintCaller,
 	leakguard.CheckCaller, supervise.LaunchCaller, runtime.CredentialRefreshCaller, runtime.OrphanSweepCaller,
 	githubrate.Other,

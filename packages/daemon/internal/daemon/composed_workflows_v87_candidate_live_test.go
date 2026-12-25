@@ -3,30 +3,22 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 type v87Claim struct {
@@ -38,144 +30,6 @@ type v87Snapshot struct {
 	Rows     map[string]json.RawMessage
 	Claims   []v87Claim
 	Versions []int
-}
-
-func proveV87EarlyCohort(t *testing.T) {
-	t.Helper()
-	realAgent := v87RealAgentStep(t)
-	var db earlyV87Databases
-	switch seed := os.Getenv(v87SeedEnv); seed {
-	case "", "writers":
-		db = captureV87Early(t)
-	case v87SeedCopy:
-		db = captureV87Copy(t)
-	default:
-		t.Fatalf("v-in-flight has no seed %q (writers or %s)", seed, v87SeedCopy)
-	}
-	if os.Getenv("LEGION_E2E_COMPOSED_SEED_DUMP") != "" {
-		composedDump(t, "v87-seed-daemon.dump", db.daemon)
-		composedDump(t, "v87-seed-dispatch.dump", db.dispatch)
-		composedDump(t, "v87-seed-paused-daemon.dump", db.pausedDaemon)
-		composedDump(t, "v87-seed-paused-dispatch.dump", db.pausedDispatch)
-	}
-	control := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL")
-	if control == "v87-overlap" {
-		controlV87Overlap(t, db)
-	}
-	assertV87StoredPause(t, db)
-	before := snapshotV87(t, db.daemon, db.project)
-	pausedBefore := snapshotV87(t, db.pausedDaemon, db.project)
-	composedCapture(t, "v87-before.json", before)
-	composedCapture(t, "v87-paused-before.json", pausedBefore)
-	if control == "v87-lost-review-claim" {
-		plantV87LostReviewClaim(t, db)
-	}
-	if control == "v87-lose-issue-record" {
-		plantV87LostIssueRecord(t, db)
-	}
-	forward, pg := migrateV87Early(t, db, db.daemon, before)
-	if control == "v87-omit-default-migration" {
-		r, board, _ := bootV87Candidate(t, db, db.daemon, db.dispatch, false)
-		defer board.stop()
-		defer r.d.stop()
-		for _, old := range db.issues {
-			if old.Form != "legacy-implementing" {
-				continue
-			}
-			visible := r.d.state().Issues[old.Issue]
-			var generation int64
-			if err := forward.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, old.Issue).Scan(&generation); err != nil ||
-				visible.Phase == "" || generation != old.Generation {
-				t.Fatal("v87 omission probe did not see the original implementing issue after the candidate boot")
-			}
-			composedCapture(t, "v87-whole-migration-omission.json", map[string]any{
-				"omitted_version": 20261207052831, "issue": old.Issue, "phase": visible.Phase,
-				"reached_boot": true, "loaded_revision": obsoleteHoldsLoadedRevision,
-			})
-			assertV87DefaultRun(t, forward.Pool(), old)
-			t.Fatal("v87 omission probe still observed the implementing issue's default plan")
-		}
-		t.Fatal("v87 omission probe has no earlier implementing issue")
-	}
-	paused, pausedPG := migrateV87Early(t, db, db.pausedDaemon, pausedBefore)
-	composedCapture(t, "v87-post-migrate.json", pg)
-	composedCapture(t, "v87-paused-post-migrate.json", pausedPG)
-
-	for _, old := range db.issues {
-		assertV87DefaultRun(t, forward.Pool(), old)
-		if old.Form == "held-early" {
-			entry := readObsoleteHoldsEntry(t, forward.Pool(), old.Issue, "default")
-			if entry.ClaimState != "failed" || entry.Session != old.Session {
-				t.Fatal("v87 migration changed the entered old hold's claim state or session")
-			}
-			f := obsoleteHoldsFixture{Project: db.project, Issue: old.Issue, Tree: old.Issue,
-				Task: "default", Generation: uint64(old.Generation), Entry: entry}
-			assertObsoleteHoldsStart(t, forward.Pool(), f, obsoleteHoldsStarts(t, forward.Pool(), f.Issue, f.Task))
-		}
-	}
-	if control == "v87-missing-review-entry" {
-		old := v87ReviewFixture(t, db)
-		tag, err := forward.Pool().Exec(t.Context(), `update step_starts set entry = 0 where issue = $1 and generation = $2
-			and task = 'default' and kind = 'step' and place = 4 and role = 'reviewer' and run = 'open' and entry = $3`,
-			old.Issue, old.Generation, old.Entry)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("v87 reviewer plant did not clear one exact persisted entry: %v", err)
-		}
-	}
-	for form, key := range db.settled {
-		if form == "open-child" {
-			continue
-		}
-		assertV87BoundaryIssue(t, forward.Pool(), key, form)
-	}
-	r, board, plans := bootV87Candidate(t, db, db.daemon, db.dispatch, false)
-	booted := snapshotV87(t, db.daemon, db.project)
-	assertV87ClaimContinuity(t, before.Claims, booted.Claims, "first candidate boot")
-	assertV87NoRecordDeleted(t, before, booted, "first candidate boot", v87EvidenceTables...)
-	composedCapture(t, "v87-first-boot.json", booted)
-	verifyV87ParentWaitsOnItsOpenChild(t, r, board, db)
-	for _, old := range db.issues {
-		r.on(old.Issue)
-		verifyV87Continuation(t, r, old)
-	}
-	for _, plan := range plans {
-		r.on(plan.Issue)
-		proveObsoleteHoldsPlan(t, r, plan)
-	}
-	for form, key := range db.settled {
-		if form != "open-child" {
-			assertV87BoundaryIssue(t, forward.Pool(), key, form)
-		}
-	}
-	r.d.stop()
-	board.stop()
-	walked := snapshotV87(t, db.daemon, db.project)
-	assertV87ClaimContinuity(t, before.Claims, walked.Claims, "completion of carried work")
-	composedCapture(t, "v87-post-boot.json", walked)
-	composedCapture(t, "v87-first-boot-launches.json", v87Launches(r.rt))
-
-	pausedRig, pausedBoard, _ := bootV87Candidate(t, db, db.pausedDaemon, db.pausedDispatch, true)
-	assertV87Pause(t, paused.Pool(), pausedRig, db, "candidate")
-	pausedRig.d.stop()
-	pausedBoard.stop()
-	if control == "v87-repeat-launch" {
-		replayLaunches(t, pausedRig.rt, r.rt.Calls())
-	}
-	assertV87LaunchesOnce(t, r.rt.Calls(), pausedRig.rt.Calls())
-	if control == "v87-repeat-launch" {
-		t.Fatal("v87 repeated-launch control did not detect its duplicate observation")
-	}
-	pausedBooted := snapshotV87(t, db.pausedDaemon, db.project)
-	assertV87ClaimContinuity(t, pausedBefore.Claims, pausedBooted.Claims, "paused candidate boot")
-	composedCapture(t, "v87-paused-post-boot.json", pausedBooted)
-	composedCapture(t, "v87-paused-boot-launches.json", v87Launches(pausedRig.rt))
-	proveV87EarlyWayBack(t, db, pausedBefore)
-	composedCapture(t, "v87-early-complete.json", map[string]any{
-		"project": db.project, "issues": db.issues, "retained_claims": len(before.Claims),
-		"paused_claims": len(pausedBefore.Claims), "pause": db.pause, "loaded_revision": obsoleteHoldsLoadedRevision,
-		"seed": cmp.Or(os.Getenv(v87SeedEnv), "writers"), "private": os.Getenv(v87PrivateEnv) == "1",
-		"real_agent": realAgent, "provisional": realAgent == v87RealAgentNotRun, "complete": true,
-	})
 }
 
 const v87RealAgentNotRun = "real-agent step not run"
@@ -399,94 +253,6 @@ func assertV87BoundaryIssue(t *testing.T, pool *store.Pool, issue, form string) 
 	}
 }
 
-func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN string, paused bool) (*stepRecordsRig, *scratchDispatch, []obsoleteHoldsFixture) {
-	t.Helper()
-	root := liveCLICheckout(t)
-	nats := os.Getenv(liveNATSURLEnv)
-	binary := testbuild.EnvoyBinary(t, "./cmd/dispatch")
-	if paused {
-		root = os.Getenv("LEGION_E2E_COMPOSED_UNATTESTED_ROOT")
-		binary = filepath.Join(filepath.Dir(os.Getenv("LEGION_E2E_COMPOSED_UNATTESTED_DRIVER")), "bin", "dispatch")
-	}
-	board := newScratchDispatch(t, root, binary, dispatchDSN, t.TempDir())
-	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
-	t.Cleanup(func() { board.stop() })
-	board.start()
-	cfg := workflowConfig(t, nats)
-	cfg.Project, cfg.PostgresDSN, cfg.AdmissionCap = db.project, dsn, 16
-	cfg.Projects = map[string]config.Project{db.project: {}}
-	proof := newLiveProofWithConfig(t, cfg, false, false)
-	proof.cfg.DispatchURL = board.base
-	if err := os.WriteFile(proof.cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := &stepRecordsRig{liveProof: proof, dispatch: board, github: newStepRecordsGitHub(t),
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}
-	var tokens []claim.Token
-	for _, old := range db.issues {
-		r.issues = append(r.issues, walkIssue{key: old.Issue, number: old.Pull, retroBefore: true})
-		r.github.open(old.Branch, old.Pull)
-		tokens = append(tokens, claim.Token(old.Claim))
-	}
-	var plans []obsoleteHoldsFixture
-	for _, form := range []string{"planner-blocks", "grandfathered-plan", "later-unattested"} {
-		var f obsoleteHoldsFixture
-		readObsoleteHoldsJSON(t, filepath.Join(composedEvidence(t), form+"-operations.json"), &f)
-		validateObsoleteHoldsFixture(t, f)
-		if !f.Complete || f.Project != db.project || f.Form != form {
-			t.Fatalf("v87 %s is not from the same earlier project", form)
-		}
-		var beside, attests bool
-		if err := proof.st.Pool().QueryRow(t.Context(), `select retro_beside_merge, task_attestations from run_retros where issue = $1 and generation = $2`, f.Issue, f.Generation).Scan(&beside, &attests); err != nil {
-			t.Fatal(err)
-		}
-		if form != "planner-blocks" && attests {
-			t.Fatal("v87 producer entered the new attestation rules instead of the grandfathered run")
-		}
-		r.issues = append(r.issues, walkIssue{key: f.Issue, number: f.Pull, retroBefore: !beside})
-		r.github.open(claim.IssueBranch(f.Issue), f.Pull)
-		tokens = append(tokens, f.Entry.Claim, f.Architect.Claim)
-		plans = append(plans, f)
-	}
-	keys := make([]string, 0, len(db.issues)+len(plans))
-	for _, old := range db.issues {
-		keys = append(keys, old.Issue)
-	}
-	for _, f := range plans {
-		keys = append(keys, f.Issue)
-	}
-	earlier := map[claim.Token]string{}
-	rows, err := proof.st.Pool().Query(t.Context(), `select token, locator->>'incarnation' from claims
-		where issue = any($1) and locator is not null and locator->>'incarnation' <> ''`, keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var token, incarnation string
-		if err := rows.Scan(&token, &incarnation); err != nil {
-			t.Fatal(err)
-		}
-		earlier[claim.Token(token)] = incarnation
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	r.tune = func(_ *overrides) {
-		for _, token := range tokens {
-			r.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
-		}
-	}
-	r.boot()
-	if !paused {
-		for token, incarnation := range earlier {
-			if c := r.d.claim(token); c.Locator != nil && c.Locator.Incarnation == incarnation {
-				r.rt.Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()})
-			}
-		}
-	}
-	return r, board, plans
-}
-
 func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *scratchDispatch, db earlyV87Databases) {
 	t.Helper()
 	for _, old := range db.issues {
@@ -532,57 +298,6 @@ func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *
 		return
 	}
 	t.Fatal("v87 project contains no observed no-plan parent")
-}
-
-func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
-	t.Helper()
-	role := claim.Role(old.Role)
-	f := obsoleteHoldsEntry{Claim: claim.Token(old.Claim), Role: role, Session: old.Session, Entry: old.Entry}
-	c := r.workerForObsoleteHoldsClaim(f)
-	if old.Form == "legacy-reviewing" {
-		r.waitPhase(phase.Reviewing)
-		c.take()
-		reviewMark := r.reviews
-		r.publishReview(r.number, "APPROVED")
-		r.waitProcessed(r.cfg.Project + "-review-" + strconv.Itoa(r.number) + "-" + strconv.Itoa(reviewMark+1))
-		status, answer := r.complete(c, api.HandoffCompleteRequest{Summary: "Reviewed the carried work", Commit: old.Head,
-			Report: handoffReport(old.Issue, c.session, "review")})
-		if os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL") == "v87-missing-review-entry" {
-			if status == http.StatusConflict && (strings.Contains(answer, "HANDOFF_STALE_ENTRY") || strings.Contains(answer, "HANDOFF_NOT_CURRENT_PHASE") || strings.Contains(answer, "HANDOFF_NO_RUN")) &&
-				r.d.state().Issues[old.Issue].Phase == phase.Reviewing {
-				t.Fatalf("v87 missing review entry refused the earlier session's actual report: HTTP %d %s", status, answer)
-			}
-			t.Fatalf("v87 missing-entry plant did not produce an entry-specific report refusal, HTTP %d %s", status, answer)
-		}
-		if status != http.StatusOK {
-			t.Fatalf("v87 earlier reviewer's report of its saved entry returned HTTP %d: %s", status, answer)
-		}
-		c.endTurn()
-		r.waitPhase(phase.Accepting)
-	} else {
-		r.waitPhase(phase.Implementing)
-		r.implement()
-		resumeV87Claim(t, r, old.Issue, claim.RoleTester)
-		r.test()
-		resumeV87Claim(t, r, old.Issue, claim.RoleReviewer)
-		r.review("APPROVED", phase.Accepting)
-	}
-	resumeV87Claim(t, r, old.Issue, claim.RoleArchitect)
-	r.accept()
-	resumeV87Claim(t, r, old.Issue, claim.RoleImplementer)
-	r.retro()
-	r.merge()
-	r.waitPhase(phase.Done)
-	if old.Form != "legacy-parent" {
-		if got := len(launchesSince(r.rt, f.Claim, 0)); got != 1 {
-			t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
-		}
-	}
-	var generation int64
-	if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, old.Issue).Scan(&generation); err != nil ||
-		generation != old.Generation {
-		t.Fatalf("v87 %s reached done at generation %d, want its stored generation %d: %v", old.Form, generation, old.Generation, err)
-	}
 }
 
 func v87PersonShell(t *testing.T, board *scratchDispatch) cliShell {

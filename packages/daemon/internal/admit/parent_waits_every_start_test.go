@@ -26,8 +26,6 @@ import (
 
 const pwBackFromRetro = "the retro found a defect to fix"
 
-const pwReviewSummary = "every thread of the round read"
-
 func pwAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := quiet(t, cap)
@@ -145,17 +143,6 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 		late.Verdict = "pass"
 	}
 	return late
-}
-
-func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
-}
-
-func pwReview(state, body string) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
-		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}
 }
 
 func pwNoticeKinds(t *testing.T, pool *pgxpool.Pool, key string) map[record.NoticeKind]int {
@@ -401,14 +388,6 @@ func pwMoves(t *testing.T) []pwMove {
 			fact:  complete(claim.RoleTester, "a check failed", "fail", "test-1"),
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail",
 			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
-		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("APPROVED", "the change is right"),
-			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
-		{name: "the reviewer's request for changes sends the work back", from: phase.Reviewing,
-			seed:   func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("CHANGES_REQUESTED", "rename the widget"),
-			start: phase.Implementing, cause: "a review asked for changes: rename the widget", summary: pwReviewSummary,
-			pass: 1, pairs: map[string]int{"reviewing-implementing": 1}},
 		{name: "the architect's request_backward_move from accepting to implementing", from: phase.Accepting, source: "api",
 			fact:  back(claim.RoleArchitect, phase.Implementing, "the acceptance found a gap"),
 			start: phase.Implementing, cause: "moved back to implementing by the architect: the acceptance found a gap",

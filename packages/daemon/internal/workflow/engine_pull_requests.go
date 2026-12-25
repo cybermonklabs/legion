@@ -4,14 +4,9 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-func (e *Engine) byReviewApp(login string) bool {
-	return e.cfg.ReviewAppLogin != "" && login == e.cfg.ReviewAppLogin
-}
 
 func (e *Engine) sameRepository(a, b string) bool { return e.cfg.RepositoryRenames.Same(a, b) }
 
@@ -25,56 +20,15 @@ func (e *Engine) HearRepository(ctx context.Context, repo string) {
 	}
 }
 
-func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.Issue, error) {
-	key, ok := claim.BranchIssue(branch)
-	if !ok {
-		return nil, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, repo) {
-		return nil, err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	if !stored.HoldsBranch(*issue, issue.GitHubRepo, branch) {
-		e.logOnCommit(ctx, "workflow: a pull request on a branch no task of its issue holds is no task's",
-			"issue", issue.Key, "generation", issue.Generation, "branch", branch)
-		return nil, nil
-	}
-	return issue, nil
-}
-
-func (e *Engine) linkingIssue(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.Issue, error) {
-	link, err := e.linkOf(ctx, tx, repo, number)
-	if err != nil || link == nil || link.Refused != "" {
-		return nil, err
-	}
-	return e.store.Issue(ctx, tx, link.Issue)
-}
-
 func (e *Engine) pullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
 	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
 		return e.store.PullRequestByNumber(ctx, tx, name, number)
 	})
 }
 
-func (e *Engine) pullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
-	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
-		return e.store.OpenPullRequestsOnBranch(ctx, tx, name, branch)
-	})
-}
-
 func (e *Engine) pullRequestRow(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
 	return e.pullRequestUnder(ctx, tx, repo, func(name string) (*record.PullRequest, error) {
 		return e.store.PullRequestRowByNumber(ctx, tx, name, number)
-	})
-}
-
-func (e *Engine) pullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
-	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
-		return e.store.OpenPullRequestRowsOnBranch(ctx, tx, name, branch)
 	})
 }
 
@@ -92,34 +46,6 @@ func (e *Engine) pullRequestUnder(ctx context.Context, tx pgx.Tx, repo string, r
 		return nil, err
 	}
 	return e.ownPullRequest(ctx, tx, pr, repo)
-}
-
-func (e *Engine) pullRequestsUnder(ctx context.Context, tx pgx.Tx, repo string, read func(name string) ([]record.PullRequest, error)) ([]record.PullRequest, error) {
-	found, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*[]record.PullRequest, error) {
-		prs, err := read(name)
-		if err != nil || len(prs) == 0 {
-			return nil, err
-		}
-		return &prs, nil
-	})
-	if err != nil || found == nil {
-		return nil, err
-	}
-	return e.ownPullRequests(ctx, tx, *found, repo)
-}
-
-func (e *Engine) ownPullRequests(ctx context.Context, tx pgx.Tx, prs []record.PullRequest, repo string) ([]record.PullRequest, error) {
-	own := prs[:0]
-	for at := range prs {
-		pr, err := e.ownPullRequest(ctx, tx, &prs[at], repo)
-		if err != nil {
-			return nil, err
-		}
-		if pr != nil {
-			own = append(own, *pr)
-		}
-	}
-	return own, nil
 }
 
 func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, repo string) (*record.PullRequest, error) {

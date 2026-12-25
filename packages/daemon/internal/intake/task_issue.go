@@ -9,16 +9,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type IssueHint struct {
@@ -132,7 +128,7 @@ func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, erro
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
-	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed":
+	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
 	case "issue.updated":
 		payload, err := taskLifecyclePayloadOf(event)
@@ -241,11 +237,7 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 	if r.spec.HandoffIssue == nil {
 		return acknowledged(ctx, message, metadata, r, failed, true)
 	}
-	hint, err := r.sourceIssueHint(ctx, decoded.Fact)
-	if err != nil {
-		r.returnTaskSource(message, err)
-		return false
-	}
+	hint := r.sourceIssueHint(decoded.Fact)
 	if !projectIssueKey(hint.Issue, r.spec.Project) {
 		return acknowledged(ctx, message, metadata, r, failed, true)
 	}
@@ -264,39 +256,15 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 	return false
 }
 
-func (r consumerRun) sourceIssueHint(ctx context.Context, fact Fact) (IssueHint, error) {
-	switch f := fact.(type) {
-	case ListenerWake:
-		token := claim.Token(f.Role)
-		issue, _ := token.Issue()
-		project, _ := token.Project()
-		if f.Kind == ListenerWakeRole && f.Kept && strings.EqualFold(project, r.spec.Project) {
-			return IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}, nil
-		}
-	case PullRequestReview:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.review")
-	case PullRequestOpened:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_opened")
-	case PullRequestSynchronized:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_synchronized")
-	case PullRequestDraft:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_draft")
+func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
+	wake, ok := fact.(ListenerWake)
+	token := claim.Token(wake.Role)
+	issue, _ := token.Issue()
+	project, _ := token.Project()
+	if ok && wake.Kind == ListenerWakeRole && wake.Kept && strings.EqualFold(project, r.spec.Project) {
+		return IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}
 	}
-	return IssueHint{}, nil
-}
-
-func (r consumerRun) pullRequestIssueHint(ctx context.Context, repo string, number int, kind string) (IssueHint, error) {
-	read, cancel := context.WithTimeout(ctx, r.spec.HandlerLimit)
-	defer cancel()
-	pr, err := store.ReadOnly(read, r.pool, "read the issue of a GitHub pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
-		return ghrepo.Under(r.spec.Renames, repo, func(name string) (*record.PullRequest, error) {
-			return record.NewStore().PullRequestRowByNumber(ctx, tx, name, number)
-		})
-	})
-	if err != nil || pr == nil {
-		return IssueHint{}, err
-	}
-	return IssueHint{Issue: pr.Issue, Kind: kind, Reload: true}, nil
+	return IssueHint{}
 }
 
 func (r consumerRun) returnTaskSource(message jetstream.Msg, cause error) {

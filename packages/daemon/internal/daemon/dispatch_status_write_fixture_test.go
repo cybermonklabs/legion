@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -244,4 +247,30 @@ func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 			t.Fatalf("the rows of the writes = %q, want the unlanded one's and the daemon's own past its fence, %q", got, want)
 		}
 	})
+}
+
+func ownWriteRowsIn(t *testing.T, pool *store.Pool, issue string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select row(reading_seq, status, requester, person)::text from own_write_askers where issue = $1 order by reading_seq`, issue)
+	if err != nil {
+		t.Fatalf("read the rows of %s: %v", issue, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the rows of %s: %v", issue, err)
+	}
+	return held
+}
+
+func recordOwnWriteIn(t *testing.T, pool *store.Pool, write record.OwnWriteAsker) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, recorded, err := record.NewStore().RecordOwnWriteAsker(ctx, tx, write)
+		if err == nil && !recorded {
+			err = fmt.Errorf("a row stands at sequence %d of %s", write.ReadingSeq, write.Issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("record the write %+v: %v", write, err)
+	}
 }

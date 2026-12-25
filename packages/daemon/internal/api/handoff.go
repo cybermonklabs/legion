@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,44 +13,41 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type HandoffCompleteRequest struct {
-	GrantID           string                   `json:"grantId"`
-	Summary           string                   `json:"summary"`
-	Verdict           string                   `json:"verdict"`
-	Commit            string                   `json:"commit,omitempty"`
-	Report            string                   `json:"report,omitempty"`
-	HandoffID         *string                  `json:"handoffId,omitempty"`
-	HandoffVersion    *int                     `json:"handoffVersion,omitempty"`
-	WakeAt            *time.Time               `json:"wakeAt,omitempty"`
-	CheckOpenedAt     *time.Time               `json:"checkOpenedAt,omitempty"`
-	LookID            string                   `json:"lookId,omitempty"`
-	PlanRating        *int                     `json:"planRating,omitempty"`
-	PlanReason        *string                  `json:"planReason,omitempty"`
-	ReturnTo          *int                     `json:"returnTo,omitempty"`
-	FailedTasks       []string                 `json:"failedTasks,omitempty"`
-	MergedPullRequest *MergedPullRequestReport `json:"mergedPullRequest,omitempty"`
-	Ready             *bool                    `json:"ready,omitempty"`
+	GrantID           string          `json:"grantId"`
+	Summary           string          `json:"summary"`
+	Verdict           string          `json:"verdict"`
+	Commit            string          `json:"commit,omitempty"`
+	Report            string          `json:"report,omitempty"`
+	HandoffID         *string         `json:"handoffId,omitempty"`
+	HandoffVersion    *int            `json:"handoffVersion,omitempty"`
+	WakeAt            *time.Time      `json:"wakeAt,omitempty"`
+	CheckOpenedAt     *time.Time      `json:"checkOpenedAt,omitempty"`
+	LookID            string          `json:"lookId,omitempty"`
+	PlanRating        *int            `json:"planRating,omitempty"`
+	PlanReason        *string         `json:"planReason,omitempty"`
+	ReturnTo          *int            `json:"returnTo,omitempty"`
+	FailedTasks       []string        `json:"failedTasks,omitempty"`
+	MergedPullRequest json.RawMessage `json:"mergedPullRequest,omitempty"`
+	Ready             *bool           `json:"ready,omitempty"`
 }
 
 const readyRetired = "this completion sends ready: true, which at contract 85 and below armed the daemon's merge of the pull request. " +
 	"No daemon at contract 86 or later acts on READY: the merger merges the pull request itself, and the daemon closes " +
 	"the issue when it reads that merge. Nothing was recorded. Merge the pull request, then complete again without ready"
+
+const mergeReportRetired = "this completion sends mergedPullRequest, which before this contract reported the merge of the task's pull request for the daemon to verify on GitHub. " +
+	"The daemon reads no pull request from GitHub now: Dispatch records the pull request's delivery. Nothing was recorded. " +
+	"Complete again without mergedPullRequest"
 
 const handoffRecordRetired = "this completion names handoffId or handoffVersion, a handoff record the worker wrote itself. " +
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
@@ -87,39 +85,9 @@ type HandoffCompleteResponse struct{}
 func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	answer := &completionAnswer{ResponseWriter: w}
-	grant, req, started, at := s.answerCompletion(answer, r)
-	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
-		"task", at.task, "place", at.place, "run", at.run, "entry", at.entry,
-		"commit", req.Commit,
-		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", startedWord(started))
-}
-
-type completedAt struct {
-	task, place, run string
-	entry            int64
-}
-
-func completedAtOf(position completionPosition) completedAt {
-	at := completedAt{task: position.task}
-	if position.at.Kind != "" {
-		at.place = fmt.Sprintf("%s/%d", position.at.Kind, position.at.Position)
-	}
-	if position.ran {
-		run := position.run.Ref.Place()
-		at.run = fmt.Sprintf("%s %s/%d#%d", run.Task, run.Kind, run.Place, position.run.Entry.Entry)
-	}
-	return at
-}
-
-func startedWord(roles []claim.Role) string {
-	var word strings.Builder
-	for i, role := range roles {
-		if i > 0 {
-			word.WriteString(plan.JoinMark)
-		}
-		word.WriteString(string(role))
-	}
-	return word.String()
+	grant, req := s.answerCompletion(answer, r)
+	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim, "commit", req.Commit,
+		"status", answer.answered(), "code", answer.code, "took", time.Since(began))
 }
 
 type completionAnswer struct {
@@ -146,7 +114,7 @@ func (a *completionAnswer) answered() int {
 	return a.status
 }
 
-func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started []claim.Role, at completedAt) {
+func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
 	}
@@ -158,13 +126,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_INVALID", "grant is unavailable")
 		return
 	}
-	started, at = s.answerClaimCompletion(w, r, grant, req)
+	s.answerClaimCompletion(w, r, grant, req)
 	return
 }
 
-func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, req HandoffCompleteRequest) (started []claim.Role, at completedAt) {
-	receivedAt := s.now().UTC()
-	work := &s.reportCompletion
+func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, req HandoffCompleteRequest) {
 	if req.Ready != nil && *req.Ready {
 		s.writeFailure(w, r, http.StatusBadRequest, "READY_RETIRED", readyRetired)
 		return
@@ -173,9 +139,8 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 		s.writeFailure(w, r, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED", handoffRecordRetired)
 		return
 	}
-	if req.MergedPullRequest != nil && (req.CheckOpenedAt != nil || req.LookID != "" || req.WakeAt != nil ||
-		req.Verdict != "" || req.Report != "" || req.PlanRating != nil || req.PlanReason != nil || req.ReturnTo != nil || len(req.FailedTasks) != 0) {
-		s.writeFailure(w, r, http.StatusBadRequest, "MERGE_REPORT_FIELDS", "a merge report names the pull request, its head and its merge commit alone")
+	if req.MergedPullRequest != nil {
+		s.writeFailure(w, r, http.StatusBadRequest, "MERGE_REPORT_RETIRED", mergeReportRetired)
 		return
 	}
 	if s.pool == nil || s.records == nil {
@@ -191,130 +156,7 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 		s.answerCheckCompletion(w, r, grant, req)
 		return
 	}
-	if req.MergedPullRequest == nil {
-		s.answerUnboundCompletion(w, r, grant, machine.Claim(), req)
-		return
-	}
-	var c supervise.Claim
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, nil, &c, false)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
-		return
-	}
-	issue := position.issue
-	at = completedAtOf(position)
-	if issue == nil {
-		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
-		return
-	}
-	of, run := selectCompletion(position, &c, grant.Claim)
-	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
-	if run > 0 && !unratedAfterReport {
-		s.retroReport(w, r, grant, *issue, position.retro, run, req)
-		return
-	}
-	if issue.Phase == phase.Verifying && c.ServingCheck().Look > 0 {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
-			"This claim serves a look of %s's production check. A report on that look must name its check with checkOpenedAt (check_opened_at in the tool). Nothing was recorded.",
-			grant.Issue))
-		return
-	}
-	if issue.Phase == phase.Done {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.newestOpenCheck, position.retro, unratedAfterReport))
-		return
-	}
-	if position.noStep {
-		refusal := intake.NoStepOfPlan(grant.Role, grant.Issue)
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	stands := position.phase
-	finished := stands == phase.Done
-	role := position.stepRole(grant.Role)
-	if refusal := report.ValidateFields(string(role), claim.IsPlanRoleName(role), req.reportFacts()); refusal != nil {
-		s.writeFailure(w, r, http.StatusBadRequest, refusal.Code, refusal.Message)
-		return
-	}
-	completing := position.roleEntry(role)
-	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
-	at.entry = entry
-	works := serving != 0 && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
-	if serving != 0 && serving != issue.Generation {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
-		return
-	}
-	if of == "" {
-		of = stands
-	}
-	repeat := serving == 0 && stands == phase.Verifying
-	if grant.Role != claim.RoleMerger || role != claim.RoleMerger || (!works && !repeat) || position.lingers ||
-		of != phase.Merging || (stands != phase.Merging && stands != phase.Verifying) ||
-		record.EntriesDiffer(entry, completing.Entry.Entry) {
-		s.writeFailure(w, r, http.StatusConflict, "MERGE_REPORT_NOT_CURRENT", mergeReportNotCurrent)
-		return
-	}
-	if works {
-		complete, recorded := s.takeReportedMerge(w, r, position, req.Commit, *req.MergedPullRequest)
-		if !recorded {
-			return
-		}
-		if !complete {
-			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
-			return
-		}
-	} else if !s.repeatsRecordedMerge(w, r, position, req.Commit, *req.MergedPullRequest) {
-		return
-	}
-	treeGeneration, pass := position.treeGeneration, position.pass
-	counted := fmt.Sprint(pass)
-	if position.task != "" {
-		counted = position.task + ":" + counted
-	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-		entry, req.Commit, req.Verdict)
-	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-		return
-	}
-	if applied[eventID] {
-		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
-		return
-	}
-	if finished {
-		refusal := finishedTaskCompletion(grant.Role, grant.Issue, position.task, position.taskState)
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	if works && role != claim.RoleArchitect && position.runLeftLine(role) && position.completion != stands {
-		if record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
-			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
-			return
-		}
-	}
-	githubUnread := false
-	if works {
-		var problem *completionProblem
-		githubUnread, problem = work.completionEvidence(r.Context(), position, req, role, eventID, false)
-		if problem != nil {
-			s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
-			return
-		}
-	}
-	fact := phaseReportFact(position, grant, req, role, serving, entry, notCurrent, 0, githubUnread, receivedAt)
-	result, err := work.applyCompletion(r.Context(), eventID, fact)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: apply a completion", "issue", grant.Issue, "role", role)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
-		return
-	}
-	if !result.Duplicate && result.Refusal != nil && result.Refusal.Code != workflowcore.AlreadyRecordedCode {
-		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
-		return
-	}
-	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
-	return result.Started, at
+	s.answerUnboundCompletion(w, r, grant, machine.Claim(), req)
 }
 
 func (s *server) answerCheckCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, req HandoffCompleteRequest) {
@@ -500,183 +342,6 @@ func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, role claim.
 	}
 	return ""
 }
-
-func staleCompletion(issue string, current, serving uint64, pending *supervise.Delivery) string {
-	stale := fmt.Sprintf("%s is on generation %d and this completion is generation %d's; nothing was recorded", issue, current, serving)
-	if pending != nil && pending.Generation == current {
-		return fmt.Sprintf("%s: your turn began before the daemon's generation-%d task (%s) reached this session. End this turn without completing; that task arrives as your next prompt, and the same handoff_complete in its turn is applied",
-			stale, current, pending.ID)
-	}
-	return fmt.Sprintf("%s: the daemon has queued no task of generation %d for this claim, and may queue none (the new run's phase may be another claim's). End this turn without completing and tell the architect; if that task arrives, call the same handoff_complete in its turn", stale, current)
-}
-
-func (s *completionWork) implementationPullRequest(ctx context.Context, position completionPosition, commit, eventID string, exactHead bool) (bool, *completionProblem) {
-	issue, branch, recorded := position.issue, position.branch, position.pullRequest
-	ctx = githubrate.WithCaller(ctx, HandoffPullRequestCaller)
-	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
-	if err != nil {
-		s.logFailure(ctx, err, "api: read whether a completion is already applied", "issue", issue.Key)
-		return false, retryingCompletion(http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-	}
-	if applied[eventID] {
-		return false, nil
-	}
-	if s.tokens == nil {
-		return false, retryingCompletion(http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-	}
-	goesOnUnread := func(err error) (bool, *completionProblem) {
-		attributes := []any{"issue", issue.Key, "repo", issue.GitHubRepo, "branch", branch, "error", err}
-		var answer *githubrest.Answer
-		if errors.As(err, &answer) {
-			attributes = append(attributes, "status", answer.Status)
-		}
-		if exactHead {
-			s.log.Warn("api: read the open pull request on a completing implementer's branch; this report waits for evidence", attributes...)
-		} else {
-			s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
-		}
-		return true, nil
-	}
-	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
-	if err != nil {
-		return goesOnUnread(err)
-	}
-	repository := s.serving(recordedRepo)
-	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
-	if err != nil {
-		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
-	}
-	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
-	var at intake.StreamPoint
-	if s.streamPoint != nil {
-		if at, err = s.streamPoint(ctx); err != nil {
-			return goesOnUnread(fmt.Errorf("read the notification stream's position before the read of %s's open pull requests on %s: %w", repository, branch, err))
-		}
-	}
-	pulls, err := github.OpenPullRequestsOn(ctx, repository.Owner(), branch)
-	if err != nil {
-		return goesOnUnread(err)
-	}
-	if len(pulls) == 0 {
-		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			if exactHead && recorded.HeadSHA != commit {
-				return false, refusingCompletion(http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
-					"the recorded merged pull request #%d has head %s, not the reported commit %s; complete with the exact pull request head", recorded.Number, recorded.HeadSHA, commit))
-			}
-			return false, nil
-		}
-		var message string
-		if record.OnNextChange(*issue) && issue.Merge.Merged() {
-			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+
-				"For repository work, open a new pull request. Complete on that new pull request. "+
-				"For a record change outside the repository, use independent results only if this change opened no pull request. "+
-				"For that no-PR route, write your report to your architect as one Dispatch comment on this issue. "+
-				"In that comment, name the exact changed record by its name or link. "+
-				"Give the record's version in that comment. "+
-				"Write the evidence itself in that comment. "+
-				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
-				"A comment that only repeats this refusal is not the report. "+
-				"A comment that only points to a handoff or another record for the evidence is not the report. "+
-				"In that comment, ask your architect to have a checker that did not make the change, the issue's tester unless it made it, run each carried failed check the Verification document still holds on that record version and record each with `dispatch result` (the record version, surface, command, observation and negative control), with no `test` handoff and no completion, and then to confirm a standing pass for each in `dispatch results`. "+
-				"A carried check that this record version removes from that document needs no result, and a person approves that version, since removing a check is a weaker check: at the read of the checks after that approval, the removed check holds the change no longer. "+
-				"Send your architect the comment's link. "+
-				"cybermonklabs/legion's docs/site/src/content/docs/legion/concepts.md, section \"A next change without a pull request\", gives the whole route. "+
-				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
-				issue.GitHubRepo, branch)
-		} else {
-			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
-		}
-		if recorded != nil && recorded.State == record.PullRequestClosed {
-			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
-		}
-		return false, refusingCompletion(http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
-	}
-	pull := taskPullRequest(pulls, issue.DefaultBranch)
-	if pull.Head.SHA != commit {
-		working := s.workingCopyArg(*issue, branch)
-		return false, refusingCompletion(http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
-			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
-				"If %s holds %s, stand on it (`jj -R %s git fetch`, then, if it succeeds, `jj -R %s new %s`), and complete again with a report whose `head` is %s. "+
-				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`.",
-			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, working, working, jjrevset.OneOriginShell(branch), pull.Head.SHA, commit, working, issue.Key))
-	}
-	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return false, s.recordOtherPullRequests(ctx, issue, branch, pulls, pull.Number, at)
-	}
-	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
-	fact.StreamAt = at
-	if _, err := s.apply(ctx, "github", read, fact); err != nil {
-		s.logFailure(ctx, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
-		return false, retryingCompletion(http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
-	}
-	return false, s.recordOtherPullRequests(ctx, issue, branch, pulls, pull.Number, at)
-}
-
-func taskPullRequest(pulls []githubrest.PullRequest, base string) githubrest.PullRequest {
-	first, onBase := 0, -1
-	for at, pull := range pulls {
-		if pull.Number < pulls[first].Number {
-			first = at
-		}
-		if base != "" && pull.Base.Ref == base && (onBase < 0 || pull.Number < pulls[onBase].Number) {
-			onBase = at
-		}
-	}
-	if onBase >= 0 {
-		return pulls[onBase]
-	}
-	return pulls[first]
-}
-
-func (s *completionWork) recordOtherPullRequests(ctx context.Context, issue *record.Issue, branch string, pulls []githubrest.PullRequest, own int,
-	at intake.StreamPoint) *completionProblem {
-	if len(pulls) < 2 {
-		return nil
-	}
-	var unrecorded []githubrest.PullRequest
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		for _, pull := range pulls {
-			if pull.Number == own {
-				continue
-			}
-			row, err := ghrepo.Under(s.renames, issue.GitHubRepo, func(name string) (*record.PullRequest, error) {
-				return s.records.PullRequestRowByNumber(ctx, tx, name, pull.Number)
-			})
-			if err != nil {
-				return err
-			}
-			if row == nil {
-				unrecorded = append(unrecorded, pull)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		s.logFailure(ctx, err, "api: read which open pull requests on a completing implementer's branch the record holds", "issue", issue.Key)
-		return retryingCompletion(http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read which open pull requests on this branch are recorded; the completion was not applied")
-	}
-	for _, other := range unrecorded {
-		_, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, other, issue.Generation, nil)
-		opened := intake.OpenedOn(issue.GitHubRepo, branch, other)
-		opened.StreamAt = at
-		if _, err := s.apply(ctx, "github", read, opened); err != nil {
-			s.logFailure(ctx, err, "api: apply an open pull request a completing implementer's branch shows beside the task's own", "issue", issue.Key, "pullRequest", other.Number)
-			return retryingCompletion(http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err,
-				fmt.Sprintf("could not apply the open pull request #%d read from GitHub", other.Number), "the completion was not applied"))
-		}
-	}
-	return nil
-}
-
-func openedApplyFailure(err error, failed, outcome string) string {
-	var held *intake.KeptReviewHold
-	if errors.As(err, &held) {
-		return fmt.Sprintf("%s: %v. The review stays kept; %s. Complete again once GitHub answers the review's read.", failed, held, outcome)
-	}
-	return failed + "; " + outcome
-}
-
-const HandoffPullRequestCaller = "handoff_pull_request"
 
 func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded *record.Issue, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {
 	if check == nil || !check.Open() || !check.OpenedAt.Equal(*req.CheckOpenedAt) {
@@ -939,23 +604,6 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 	}
 	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
-}
-
-func notRunningPhaseCompletion(role claim.Role, p phase.Phase, issue string) string {
-	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
-}
-
-func (p completionPosition) runLeftLine(role claim.Role) bool {
-	if !p.ran || p.task == "" || p.plan == nil {
-		return false
-	}
-	switch p.run.Ref.Kind() {
-	case record.PlaceStep:
-		return record.PlaceRoleAt(p.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p.run.Ref.Position()}) != role
-	case record.PlaceMerge:
-		return !p.merges
-	}
-	return false
 }
 
 func agentRole(agent claim.Token) string {

@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -39,39 +37,6 @@ func writtenBeforeTheTime(t *testing.T, pool *pgxpool.Pool, key string, role cla
 		where issue = $1 and role = $2`, key, string(role), raised)
 	if err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("write %s's %s rows as before 0026: %d rows, %v", key, role, tag.RowsAffected(), err)
-	}
-}
-
-func TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime(t *testing.T) {
-	t.Parallel()
-	raised := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name       string
-		backfilled bool
-	}{
-		{"the zero time, before the backfill", false},
-		{"backfilled", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
-			if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-				Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
-				t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
-			}
-			writtenBeforeTheTime(t, pool, "LEGION-208", claim.RoleReviewer, raised)
-			if tc.backfilled {
-				backfillCompletionTimes(t, pool)
-			}
-			apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, CommitID: headOne, State: "commented",
-				Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: raised.Add(5 * time.Second)})
-			if told := reviewStuckNotices(t, pool); len(told) != 2 || told[1].Summary != "the reviewer's review" {
-				t.Fatalf("the architect was told %+v, want the completion's notice and the reviewer's answer's", told)
-			}
-		})
 	}
 }
 

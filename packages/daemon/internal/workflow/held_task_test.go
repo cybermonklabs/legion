@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func failedClaimOf(t *testing.T, key string, role claim.Role, agent claim.Agent) intake.ClaimFailed {
@@ -154,61 +151,6 @@ func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t 
 	if task := taskOf(t, pool, engine, root.Key); task.PlanVersion != steps.PlanVersion {
 		t.Fatalf("task a after the refused version is of version %d, want %d: the refusal writes nothing", task.PlanVersion, steps.PlanVersion)
 	}
-}
-
-func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
-	t.Helper()
-	seedTasks(t, pool, key, generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "b"), "")
-	})
-	standAsRows(t, pool, key)
-}
-
-func TestAHeldTasksStepTakesNoWork(t *testing.T) {
-	t.Parallel()
-	t.Run("the ready of its worker is given no task", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		heldReview(t, pool, root.Key, root.Generation)
-		seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		if issue := issueOf(t, pool, engine, root.Key); !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
-			return step.Task == "b" && step.Role == claim.RoleReviewer && step.Held
-		}) {
-			t.Fatalf("premise: the running steps of %s = %+v, want b's reviewer's step among them, held", root.Key, issue.Running)
-		}
-
-		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
-			intake.ClaimReady{Issue: root.Key, Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
-			t.Fatalf("apply the reviewer's ready: %v", err)
-		}
-
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-			t.Fatalf("the ready of the reviewer queued the starts %+v, want none: b's step is held", starts)
-		}
-	})
-
-	t.Run("a CI settlement wakes the running task's agent alone", func(t *testing.T) {
-		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) { heldReview(t, pool, "LEGION-208", wakeIssueGeneration) })
-		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
-		var woke []claim.Token
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			woke, err = rig.engine.wakeOnSettlement(ctx, tx, settlement("head1", "build"))
-			return err
-		}); err != nil {
-			t.Fatalf("wake on the settlement: %v", err)
-		}
-		if want := []claim.Token{wakeToken(t, claim.RoleImplementer)}; !slices.Equal(woke, want) {
-			t.Fatalf("the settlement woke %v, want %v: a's implementer, and not b's reviewer, whose step is held", woke, want)
-		}
-	})
 }
 
 func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testing.T) {

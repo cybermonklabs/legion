@@ -215,81 +215,6 @@ func (r *mergeWaitReadableLive) token(issue string, role claim.Role) claim.Token
 	return token
 }
 
-func (r *mergeWaitReadableLive) mergeWaitAppears() {
-	t := r.t
-	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
-	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.ChecksConcludedOnHead)",
-		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
-	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitFirstHead)
-	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
-		mergeWaitShort(mergeWaitFirstHead), "draft")
-
-	wait := r.waitForWait(r.stuck, "the merge wait of "+r.stuck+" with the stuck round told of",
-		func(got *api.MergeWaitView) bool { return got != nil && got.ToldHead != "" })
-	if wait.WaitsOn != mergeWaitFirstHead || wait.MergeState != "draft" {
-		t.Fatalf("%s waits on %s/%s, want the approved head %s draft", r.stuck, wait.WaitsOn, wait.MergeState, mergeWaitFirstHead)
-	}
-	if wait.StateReadAt == nil {
-		t.Fatalf("%s's merge wait carries no stateReadAt, want the moment of the read that answered draft", r.stuck)
-	}
-	if wait.HeadUpdatedAt == nil || !wait.HeadUpdatedAt.Equal(r.openedAt) {
-		t.Fatalf("%s's merge wait carries headUpdatedAt %v, want GitHub's clock for the pull request, %v", r.stuck, wait.HeadUpdatedAt, r.openedAt)
-	}
-	if wait.CheckRuns != 2 {
-		t.Fatalf("%s's merge wait counts %d check runs of the head, want the head's own two", r.stuck, wait.CheckRuns)
-	}
-	if wait.ToldHead != mergeWaitFirstHead || wait.ToldState != "draft" {
-		t.Fatalf("%s's merge wait was told stuck at %s/%s, want %s draft", r.stuck, wait.ToldHead, wait.ToldState, mergeWaitFirstHead)
-	}
-	issue := r.issue(r.stuck)
-	r.note("read back: %s is in %s, its pull request #%d at %s with mergeState %q, and its mergeWait is %s",
-		r.stuck, issue.Phase, issue.PullRequest.Number, mergeWaitShort(issue.PullRequest.Head), issue.PullRequest.MergeState, mergeWaitLine(wait))
-	var notices []string
-	testwait.Eventually(t, "the review-stuck notice on "+r.stuck+"'s architect's topic", func() bool {
-		notices = r.stuckNotices(r.stuck)
-		return len(notices) == 1
-	})
-	r.note("read back: the architect was told once that the round is stuck — %s", notices[0])
-}
-
-func (r *mergeWaitReadableLive) aConfirmingReadMovesTheStamp() {
-	t := r.t
-	time.Sleep(liveSettle)
-	before := r.mergeWaitOf(r.stuck)
-	beforeAnswered := r.github.answeredReads(r.stuckNumber)
-	r.note("the stamp step 1 left: stateReadAt %s, mergeState %q, waiting on %s, with %d reads of the pull request answered so far",
-		before.StateReadAt.Format(time.RFC3339Nano), before.MergeState, mergeWaitShort(before.WaitsOn), beforeAnswered)
-
-	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
-	r.note("drove CI's settlement of the same head again, lint and unit re-run and concluded the same way, which asks the daemon to read GitHub for the round again; GitHub answers the same %q about the same head, the base has not moved under it, and nothing the wait is judged by has changed",
-		"draft")
-	wait := r.waitForWait(r.stuck, "a read of "+r.stuck+" later than "+before.StateReadAt.Format(time.RFC3339Nano),
-		func(got *api.MergeWaitView) bool {
-			return got != nil && got.StateReadAt != nil && got.StateReadAt.After(*before.StateReadAt)
-		})
-	answered := r.github.answeredReads(r.stuckNumber)
-	if answered <= beforeAnswered {
-		t.Fatalf("the stamp of %s moved while GitHub had answered %d reads, the %d it had answered before this step drove anything: the move must stand on a read answered after the stamp was sampled, not on a read of step 1's reaching the record late",
-			r.stuck, answered, beforeAnswered)
-	}
-	if wait.MergeState != before.MergeState || wait.WaitsOn != before.WaitsOn {
-		t.Fatalf("the confirming read left %s waiting on %s/%s, want the %s/%s it was waiting on: the answer did not change",
-			r.stuck, wait.WaitsOn, wait.MergeState, before.WaitsOn, before.MergeState)
-	}
-	if wait.ToldHead != before.ToldHead || wait.ToldState != before.ToldState {
-		t.Fatalf("the confirming read left %s told stuck at %s/%s, want the %s/%s it was told at: one finding is told once",
-			r.stuck, wait.ToldHead, wait.ToldState, before.ToldHead, before.ToldState)
-	}
-	r.note("read back: stateReadAt moved from %s to %s, %s later, on a read GitHub answered after that first stamp was sampled (%d reads answered, %d before), with mergeState still %q, waitsOn still %s, checkRuns still %d and the told marks unmoved — the read confirmed the record and the stamp is the only thing it wrote",
-		before.StateReadAt.Format(time.RFC3339Nano), wait.StateReadAt.Format(time.RFC3339Nano),
-		wait.StateReadAt.Sub(*before.StateReadAt), answered, beforeAnswered,
-		wait.MergeState, mergeWaitShort(wait.WaitsOn), wait.CheckRuns)
-	if notices := r.stuckNotices(r.stuck); len(notices) != 1 {
-		t.Fatalf("the architect was told %d times the round is stuck, want the one: a read that confirms the finding tells nobody again", len(notices))
-	}
-	r.note("read back: the architect has still been told once — the mark on the reviewer's decision is what deduplicates it, not the answer GitHub gave")
-}
-
 func (r *mergeWaitReadableLive) aChangingRead() {
 	t := r.t
 	before := r.mergeWaitOf(r.stuck)
@@ -312,72 +237,6 @@ func (r *mergeWaitReadableLive) aChangingRead() {
 	r.note("read back: mergeState moved %q → %q and stateReadAt %s → %s, on the same head %s, with the previous notice mark unchanged (toldState %q)",
 		before.MergeState, wait.MergeState, before.StateReadAt.Format(time.RFC3339Nano), wait.StateReadAt.Format(time.RFC3339Nano),
 		mergeWaitShort(wait.WaitsOn), wait.ToldState)
-}
-
-func (r *mergeWaitReadableLive) aPushMovesTheHead() {
-	t := r.t
-	r.github.withhold(r.stuckNumber, true)
-	r.github.head(r.stuckNumber, mergeWaitSecondHead, r.pushedAt)
-	r.publishPush(r.stuck, mergeWaitFirstHead, mergeWaitSecondHead)
-	r.publishSynchronize(r.stuckNumber, r.stuck, mergeWaitSecondHead, r.pushedAt)
-	r.note("drove the implementer's push of %s onto %s and GitHub's synchronize of #%d to it, with GitHub answering nothing at all for the new head",
-		mergeWaitShort(mergeWaitSecondHead), mergeWaitShort(mergeWaitFirstHead), r.stuckNumber)
-
-	moved := r.waitForIssue(r.stuck, "the pull request of "+r.stuck+" at the pushed head",
-		func(got api.Issue) bool { return got.PullRequest != nil && got.PullRequest.Head == mergeWaitSecondHead })
-	if moved.MergeWait != nil {
-		t.Fatalf("%s carries a merge wait on %s after the push, want none: the push is above the approved head, so no approval stands and no round waits",
-			r.stuck, moved.MergeWait.WaitsOn)
-	}
-	if carried := r.issuesJSON()[r.stuck]; keyCarried(t, carried, "mergeWait") {
-		t.Fatalf("%s's view carries a mergeWait key after the push, want the key left off the object", r.stuck)
-	}
-	r.note("read back: the head is %s and %s carries no mergeWait key at all — the approval of %s no longer stands",
-		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
-
-	testwait.Eventually(t, "the daemon to record that the author commit does not carry the approval", func() bool {
-		read := recordedPull(t, r.st.Pool(), r.stuck).ForwardRead
-		return read != nil && read.Head == mergeWaitSecondHead && read.Answer != nil && read.Answer.Read && !read.Clean
-	})
-
-	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
-	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitSecondHead)
-	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
-	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
-		return r.github.refusals(r.stuckNumber) > 0
-	})
-	wait := r.waitForWait(r.stuck, "the merge wait of "+r.stuck+" at the new head",
-		func(got *api.MergeWaitView) bool { return got != nil && got.WaitsOn == mergeWaitSecondHead })
-	if wait.StateReadAt != nil {
-		t.Fatalf("%s's merge wait at %s is stamped %v, want no stateReadAt: no read has answered for this head",
-			r.stuck, mergeWaitSecondHead, wait.StateReadAt)
-	}
-	if wait.MergeState != "" {
-		t.Fatalf("%s's merge wait at %s reads %q, want no merge state: no read has answered for this head", r.stuck, mergeWaitSecondHead, wait.MergeState)
-	}
-	if wait.HeadUpdatedAt == nil || !wait.HeadUpdatedAt.Equal(r.pushedAt) {
-		t.Fatalf("%s's merge wait carries headUpdatedAt %v, want the synchronize's own clock %v", r.stuck, wait.HeadUpdatedAt, r.pushedAt)
-	}
-	if wait.CheckRuns != 1 {
-		t.Fatalf("%s's merge wait counts %d check runs of %s, want the one run reported there: the old head's two are no runs of this one",
-			r.stuck, wait.CheckRuns, mergeWaitSecondHead)
-	}
-	if wait.ToldHead != "" || wait.ToldState != "" {
-		t.Fatalf("%s's merge wait was told stuck at %s/%s, want neither mark: the new approval replaced the decision the old marks lived on",
-			r.stuck, wait.ToldHead, wait.ToldState)
-	}
-	r.note("read back, with %d read of the new head answered nothing: %s waits on %s, headUpdatedAt moved to %s, checkRuns is the new head's own %d where the old head's was 2, and there is no stateReadAt and no mergeState — nothing has answered for this head",
-		r.github.refusals(r.stuckNumber), r.stuck, mergeWaitShort(wait.WaitsOn), wait.HeadUpdatedAt.Format(time.RFC3339), wait.CheckRuns)
-
-	r.github.withhold(r.stuckNumber, false)
-	r.github.answers(r.stuckNumber, true, "draft")
-	r.publishBasePush()
-	answered := r.waitForWait(r.stuck, "the first answering read of "+mergeWaitSecondHead,
-		func(got *api.MergeWaitView) bool { return got != nil && got.StateReadAt != nil })
-	if answered.WaitsOn != mergeWaitSecondHead || answered.MergeState != "draft" {
-		t.Fatalf("the first read of the new head left %s waiting on %s/%s, want %s draft", r.stuck, answered.WaitsOn, answered.MergeState, mergeWaitSecondHead)
-	}
-	r.note("read back: GitHub answered again and the stamp appeared — %s", mergeWaitLine(answered))
 }
 
 func (r *mergeWaitReadableLive) theNegativeControl() {
@@ -502,12 +361,6 @@ func keyCarried(t *testing.T, issue map[string]json.RawMessage, key string) bool
 	return carried
 }
 
-func (r *mergeWaitReadableLive) publishChecks(number int, head string, names ...string) {
-	r.t.Helper()
-	r.seq++
-	r.publishSettlementOf(number, head, r.seq, names, nil)
-}
-
 func (r *mergeWaitReadableLive) submitReview(key string, event record.ReviewEvent, head string) {
 	r.t.Helper()
 	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: r.reviewerGrant(key), Event: event,
@@ -592,34 +445,6 @@ func (r *mergeWaitReadableLive) registerReviewer(token claim.Token, session stri
 	}
 	r.note("registered %s's launch of generation %d as session %s, ready", token, launch.Generation, session)
 	return &mergeWaitReviewer{session: session, secret: registered.Secret, generation: launch.Generation, sh: sh}
-}
-
-func (r *mergeWaitReadableLive) publishPush(issue, from, to string) {
-	r.t.Helper()
-	r.seq++
-	r.publishPushOf(issue, from, to)
-}
-
-func (r *mergeWaitReadableLive) publishSynchronize(number int, issue, head string, updated time.Time) {
-	r.t.Helper()
-	r.seq++
-	r.publishSynchronizeOf(number, issue, head, mergeWaitBase, "the issue whose approval waits on GitHub", updated)
-}
-
-func (r *mergeWaitReadableLive) publishBasePush() {
-	r.t.Helper()
-	r.seq++
-	payload, err := json.Marshal(map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + mergeWaitBase,
-		"before": fmt.Sprintf("base-%d", r.seq-1), "after": fmt.Sprintf("base-%d", r.seq),
-		"changed_paths": "src/other.go", "changed_paths_truncated": "false", "forced": "false",
-		"pusher": "someone-else", "commit_count": "1", "head_subject": "another pull request merged",
-	})
-	if err != nil {
-		r.t.Fatalf("encode the base push payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.push.branch.%s", r.githubSubjectPrefix(), mergeWaitBase)
-	r.waitProcessed(r.publish(subject, "github", fmt.Sprintf("base-push-%d", r.seq), string(payload)))
 }
 
 func mergeWaitLine(wait *api.MergeWaitView) string {

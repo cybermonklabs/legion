@@ -253,42 +253,6 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 	r.note("applied real controller/admission pass %s with %d Dispatch observations", id, len(observed))
 }
 
-func (r *parentWaitsCloseLive) mergeChildToVerifying() {
-	r.t.Helper()
-	r.arch = r.register(claim.RoleArchitect, "ses_architect")
-	r.arch.ready()
-	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	initial := r.imp.takeTask("")
-	r.note("the implementer took the task its ready was given, delivery %s (%s)", initial.DeliveryID, firstLine(initial.Message))
-	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "retro", Seq: 1})
-	r.heldOn(r.child, "the merging child holds its parent's implementing phase")
-	r.imp.endTurn()
-	r.publishChildPullRequest("closed")
-	r.waitForState("the merged child verifying and the parent working again", func(state api.State) bool {
-		root := state.Issues[r.key]
-		return state.Issues[r.child].Phase == phase.Verifying && root.Phase == phase.Implementing && root.Slot != nil &&
-			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
-	})
-	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
-}
-
-func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {
-	r.mergeChildToVerifying()
-	r.publishIssue(r.child, "testing", r.key, true)
-	testwait.Eventually(r.t, "the testing echo to reach the child's record and mirror", func() bool {
-		child, mirror := r.childAndMirror(r.child)
-		return child != nil && child.DispatchStatus == "testing" && child.LastDispatchSeq == r.seq && mirror.Status == "testing" && mirror.Seq == r.seq
-	})
-	returned := r.imp.takeTask("")
-	if work := r.parentWork(); work.deliveryID != returned.DeliveryID || work.deliveryEntry != work.entry || work.confirmed == 0 {
-		r.t.Fatalf("the implementer took delivery %s after the return, want the confirmed delivery of the phase's current entry; the store holds %+v",
-			returned.DeliveryID, work)
-	}
-	r.note("the implementer took and works delivery %s, the confirmed task of the entry the return raised (%s)",
-		returned.DeliveryID, firstLine(returned.Message))
-	r.quoted("the child observed verifying and the parent working its returned task")
-}
-
 func (r *parentWaitsCloseLive) closeKeepsTheParent() {
 	before := r.parentWork()
 	if before.phase != phase.Implementing || before.slot < 0 || before.entry == 0 || before.given != before.entry ||

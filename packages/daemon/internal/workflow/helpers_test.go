@@ -64,13 +64,6 @@ func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head strin
 	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
 }
 
-func submittedBy(author, head string) *record.SubmittedReview {
-	if author == testReviewApp {
-		return reviewerSubmitted(head)
-	}
-	return nil
-}
-
 func mergingEngine() *Engine {
 	return mergingEngineAt(time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC))
 }

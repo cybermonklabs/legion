@@ -450,7 +450,7 @@ func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	if r.IntN(5) == 0 {
 		pr.Number++
 	}
-	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Tells: r.IntN(2) == 0})
+	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr})
 }
 
 func (g *wfGen) ref() (daemon.ID, *daemon.Entry) {

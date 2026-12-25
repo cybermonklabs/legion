@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -566,17 +567,6 @@ type DispatchCheckState struct {
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
-type DispatchResultChanged struct {
-	Key      string
-	Seq      int64
-	ResultID string
-	Check    string
-	Verdict  string
-	Commit   string `json:",omitempty"`
-}
-
-func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
-
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
@@ -653,152 +643,6 @@ type P0BoundChanged struct {
 
 func (P0BoundChanged) namedIssue() (string, bool) { return "", false }
 
-type PullRequestOpened struct {
-	Repo    string
-	Number  int
-	Branch  string
-	HeadSHA string
-
-	Base      string
-	Body      string
-	URL       string
-	UpdatedAt time.Time
-
-	Reopened bool
-
-	ForCompletion bool
-	Draft         *bool
-
-	StreamAt StreamPoint
-}
-
-func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
-
-func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
-	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
-}
-
-func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
-	fact := OpenedOn(repo, branch, pull)
-	fact.Reopened, fact.ForCompletion = recorded != nil && recorded.Number == pull.Number, true
-	against := "none"
-	if recorded != nil {
-		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
-	}
-	return fact, fmt.Sprintf("opened-read:%s:%s#%d:%s:%s:%d:%s", project, repo, pull.Number, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano), generation, against)
-}
-
-type PullRequestSynchronized struct {
-	Repo    string
-	Number  int
-	Branch  string
-	Before  string
-	Sender  string
-	HeadSHA string
-
-	Base      string
-	Body      string
-	UpdatedAt time.Time
-	BaseOnly  bool
-
-	ReadHeadSHA       string
-	ReadHeadUpdatedAt time.Time
-	Draft             *bool
-}
-
-func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
-
-type PullRequestReview struct {
-	Repo   string
-	Number int
-
-	ID int64
-
-	SubmittedAt time.Time
-	State       string
-	CommitID    string
-	HeadSHA     string
-	Author      string
-
-	AuthorCanWrite bool
-
-	BodyTruncated bool
-	Body          string
-
-	Submitted *record.SubmittedReview
-}
-
-func (PullRequestReview) namedIssue() (string, bool) { return "", false }
-
-func (r PullRequestReview) Decides() bool {
-	state := strings.ToLower(r.State)
-	return state == "approved" || state == "changes_requested"
-}
-
-func (r PullRequestReview) Order() record.ReviewOrder {
-	return record.ReviewOrder{SubmittedAt: r.SubmittedAt, ID: r.ID}
-}
-
-type CheckRun = record.AttemptRun
-
-type PullRequestChecks struct {
-	Repo           string
-	Number         int
-	HeadSHA        string
-	CheckRuns      []record.AttemptRun
-	Generation     int64
-	Snapshot       string
-	Failing        []string
-	Cancelled      []string
-	Concluded      []record.AttemptRun
-	Statuses       []record.CommitStatus
-	StatusesUnread bool
-}
-
-func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
-
-type PullRequestMergeability struct {
-	Repo             string
-	Number           int
-	Base             string
-	BaseSHA          string
-	HeadSHA          string
-	Mergeable        record.Mergeability
-	MergeState       record.MergeState
-	ReviewsRequested *int
-	HeadChecks       record.HeadChecks
-	ReadAt           time.Time
-}
-
-func (PullRequestMergeability) namedIssue() (string, bool) { return "", false }
-
-type PullRequestMergeStateUnread struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-}
-
-func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", false }
-
-type PullRequestReviewRequests struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-}
-
-func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
-
-type PullRequestDraft struct {
-	Repo      string
-	Number    int
-	HeadSHA   string
-	Draft     bool
-	UpdatedAt time.Time
-}
-
-func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
-
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
@@ -809,242 +653,6 @@ type PullRequestMerged struct {
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
-
-type PullRequestClosed struct {
-	Repo      string
-	Number    int
-	HeadSHA   string
-	UpdatedAt time.Time
-	ClosedAt  time.Time
-}
-
-func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
-
-type PullRequestDequeued struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-	Reason  string
-	Merge   *PullRequestMerged
-}
-
-func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
-
-const DequeuedByMerge = "MERGE"
-
-type PullRequestConflictSeen struct {
-	Repo    string
-	Number  int
-	EventID string
-	At      time.Time
-}
-
-func (PullRequestConflictSeen) namedIssue() (string, bool) { return "", false }
-
-type PullRequestUnwatched struct {
-	Repo   string
-	Number int
-	Reason string
-	At     time.Time
-}
-
-func (PullRequestUnwatched) namedIssue() (string, bool) { return "", false }
-
-type PullRequestStreamRead struct {
-	Repo                             string
-	Number                           int
-	Why                              string
-	ReadAt                           time.Time
-	HeadSHA, BaseRef, BaseSHA, State string
-	Merged, Draft                    bool
-	Mergeable                        *bool
-	MergeableState                   string
-	ReviewsRequested                 *int
-}
-
-func (PullRequestStreamRead) namedIssue() (string, bool) { return "", false }
-
-type MergeQueueReadDone struct {
-	Issue  string
-	Repo   string
-	Number int
-	Head   string
-	Unread bool
-}
-
-func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type CloseChecksRead struct {
-	Issue                  string
-	Generation             uint64
-	ReadAt                 time.Time
-	Failure                string
-	Answer                 *record.CheckReadAnswer
-	VerificationArtifactID string
-}
-
-func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeSnapshotRead struct {
-	Issue      string
-	Generation uint64
-	Merged     bool
-	Branch     string
-	Merge      record.Merge
-}
-
-func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type ForwardMergeComputed struct {
-	Issue  string
-	Read   record.ForwardMergeRead
-	Answer dispatch.ForwardMergeAnswer
-}
-
-func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeRead struct {
-	Issue      string
-	Generation uint64
-	Merge      record.Merge
-}
-
-func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeUnread struct {
-	Issue      string
-	Generation uint64
-	Cause      string
-}
-
-func (f MergeUnread) namedIssue() (string, bool) { return f.Issue, true }
-
-type ConflictConfirmDone struct {
-	Issue       string
-	Repo        string
-	Number      int
-	Head        string
-	FirstReadAt time.Time
-	Unread      bool
-}
-
-func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type PullRequestLinkReadDone struct {
-	Issue     string
-	Repo      string
-	Number    int
-	State     record.PullRequestState
-	HeadSHA   string
-	HeadRepo  string
-	BaseRepo  string
-	Branch    string
-	Base      string
-	MergeSHA  string
-	MergedAt  time.Time
-	ClosedAt  time.Time
-	URL       string
-	UpdatedAt time.Time
-	Draft     bool
-	NotFound  bool
-	Unserved  string
-	Cleared   bool
-
-	StreamAt StreamPoint
-}
-
-func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullRequestLinkReadDone, string) {
-	state := record.PullRequestClosed
-	switch {
-	case pull.IsMerged():
-		state = record.PullRequestMerged
-	case pull.State == "open":
-		state = record.PullRequestOpen
-	}
-	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
-		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
-	switch {
-	case state == record.PullRequestMerged:
-		fact.MergeSHA = pull.MergeCommitSHA
-		if pull.MergedAt != nil {
-			fact.MergedAt = pull.MergedAt.UTC()
-		}
-	case state == record.PullRequestClosed && pull.ClosedAt != nil:
-		fact.ClosedAt = pull.ClosedAt.UTC()
-	}
-	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
-	if pull.Draft {
-
-		id += ":draft"
-	}
-	return fact, id
-}
-
-func LinkUnserved(project, issue, repo string, number int, detail string) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, Unserved: detail},
-		fmt.Sprintf("link-read:%s:%s:%s#%d:unserved", project, issue, repo, number)
-}
-
-func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, NotFound: true},
-		fmt.Sprintf("link-read:%s:%s:%s#%d:not-found", project, issue, repo, number)
-}
-
-type PullRequestBranchReadDone struct {
-	Issue      string
-	Generation uint64
-	Repo       string
-	Number     int
-	Open       []PullRequestOpened
-	Unread     string
-
-	StreamAt StreamPoint
-}
-
-func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type PullRequestMissing struct {
-	Issue         string
-	Repo          string
-	Branch        string
-	HandoffCommit string
-}
-
-func (f PullRequestMissing) namedIssue() (string, bool) { return f.Issue, true }
-
-type Push struct {
-	Repo   string
-	Branch string
-
-	BaseRepo string
-
-	Before string
-	After  string
-	Pusher string
-
-	Sender string
-}
-
-func (Push) namedIssue() (string, bool) { return "", false }
-
-func (f Push) BaseRepository() string {
-	if f.BaseRepo != "" {
-		return f.BaseRepo
-	}
-	return f.Repo
-}
-
-type BasePush struct {
-	Repo   string
-	Branch string
-
-	Before string
-	After  string
-}
-
-func (BasePush) namedIssue() (string, bool) { return "", false }
 
 type HandoffComplete struct {
 	Issue string
@@ -1060,8 +668,6 @@ type HandoffComplete struct {
 	Verdict    string
 
 	Commit string
-
-	GitHubUnread bool
 
 	HandoffRecord  string
 	HandoffVersion int
@@ -1474,13 +1080,7 @@ type LingerExpired struct {
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
 type DaemonBooted struct {
-	Boot  int64
-	Links *BootLinks
-}
-
-type BootLinks struct {
-	Issues map[string]IssueLinks
-	Reads  []PullRequestLinkReadDone
+	Boot int64
 }
 
 type IssueLinks struct {
@@ -1829,50 +1429,15 @@ func LookIDLine(id string) string {
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
-	hooks := hooksFor(fact)
+	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
 		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
 			return Result{}, err
 		}
 	}
-	joins := pg.CommitScoped(ctx)
-	if !joins && !readAlready(ctx) {
+	if !pg.CommitScoped(ctx) && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
-
-	resolver := reviewResolverOf(handlers)
-	var unnamed []PullRequestLink
-	for attempt := 1; ; {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
-		var refused *pullRequestKeyNotHeld
-		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
-			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
-			slog.Warn("intake: a fact recorded a pull request it did not name; its attempt was refused with nothing written, and it runs again with that pull request's key taken before its handlers",
-				"source", source, "event_id", eventID, "repo", refused.repo(), "number", refused.number)
-			unnamed = append(unnamed, PullRequestLink{Repo: refused.repo(), Number: refused.number})
-			continue
-		}
-		var held *KeptReviewHold
-		if errors.As(err, &held) && !joins && !held.readFailed() {
-			if attempt < keptReviewAttempts {
-				attempt++
-				continue
-			}
-			slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
-				"source", source, "event_id", eventID, "attempts", attempt, "error", err)
-			return result, keptReviewRetry(err)
-		}
-		if attempt > 1 {
-			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
-				"source", source, "event_id", eventID, "attempts", attempt, "attempts_bound", keptReviewAttempts, "error", err)
-		}
-		return result, err
-	}
-}
-
-func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
-	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
-
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1885,38 +1450,9 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if local, ok := pool.(inFlightWrites); ok {
 		writes = local.InFlight()
 	}
-	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
-	var recorders []PullRequestLink
-	for _, pr := range recordedPullRequests(fact) {
-		recorders = append(recorders, pr.link)
-	}
-	recorders = append(recorders, unnamed...)
-	numbers := pullRequestNumbers(fact)
-	for _, pr := range unnamed {
-		numbers = append(numbers, pr.Number)
-	}
-	if !joins {
-		var err error
-		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
-			return Result{}, err
-		}
-		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
-			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
-		}
-	}
 	var result Result
-	all := handlers
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
-
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
-		ctx = withRecording(ctx, rec)
-		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
-			return err
-		}
-		if hooks != nil && hooks.AfterPullRequestKeys != nil {
-			hooks.AfterPullRequestKeys(ctx, source, eventID, fact)
-		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err
@@ -1934,23 +1470,6 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		if !factApplies(fact, firstSeen) {
 			result = Result{Duplicate: true}
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
-		}
-
-		kept, older, err := keepOrJudge(ctx, tx, source, eventID, fact, hooks)
-		if err != nil {
-			return err
-		}
-		if kept {
-			for _, handler := range all {
-				if keeper, ok := handler.(Keeper); ok {
-					if err := keeper.KeptFact(ctx, tx, fact); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if kept || older {
-			return closeReplayed(ctx, tx, record.IntakeApplied)
 		}
 
 		settled, apply, outdatedBy, err := settleObserved(ctx, tx, fact)
@@ -1978,10 +1497,6 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			hooks.Applied(ctx, source, eventID, fact)
 		}
 
-		if err := replayRecorded(ctx, tx, rec, all); err != nil {
-			return err
-		}
-
 		_, report := fact.(CheckReport)
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
@@ -1993,6 +1508,22 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		return Result{}, err
 	}
 	return result, nil
+}
+
+type TestHooks struct {
+	BeforeTransaction func(ctx context.Context, source, eventID string, fact Fact) error
+	Applied           func(ctx context.Context, source, eventID string, fact Fact)
+	Transact          func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
+}
+
+var testHooks atomic.Pointer[TestHooks]
+
+func UseTestHooks(hooks TestHooks) (restore func()) {
+	if !testing.Testing() {
+		panic("intake.UseTestHooks is a test seam")
+	}
+	previous := testHooks.Swap(&hooks)
+	return func() { testHooks.Store(previous) }
 }
 
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {

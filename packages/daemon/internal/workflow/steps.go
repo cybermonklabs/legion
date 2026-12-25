@@ -385,15 +385,6 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	return claimAgent
 }
 
-func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
-	place, _ := w.placeIn(at)
-	step, ok := w.implementationPlace(place)
-	if !ok {
-		return "", false
-	}
-	return claim.Role(w.Steps[step.Position-1].Role), true
-}
-
 func ownersRetro(w Walk) bool {
 	return w.Stored && record.OwnersRetro(w.Steps)
 }

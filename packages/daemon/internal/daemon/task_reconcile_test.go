@@ -505,6 +505,43 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	r.handled(through)
 }
 
+func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	issue := r.key(1)
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		if cutoverSnapshot(req, issue) {
+			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 5)
+			return true
+		}
+		return false
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	applied := make(chan intake.IssueHint, 1)
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		applied <- hint
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
+	defer consumers.Close()
+	finalized := r.event(issue, "pull_request.finalized", 5, map[string]any{"kind": "system", "id": "pull-request-finalized"}, map[string]any{
+		"repository": liveRepo, "number": 7, "head": strings.Repeat("a", 40), "merge": strings.Repeat("b", 40),
+		"state": "merged", "base": "main", "protected": true,
+	})
+	through := r.publish(finalized)
+	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's cue", "a pull request's delivery reaches the daemon only as this event", applied)
+	if hint.Issue != issue || hint.Event != finalized.ID || hint.Revision != 5 || !hint.Reload {
+		t.Fatalf("finalized handoff = %+v, want a fresh read of %s at revision 5 for event %d", hint, issue, finalized.ID)
+	}
+	r.handled(through)
+}
+
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{

@@ -193,15 +193,8 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 }
 
 func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
-	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
-	if err != nil {
-		return record.SuperviseRequest{}, err
-	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}
-	if requested {
-		start.Task = requestedTask(issue)
-	}
 	return start, nil
 }
 

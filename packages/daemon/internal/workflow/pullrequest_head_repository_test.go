@@ -83,7 +83,7 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	if partner, paired := renames.Partner("sjawhar/legion"); paired {
 		heard = append(heard, partner)
 	}
-	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
+	spec := intake.ConsumerSpec{Project: "CAPTURE", AckWait: testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher")}
 	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), spec)

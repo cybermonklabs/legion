@@ -85,3 +85,20 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	return nil
 }
+
+// CloseDelivered queues the close of an issue that Dispatch shows delivered with its checks passed, unless a status write of it still waits.
+func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status string) error {
+	if _, waiting, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindDispatchStatus); err != nil || waiting {
+		return err
+	}
+	issue := record.Issue{Key: key, Generation: 1}
+	stored, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if stored != nil {
+		issue = *stored
+	}
+	issue.Status = status
+	return e.status(ctx, tx, issue, record.DoneStatus, "")
+}

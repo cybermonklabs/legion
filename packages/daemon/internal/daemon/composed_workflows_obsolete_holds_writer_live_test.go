@@ -5,12 +5,10 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -28,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -151,103 +147,6 @@ func sameObsoleteReviewHandoff(old, now obsoleteReviewHandoff) bool {
 	return old.Issue == now.Issue && old.Task == now.Task && old.Repo == now.Repo && old.Head == now.Head &&
 		old.Handoff == now.Handoff && old.Version == now.Version && old.Session == now.Session &&
 		old.ReportSHA256 == now.ReportSHA256 && old.CompletedAt.Equal(now.CompletedAt)
-}
-
-func TestComposedWorkflowsCaptureObsoleteHolds(t *testing.T) {
-	// Not parallel: the proof owns a broker and the receipt names are unique only within the run.
-	writer := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_WRITER")
-	if writer == "" {
-		t.Skip("scripts/e2e/composed-workflows.sh --capture-writer supplies the archived writer")
-	}
-	if writer != obsoleteHoldsWriter || writer != obsoleteHoldsLoadedRevision {
-		t.Fatalf("obsolete-holds writer revision: want %s, requested %q, loaded %q", obsoleteHoldsWriter, writer, obsoleteHoldsLoadedRevision)
-	}
-	forms := strings.Split(os.Getenv("LEGION_E2E_COMPOSED_FORMS"), ",")
-	seen := make(map[string]bool, len(forms))
-	for _, form := range forms {
-		switch form {
-		case "failed", "escalated", "paused-failed", "children-retro", "children-merge", "agent-wait",
-			"textless-behind", "textless-level":
-		default:
-			t.Fatalf("obsolete-holds writer has no observed form %q", form)
-		}
-		if seen[form] {
-			t.Fatalf("obsolete-holds writer got duplicate form %q", form)
-		}
-		seen[form] = true
-	}
-	for _, form := range forms {
-		t.Run(form, func(t *testing.T) {
-			captureObsoleteHold(t, form)
-		})
-	}
-}
-
-func captureObsoleteHold(t *testing.T, form string) {
-	t.Helper()
-	nats := os.Getenv(liveNATSURLEnv)
-	if nats == "" {
-		t.Fatal("obsolete-holds writer requires the live broker")
-	}
-	root := liveCLICheckout(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: nats,
-		binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"),
-		log:    evidenceFile(t, filepath.Join(composedEvidence(t), form+"-dispatch-writer.log"))})
-	textless := obsoleteHoldsTextless(form)
-	proof := obsoleteHoldsWriterStore(t, nats, board, !textless)
-	if textless {
-		captureObsoleteHoldsTextless(t, form, proof, board)
-		return
-	}
-	var rig *stepRecordsRig
-	f := obsoleteHoldsFixture{Writer: obsoleteHoldsLoadedRevision, Form: form, Task: "a"}
-	if form == "agent-wait" {
-		r := newLiveTasksRun(t, proof, board, 1, (*tasksRig).boot)
-		r.givePlanText(r.planText(agentsPlan))
-		r.openGate(phase.Implementing)
-		wait := r.waitTasks("the old writer to hold y for its busy agent", func(tasks map[string]liveTask) bool {
-			return tasks["y"].wait == string(record.StepWaitAgent)
-		})
-		if wait["x"].state != string(record.TaskRunning) || r.startsOf("y") != 0 {
-			t.Fatal("obsolete-holds legitimate wait has no active blocker, or has already started")
-		}
-		worker, _ := r.firstStepOf("x")
-		f.Task, rig = "y", r.stepRecordsRig
-		f.Blocker = readObsoleteHoldsEntry(t, rig.st.Pool(), rig.key, "x")
-		if f.Blocker.Claim != worker.token || f.Blocker.Entry <= 0 || f.Blocker.Session != worker.session {
-			t.Fatal("obsolete-holds legitimate wait did not record the running blocker")
-		}
-	} else {
-		proof.cfg.LaunchFailureLimit = 1
-		r := seededOwnerStepsRig(t, proof, board, 1, config.Project{}, newStepRecordsGitHub(t))
-		r.logTo = evidenceFile(t, filepath.Join(composedEvidence(t), form+"-writer.log"))
-		r.boot()
-		r.registerArchitects()
-		rig = r.stepRecordsRig
-		switch form {
-		case "children-retro", "children-merge":
-			captureChildrenRetroHold(t, r, &f)
-		default:
-			captureFailedClaimHold(t, r, &f)
-		}
-	}
-	recordObsoleteHoldsWriterRead(t, board, form, rig.key)
-	rig.d.stop()
-	board.stop()
-	if form == "paused-failed" {
-		paused, _, err := rig.st.Pause(t.Context(), store.PauseRequest{Project: rig.cfg.Project,
-			By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now().UTC(),
-			Reason: "Hold the project across the upgrade", StopRow: pause.StopRow})
-		if err != nil || paused.ID <= 0 {
-			t.Fatalf("obsolete-holds old pause writer: %v", err)
-		}
-	}
-	f.Project, f.Issue = rig.cfg.Project, rig.key
-	readObsoleteHoldsFixture(t, rig.st.Pool(), &f)
-	if f.Kind == "step" && form != "agent-wait" {
-		f.Entry = readObsoleteHoldsEntry(t, rig.st.Pool(), rig.key, f.Task)
-	}
-	finishObsoleteHoldsCapture(t, f, rig.cfg.PostgresDSN, board.database)
 }
 
 func recordObsoleteHoldsWriterRead(t *testing.T, board *scratchDispatch, form, issue string) {
@@ -416,52 +315,6 @@ func obsoleteHoldsWriterStore(t *testing.T, nats string, board *scratchDispatch,
 	cfg := workflowConfig(t, nats)
 	cfg.PostgresDSN = daemonDSN
 	return newLiveProofWithConfig(t, cfg, false, migrate)
-}
-
-func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
-	// Not parallel: the candidate has stopped, and this process owns the shared paused database.
-	revision := os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_REVISION")
-	if revision == "" {
-		t.Skip("the obsolete-holds case supplies the exact way-back input")
-	}
-	if revision != obsoleteHoldsLoadedRevision || revision == obsoleteHoldsWriter {
-		t.Fatal("obsolete-holds way back must boot the exact integrated predecessor, not the historical writer")
-	}
-	dsn, board, bearer := os.Getenv("LEGION_E2E_COMPOSED_TRANSFER_DAEMON"), os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_DISPATCH"), os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_BEARER")
-	broker, machineToken := os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_BROKER"), os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_MACHINE_TOKEN_FILE")
-	if dsn == "" || board == "" || bearer == "" || broker == "" || machineToken == "" {
-		t.Fatal("obsolete-holds way back needs the isolated database, Dispatch and the candidate's broker")
-	}
-	var f obsoleteHoldsFixture
-	data, err := os.ReadFile(os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_FIXTURE"))
-	if err != nil || json.Unmarshal(data, &f) != nil || f.Pause <= 0 || !f.Complete {
-		t.Fatal("obsolete-holds way back needs a complete paused fixture")
-	}
-	validateObsoleteHoldsFixture(t, f)
-	cfg := workflowConfig(t, os.Getenv(liveNATSURLEnv))
-	cfg.Project, cfg.PostgresDSN, cfg.DispatchURL = f.Project, dsn, board
-	cfg.Projects = map[string]config.Project{f.Project: {}}
-	cfg.ControllerWakeInterval = time.Hour
-	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(bearer+"\n"), 0o600); err != nil {
-		t.Fatal("obsolete-holds way back could not write its private Dispatch bearer")
-	}
-	rt := fake.NewRuntime()
-	rt.InPod = true
-	o := fakeRuntime(rt, &built{})
-	o.githubAPI = newStepRecordsGitHub(t).url
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.controllerFirstWake = time.Hour
-	o.environ = (&scratchBroker{url: broker, machineTokenFile: machineToken}).withDaemonIdentity(tmuxBootEnviron(cfg.StateDir))
-	d := startDaemon(t, cfg, o)
-	visible := d.state()
-	d.stop()
-	launches := obsoleteHoldsIssueLaunches(rt, f.Issue)
-	if visible.Issues[f.Issue].Phase == "" || visible.Issues[f.Issue].Phase == "held" || launches != 0 {
-		t.Fatal("obsolete-holds way back did not load the same unheld issue with the pause preventing starts")
-	}
-	composedCapture(t, f.Form+"-way-back-boot.json", map[string]any{
-		"revision": obsoleteHoldsLoadedRevision, "issue": f.Issue, "pause": f.Pause, "launches": launches, "complete": true,
-	})
 }
 
 func obsoleteHoldsIssueLaunches(rt *fake.Runtime, issue string) int {

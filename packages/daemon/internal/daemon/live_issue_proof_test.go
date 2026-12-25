@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -182,46 +181,6 @@ func (p *liveIssueProof) pushAs(from, to, subject, sender string) {
 	p.waitFor("the pull request at the pushed head "+to, func(got api.Issue) bool {
 		return got.PullRequest != nil && got.PullRequest.Head == to
 	})
-}
-
-func (p *liveIssueProof) publishPush(from, to, headSubject, sender string) {
-	p.t.Helper()
-	fields := map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/legion/" + p.key, "before": from, "after": to,
-		"changed_paths": "src/widget.go", "changed_paths_truncated": "false", "forced": "false",
-		"pusher": "legion-implement[bot]", "commit_count": "1", "head_subject": headSubject,
-	}
-	if sender != "" {
-		fields["pusher"], fields["sender"] = sender, sender
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		p.t.Fatalf("encode the push payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.push.branch.legion/%s", p.githubSubjectPrefix(), p.key)
-	p.publish(subject, "github", fmt.Sprintf("push-%d-%s", p.number, to), string(payload))
-}
-
-func (p *liveIssueProof) publishSynchronize(before, head, sender string) {
-	p.t.Helper()
-	p.publishPullRequest(livePullRequestEvent{action: "synchronize", number: p.number, issue: p.key, head: head, base: p.base,
-		title: p.title, updated: time.Now().UTC(), before: before, sender: sender}, fmt.Sprintf("pr-%d-synchronize-%s", p.number, head))
-}
-
-func (p *liveIssueProof) publishBasePush() {
-	p.t.Helper()
-	p.seq++
-	payload, err := json.Marshal(map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + p.base,
-		"before": fmt.Sprintf("base-%d", p.seq-1), "after": fmt.Sprintf("base-%d", p.seq),
-		"changed_paths": "src/widget.go", "changed_paths_truncated": "false", "forced": "false",
-		"pusher": "someone-else", "commit_count": "1", "head_subject": "another pull request merged",
-	})
-	if err != nil {
-		p.t.Fatalf("encode the base push payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.push.branch.%s", p.githubSubjectPrefix(), p.base)
-	p.publish(subject, "github", fmt.Sprintf("base-push-%d-%d", p.number, p.seq), string(payload))
 }
 
 type liveSession struct {

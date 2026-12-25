@@ -3,116 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
-	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		noRow bool
-	}{
-		{name: "the boot opens the run"},
-		{name: "control: no row after the boot, as a boot without the pass leaves it", noRow: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newStepRecordsRig(t, 1)
-			planner := r.plannerTheReleaseBeforeStarted()
-			if tc.noRow {
-				r.exec(`delete from step_starts where issue = $1`, r.key)
-			}
-			planner.model = "stand-in/planner-first"
-			planner.answer()
-			planner.send(shimwire.AgentStart{})
-			planner.waitState(supervise.StateWorking)
-			req := api.HandoffCompleteRequest{Summary: "planned"}
-			req.Report = r.report(planner.session, "plan")
-			req.GrantID = planner.grant()
-			if status, body := r.heldRequest(planner, "stand-in/planner-second", "/legion/v1/handoff/complete", req); status != http.StatusOK {
-				t.Fatalf("the planner's completion = %d %s, want 200", status, body)
-			}
-			if r.waited == tc.noRow {
-				t.Fatalf("the planner's completion waited for its stream: %t; want %t, as the run's row in step_starts says (none %t)", r.waited, !tc.noRow, tc.noRow)
-			}
-			planner.endTurn()
-			r.waitPhase(phase.Implementing)
-			if tc.noRow {
-				r.waitSteps("every step record of the issue, implementing's start among them", func(got stepRecordsRead) error {
-					if found := got.find("step", 2, 1); found.ID == "" {
-						return errors.New("implementing has no record yet")
-					}
-					if queued := r.unfinishedRows(record.OutboxKindStepRecord); queued != 0 {
-						return fmt.Errorf("the outbox still holds %d step records of the issue", queued)
-					}
-					return nil
-				})
-				got, err := r.readSteps()
-				if err != nil {
-					t.Fatalf("read the steps: %v", err)
-				}
-				if found := got.find("step", 1, 1); found.ID != "" {
-					t.Fatalf("planning reads %+v, want no record of it: no row holds its run open", found)
-				}
-				return
-			}
-			raised := r.phaseOf(claim.RolePlanner).EntryRaisedAt
-			id := workflow.StepID(r.key, 1, record.StepPlace{Task: "default", Kind: "step", Place: 1}, 0)
-			r.waitSteps("the end of planning", func(got stepRecordsRead) error {
-				switch found := got.find("step", 1, 1); {
-				case found.ID != id || found.EndedAt == nil || found.Result != "passed":
-					return fmt.Errorf("planning reads %+v, want the record %s ended passed", found, id)
-				case found.Agent != string(planner.token) || found.StartedAt == nil || !found.StartedAt.Equal(raised):
-					return fmt.Errorf("planning names agent %q started at %v; want %s and the moment its entry was raised, %s", found.Agent, found.StartedAt, planner.token, raised)
-				case found.Session != planner.session || found.Model != "stand-in/planner-second":
-					return fmt.Errorf("planning names session %q and model %q; want %q and stand-in/planner-second", found.Session, found.Model, planner.session)
-				}
-				return nil
-			})
-		})
-	}
-}
-
-func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	planner := r.plannerTheReleaseBeforeStarted()
-	opened := r.issueStartRows()
-	var starts int64
-	var agent string
-	var run record.StepRun
-	var at *time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select starts, claim, run, started_at from step_starts where issue = $1 and kind = 'step' and place = 1`, r.key).
-		Scan(&starts, &agent, &run, &at); err != nil {
-		t.Fatalf("read the row of planning after the boot: %v (rows %q)", err, opened)
-	}
-	if raised := r.phaseOf(claim.RolePlanner).EntryRaisedAt; len(opened) != 1 || starts != 0 || agent != string(planner.token) || run != record.RunOpen ||
-		at == nil || !at.Equal(raised) {
-		t.Fatalf("step_starts after the boot = %q; want planning's run alone, open at the count 0, the planner's, started when its entry was raised at %s", opened, raised)
-	}
-	if queued := r.unfinishedRows(record.OutboxKindStepRecord); queued != 0 {
-		t.Fatalf("the boot queued %d step records, want none", queued)
-	}
-	r.restart()
-	if again := r.issueStartRows(); len(again) != 1 || again[0] != opened[0] {
-		t.Fatalf("step_starts after a second boot = %q, want it as the first boot left it, %q", again, opened)
-	}
-	if queued := r.unfinishedRows(record.OutboxKindStepRecord); queued != 0 {
-		t.Fatalf("the second boot queued %d step records, want none", queued)
-	}
-}
 
 func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 	r.t.Helper()

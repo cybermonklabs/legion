@@ -8,10 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -80,4 +84,95 @@ func (r *outbox) recipientRole(ctx context.Context, token claim.Token) (claim.Ro
 	}
 	slot, _ := token.Slot()
 	return claim.Role(slot), nil
+}
+
+type heldMessage struct {
+	issue      record.Issue
+	phase      phase.Phase
+	token      claim.Token
+	role       claim.Role
+	what       string
+	message    string
+	attributes []any
+	claimEnded string
+	delivered  string
+	end        func(ctx context.Context, delivered bool, told uint64) error
+	reviews    bool
+}
+
+func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
+	held, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
+	if supervise.FailedOrRetired(held.State) {
+		if m.end != nil {
+			if err := m.end(ctx, false, 0); err != nil {
+				return err
+			}
+		}
+		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
+		r.releaseReviewHold(row.Issue, m.token, row.ID)
+		return nil
+	}
+	var reviewWait error
+	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
+		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID))
+		if reviewWait != nil && !held.Released() {
+			return reviewWait
+		}
+	}
+	if held.Released() {
+		if m.role == claim.RoleMerger {
+			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
+				return err
+			}
+		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
+			return err
+		} else if closed {
+			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
+		}
+	}
+	if err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
+		if reviewWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
+			return reviewWait
+		}
+		return err
+	}
+	if reviewWait != nil {
+		return reviewWait
+	}
+	launch, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
+	if launch.Generation == 0 {
+		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
+			m.what, m.role)
+	}
+	if supervise.Unregistered(launch.State) {
+		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
+			m.what, m.role, launch.Generation, launch.State)
+	}
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	switch {
+	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
+		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
+			m.what, holder, launch.Session, m.role, launch.Generation)
+	case published == nil:
+		r.log.Info(m.delivered, m.attributes...)
+		if m.end != nil {
+			var told uint64
+			if holder != "" && launch.HoldsSession(holder) {
+				told = launch.Generation
+			}
+			return m.end(ctx, true, told)
+		}
+		return nil
+	case errors.Is(published, notify.ErrNoHolder):
+		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
+	case errors.Is(published, notify.ErrHolderUnresponsive):
+		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
+	}
+	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }

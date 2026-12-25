@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,17 +36,6 @@ const (
 	answerPass stepAnswer = "pass"
 	answerFail stepAnswer = "fail"
 )
-
-func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
-	t.Helper()
-	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
-	for _, setup := range configure {
-		setup(r)
-	}
-	r.boot()
-	r.registerArchitects()
-	return r
-}
 
 func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
@@ -233,92 +221,6 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 	}
 	t.Fatalf("the step %q runs as no phase of this release", step)
 	return ""
-}
-
-func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
-	r.t.Helper()
-	joined := map[int]bool{}
-	if r.runsTogether() {
-		rows, err := r.st.Pool().Query(context.Background(), `select position from plan_steps s
-			where issue = $1 and generation = (select generation from issues where key = $1)
-			and to_jsonb(s)->>'together' = 'true'`, r.key)
-		if err != nil {
-			r.t.Fatalf("read the joined steps of %s: %v", r.key, err)
-		}
-		for rows.Next() {
-			var position int
-			if err := rows.Scan(&position); err != nil {
-				rows.Close()
-				r.t.Fatal(err)
-			}
-			joined[position] = true
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	for place, run := 0, 0; place < len(steps); {
-		end := place + 1
-		for end < len(steps) && joined[end+1] {
-			end++
-		}
-		failed := false
-		for at := place; at < end; at++ {
-			answer := answerPass
-			if run < len(answers) {
-				answer = answers[run]
-			}
-			run++
-			failed = failed || answer == answerFail
-			next := stepPhase(r.t, steps[place])
-			if at == end-1 {
-				switch {
-				case failed:
-					next = phase.Implementing
-				case end < len(steps):
-					next = stepPhase(r.t, steps[end])
-				default:
-					next = r.lastStepInto()
-				}
-			}
-			r.runStep(steps[at], answer, next)
-		}
-		place = end
-		if failed {
-			place = slices.Index(steps, "implementer")
-		}
-	}
-	r.retro()
-	r.merge()
-}
-
-func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase) {
-	t := r.t
-	t.Helper()
-	switch {
-	case step == "planner" && answer == answerPass:
-		r.work(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, next)
-	case step == "implementer" && answer == answerPass:
-		if !r.github.opened(r.number) {
-			r.github.open("legion/"+r.key, r.number)
-		}
-		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
-	case step == "tester":
-		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
-	case step == "reviewer":
-		state := "APPROVED"
-		if answer == answerFail {
-			state = "CHANGES_REQUESTED"
-		}
-		r.review(state, next)
-	case step == "acceptance:owner" && answer == answerPass:
-		if into := r.signOff(r.key); into != next {
-			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)
-		}
-	default:
-		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
-	}
 }
 
 func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {

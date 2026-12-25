@@ -22,7 +22,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
   Task reconciliation uses no shared project lock and holds no database lock across a network call or process start.
-  Repository deliveries and existing wakes retain their source receipts and cue the issue that needs to read again.
+  Existing wakes retain their source receipts and cue the issue that needs to read again.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
@@ -125,7 +125,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The merger works on the assigned pull request at its recorded head under the repository's rules.
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
-  A defect found after delivery goes into the issue's next change. Cancellation and manual close convey neither delivery nor a pass.
+  The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed, every pull request merged into a protected branch and every current check passed; it reads none of that from GitHub.
+  A defect found after delivery is a new task of the issue's plan. Cancellation and manual close convey neither delivery nor a pass.
 
 ### The pure cores and their runner
 
@@ -177,9 +178,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon queues no standalone issue-branch creation or reset.
   The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
-  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
-  The commit is the merged pull request's final head, not the merge or squash commit.
-  The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors.
   It refuses to move the working copy if the move would leave unpushed work behind.
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
@@ -239,10 +237,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A repository's `.legion/roles/<role>.md` overlays or replaces a built-in role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
-  A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
-  So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.
-  A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
-  A push that does not follow the held commit, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
+  A launch reads the commit the default branch's head names and its role file at that commit; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 ## Build and deploy

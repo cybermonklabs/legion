@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -287,129 +286,6 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 		kind, detail, held.Issue, held.Role, marked.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339))}
 }
 
-func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) ([]claim.Token, error) {
-	if e.cfg.Pods == nil || fact.HeadSHA == "" {
-		return nil, nil
-	}
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil {
-		return nil, err
-	}
-	settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact))
-	if !applied || settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
-		settledViewOf(settled).changesOnlySkippedRuns(settledViewOf(*pr)) {
-		return nil, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	scope, steps, selected, err := e.settlementReach(ctx, tx, *issue, *pr)
-	if err != nil || issue.Phase == phase.AwaitingChildren {
-		return nil, err
-	}
-	hold := issue.Hold
-	if selected {
-		_, hold = scope.standing()
-	}
-	roles := settlementWakeRoles(*issue, hold, steps)
-	if len(roles) == 0 {
-		return nil, nil
-	}
-	fact.Failing, fact.Cancelled, fact.Statuses = settled.Failing, settled.Cancelled, keptStatuses(settled, fact.HeadSHA)
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return nil, err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	var listed string
-	var woke, asked []claim.Token
-	for _, role := range roles {
-		for _, task := range tasksOfRole(steps, role) {
-			var worker claim.Token
-			if task == "" {
-				worker, err = RoleWorker(project, issue.Key, role, runs)
-			} else {
-				s, ok := scopeOrNoPlan(*issue, stored, task)
-				if !ok {
-					return nil, fmt.Errorf("read the settlement worker of task %s of %s: the plan holds no such task", task, issue.Key)
-				}
-				worker, err = settlementWorker(s, role, runs)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if slices.Contains(asked, worker) {
-				continue
-			}
-			asked = append(asked, worker)
-			released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
-			if err != nil {
-				return nil, err
-			}
-			if !found || !released.Released() || role != claim.RoleArchitect && released.ServingGeneration != issue.Generation {
-				continue
-			}
-			if listed == "" {
-				listed = checksListed(settled, fact.StatusesUnread)
-			}
-			detail := settlementDetail(fact) + listed
-			if role == claim.RoleArchitect {
-				detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
-			}
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail, "")
-			if err != nil {
-				return nil, err
-			}
-			if woken {
-				woke = append(woke, worker)
-			}
-		}
-	}
-	return woke, nil
-}
-
-func settlementWorker(s TaskScope, role claim.Role, runs []record.Run) (claim.Token, error) {
-	if !recordsSteps(s.issue) {
-		return "", nil
-	}
-	var last record.Run
-	found := false
-	for _, run := range runs {
-		if run.Ref.Task() != s.taskID || run.Role != role {
-			continue
-		}
-		if run.Mark == record.RunOpen {
-			last, found = run, true
-			break
-		}
-		if !found || run.StartedAt.After(last.StartedAt) {
-			last, found = run, true
-		}
-	}
-	if found {
-		project, err := claim.ProjectToken(s.issue.Project)
-		if err != nil {
-			return "", err
-		}
-		if worker, ours := last.ClaimOf(project); ours {
-			return worker, nil
-		}
-		return "", fmt.Errorf("read the %s worker for task %s of %s: its stored run names no claim of project %s", role, s.walk.Task, s.issue.Key, project)
-	}
-	if s.walk.Stored && !taskWorks(s.walk, role) {
-		return "", fmt.Errorf("read the %s worker for task %s of %s: the plan removed its step and no stored run names its worker", role, s.walk.Task, s.issue.Key)
-	}
-	return entryWorker(s, role, record.Run{})
-}
-
 func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.RunningStep) []claim.Role {
 	if hold != nil {
 		return nil
@@ -433,19 +309,6 @@ func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.R
 	return roles
 }
 
-func tasksOfRole(steps []record.RunningStep, role claim.Role) []string {
-	var tasks []string
-	for _, step := range steps {
-		if step.Role == role && !step.Held {
-			tasks = append(tasks, step.Task)
-		}
-	}
-	if len(tasks) == 0 {
-		return []string{""}
-	}
-	return tasks
-}
-
 const acceptanceHead = "the head of pull request #"
 
 func settledOn(detail string) string {
@@ -455,94 +318,7 @@ func settledOn(detail string) string {
 	return "your pull request's head: " + detail
 }
 
-func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) string {
-	return fmt.Sprintf("%s%d of %s: %s; %s waits in accepting for your acceptance, which no worker gives: "+
-		"read the evidence, then sign_off or request_backward_move", acceptanceHead, number, issue, describeSettlement(fact, strconv.Quote), issue)
-}
-
-func settlementDetail(fact intake.PullRequestChecks) string {
-	return describeSettlement(fact, func(name string) string { return name })
-}
-
 const summaryLeftOut = " and %d more"
-
-func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
-	budget := wakeChecksBytes
-	bounded := func(list []string, write func(string) string) string {
-		written := make([]string, 0, len(list))
-		for _, one := range list {
-			named := write(one)
-			if len(named)+len(", ") > budget {
-				budget = 0
-				break
-			}
-			budget -= len(named) + len(", ")
-			written = append(written, named)
-		}
-		text := strings.Join(written, ", ")
-		if left := len(list) - len(written); left > 0 {
-			text += fmt.Sprintf(summaryLeftOut, left)
-		}
-		return text
-	}
-	named := func(list []string) string {
-		return bounded(list, name)
-	}
-	head := fact.HeadSHA
-	if len(head) > 12 {
-		head = head[:12]
-	}
-	var failed []string
-	for _, status := range fact.Statuses {
-		if status.Failed() {
-			failed = append(failed, status.Context)
-		}
-	}
-	slices.Sort(failed)
-	var skipped, neutral []string
-	for _, run := range fact.CheckRuns {
-		inSkippedGroup := run.Conclusion == record.RunSkipped || run.GitHubConclusion == string(record.RunSkipped)
-		if !inSkippedGroup || slices.Contains(fact.Failing, run.Name) || slices.Contains(fact.Cancelled, run.Name) {
-			continue
-		}
-		if run.GitHubConclusion == neutralWord {
-			neutral = append(neutral, run.Name)
-		} else {
-			skipped = append(skipped, run.Name)
-		}
-	}
-	quoted := func(names []string) string {
-		slices.Sort(names)
-		return bounded(names, strconv.Quote)
-	}
-	var detail string
-	switch {
-	case len(fact.Failing) > 0:
-		detail = head + " failed " + named(fact.Failing)
-	case len(fact.Cancelled) > 0:
-		detail = head + " had " + named(fact.Cancelled) + " cancelled"
-	case len(skipped) > 0 || len(neutral) > 0:
-		detail = head + " had no failed or cancelled check"
-	case len(failed) > 0:
-		detail = head + " passed every check run"
-	default:
-		return head + " passed every check"
-	}
-	if len(skipped) > 0 {
-		detail += "; skipped " + quoted(skipped) + ": " + skippedRanNothing
-	}
-	if len(neutral) > 0 {
-		detail += "; neutral " + quoted(neutral)
-	}
-	switch len(failed) {
-	case 0:
-		return detail
-	case 1:
-		return detail + "; failed commit status " + named(failed)
-	default:
-		return detail + "; failed commit statuses " + named(failed)
-	}
-}
 
 const wakeChecksBytes = 8 << 10
 

@@ -6,55 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
-	t.Parallel()
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
-	walked, control := r.issues[0].key, r.issues[1].key
-	order := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
-	r.givePlan("implementer", "reviewer", "tester")
-	r.openGate(phase.Implementing)
-	r.runStep("implementer", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Testing)
-	r.runStep("tester", answerFail, phase.Implementing)
-	r.implementAfterTheTestersFail()
-	r.runStep("reviewer", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
-	r.retro()
-	r.merge()
-	if err := r.launchedInOrder(order); err != nil {
-		t.Fatal(err)
-	}
-
-	r.on(control)
-	r.givePlan("implementer", "tester", "reviewer")
-	r.openGate(phase.Implementing)
-	r.walkSteps([]string{"implementer", "tester", "reviewer"})
-	err := r.launchedInOrder(order)
-	if want := "in the order implementer, tester, reviewer, merger"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("control: the check of the order of %s's launches, whose plan is `implementer tester reviewer`, says %v, want it to say it launched them %s", control, err, want)
-	}
-	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
-}
 
 func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	t := r.t
@@ -123,34 +88,6 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 	return nil
 }
 
-func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
-	t.Parallel()
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	r.testerFirstRefused()
-
-	r.givePlan("implementer", "planner", "tester")
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-	if launches := r.launchesOfRole(claim.RolePlanner); len(launches) != 0 {
-		t.Fatalf("%s's planner was launched %v while its implementer works, want none before the implementer's pull request opens", r.key, launches)
-	}
-	if pr := r.pullRequest(); pr != nil {
-		t.Fatalf("%s records the pull request %+v while its implementer works, want none before GitHub lists one", r.key, *pr)
-	}
-	r.github.open("legion/"+r.key, r.number)
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Planning)
-	r.awaitLaunch(r.token(claim.RolePlanner))
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+"'s pull request recorded open while its planner starts", func() bool {
-		pr := r.pullRequest()
-		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
-	})
-	r.runStep("planner", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
-	r.retro()
-	r.merge()
-}
-
 const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
 func (r *ownerStepsRig) testerFirstRefused() string {
@@ -188,57 +125,6 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 
 const releaseBeforeTaskText = "Make the change the issue asks for."
 
-func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
-	t.Parallel()
-	r := newReleaseBeforeRig(t)
-	walked := r.walks[0]
-	r.on(walked.key)
-	r.review("CHANGES_REQUESTED", phase.Implementing)
-	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
-	if err := r.approvedIntoRetro(); err != nil {
-		t.Fatal(err)
-	}
-	r.retro()
-	r.merge()
-	if len(walked.sessions) != 2 {
-		t.Fatalf("%s holds %d sessions the release before recorded, want its architect's and its reviewer's: the check of the sessions would read nothing", walked.key, len(walked.sessions))
-	}
-	for role, kept := range walked.sessions {
-		if got := r.d.claim(r.tokenOf(walked.key, role)).Session; got != kept.id {
-			t.Fatalf("%s's %s holds the session %q at done, want %q, the one the release before recorded", walked.key, role, got, kept.id)
-		}
-	}
-	var state, moves string
-	var pass int
-	if err := r.st.Pool().QueryRow(context.Background(), `select state, pass, backward_moves::text from plan_tasks where issue = $1 and task = 'a'`,
-		walked.key).Scan(&state, &pass, &moves); err != nil {
-		t.Fatalf("read the task a of %s: %v", walked.key, err)
-	}
-	if state != string(record.TaskDone) || pass != 2 || moves != `{"reviewing-implementing": 2}` {
-		t.Fatalf("%s's task a is %s with pass %d and the moves back %s at done, want done with the 1 and one the release before left, each one more for the round this release ran: 2 and %s",
-			walked.key, state, pass, moves, `{"reviewing-implementing": 2}`)
-	}
-	r.waitPlansRead("the rating of "+walked.key+"'s retro", func(read projectPlansRead) error {
-		for _, listed := range read.Issues {
-			if listed.Issue != walked.key {
-				continue
-			}
-			if len(listed.Ratings) != 1 || listed.Ratings[0].Rating != 4 || listed.Ratings[0].Reason != "The plan fit the work." {
-				return fmt.Errorf("%s lists the ratings %+v, want the one rating 4 with the reason %q", walked.key, listed.Ratings, "The plan fit the work.")
-			}
-			return nil
-		}
-		return fmt.Errorf("the read lists %d finished issues and not %s", len(read.Issues), walked.key)
-	})
-
-	r.on(r.control.key)
-	err := r.approvedIntoRetro()
-	if want := "stands in accepting"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("control: the check of the move into the retro of %s, whose plan rows were deleted before the boot, says %v, want it to say it %s", r.control.key, err, want)
-	}
-	t.Logf("control: %v", err)
-}
-
 func (r *inFlightRig) approvedIntoRetro() error {
 	r.t.Helper()
 	reviewer := r.worker(claim.RoleReviewer)
@@ -254,59 +140,6 @@ func (r *inFlightRig) approvedIntoRetro() error {
 		return fmt.Errorf("%s stands in %s after its reviewer's approval, want retro, the step after the review on the plan implementer reviewer", r.key, stands)
 	}
 	return nil
-}
-
-func newReleaseBeforeRig(t *testing.T) *inFlightRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
-	proof.st, proof.cfg.PostgresDSN = st, dsn
-	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 16
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &inFlightRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
-		github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	status := workflow.PhaseStatus(phase.Reviewing)
-	for place, title := range []string{inFlightTitles[3], inFlightTitles[7]} {
-		created, spec := r.approvedIssue(title)
-		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place, retroBefore: true},
-			stands: phase.Reviewing, sessions: map[claim.Role]inFlightSession{}}
-		r.issues = append(r.issues, issue.walkIssue)
-		r.github.open("legion/"+issue.key, issue.number)
-		r.seedInFlight(issue, phase.Reviewing, status, created, spec)
-		r.seedPlanInReviewing(issue)
-		r.walks = append(r.walks, issue)
-	}
-	r.control, r.walks = r.walks[1], r.walks[:1]
-	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
-		r.exec("delete from "+table+" where issue = $1", r.control.key)
-	}
-	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("upgrade the owner-plan release's rows: %v", err)
-	}
-	r.boot()
-	for _, issue := range []*inFlightIssue{r.walks[0], r.control} {
-		r.on(issue.key)
-		for role := range issue.sessions {
-			r.resume(issue, role)
-		}
-	}
-	return r
 }
 
 func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue) {

@@ -13,12 +13,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const reconcileMerged = "CAPTURE-962"
@@ -64,8 +62,7 @@ func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, h
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
 		PrepareRepository:        r.w.prepareRepository}
-	records := intake.Records{Pool: r.w.pool, Spec: spec,
-		Repositories: func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("acme/widgets")} }}
+	records := intake.Records{Pool: r.w.pool, Spec: spec}
 	if held {
 		records.Held = r.w.admission.HoldsIssue
 	}
@@ -340,16 +337,16 @@ func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake
 	return d.move(t, key, "external_links", func(*dispatch.IssueSummary) {})
 }
 
-func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRequestKey {
+func linksOf(t *testing.T, rig *issueReconcileRig, key string) []linkedPull {
 	t.Helper()
-	var links []workflow.PullRequestKey
+	var links []linkedPull
 	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := record.NewStore().PullRequestLinksOf(ctx, tx, key)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			links = append(links, workflow.PullRequestKey{Repo: row.Repo, Number: row.Number})
+			links = append(links, linkedPull{Repo: row.Repo, Number: row.Number})
 		}
 		return nil
 	}); err != nil {
@@ -358,7 +355,7 @@ func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRe
 	return links
 }
 
-func linked(t *testing.T, rig *issueReconcileRig, key, what string, want workflow.PullRequestKey) {
+func linked(t *testing.T, rig *issueReconcileRig, key, what string, want linkedPull) {
 	t.Helper()
 	if got := linksOf(t, rig, key); len(got) != 1 || got[0] != want {
 		t.Fatalf("%s after %s holds links %+v (record at sequence %d), want %+v", key, what, got, viewOf(t, rig.w.pool, key).LastDispatchSeq, want)
@@ -384,7 +381,7 @@ func refreshesOf(t *testing.T, rig *issueReconcileRig, key string) (int, bool) {
 
 func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 	t.Parallel()
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
+	want := linkedPull{Repo: "acme/widgets", Number: 7}
 
 	t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
@@ -421,7 +418,7 @@ func TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone(t *testing.T) {
 
 func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
 	t.Parallel()
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 7}
+	want := linkedPull{Repo: "acme/widgets", Number: 7}
 
 	t.Run("the control, the link delivered with no boot listing before it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
@@ -490,7 +487,7 @@ func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.
 func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 8}
+	want := linkedPull{Repo: "acme/widgets", Number: 8}
 	later := map[string]func(*testing.T, *issueReconcileRig) intake.DispatchIssue{
 		"level": func(t *testing.T, rig *issueReconcileRig) intake.DispatchIssue {
 			return rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
@@ -543,7 +540,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/9"
-	want := []workflow.PullRequestKey{{Repo: "acme/widgets", Number: 9}}
+	want := []linkedPull{{Repo: "acme/widgets", Number: 9}}
 	rig := newIssueReconcileRig(t)
 	read := rig.client.linkPullRequest(t, reconcileRunning, link)
 	takeRead := func(what string) {
@@ -609,4 +606,9 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 		t.Fatalf("%s after the replay of its todo's give-up (answered %+v) = %+v, want it unrecorded: Dispatch shows it in backlog",
 			reconcileUnrecorded, answer, got)
 	}
+}
+
+type linkedPull struct {
+	Repo   string
+	Number int
 }

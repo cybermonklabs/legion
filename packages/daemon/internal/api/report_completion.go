@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -86,22 +85,12 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	}
 	req := requestOfReport(receipt)
 	entry := position.run.Entry.Entry
-	unread, problem := p.completionEvidence(ctx, position, req, role, key, true)
-	if problem != nil {
-		if problem.tryAgain {
-			return reportDecision{}, problem
-		}
-		return reportDecision{disposition: reportReturned, refusal: &problem.refusal}, nil
-	}
-	if unread {
-		return reportDecision{}, retryingCompletion(http.StatusBadGateway, "REPORT_EVIDENCE_UNAVAILABLE", "could not read the implementation pull request")
-	}
 	var returnTo int
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
 	grant := credential.Grant{Issue: launch.Issue, Claim: worker, Role: role}
-	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, false, p.now().UTC())
+	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, p.now().UTC())
 	fact.HandoffRecord, fact.HandoffVersion, fact.Session = receipt.HandoffID, receipt.HandoffVersion, launch.Session
 	outcome, err := p.applyCompletion(ctx, key, fact)
 	if err != nil {

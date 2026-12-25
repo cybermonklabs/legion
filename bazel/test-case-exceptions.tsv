@@ -2942,8 +2942,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestExchangeAudienceNeedsAgentSecrets"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestFactScopeDefaultsToTreeAndRefusesUnknownValues"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestGitHubGraphQLShareRefuses"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestGitHubGraphQLShareTakesAShareOfAWhole"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestHashExperimentRefusesWeightsOutsideBothClientsRange"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestHashExperimentRequiresAnIssueUnit"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestHashExperimentRequiresUTCWholeSecondStart"]	300	-
@@ -3159,7 +3157,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore"]	300	-
-//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished"]	300	-
+//packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestALateReviewTellsTheReviewersReport"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestALinkedPullRequestsDecisionIsReadAndWritten"]	300	-

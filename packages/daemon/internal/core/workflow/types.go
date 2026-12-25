@@ -350,28 +350,27 @@ type WorkPoint struct {
 }
 
 type Report struct {
-	Key          string
-	Claim        string
-	Role         string
-	Task         string
-	Generation   int64
-	Serving      int64
-	ClaimHolds   string
-	Entry        int64
-	Commit       string
-	Verdict      string
-	Summary      string
-	ReturnTo     int64
-	FailedTasks  []string
-	Body         string
-	Record       string
-	Version      int64
-	Session      string
-	GitHubUnread bool
-	Rating       int64
-	Reason       string
-	OwnClaim     bool
-	Place        int64
+	Key         string
+	Claim       string
+	Role        string
+	Task        string
+	Generation  int64
+	Serving     int64
+	ClaimHolds  string
+	Entry       int64
+	Commit      string
+	Verdict     string
+	Summary     string
+	ReturnTo    int64
+	FailedTasks []string
+	Body        string
+	Record      string
+	Version     int64
+	Session     string
+	Rating      int64
+	Reason      string
+	OwnClaim    bool
+	Place       int64
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -423,7 +422,6 @@ const EventPullRequest EventKind = "pull_request"
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Tells       bool
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -447,8 +445,6 @@ const (
 	EffectPost        EffectKind = "post"
 	EffectRoleMessage EffectKind = "role_message"
 )
-
-const EffectJudgeClose EffectKind = "judge_close"
 
 const EffectRound EffectKind = "round"
 
@@ -551,10 +547,9 @@ type Handoff struct {
 }
 
 const (
-	NoticePhaseFinished      = "phase-finished"
-	NoticePullRequestMissing = "pull-request-missing"
-	NoticeReviewStuck        = "review-stuck"
-	NoticeRestartsStopped    = "worker-restarts-stopped"
+	NoticePhaseFinished   = "phase-finished"
+	NoticeReviewStuck     = "review-stuck"
+	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 
 type Notice struct {

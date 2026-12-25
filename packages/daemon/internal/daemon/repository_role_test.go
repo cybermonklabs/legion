@@ -607,7 +607,6 @@ func TestCustomRoleFileReadsStopAtTheSizeLimit(t *testing.T) {
 			}
 
 			if tc.owner {
-				files.pushed(widgets.String(), "main", earlierHead, mainHead)
 				if _, err := files.definedRoleListing(ctx, widgets, "main"); err != nil {
 					t.Fatalf("owner's first directory read: %v", err)
 				}
@@ -711,4 +710,25 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 		!strings.Contains(err.Error(), "controller") || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("controllerRepository with no earlier copy while GitHub refuses a blob = %v, want a failure naming the repository, the role and GitHub's answer", err)
 	}
+}
+
+func (g *roleFileGitHub) serveLater(commit string, times int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.unserved == nil {
+		g.unserved = map[string]int{}
+	}
+	g.unserved[commit] = times
+}
+
+func recordingRoleFiles(github *roleFileGitHub) (files *repositoryRoles, logs *bytes.Buffer, waits *[]time.Duration) {
+	logs, waits = &bytes.Buffer{}, &[]time.Duration{}
+	files = newTestRoleFiles(github, nil, logs)
+	files.wait = func(d time.Duration) <-chan time.Time {
+		*waits = append(*waits, d)
+		ended := make(chan time.Time, 1)
+		ended <- time.Time{}
+		return ended
+	}
+	return files, logs, waits
 }

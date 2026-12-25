@@ -156,7 +156,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {
@@ -175,7 +175,6 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
 	for _, name := range names {
@@ -209,10 +208,9 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 4 })
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 3 })
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
-	assertAcknowledgedThrough(t, stream, names[1], githubSent)
-	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
+	assertAcknowledgedThrough(t, stream, names[1], wakeSent)
 
 	caught, err := consumers.DispatchPosition(ctx)
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {

@@ -44,7 +44,7 @@ var _ intake.Reader = (*Engine)(nil)
 
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	switch fact.(type) {
-	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
+	case intake.ClaimLaunched, intake.DispatchCheckState:
 		return withAppliedFact(ctx, fact, nil, nil)
 	}
 	var reads FactReads
@@ -83,19 +83,6 @@ func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([
 	if issue, ok := intake.IssueOf(fact); ok {
 		return []string{issue}, nil
 	}
-	if push, ok := fact.(intake.Push); ok {
-		prs, err := e.pullRequestRowsOnBranch(ctx, tx, push.Repo, push.Branch)
-		if err != nil {
-			return nil, err
-		}
-		var issues []string
-		for _, pr := range prs {
-			if !slices.Contains(issues, pr.Issue) {
-				issues = append(issues, pr.Issue)
-			}
-		}
-		return issues, nil
-	}
 	if repo, number, ok := pullRequestOf(fact); ok {
 		pr, err := e.pullRequestRow(ctx, tx, repo, number)
 		if err != nil || pr == nil {
@@ -108,25 +95,8 @@ func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([
 
 func pullRequestOf(fact intake.Fact) (string, int, bool) {
 	switch fact := fact.(type) {
-	case intake.PullRequestReview:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestChecks:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestMergeability:
-		return fact.Repo, fact.Number, true
 	case intake.PullRequestMerged:
 		return fact.Repo, fact.Number, true
-	case intake.PullRequestClosed:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestDequeued:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestSynchronized:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestOpened:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestMergeStateUnread:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestDraft:
 		return fact.Repo, fact.Number, true
 	}
 	return "", 0, false

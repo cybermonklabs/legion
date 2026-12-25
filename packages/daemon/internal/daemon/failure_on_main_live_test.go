@@ -107,24 +107,6 @@ func (r *mainFailureLive) testerWorksItsTask() {
 		r.key, got.Phase, got.PullRequest.Head, firstLine(prompt.Message))
 }
 
-func (r *mainFailureLive) pullRequestMerges() {
-	t := r.t
-	r.waitProcessed(r.publishMergeOf(r.number, r.key, mainFailureHead, r.base))
-	var state, head string
-	var own bool
-	if err := r.st.Pool().QueryRow(context.Background(), `select state, head_sha, merged_as_own from pull_requests where issue = $1 and number = $2`,
-		r.key, r.number).Scan(&state, &head, &own); err != nil {
-		t.Fatalf("read the pull request of %s: %v", r.key, err)
-	}
-	if state != string(record.PullRequestMerged) || head != mainFailureHead || !own {
-		t.Fatalf("the pull request of %s is %s at %s, merged as its own %t; want merged at %s as the task's own", r.key, state, head, own, mainFailureHead)
-	}
-	if got := r.issue(r.key); got.Phase != phase.Testing {
-		t.Fatalf("%s is in %s after the merge, want testing: a merge outside merging moves no phase", r.key, got.Phase)
-	}
-	r.note("read back: pull request #%d is %s at %s as the task's own (pull_requests.merged_as_own), and %s is still in testing", r.number, state, head, r.key)
-}
-
 func (r *mainFailureLive) testerFails() {
 	t := r.t
 	status, failure := r.test.complete(mainFailureSummary, r.c.commit, "fail", r.test.report("test"))

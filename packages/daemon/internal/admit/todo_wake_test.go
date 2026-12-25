@@ -281,38 +281,6 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 	}
 }
 
-func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, reads := passCounted(t, 1)
-	reconcile(t, pool, admission, nil)
-	registerController(t, pool)
-	applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-	held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-	for _, tc := range []struct {
-		name      string
-		fact      intake.Fact
-		readsNone bool
-	}{
-		{name: "an unrelated push", readsNone: true, fact: intake.Push{Repo: "acme/widgets", Branch: "unrecorded", Before: "1111111", After: "2222222"}},
-		{name: "a stale owed pass", readsNone: true, fact: intake.OwedPass{Since: fixedNow.Add(-time.Second)}},
-		{name: "the entry sweep", fact: intake.EntrySweep{}},
-		{name: "the linger deadline", fact: intake.LingerDeadline{}},
-	} {
-		reads.live = 0
-		applyUnsettled(t, pool, "no-paying-pass", tc.name, tc.fact, engineStub{}, admission)
-		if tc.readsNone && reads.live != 0 {
-			t.Fatalf("%s read the project %d times, want zero", tc.name, reads.live)
-		}
-		if row := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt); row.ID != held.ID {
-			t.Fatalf("%s replaced held row %d with %d", tc.name, held.ID, row.ID)
-		}
-		assertTodoWakeDue(t, pool, fixedNow.Add(time.Hour), 0)
-	}
-	settleAdmission(t, pool, admission)
-	assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
-}
-
 func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

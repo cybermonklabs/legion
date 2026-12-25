@@ -382,13 +382,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return returned, nil, err
 	}
 
-	if read, ok := fact.(intake.MergeRead); ok {
-		if err := a.applyMergeRead(ctx, tx, read); err != nil {
-			return nil, nil, err
-		}
-		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
-	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
@@ -1112,14 +1105,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
 	moves := summary.Status != stored.Status
-	if !moves && summary.Status == record.DoneStatus && stored.Phase == phase.Done && stored.DispatchStatus != record.DoneStatus &&
-		stored.Behind(summary.Seq) {
-		decides, err := a.engine.PersonsMoveDecides(ctx, tx, *stored)
-		if err != nil {
-			return fmt.Errorf("read whether a person's done of %s ends what it may end: %w", summary.Key, err)
-		}
-		moves = decides
-	}
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
@@ -1138,7 +1123,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
 	}
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
-		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
+		return a.readmit(ctx, tx, *stored, o, false)
 	}
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
@@ -1155,9 +1140,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			}
 			return nil
 		}
-	}
-	if err := a.strandedRequest(ctx, tx, *stored, summary.Status, workflow.RequestOf(summary)); err != nil {
-		return err
 	}
 	return a.recordObservation(ctx, tx, *stored, o)
 }
@@ -1198,12 +1180,12 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 				pg.OnCommit(ctx, func() {
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
-				return a.readmitHanded(ctx, tx, stored, o, requestOn(stored, observation))
+				return a.readmitHanded(ctx, tx, stored, o)
 			}
 		}
 	}
 	if observation.Status == "todo" && handed && stored.Readmittable() {
-		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
+		return a.readmit(ctx, tx, stored, o, false)
 	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
 	if err != nil {
@@ -1211,10 +1193,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	}
 	if orphan {
 		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
-		return a.readmitOrphan(ctx, tx, stored, o, requestOn(stored, observation))
-	}
-	if err := a.strandedRequest(ctx, tx, stored, observation.Status, workflow.RequestOf(observation)); err != nil {
-		return err
+		return a.readmitOrphan(ctx, tx, stored, o)
 	}
 	return a.recordObservation(ctx, tx, stored, o)
 }
@@ -1251,7 +1230,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
 	}
-	return a.readmitHanded(ctx, tx, *stored, o, workflow.RecordedRequest(*stored))
+	return a.readmitHanded(ctx, tx, *stored, o)
 }
 
 func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed bool) (bool, error) {
@@ -1368,20 +1347,12 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
-		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
-			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
-		}
 	}
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
-	}
-	if !orphan {
-		if err := a.engine.CarryOpenRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
-			return fmt.Errorf("carry the open requests of re-admitted %s: %w", stored.Key, err)
-		}
 	}
 	if err := a.store.MarkIssueMoved(ctx, tx, stored.Key, a.now()); err != nil {
 		return err
@@ -2972,20 +2943,6 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 			continue
 		}
 		if child.Status != "todo" || child.Phase != phase.Done {
-			continue
-		}
-		request := workflow.RecordedRequest(child)
-		route, err := a.engine.RouteRequest(ctx, tx, child, request)
-		if err != nil {
-			return fmt.Errorf("route the request of stranded child %s: %w", child.Key, err)
-		}
-		switch route {
-		case workflow.RequestWaits:
-			continue
-		case workflow.RequestStartsChange:
-			if _, err := a.engine.StartRequestedChange(ctx, tx, child.Key, request, workflow.ChangeInPlace(child)); err != nil {
-				return fmt.Errorf("start the next change of stranded child %s: %w", child.Key, err)
-			}
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {

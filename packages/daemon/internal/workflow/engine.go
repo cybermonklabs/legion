@@ -48,12 +48,7 @@ type Config struct {
 	RepositoryRenames    ghrepo.Renames
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
-	LinksTaken           func(ctx context.Context, issue string, links []record.PullRequestLink)
 	FollowIssue          func(key string)
-	ReadMergeState       func(pr PullRequestKey)
-	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
-	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
-	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
@@ -70,7 +65,6 @@ type Engine struct {
 	store                 record.Store
 	cfg                   Config
 	log                   *slog.Logger
-	droppedSettlements    *intake.RecentKeys[intake.SettlementIdentity]
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
@@ -99,8 +93,7 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log,
-		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	e := &Engine{store: store, cfg: cfg, log: log}
 	e.coreEvents = core(store, e)
 	return e
 }
@@ -118,14 +111,7 @@ func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	result, err := e.apply(ctx, tx, fact)
-	if err != nil || result.Refusal != nil {
-		return result, err
-	}
-	if _, sync := fact.(intake.PullRequestSynchronized); sync {
-		return result, nil
-	}
-	return result, e.askMergeState(ctx, tx, fact)
+	return e.apply(ctx, tx, fact)
 }
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -167,63 +153,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:
 		return e.defectWithdrawal(ctx, tx, fact)
-	case intake.PullRequestOpened:
-		return e.pullRequestOpened(ctx, tx, fact)
-	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact, true)
-	case intake.Push:
-		result, err := e.push(ctx, tx, fact)
-		if err != nil {
-			return result, err
-		}
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
-		return result, err
-	case intake.BasePush:
-		return e.basePush(ctx, tx, fact)
-	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
-	case intake.PullRequestMergeability:
-		return e.mergeability(ctx, tx, fact)
-	case intake.PullRequestReview:
-		return intake.Result{}, e.recordGitHubReview(ctx, tx, fact)
-	case intake.PullRequestMerged:
-		return e.merged(ctx, tx, fact)
-	case intake.PullRequestLinkReadDone:
-		return e.pullRequestLinkRead(ctx, tx, fact)
-	case intake.PullRequestClosed:
-		return e.closed(ctx, tx, fact)
-	case intake.PullRequestBranchReadDone:
-		return e.pullRequestBranchRead(ctx, tx, fact)
-	case intake.PullRequestDequeued:
-		return e.dequeued(ctx, tx, fact)
-	case intake.PullRequestReviewRequests:
-		return intake.Result{}, nil
-	case intake.PullRequestDraft:
-		return e.pullRequestDraft(ctx, tx, fact)
-	case intake.PullRequestMergeStateUnread:
-		return e.mergeStateUnread(ctx, tx, fact)
-	case intake.MergeQueueReadDone:
-		return e.mergeQueueReadDone(ctx, tx, fact)
-	case intake.CloseChecksRead:
-		return e.closeChecksRead(ctx, tx, fact)
-	case intake.MergeRead:
-		return e.mergeRead(ctx, tx, fact)
-	case intake.MergeUnread:
-		return e.mergeUnread(ctx, tx, fact)
-	case intake.MergeSnapshotRead:
-		return e.mergeSnapshotRead(ctx, tx, fact)
-	case intake.DispatchResultChanged:
-		return e.resultChanged(ctx, tx, fact)
-	case intake.ConflictConfirmDone:
-		return e.conflictConfirmDone(ctx, tx, fact)
-	case intake.ForwardMergeComputed:
-		return e.forwardMergeComputed(ctx, tx, fact)
-	case intake.PullRequestMissing:
-		return e.pullRequestMissing(ctx, tx, fact)
 	case intake.ClaimLaunched:
 		if fact.Issue == "" {
 			return intake.Result{}, nil
@@ -296,11 +225,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
-	case intake.ControllerTick:
-		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
-			return intake.Result{}, err
-		}
-		return e.statusRepairTick(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}

@@ -9,8 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -229,88 +227,6 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the merger's update attempted delivery to an unheld role: got %v, want %v", refused, r.refused)
 	}
-}
-
-func (r *conflictMergerLive) redCheckReachesTheMerger() {
-	t := r.t
-	r.published(r.key)
-	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	implementer := r.d.claim(r.imp.token)
-	if implementer.State != string(supervise.StateIdle) {
-		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a released claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
-	}
-	r.note("read back: the implementer's claim is %s, so a message the daemon addressed to it would be published", implementer.State)
-	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})
-	r.note("drove CI's settlement of #%d at %s: %s failed", r.number, mergerMergeHead, conflictRequiredCheck)
-	bound := testwait.Bounded(t, time.Minute, time.Second)
-	pull := fmt.Sprintf("%s#%d", liveRepo, r.number)
-	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleArchitect} {
-		told := r.awaitHeard(role, 1, bound)
-		if !strings.Contains(told[0].Message, pull) || !strings.Contains(told[0].Message, strconv.Quote(conflictRequiredCheck)) {
-			t.Fatalf("the %s was told %q after the settlement, want the settled checks of #%d naming %s", role, told[0].Message, r.number, conflictRequiredCheck)
-		}
-		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
-	}
-	r.published(r.key)
-	time.Sleep(liveSettle)
-	want := maps.Clone(r.heard)
-	want[claim.RoleMerger]++
-	want[claim.RoleArchitect]++
-	if heard := r.heardOn(r.key); !maps.Equal(heard, want) {
-		t.Fatalf("the role topics of %s took %v messages after the settlement, want %v: the merger and the architect once each, the implementer nothing", r.key, heard, want)
-	}
-	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
-		t.Fatalf("the role topics of %s refused %v publishes after the settlement, want %v as before it: the daemon sent nothing to a role nobody holds", r.key, refused, r.refused)
-	}
-	implementerToken := string(r.imp.token)
-	if lines := r.logged.matching(func(kept loggedRecord) bool {
-		return strings.HasPrefix(kept.Message, "outbox role message") && kept.Attrs["role"] == implementerToken
-	}); len(lines) != 0 {
-		t.Fatalf("the daemon logged %q for the implementer's role, want no role message to it in merging", lines[0].Message)
-	}
-	r.note("read back over %s: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", liveSettle)
-	if got := r.issue(r.key); got.Phase != phase.Merging {
-		t.Fatalf("%s is in %s after the red settlement, want merging: a CI result moves no issue", r.key, got.Phase)
-	}
-	r.note("read back: %s is still in merging", r.key)
-}
-
-func (r *conflictMergerLive) mergeThenTheChecksCloseTheIssue() {
-	t := r.t
-	r.waitProcessed(r.publishMergeOf(r.number, r.key, mergerMergeHead, conflictBase))
-	r.note("drove GitHub's merge of #%d at %s onto %s", r.number, mergerMergeHead, conflictBase)
-	done := r.waitFor("the issue done", func(got api.Issue) bool { return got.Phase == phase.Done })
-	r.note("read back: %s is %s, status %s", r.key, done.Phase, done.Status)
-
-	var moves []string
-	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, time.Second), 100*time.Millisecond, "the daemon's line for "+r.key+"'s move to done", func() bool {
-		moves = r.phaseMoves()
-		return len(moves) > 0 && strings.HasSuffix(moves[len(moves)-1], " to "+string(phase.Done))
-	})
-	if want := []string{"accepting to retro", "retro to merging", "merging to verifying", "verifying to done"}; !slices.Equal(moves, want) {
-		t.Fatalf("the daemon logged the moves %v of %s, want exactly %v: never implementing", moves, r.key, want)
-	}
-	reads, failed, seen := r.watch.stop()
-	if reads == 0 {
-		t.Fatalf("the watch of %s's phase read GET /legion/v1/state no time (%d reads failed): it saw nothing, so it says nothing", r.key, failed)
-	}
-	order := []phase.Phase{phase.Accepting, phase.Retro, phase.Merging, phase.Verifying, phase.Done}
-	if seen[0] != phase.Accepting || seen[len(seen)-1] != phase.Done || !inOrder(seen, order) {
-		t.Fatalf("the watch of %s read the phases %v over %d reads, want accepting first, done last and each in the order %v: never implementing",
-			r.key, seen, reads, order)
-	}
-	r.note("read back over the whole run: the daemon logged the moves %v of %s, and %d reads of GET /legion/v1/state (%d failed) showed it in %v, in that order and never in implementing",
-		moves, r.key, reads, failed, seen)
-	var statuses []string
-	for _, write := range r.board.writes() {
-		if write.Issue == r.key && write.Status != "" {
-			statuses = append(statuses, write.Status)
-		}
-	}
-	if len(statuses) == 0 || slices.Contains(statuses, "in_progress") {
-		t.Fatalf("the daemon wrote the statuses %v of %s to Dispatch, want some and no in_progress", statuses, r.key)
-	}
-	r.note("read back: the daemon wrote the statuses %v of %s to Dispatch, none of them in_progress", statuses, r.key)
 }
 
 const phaseChangedLine = "workflow: phase changed"

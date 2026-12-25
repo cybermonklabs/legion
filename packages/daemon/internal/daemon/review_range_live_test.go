@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -101,56 +100,6 @@ func (r *reviewRangeLive) namesNoCommit(what, task string) {
 	}
 }
 
-func (r *reviewRangeLive) roundTwoNamesTheCommitOfRoundOne() {
-	issue := r.walked
-	r.requestChanges(issue)
-	task := r.roundTwo(issue, issue.second)
-	want := " " + reviewround.CommitLabel + ": " + issue.first + "."
-	if !strings.Contains(task, want) {
-		r.t.Fatalf("the reviewer's task of round 2 = %q, want it to hold %q, the head its review of round 1 read", task, want)
-	}
-	r.note("the task holds %q, the head round 1's review read, while the pull request is at %s", want, issue.second)
-}
-
-func (r *reviewRangeLive) controlNoRecordNoCommit() {
-	issue := r.control
-	task := r.roundOne(issue)
-	r.namesNoCommit("the control's reviewer task of round 1", task)
-	r.requestChanges(issue)
-	if got := r.reviewedHead(issue.key); got != issue.first {
-		r.t.Fatalf("phases.reviewed_head of %s's reviewer before the clear = %q, want %s, the head its review of round 1 read", issue.key, got, issue.first)
-	}
-	tag, err := r.st.Pool().Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = $1 and role = $2", issue.key, string(claim.RoleReviewer))
-	if err != nil || tag.RowsAffected() != 1 {
-		r.t.Fatalf("clear phases.reviewed_head of %s's reviewer = %v rows, %v; want 1 row and no error", issue.key, tag.RowsAffected(), err)
-	}
-	if got := r.reviewedHead(issue.key); got != "" {
-		r.t.Fatalf("phases.reviewed_head of %s's reviewer after the clear = %q, want \"\"", issue.key, got)
-	}
-	r.note("cleared phases.reviewed_head of %s's reviewer; it now reads \"\"", issue.key)
-	task = r.roundTwo(issue, issue.second)
-	r.namesNoCommit("the control's reviewer task of round 2", task)
-	r.note("the task ends ` %s: none.`", reviewround.CommitLabel)
-}
-
-func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
-	issue := r.other
-	task := r.roundOne(issue)
-	r.namesNoCommit("the other issue's reviewer task of round 1", task)
-	r.seq++
-	r.reviewID++
-	r.publishReviewAs(issue.number, "changes_requested", issue.first, r.seq, r.reviewID)
-	r.note("published a review App REQUEST_CHANGES of #%d at head %s that the daemon holds no record of", issue.number, issue.first)
-	if got := r.issue(issue.key).Phase; got != phase.Reviewing {
-		r.t.Fatalf("%s after a review the daemon holds no record of is in %s, want reviewing: it is nobody's review, so it decides nothing", issue.key, got)
-	}
-	r.note("read back: %s is still in reviewing after the review the daemon holds no record of", issue.key)
-	if got := r.reviewedHead(issue.key); got != "" {
-		r.t.Fatalf("phases.reviewed_head of %s's reviewer after a review the daemon holds no record of = %q, want \"\"", issue.key, got)
-	}
-	r.note("phases.reviewed_head of %s's reviewer reads \"\" after the review the daemon holds no record of", issue.key)
-}
-
 func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	issue.tester = r.claimant(claim.RoleTester, issue.key, "ses_"+issue.name+"_tester")
 	issue.tester.awaitPrompt("Phase: testing.", "Resume the existing phase work.")
@@ -178,44 +127,6 @@ func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 	r.note("read back: %s is back in implementing; its submittedReviews names review %d of claim %s, session %s, at %s, entry %d; phases.reviewed_head of its reviewer is %q",
 		issue.key, recorded[0].ReviewID, recorded[0].Claim, recorded[0].Session, recorded[0].Head, recorded[0].Entry, r.reviewedHead(issue.key))
 	issue.reviewer.endTurn()
-}
-
-func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string {
-	t := r.t
-	moved := head != issue.first
-	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
-	implementer.awaitPrompt("Phase: implementing.")
-	if moved {
-		r.pulls.head(issue.key, head)
-		r.publishPushOf(issue.key, issue.first, head)
-		r.publishSynchronizeOf(issue.number, issue.key, head, "main", "the pull request of "+issue.key, time.Now())
-		if got := r.pullRequestHead(issue.key); got != head {
-			t.Fatalf("the head the record holds for %s after the push = %q, want %s", issue.key, got, head)
-		}
-		r.note("published the implementer's push of %s onto %s and GitHub's synchronize; the record holds the pull request at %s", head, issue.first, head)
-	}
-	report := string(r.smallBody(issue.key, "implement", "round 2"))
-	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: head, Report: report})
-	if status != http.StatusOK {
-		t.Fatalf("the implementer's completion of round 2 at %s = %d %+v, want 200", head, status, failure)
-	}
-	implement := r.recorded(issue.key, "implement", 1, implementer.session, report)
-	implementer.endTurn()
-	r.waitPhase(issue.key, phase.Testing)
-	if got := r.pullRequestHead(issue.key); got != head {
-		t.Fatalf("the head the record holds for %s in round 2 = %q, want %s", issue.key, got, head)
-	}
-	r.note("the implementer completed at %s with its report, which the daemon wrote as implement version %d; read back: %s is in testing, its pull request at %s",
-		head, implement.Version, issue.key, head)
-	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.Version))
-	test := r.pass(issue, 2)
-	if moved {
-		issue.reviewer = r.relaunchClaimant(issue.reviewer)
-		r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
-	}
-	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.Version)).Message
-	r.note("round 2: the reviewer's shim of generation %d was prompted: %q", issue.reviewer.generation, issue.task)
-	return issue.task
 }
 
 func (r *reviewRangeLive) pass(issue *reviewRangeIssue, round int) handoffRecord {

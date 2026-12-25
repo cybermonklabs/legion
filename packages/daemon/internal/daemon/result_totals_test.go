@@ -3,18 +3,13 @@ package daemon
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,99 +20,6 @@ const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
-
-func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
-	t.Parallel()
-	t.Run("an issue in verifying whose production check closed not run", func(t *testing.T) {
-		t.Parallel()
-		held := &issueRowsHold{}
-		r := newResultTotalsRig(t, held)
-		since := r.newestSeq()
-		tester, opened, lookID := r.toItsFirstLook()
-		r.lastLook(opened)
-		r.reportLook(tester, opened, 1, lookID, "pending", nil)
-		tester.endTurn()
-		if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Open() || check.Outcome != record.CheckNotRun || check.Looks != 1 {
-			t.Fatalf("%s's production check after the pending of its last look is %+v, want look 1 closed not_run", r.key, check)
-		}
-		r.awaitIssue(r.key, "the not_run close", inVerifying)
-
-		clock := r.holdTheIssue(held, since)
-		result := r.record("pass", doneByChecksMergeCommit)
-		resultAt := r.resultWithoutARead(clock, result)
-		if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); !check.Open() || !check.LookOpen || check.Looks != 2 || !check.Last ||
-			check.LastWakeKind != "result" || check.RelookSeq == 0 || !check.OpenedAt.Equal(opened) {
-			t.Fatalf("%s's production check once the result applied is %+v, want the check opened at %s open again at look 2, its last, woken by the result",
-				r.key, check, opened.UTC().Format(time.RFC3339Nano))
-		}
-		r.checksReadAtTheBound(clock, held, resultAt, result, r.worker(claim.RoleArchitect))
-	})
-	t.Run("an issue on its next change", func(t *testing.T) {
-		t.Parallel()
-		held := &issueRowsHold{}
-		r := newResultTotalsRig(t, held)
-		since := r.newestSeq()
-		tester, _, _ := r.toItsFirstLook()
-		tester.endTurn()
-		later := r.standIn.commitOnMain(doneByChecksLaterCommit)
-		failed := r.awaitResultFact(r.record("fail", later))
-		r.awaitCloseRead(r.key, "the fail at "+later, failed, func(read doneByChecksRead) error {
-			if block, found := read.check(doneByChecksCheck); !found || block.PassStands.Reason != dispatch.PassStandsReasonFail {
-				return fmt.Errorf("%s answers %+v, want no for reason fail", doneByChecksCheck, block.PassStands)
-			}
-			return nil
-		})
-		r.awaitIssue(r.key, "the fail: the next change's start", func(issue api.Issue) error {
-			if issue.Generation != 2 {
-				return fmt.Errorf("it stands at generation %d in %s, want generation 2", issue.Generation, issue.Phase)
-			}
-			return nil
-		})
-		earlier := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-		if earlier.Open() || earlier.Outcome != record.CheckNotRun || earlier.Generation != 1 {
-			t.Fatalf("%s's production check once its next change started is %+v, want generation 1's closed not_run", r.key, earlier)
-		}
-		planner := r.worker(claim.RolePlanner)
-		r.taskOf(planner)
-		if row := r.issueRow(r.key); !record.OnNextChange(row) {
-			t.Fatalf("%s stands at generation %d with next change %d once the planner took its task, want it on its next change", r.key, row.Generation, row.NextChange)
-		}
-
-		commit := r.standIn.commitOnMain(resultTotalsFailCommit)
-		clock := r.holdTheIssue(held, since)
-		result := r.record("fail", commit)
-		resultAt := r.resultWithoutARead(clock, result)
-		if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Open() || check.LookOpen || check.Outcome != record.CheckNotRun ||
-			!check.OpenedAt.Equal(earlier.OpenedAt) || check.Looks != earlier.Looks || check.RelookSeq != earlier.RelookSeq {
-			t.Fatalf("%s's production check once the result applied on its next change is %+v, want it as it was, %+v: closed not_run, no look opened", r.key, check, earlier)
-		}
-		if row := r.issueRow(r.key); !record.OnNextChange(row) || row.Generation != 2 {
-			t.Fatalf("%s stands at generation %d with next change %d once the result applied, want its next change, generation 2", r.key, row.Generation, row.NextChange)
-		}
-		r.checksReadAtTheBound(clock, held, resultAt, result, r.worker(claim.RoleArchitect), planner)
-	})
-}
-
-func newResultTotalsRig(t *testing.T, held *issueRowsHold) *doneByChecksRig {
-	t.Helper()
-	return newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: func(o *overrides) { o.holdOutbox = held.holds },
-		issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead}}})
-}
-
-func (r *doneByChecksRig) toItsFirstLook() (*stepClaimant, time.Time, string) {
-	t := r.t
-	t.Helper()
-	r.walkToMerging(doneByChecksPull, stepRecordsHead)
-	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit)
-	if status != http.StatusOK {
-		t.Fatalf("the merger's completion of %s after its merge = %d %s, want 200", r.key, status, body)
-	}
-	r.awaitCloseRead(r.key, "the merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
-	r.awaitIssue(r.key, "the merge", inVerifying)
-	tester := r.worker(claim.RoleTester)
-	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
-	return tester, opened, lookID
-}
 
 func (r *doneByChecksRig) lastLook(opened time.Time) {
 	t := r.t

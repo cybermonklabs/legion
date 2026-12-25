@@ -1,14 +1,10 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -68,18 +64,6 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 	return tester2
 }
 
-func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
-	t.Helper()
-	rig, tester2 := twoTestingTasks(t)
-	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
-		t.Fatalf("the check after the first read in verifying = %+v, want it open at its first look", check)
-	}
-	return rig, tester2
-}
-
 func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	t.Helper()
 	looks := rig.lookStarts(issue)
@@ -88,68 +72,5 @@ func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	}
 	if got, err := looks[len(looks)-1].ClaimOf("legion", issue); err != nil || got != token {
 		t.Fatalf("the newest look of %s starts on %q (%v), want %s", issue, got, err, token)
-	}
-}
-
-func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.T) {
-	t.Parallel()
-	rig, tester2 := openedOnTwoTasks(t)
-	if check := rig.check(waitRoot); check.Task != "a" {
-		t.Fatalf("the check names the task %q, want a, the task that merges", check.Task)
-	}
-	lookStartsOn(t, rig, waitRoot, tester2)
-}
-
-func TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook(t *testing.T) {
-	t.Parallel()
-	rig, tester2 := openedOnTwoTasks(t)
-	own := failedClaim(waitRoot, claim.RoleTester)
-	rig.fact(own)
-	if check := rig.check(waitRoot); !check.LookOpen || check.FailedLooks != 0 {
-		t.Fatalf("the check after the failure of the tester's own claim = %+v, want look 1 open and no failed look", check)
-	}
-	numbered := failedClaim(waitRoot, claim.RoleTester)
-	numbered.Claim = tester2
-	rig.fact(numbered)
-	if check := rig.check(waitRoot); check.LookOpen || check.FailedLooks != 1 {
-		t.Fatalf("the check after the failure of %s = %+v, want look 1 ended, one failed look", tester2, check)
-	}
-}
-
-func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
-	t.Parallel()
-	rig, tester2 := openedOnTwoTasks(t)
-	mark := lastOutboxID(t, rig.pool)
-	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-		if err != nil {
-			return err
-		}
-		return rig.engine.stopIssueAfterRetro(ctx, tx, *issue, *issue, record.RunRetro{Agent: tester2, Outcome: record.RetroOutcomeStopped})
-	})
-	slot, _ := tester2.Slot()
-	for _, row := range supervisesSince(t, rig.pool, waitRoot, mark) {
-		if row.Op == "issue_close" && (row.Role == claim.Role(slot) || row.Claim == tester2) {
-			t.Fatalf("the retro's end queued an issue_close of %s (claim %q): the check's looks run on %s", row.Role, row.Claim, tester2)
-		}
-	}
-}
-
-func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
-	t.Parallel()
-	rig, tester2 := twoTestingTasksUnder(t)
-	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
-	if check := productionCheck(t, rig.pool, waitChild); check == nil || !check.Open() || check.Task != "a" {
-		t.Fatalf("the check after the child's close = %+v, want it open on task a", check)
-	}
-	lookStartsOn(t, rig, waitChild, tester2)
-	for _, op := range []string{"issue_close", "suspend"} {
-		for _, row := range superviseRowsOf(t, rig.pool, waitChild, op) {
-			if got, err := row.ClaimOf("legion", waitChild); err == nil && got == tester2 {
-				t.Fatalf("the child's close queued a %s of %s, the claim the check's looks run on", op, tester2)
-			}
-		}
 	}
 }

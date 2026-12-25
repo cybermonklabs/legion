@@ -43,172 +43,141 @@ import (
 )
 
 type workflowRuntime struct {
-	pool                                                               *store.Pool
-	records                                                            record.Store
-	engine                                                             *workflow.Engine
-	virtualWorkspaceOf                                                 func(runtime.Locator) (bool, error)
-	admission                                                          *admit.Admission
-	handlers                                                           []intake.Handler
-	dispatch                                                           dispatch.Client
-	taskIssues                                                         *taskIssueQueue
-	taskReady                                                          chan struct{}
-	completeReport                                                     api.ReportCompleter
-	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
-	startFailures                                                      *startFailureQueue
-	alerts                                                             *alertline.Route
-	putProjectController                                               func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
-	controllerP0                                                       bool
-	blockerEvidence                                                    func(context.Context, string) (dispatch.BlockerEvidence, error)
-	recordStore                                                        *record.Postgres
-	stateRun                                                           string
-	bootSchemaVersion                                                  int64
-	issueLocks                                                         *issuelock.Locks
-	gatedSteps                                                         []record.DesignStep
-	bootRecord                                                         int64
-	bootStore                                                          *store.Store
-	release                                                            string
-	tokens                                                             appauth.Tokens
-	apps                                                               appauth.Source
-	forget                                                             appauth.Forgetter
-	grants                                                             *credential.Grants
-	projectID                                                          string
-	dispatchProject                                                    string
-	stateDir                                                           string
-	log                                                                *slog.Logger
-	acts                                                               paneActs
-	conn                                                               atomic.Pointer[nats.Conn]
-	dialed                                                             func(name string)
-	consumers                                                          *intake.Consumers
-	setRepositories                                                    func(ctx context.Context, repositories []ghrepo.Repository) error
-	setRankProjects                                                    func(context.Context, []string) error
-	githubBacklog                                                      githubBacklog
-	catchUpBound, catchUpEvery                                         time.Duration
-	outbox                                                             *outbox
-	outboxWake                                                         atomic.Pointer[outbox]
-	gatewayClassLane                                                   atomic.Pointer[outbox]
-	stopGatewayClassLane                                               func()
-	stopLaunchMarks                                                    func()
-	catchUps                                                           *catchUpPacing
-	totalsClock                                                        supervise.Clock
-	totalsRead                                                         func(agents []claim.Token, reads workflow.FactReads)
-	finalsWaitBegan                                                    func(agents []claim.Token)
-	taskConfirmedApplied                                               func(token claim.Token, delivery string, err error)
-	pauses                                                             *projectPause
-	limits                                                             supervise.Limits
-	dropConsumedEvent                                                  func(intake.Fact) bool
-	bootID                                                             string
-	caughtUp                                                           map[string]struct{}
-	checkStatesRead                                                    map[string]*checkStatesProgress
-	listedSeqs                                                         map[string]int64
-	catchUpRootTimeout                                                 time.Duration
-	catchUpRetryDelay                                                  time.Duration
-	holdPollInterval                                                   time.Duration
-	controllerWake                                                     time.Duration
-	controllerFirstWake                                                time.Duration
-	controllerTicks                                                    <-chan time.Time
-	workerTicks                                                        <-chan time.Time
-	owedWorkerEvents                                                   func(context.Context)
-	keptSweepTicks                                                     <-chan time.Time
-	idlePeriod                                                         time.Duration
-	idleStore                                                          *store.Store
-	idleRuntime                                                        issuePods
-	idleTick                                                           time.Duration
-	idleRepositoryDrifted                                              func(ctx context.Context, issue string) bool
-	releaseMark                                                        *projectRelease
-	releaseStopped                                                     *releaseStoppedClaims
-	now                                                                func() time.Time
-	entrySweep                                                         time.Duration
-	entrySweepTicks                                                    <-chan time.Time
-	lingerWake                                                         *lingerWake
-	rankWake                                                           chan struct{}
-	rankClock                                                          legionclock.Clock
-	owedPasses                                                         *owedPassTimer
-	owedRest                                                           time.Duration
-	outboxSweep                                                        time.Duration
-	holdWarnAfter, holdWarnEvery                                       time.Duration
-	reconnectPollInterval, reconnectWarnEvery                          time.Duration
-	githubAPI                                                          string
-	defaultBranches                                                    *defaultBranches
-	roleFiles                                                          *repositoryRoles
-	repositories                                                       *repositories
-	installs                                                           appauth.Installations
-	followMu                                                           sync.Mutex
-	flowReasonVersion                                                  atomic.Uint64
-	followRequested                                                    atomic.Uint64
-	followApplied                                                      atomic.Uint64
-	followEvery                                                        bool
-	followOwed                                                         map[string]bool
-	followReadingEvery                                                 bool
-	followReading                                                      map[string]bool
-	recoveringMu                                                       sync.Mutex
-	recovering                                                         map[string]bool
-	silenced                                                           map[string]map[string]bool
-	releaseWaits                                                       map[string]map[string]releaseWait
-	recoveryHeldSince                                                  time.Time
-	recoveryBoundChecked                                               bool
-	recheckAfter                                                       func(time.Duration) <-chan time.Time
-	refreshClock                                                       legionclock.Clock
-	listedWritesMu                                                     sync.Mutex
-	listedWritesOwed                                                   map[string]listedWriteOwed
-	issueReconcileWake                                                 chan struct{}
-	issueReconcileMu                                                   sync.Mutex
-	issueReconcileOwed                                                 issueReconcileOwed
-	issueReconcileReading                                              issueReconcileOwed
-	issueRepairs                                                       atomic.Uint64
-	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
-	heldMu                                                             sync.Mutex
-	heldReads                                                          map[string]limitedRead
-	backfillPending                                                    atomic.Bool
-	heardMu                                                            sync.Mutex
-	heard                                                              atomic.Pointer[[]ghrepo.Repository]
-	heardPending                                                       atomic.Bool
-	heardMissed                                                        []ghrepo.Repository
-	unread                                                             map[string]string
-	unreadMarks                                                        map[string]uint64
-	unreadMarked                                                       uint64
-	cacheReposMu                                                       sync.Mutex
-	cacheRepos                                                         atomic.Pointer[[]ghrepo.Repository]
-	launchedMu                                                         sync.Mutex
-	launched                                                           map[string]ghbranch.Repository
-	workspaceHeld                                                      func(issue string, repo ghrepo.Repository) bool
-	reviewAppLogin                                                     string
-	oneApp                                                             bool
-	permissionsMu                                                      sync.Mutex
-	permissions                                                        map[permissionKey]time.Time
-	permissionTTL                                                      time.Duration
-	limitedUntil                                                       time.Time
-	failed                                                             chan error
-	life                                                               context.Context
-	endLife                                                            context.CancelFunc
-	leftFacts                                                          unappliedFacts
-	readied                                                            *wakeSet[claim.Token]
-	handedOff                                                          *wakeSet[taskRead]
-	mergeStates                                                        *wakeSet[pullRead]
-	mergeStateMu                                                       sync.Mutex
-	mergeStateQueued                                                   map[pullRead]*record.PullRequest
-	mergeStateRunning                                                  map[pullRead]*mergeStateRun
-	headRechecks                                                       map[pullRead]*headRecheck
-	mergeStateRetry                                                    time.Duration
-	mergeStateClock                                                    legionclock.Clock
-	baseWake                                                           *wakeSet[string]
-	baseReads                                                          map[string]*baseRead
-	baseReadOf                                                         map[pullRead]string
-	baseAsks                                                           uint64
-	baseChunk                                                          int
-	gateMu                                                             sync.Mutex
-	gates                                                              map[string]*queryGate
-	graphQLShare                                                       float64
-	etags                                                              *githubrest.ETags
-	appCalls                                                           *appCallBounds
-	readBounds                                                         *repositoryReadBounds
-	rates                                                              *rateReader
-	rateEvents                                                         *rateEvents
-	receipts                                                           *githubrate.ReceiptStream
-	ownsTransport                                                      bool
-
-	watchedRunClock interface {
-		Sleep(context.Context, time.Duration) error
-	}
+	pool                                                    *store.Pool
+	records                                                 record.Store
+	engine                                                  *workflow.Engine
+	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
+	admission                                               *admit.Admission
+	handlers                                                []intake.Handler
+	dispatch                                                dispatch.Client
+	taskIssues                                              *taskIssueQueue
+	taskReady                                               chan struct{}
+	completeReport                                          api.ReportCompleter
+	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
+	startFailures                                           *startFailureQueue
+	alerts                                                  *alertline.Route
+	putProjectController                                    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	controllerP0                                            bool
+	blockerEvidence                                         func(context.Context, string) (dispatch.BlockerEvidence, error)
+	recordStore                                             *record.Postgres
+	stateRun                                                string
+	bootSchemaVersion                                       int64
+	issueLocks                                              *issuelock.Locks
+	gatedSteps                                              []record.DesignStep
+	bootRecord                                              int64
+	bootStore                                               *store.Store
+	release                                                 string
+	tokens                                                  appauth.Tokens
+	apps                                                    appauth.Source
+	forget                                                  appauth.Forgetter
+	grants                                                  *credential.Grants
+	projectID                                               string
+	dispatchProject                                         string
+	stateDir                                                string
+	log                                                     *slog.Logger
+	acts                                                    paneActs
+	conn                                                    atomic.Pointer[nats.Conn]
+	dialed                                                  func(name string)
+	consumers                                               *intake.Consumers
+	setRankProjects                                         func(context.Context, []string) error
+	outbox                                                  *outbox
+	outboxWake                                              atomic.Pointer[outbox]
+	gatewayClassLane                                        atomic.Pointer[outbox]
+	stopGatewayClassLane                                    func()
+	stopLaunchMarks                                         func()
+	catchUps                                                *catchUpPacing
+	totalsClock                                             supervise.Clock
+	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
+	finalsWaitBegan                                         func(agents []claim.Token)
+	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
+	pauses                                                  *projectPause
+	limits                                                  supervise.Limits
+	dropConsumedEvent                                       func(intake.Fact) bool
+	bootID                                                  string
+	caughtUp                                                map[string]struct{}
+	checkStatesRead                                         map[string]*checkStatesProgress
+	listedSeqs                                              map[string]int64
+	catchUpRootTimeout                                      time.Duration
+	catchUpRetryDelay                                       time.Duration
+	holdPollInterval                                        time.Duration
+	controllerWake                                          time.Duration
+	controllerFirstWake                                     time.Duration
+	controllerTicks                                         <-chan time.Time
+	workerTicks                                             <-chan time.Time
+	owedWorkerEvents                                        func(context.Context)
+	idlePeriod                                              time.Duration
+	idleStore                                               *store.Store
+	idleRuntime                                             issuePods
+	idleTick                                                time.Duration
+	idleRepositoryDrifted                                   func(ctx context.Context, issue string) bool
+	releaseMark                                             *projectRelease
+	releaseStopped                                          *releaseStoppedClaims
+	now                                                     func() time.Time
+	entrySweep                                              time.Duration
+	entrySweepTicks                                         <-chan time.Time
+	lingerWake                                              *lingerWake
+	rankWake                                                chan struct{}
+	rankClock                                               legionclock.Clock
+	owedPasses                                              *owedPassTimer
+	owedRest                                                time.Duration
+	outboxSweep                                             time.Duration
+	holdWarnAfter, holdWarnEvery                            time.Duration
+	reconnectPollInterval, reconnectWarnEvery               time.Duration
+	githubAPI                                               string
+	defaultBranches                                         *defaultBranches
+	roleFiles                                               *repositoryRoles
+	repositories                                            *repositories
+	installs                                                appauth.Installations
+	followMu                                                sync.Mutex
+	flowReasonVersion                                       atomic.Uint64
+	followRequested                                         atomic.Uint64
+	followApplied                                           atomic.Uint64
+	followEvery                                             bool
+	followOwed                                              map[string]bool
+	followReadingEvery                                      bool
+	followReading                                           map[string]bool
+	recoveringMu                                            sync.Mutex
+	recovering                                              map[string]bool
+	silenced                                                map[string]map[string]bool
+	releaseWaits                                            map[string]map[string]releaseWait
+	recoveryHeldSince                                       time.Time
+	recoveryBoundChecked                                    bool
+	recheckAfter                                            func(time.Duration) <-chan time.Time
+	refreshClock                                            legionclock.Clock
+	listedWritesMu                                          sync.Mutex
+	listedWritesOwed                                        map[string]listedWriteOwed
+	issueReconcileWake                                      chan struct{}
+	issueReconcileMu                                        sync.Mutex
+	issueReconcileOwed                                      issueReconcileOwed
+	issueReconcileReading                                   issueReconcileOwed
+	issueRepairs                                            atomic.Uint64
+	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
+	heldMu                                                  sync.Mutex
+	heldReads                                               map[string]limitedRead
+	backfillPending                                         atomic.Bool
+	unread                                                  map[string]string
+	unreadMarks                                             map[string]uint64
+	unreadMarked                                            uint64
+	cacheReposMu                                            sync.Mutex
+	cacheRepos                                              atomic.Pointer[[]ghrepo.Repository]
+	launchedMu                                              sync.Mutex
+	launched                                                map[string]ghbranch.Repository
+	workspaceHeld                                           func(issue string, repo ghrepo.Repository) bool
+	reviewAppLogin                                          string
+	oneApp                                                  bool
+	failed                                                  chan error
+	life                                                    context.Context
+	endLife                                                 context.CancelFunc
+	leftFacts                                               unappliedFacts
+	readied                                                 *wakeSet[claim.Token]
+	mergeStateRetry                                         time.Duration
+	etags                                                   *githubrest.ETags
+	appCalls                                                *appCallBounds
+	readBounds                                              *repositoryReadBounds
+	rates                                                   *rateReader
+	rateEvents                                              *rateEvents
+	receipts                                                *githubrate.ReceiptStream
+	ownsTransport                                           bool
 }
 
 func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
@@ -264,11 +233,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
-		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
-		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
+		readied: newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
+		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
@@ -328,10 +296,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
-	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
+	engineCfg.HearRepository = w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
-	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
-	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	if pacer != nil {
@@ -480,10 +446,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			scope = append(scope, summary)
 		}
 	}
-	decides, err := w.personsMoveDecide(ctx, records, scope)
-	if err != nil {
-		return nil, nil, err
-	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
 	reconcile := watch != nil
@@ -505,7 +467,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
+				change, err := w.listedWrite(ctx, *recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -627,3 +589,5 @@ func (w *workflowRuntime) leftOutOfListing(key string, err error) bool {
 		"issue", key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
 	return true
 }
+
+const etagBytes = 16 << 20

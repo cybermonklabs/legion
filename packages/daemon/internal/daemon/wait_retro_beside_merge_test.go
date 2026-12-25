@@ -5,15 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,118 +20,10 @@ const (
 	retroWaitOutboxSweep = time.Second
 )
 
-func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
-	t.Parallel()
-	t.Run("its time reaches the retro's agent after the merge and the close", func(t *testing.T) {
-		t.Parallel()
-		w := newRetroWaitWalk(t)
-		wait := w.declare()
-		w.agent.endTurn()
-
-		merger := w.r.worker(claim.RoleMerger)
-		if task := merger.take().Message; !strings.Contains(task, "Phase: merging.") {
-			t.Fatalf("the merger's task while the retro's wait stands = %q, want its task of the merging phase", task)
-		}
-		w.r.merge()
-		merger.endTurn()
-		w.r.waitPhaseOf(w.r.key, phase.Done)
-		after := w.storedWait(wait.ID)
-		if after.ended || after.mark != string(record.RunOpen) {
-			t.Fatalf("the retro's wait %s after the merge and the close of %s = %+v, want it standing on the retro's open run; the daemon's wait lines:\n%s",
-				wait.ID, w.r.key, after, w.waitLines(wait.ID))
-		}
-
-		w.timeComes(wait)
-		w.startComesDue(wait)
-		want := "The time of your wait " + wait.ID + " came."
-		var told []string
-		if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-			select {
-			case prompt := <-w.agent.prompts:
-				told = append(told, prompt.Message)
-				return strings.Contains(prompt.Message, want)
-			default:
-				return false
-			}
-		}) {
-			t.Fatalf("the retro's agent was told %q within %s of its wait's time, want a task holding %q; the stored wait is %+v; the starts written for it: %s; the daemon's wait lines:\n%s",
-				told, stepRecordsWait, want, w.storedWait(wait.ID), w.writtenStarts(wait.ID), w.waitLines(wait.ID))
-		}
-		if ended := w.storedWait(wait.ID); ended.mark != string(record.RunOpen) {
-			t.Fatalf("the retro's run of wait %s at its time = %+v, want it still open", wait.ID, ended)
-		}
-	})
-	t.Run("its retro's report before its time ends it and nothing is delivered", func(t *testing.T) {
-		t.Parallel()
-		w := newRetroWaitWalk(t)
-		wait := w.declare()
-		rating := stepRecordsRating
-		if status, body := w.r.complete(w.agent, retroCompletionIn(phase.Merging, &rating)); status != http.StatusOK {
-			t.Fatalf("the retro's report of %s = %d %s, want 200", w.r.key, status, body)
-		}
-		w.agent.endTurn()
-		var ended storedRetroWait
-		if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-			ended = w.storedWait(wait.ID)
-			return ended.ended
-		}) || ended.cause != "run ended" || ended.mark == string(record.RunOpen) {
-			t.Fatalf("the retro's wait %s after the retro's report = %+v, want ended with the retro's run (run ended); the daemon's wait lines:\n%s",
-				wait.ID, ended, w.waitLines(wait.ID))
-		}
-
-		w.timeComes(wait)
-		pool := w.r.st.Pool()
-		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the wait_due row of wait "+wait.ID+" to finish", func() bool {
-			var queued int
-			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'id' = $3`,
-				w.r.key, string(record.OutboxKindWaitDue), wait.ID).Scan(&queued); err != nil {
-				t.Fatalf("read the wait_due row of wait %s: %v", wait.ID, err)
-			}
-			return queued == 0
-		})
-		if starts := w.writtenStarts(wait.ID); len(starts) != 0 {
-			t.Fatalf("the starts naming wait %s written after its retro reported = %v, want none", wait.ID, starts)
-		}
-		for {
-			select {
-			case prompt := <-w.agent.prompts:
-				if strings.Contains(prompt.Message, "The time of your wait") {
-					t.Fatalf("the retro's agent was told %q after its retro reported, want no wait time", prompt.Message)
-				}
-				continue
-			default:
-			}
-			break
-		}
-	})
-}
-
 type retroWaitWalk struct {
 	r     *ownerStepsRig
 	clock *hourClock
 	agent *stepClaimant
-}
-
-func newRetroWaitWalk(t *testing.T) *retroWaitWalk {
-	t.Helper()
-	clock := &hourClock{}
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{},
-		func(r *ownerStepsRig) {
-			r.clock = clock
-			r.tune = func(o *overrides) { o.outboxSweep = retroWaitOutboxSweep }
-		})
-	recordOutboxWrites(t, r.st.Pool())
-	r.givePlan("implementer", "planner", "tester")
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-	r.github.open("legion/"+r.key, r.number)
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Planning)
-	r.awaitLaunch(r.token(claim.RolePlanner))
-	r.runStep("planner", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
-	retroTaskOfTheMerge(t, "implementer", implementer.take().Message)
-	return &retroWaitWalk{r: r, clock: clock, agent: implementer}
 }
 
 func (w *retroWaitWalk) declare() api.WaitView {

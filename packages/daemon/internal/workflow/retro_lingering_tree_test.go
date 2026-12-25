@@ -16,19 +16,6 @@ const returnedMember = "LEGION-209"
 
 const configLinger = 72 * time.Hour
 
-func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
-	t.Helper()
-	r.root(t, phase.Implementing)
-	r.member(t, returnedMember, "LEGION-208", phase.Admitted, 43)
-	if oldLine {
-		r.runTodaysLineTo(t, returnedMember, phase.Merging)
-	} else {
-		r.runTo(t, returnedMember, phase.Merging)
-	}
-	r.at(time.Hour)
-	mergerSendsBack(t, r)
-}
-
 func mergerSendsBack(t *testing.T, r *retroRig) {
 	t.Helper()
 	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: returnedMember, Requester: claim.RoleMerger, To: phase.Implementing,
@@ -105,89 +92,3 @@ var retroLines = []struct {
 	name    string
 	oldLine bool
 }{{"beside the merge", false}, {"the release before", true}}
-
-func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
-	t.Parallel()
-	t.Run("a member its merger sent back, on the line of the release before", func(t *testing.T) {
-		t.Parallel()
-		r := newRetroRig(t)
-		r.engine.cfg.Linger = configLinger
-		memberSentBack(t, r, true)
-		assertNoRetroOfTheRunOpen(t, r)
-
-		r.at(2 * time.Hour)
-		assertSuspendedByTheLinger(t, r, rootParks(t, r))
-
-		r.at(2*time.Hour + configLinger + time.Minute)
-		expired := lastOutboxID(t, r.pool)
-		if err := lingerEndComesDue(r); err != nil {
-			t.Fatalf("the linger's end = %v, want it applied", err)
-		}
-		assertTreeClosesMember(t, r, expired, true)
-		if retros := runRetrosOf(t, r.pool, returnedMember); len(retros) == 0 || retros[0].open() {
-			t.Fatalf("the run_retros rows of %s after the linger's end = %+v, want its run's, with no retro open", returnedMember, retros)
-		}
-	})
-
-	t.Run("a member its merger sent back, under a linger shorter than the bound, on the line of the release before", func(t *testing.T) {
-		t.Parallel()
-		r := newRetroRig(t)
-		memberSentBack(t, r, true)
-		r.at(2 * time.Hour)
-		assertSuspendedByTheLinger(t, r, rootParks(t, r))
-
-		r.at(3*time.Hour + time.Minute)
-		expired := lastOutboxID(t, r.pool)
-		if err := lingerEndComesDue(r); err != nil {
-			t.Fatalf("the linger's end = %v, want it applied", err)
-		}
-		assertTreeClosesMember(t, r, expired, true)
-	})
-}
-
-func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
-	t.Parallel()
-	r := newRetroRig(t)
-	r.engine.cfg.Linger = configLinger
-	memberSentBack(t, r, true)
-	r.at(2 * time.Hour)
-	assertSuspendedByTheLinger(t, r, rootParks(t, r))
-
-	r.at(3 * time.Hour)
-	mark := lastOutboxID(t, r.pool)
-	r.person(t, returnedMember, "done")
-	issueStandsIn(t, r.pool, returnedMember, phase.Done)
-	assertNoRetroQueued(t, r.pool, returnedMember, mark)
-	assertClosedAsToday(t, r.pool, returnedMember, mark, 1, 1)
-	assertNoRetroOfTheRunOpen(t, r)
-
-	r.at(2*time.Hour + configLinger + time.Minute)
-	expired := lastOutboxID(t, r.pool)
-	if err := lingerEndComesDue(r); err != nil {
-		t.Fatalf("the linger's end = %v, want it applied", err)
-	}
-	assertTreeClosesMember(t, r, expired, true)
-}
-
-func TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen(t *testing.T) {
-	t.Parallel()
-	r := newRetroRig(t)
-	r.engine.cfg.Linger = configLinger
-	memberSentBack(t, r, false)
-	if row, found := runRetroOf(t, r.pool, returnedMember, 3); !found || !row.open() {
-		t.Fatalf("the run_retros row after the return = %+v (found %t), want it open: a merger's move back ends no retro", row, found)
-	}
-
-	r.at(2 * time.Hour)
-	assertSpared(t, r.pool, returnedMember, rootParks(t, r), claim.RoleImplementer)
-
-	r.at(2*time.Hour + configLinger + time.Minute)
-	expired := lastOutboxID(t, r.pool)
-	if err := lingerEndComesDue(r); err != nil {
-		t.Fatalf("the linger's end = %v, want it applied", err)
-	}
-	assertTreeClosesMember(t, r, expired, false)
-	if row, found := runRetroOf(t, r.pool, returnedMember, 3); !found || !row.open() {
-		t.Fatalf("the run_retros row after the linger's end = %+v (found %t), want the retro still open", row, found)
-	}
-}

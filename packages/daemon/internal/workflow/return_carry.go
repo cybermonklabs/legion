@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -75,4 +77,24 @@ func (e *Engine) carriedByChange(ctx context.Context, tx pgx.Tx, trigger Trigger
 
 func withChangeReasons(reason string, carried []record.Defect) string {
 	return withNamed(reason, "This next change carries these reasons, which its work takes:", carried)
+}
+
+func reasonLines(reasons []record.Defect) []string {
+	var named []string
+	for _, reason := range reasons {
+		text := reason.Text
+		if reason.Check != "" {
+			text = "check " + reason.Check + ": " + text
+		}
+		named = append(named, fmt.Sprintf("%d (%s) %s", reason.ID, reason.Kind, text))
+	}
+	return named
+}
+
+func bulleted(items []string) string {
+	var text strings.Builder
+	for _, item := range items {
+		text.WriteString("\n- " + item)
+	}
+	return text.String()
 }

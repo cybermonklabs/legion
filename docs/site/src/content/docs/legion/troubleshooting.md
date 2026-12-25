@@ -420,13 +420,11 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository), `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, or as a merged issue in `verifying` whose close waits), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
-stranded claim names it, or its next change's start waits for the head of the merge that change
-starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root
+slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, or a
+stranded claim names it: an answered root reads `waiting`, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -1131,7 +1129,6 @@ What brings a root's architect back depends on where its tree stands:
   the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
-  On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
@@ -1139,11 +1136,6 @@ What brings a root's architect back depends on where its tree stands:
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
   legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
-
-  A root that closed with no merge in its record is the exception. The controller's pair and this
-  pair leave it waiting for its merge read. Only a person's pair in the Dispatch dashboard runs its
-  tree again. The operator's grant proves no person: under `controller: operator`, the
-  controller's agent holds the operator token too.
 
 `legion claims retry --claim <token>` relaunches a failed architect with fresh budgets. It also
 retries a failed or retired phase worker at its current step entry, if that worker still owns the
@@ -2544,9 +2536,9 @@ such a wait passes two minutes the daemon logs a warning, `outbox row held behin
 running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`: search the log for
 it, then look at what the row `waitsOn` names is doing.
 
-## GitHub events wait
+## Intake events wait
 
-A pull request's opened, push, review or CI settlement, or a Dispatch status change, reaches the
+A Dispatch status change, or a wake report of the Envoy listener, reaches the
 daemon as a message on the `ENVOY_NOTIFICATIONS` stream and waits there until the daemon's durable
 consumer for it gets to it. `legion state` shows how far behind each consumer is on
 its `consumer` lines ([Running Legion](/legion/legion/running-legion/#observe)), and `--json`
@@ -2557,11 +2549,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
 ```
 
 - **`waiting`** is how many messages the consumer has not handled: not yet delivered, or delivered
-  and not yet acknowledged. It counts the events the daemon acknowledges without acting on too: a
-  pull request on a branch that is not an issue's `legion/<KEY>`, a review or CI settlement of a
-  pull request the daemon does not record, and a run of a workflow that is no configured deploy.
-  Those take no database transaction, so a backlog of them drains quickly. `0 waiting` is a
-  consumer that is caught up.
+  and not yet acknowledged. It counts the events the daemon acknowledges without acting on too.
+  `0 waiting` is a consumer that is caught up.
 - **`oldest`** (`oldestAt`, `oldestAgeSeconds`) is how long ago the oldest waiting message was
   stored: how long the event at the back of the line has waited. Seconds are normal. Minutes that
   keep growing are a consumer behind its stream, and once it handles the first delivery of a
@@ -2621,18 +2610,10 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   both causes). That count can miss a message the server has stored and not yet counted, so a held
   root can be released a moment early.
 
-While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
-timer. The daemon's read of an issue's pull request
-([Running Legion](/legion/legion/running-legion/#the-github-apps)) is the backstop, and it runs
-at the daemon's start and after every handoff: it records the open pull request GitHub lists on
-the issue's branch, and applies a head, a review or an approval-carrying push GitHub shows. An
-event that waits for a phase no handoff is coming for waits for the consumer to catch up. An event
-the daemon gave up waits for a replay ([A message the intake gave up](#a-message-the-intake-gave-up)).
-
 ## A message the intake gave up
 
-The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
-as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+The daemon takes each Dispatch event and each wake report of the Envoy listener
+as a message of one of its two durable consumers ([Intake events wait](#intake-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
@@ -2960,17 +2941,13 @@ tells nothing: that completion decides the issue.
   hands on the events stored after it while it waits out its retry. Each failure of such an event
   writes the warning with `retry_in` and `delivered` instead, and a wait that is no failure writes
   `an intake fact waits and is applied again after its delay` at INFO
-  ([GitHub events wait](#github-events-wait)); a
+  ([Intake events wait](#intake-events-wait)); a
   second delivery of an event that had already applied writes `an intake fact was delivered again
   and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
-  Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
-  or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
+  Every event that consumer has not reached waits: on the Dispatch consumer a status change, on
+  the wake consumer a wake report. `legion state`'s `consumer` lines
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
-  consumer has stalled ([GitHub events wait](#github-events-wait)). The daemon's read of an
-  issue's pull request, at its start and after every handoff, still records the pull request
-  GitHub lists, applies a lost head, review or approval-carrying push, and tells an architect
-  `pull-request-missing`, so an issue whose next handoff lands does not wait for the backlog to
-  drain.
+  consumer has stalled ([Intake events wait](#intake-events-wait)).
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
@@ -3233,13 +3210,10 @@ tells nothing: that completion decides the issue.
 - **`webhook App missing on <repo>: <reason>`** in `legion state` (its entry in
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
-  names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Legion none of
+  names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Dispatch none of
   that repository's events and nothing redelivers them.
-  The repository is worked.
-  The daemon's read of an issue's pull request, at the daemon's start and after every handoff
-  ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
-  the head's mergeability and merge state, a merge and a deciding review.
-  Those reads do not replace missing CI settlement events, so an issue waiting on one still needs it.
+  The repository is worked, but the daemon reads a pull request's state, checks and delivery only
+  from Dispatch, so an issue waiting on one of them waits until the App is installed.
   An operator installs Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the
   first answer that the App is installed.

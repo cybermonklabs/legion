@@ -1,6 +1,6 @@
 ["TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten"]	300
 ["TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore"]	300
-["TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished"]	300
+["TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle"]	300
 ["TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier"]	300
 ["TestALateReviewTellsTheReviewersReport"]	300
 ["TestALinkedPullRequestsDecisionIsReadAndWritten"]	300

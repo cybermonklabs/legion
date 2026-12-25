@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -264,7 +265,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		refused.Attempts = 6
 		enqueueBoundRows(t, pool, records, refused)
 		sweepLanes(t, runner, clock)
-		backoff := retryDelay(record.OutboxKindDispatchMessage, 6)
+		backoff := fault.Backoff(6)
 		testwait.Eventually(t, "the refused message armed its retry and gave back its permit", func() bool {
 			live, _ := clock.armed(backoff)
 			return live == 1 && g.laneCurrent.Load() == 0

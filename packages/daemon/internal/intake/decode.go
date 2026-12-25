@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,65 +18,19 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type decodedMessage struct {
-	Source      string
-	EventID     string
-	EnvelopeID  string
-	Fact        Fact
-	Unread      []string
-	LegacyName  bool
-	Refused     *checksRefusal
-	ForeignHead *foreignHead
-	IssueKey    string
-	ProjectKey  string
-	ClaimedSeq  int64
-}
-
-type foreignHead struct {
-	branch, headRepo string
-}
-
-type settlementRead struct {
-	SHA        *string
-	Generation *int64
-	Snapshot   *string
-}
-
-func readSettlement(raw map[string]json.RawMessage) settlementRead {
-	var read settlementRead
-	if sha, ok := rawString(raw, "sha"); ok {
-		read.SHA = &sha
-	}
-	if generation, ok := rawInt64(raw, "generation"); ok {
-		read.Generation = &generation
-	}
-	if snapshot, ok := rawString(raw, "snapshot"); ok {
-		read.Snapshot = &snapshot
-	}
-	return read
-}
-
-func (s settlementRead) attributes() []any {
-	var attributes []any
-	if s.SHA != nil {
-		attributes = append(attributes, "sha", *s.SHA)
-	}
-	if s.Generation != nil {
-		attributes = append(attributes, "generation", *s.Generation)
-	}
-	if s.Snapshot != nil {
-		attributes = append(attributes, "snapshot", *s.Snapshot)
-	}
-	return attributes
-}
-
-type checksRefusal struct {
-	reason     string
-	settlement settlementRead
+	Source     string
+	EventID    string
+	EnvelopeID string
+	Fact       Fact
+	Unread     []string
+	LegacyName bool
+	IssueKey   string
+	ProjectKey string
+	ClaimedSeq int64
 }
 
 var errIssueNameInNeitherForm = errors.New("issue event named in neither form of an issue's name")
@@ -95,7 +47,7 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+func decodeMessage(subject, project string, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {
@@ -114,8 +66,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	var fact Fact
 	var unread []string
 	var err error
-	var refused *checksRefusal
-	var foreign *foreignHead
 	var issueKey string
 	var projectKey string
 	var claimedSeq int64
@@ -143,27 +93,18 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
 		fact, claimedSeq = dispatched.fact, dispatched.seq
 		projectKey = projectOfSubject(subject)
-	case isStreamSubject(subject):
-		fact, unread, err = decodeStream(subject, envelope, repositories)
-	case strings.HasPrefix(subject, githubSubjectPrefix):
-		if envelope.Source != "github" {
-			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
-		}
-		var github githubDecoded
-		github, err = decodeGitHubFact(subject, repositories, links, envelope.Payload)
-		fact, unread, refused, foreign = github.fact, github.unread, github.refused, github.foreign
 	default:
 		return decodedMessage{}, fmt.Errorf("unsupported durable subject %q", subject)
 	}
 	if err != nil {
 		return decodedMessage{}, err
 	}
-	eventID := envelope.factID()
+	eventID := envelope.EventID
 	if _, rank := fact.(ProjectUpdated); rank {
 		eventID = rankEventID(project, eventID)
 	}
-	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
-		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
+	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy,
+		IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
 func rankEventID(project, eventID string) string {
@@ -192,13 +133,6 @@ func (e envoyEnvelope) valid() error {
 		return fmt.Errorf("Envoy envelope payload is not JSON")
 	}
 	return nil
-}
-
-func (e envoyEnvelope) factID() string {
-	if e.Source == "github" && e.DedupeKey == "github."+e.SourceEventID {
-		return e.DedupeKey
-	}
-	return e.EventID
 }
 
 const legionWakeSubject = "notifications.legion.wake"
@@ -352,7 +286,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 	if err != nil || event.fact == nil {
 		return decoded
 	}
-	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.factID())
+	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.EventID)
 	decoded.Fact, decoded.IssueKey, decoded.ClaimedSeq = event.fact, key, event.seq
 	return decoded
 }
@@ -458,7 +392,6 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"issue.claimed", "issue.released",
 	"check.state_changed",
 	report.Event,
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -711,34 +644,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
 	case "check.state_changed":
 		return decodeCheckState(event)
-	case "result.recorded", "result.retracted":
-		var result struct {
-			ResultID string `json:"result_id"`
-			Check    string `json:"check_block_id"`
-			Verdict  string `json:"verdict"`
-			Commit   string `json:"commit_sha"`
-		}
-		if err := json.Unmarshal(event.Payload, &result); err != nil {
-			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
-		}
-		if result.ResultID == "" {
-			*unread = append(*unread, event.Type+" has no result_id")
-		}
-		if result.Check == "" {
-			*unread = append(*unread, event.Type+" has no check_block_id")
-		}
-		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit}
-		if event.Type == "result.recorded" {
-			if result.Verdict == "" {
-				*unread = append(*unread, "result.recorded has no verdict")
-			}
-			changed.Verdict = result.Verdict
-		}
-		return changed, nil
-	case "issue.pull_request_attribution_changed":
-		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
-	case "deploy.recorded":
-		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	default:
 		return nil, nil
 	}
@@ -970,636 +875,4 @@ func deref(value *string) string {
 func isJSONObject(raw json.RawMessage) bool {
 	var item map[string]json.RawMessage
 	return json.Unmarshal(raw, &item) == nil && item != nil
-}
-
-const githubSubjectPrefix = "notifications.github."
-
-var streamTypeSources = map[string]string{
-	"merge_conflict": "github", "head_changed": "github", "state_changed": "github", "review_submitted": "github",
-	"check_suite_status_changed": "github", "read": "envoy", "unwatched": "envoy",
-}
-
-var streamNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
-
-func isStreamSubject(subject string) bool {
-	rest, ok := strings.CutPrefix(subject, githubSubjectPrefix)
-	if !ok {
-		return false
-	}
-	for range 2 {
-		if _, rest, ok = strings.Cut(rest, "."); !ok {
-			return false
-		}
-	}
-	kind, _, _ := strings.Cut(rest, ".")
-	return kind == subjectforms.GithubEventStreamsKind
-}
-
-func decodeStream(subject string, envelope envoyEnvelope, repositories []ghrepo.Repository) (Fact, []string, error) {
-	tokens := strings.Split(subject, ".")
-	if len(tokens) != 7 || !streamNumber.MatchString(tokens[5]) {
-		return nil, nil, fmt.Errorf("stream subject %q is not notifications.github.<owner>.<name>.stream.<number>.<type>", subject)
-	}
-	streamType := tokens[6]
-	source, known := streamTypeSources[streamType]
-	switch {
-	case !known:
-		return nil, nil, fmt.Errorf("stream subject %q names type %q, which cipher does not publish", subject, streamType)
-	case envelope.Source != source:
-		return nil, nil, fmt.Errorf("stream type %s has envelope source %q, want %q", streamType, envelope.Source, source)
-	}
-	prefix := strings.Join(tokens[:4], ".")
-	var heard []ghrepo.Repository
-	for _, repository := range repositories {
-		if strings.EqualFold(GitHubRepositoryPrefix(repository), prefix) {
-			heard = append(heard, repository)
-		}
-	}
-	if len(heard) == 0 {
-		return nil, nil, nil
-	}
-	if len(heard) > 1 {
-		names := make([]string, len(heard))
-		for at, repository := range heard {
-			names[at] = repository.String()
-		}
-		return nil, nil, fmt.Errorf("stream subject %q is ambiguous: heard repositories %s share its prefix", subject, strings.Join(names, ", "))
-	}
-	repo := heard[0].String()
-	number, _ := strconv.Atoi(tokens[5])
-	switch streamType {
-	case "merge_conflict":
-		return decodeStreamConflict(repo, number, envelope)
-	case "read":
-		fact, err := decodeStreamRead(repo, number, envelope.Payload)
-		return fact, nil, err
-	case "unwatched":
-		fact, err := decodeStreamUnwatched(repo, number, envelope.Payload)
-		return fact, nil, err
-	}
-	return nil, nil, nil
-}
-
-func decodeStreamConflict(repo string, number int, envelope envoyEnvelope) (Fact, []string, error) {
-	fact := PullRequestConflictSeen{Repo: repo, Number: number, EventID: envelope.SourceEventID}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal([]byte(envelope.Payload), &raw) != nil || raw == nil {
-		return fact, []string{"time"}, nil
-	}
-	at, ok := rawTimestamp(raw, "time")
-	if !ok {
-		return fact, []string{"time"}, nil
-	}
-	fact.At = at
-	return fact, nil, nil
-}
-
-type streamRead struct {
-	Why              string    `json:"why"`
-	ReadAt           time.Time `json:"read_at"`
-	HeadSHA          string    `json:"head_sha"`
-	BaseRef          string    `json:"base_ref"`
-	BaseSHA          string    `json:"base_sha"`
-	State            string    `json:"state"`
-	Merged           bool      `json:"merged"`
-	Draft            bool      `json:"draft"`
-	Mergeable        *bool     `json:"mergeable"`
-	MergeableState   string    `json:"mergeable_state"`
-	ReviewsRequested *int      `json:"reviews_requested"`
-}
-
-func decodeStreamRead(repo string, number int, payload string) (Fact, error) {
-	var read streamRead
-	if err := json.Unmarshal([]byte(payload), &read); err != nil {
-		return nil, fmt.Errorf("decode the stream read of %s#%d: %w", repo, number, err)
-	}
-	switch {
-	case read.HeadSHA == "":
-		return nil, fmt.Errorf("the stream read of %s#%d names no head_sha", repo, number)
-	case read.ReadAt.IsZero():
-		return nil, fmt.Errorf("the stream read of %s#%d names no read_at", repo, number)
-	case read.ReviewsRequested != nil && *read.ReviewsRequested < 0:
-		return nil, fmt.Errorf("the stream read of %s#%d names %d review requests", repo, number, *read.ReviewsRequested)
-	}
-	return PullRequestStreamRead{Repo: repo, Number: number, Why: read.Why, ReadAt: read.ReadAt.UTC(), HeadSHA: read.HeadSHA,
-		BaseRef: read.BaseRef, BaseSHA: read.BaseSHA, State: read.State, Merged: read.Merged, Draft: read.Draft,
-		Mergeable: read.Mergeable, MergeableState: read.MergeableState, ReviewsRequested: read.ReviewsRequested}, nil
-}
-
-type streamUnwatched struct {
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
-}
-
-func decodeStreamUnwatched(repo string, number int, payload string) (Fact, error) {
-	var unwatched streamUnwatched
-	if err := json.Unmarshal([]byte(payload), &unwatched); err != nil {
-		return nil, fmt.Errorf("decode the stream unwatched notice of %s#%d: %w", repo, number, err)
-	}
-	if unwatched.Reason == "" {
-		return nil, fmt.Errorf("the stream unwatched notice of %s#%d names no reason", repo, number)
-	}
-	return PullRequestUnwatched{Repo: repo, Number: number, Reason: unwatched.Reason, At: unwatched.At.UTC()}, nil
-}
-
-type githubDecoded struct {
-	fact    Fact
-	unread  []string
-	refused *checksRefusal
-	foreign *foreignHead
-}
-
-func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *linkIndex, payload string) (decoded githubDecoded, err error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
-		return githubDecoded{}, nil
-	}
-	repo, _ := rawString(raw, "repo")
-	at := slices.IndexFunc(repositories, func(heard ghrepo.Repository) bool { return strings.EqualFold(heard.String(), repo) })
-	if at < 0 {
-		return githubDecoded{}, nil
-	}
-	repository := repositories[at]
-	kind, ok := rawString(raw, "kind")
-	if !ok {
-		return githubDecoded{}, nil
-	}
-	switch kind {
-	case "pr":
-		decoded.fact, decoded.foreign, err = decodePullRequest(repository, links, raw)
-	case "review":
-		decoded.fact, decoded.unread, err = decodeReview(repository, links, raw)
-	case "push":
-		decoded.fact, err = decodePush(repository, links, raw)
-	case "checks":
-		var reason string
-		if decoded.fact, decoded.unread, reason = decodeChecks(subject, repository, links, raw); reason != "" {
-			decoded.refused = &checksRefusal{reason: reason, settlement: readSettlement(raw)}
-		}
-	}
-	return decoded, err
-}
-
-func decodePullRequest(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
-	branch, _ := rawString(raw, "head_ref")
-	_, isIssueBranch := claim.BranchIssue(branch)
-	named := repository.String()
-	if !isIssueBranch {
-		number, numbered := rawNumber(raw, "number")
-		if !numbered {
-			return nil, nil, nil
-		}
-		var linked bool
-		if named, linked = links.linked(named, number); !linked {
-			return nil, nil, nil
-		}
-	}
-	if headRepo, _ := rawString(raw, "head_repo"); !strings.EqualFold(headRepo, repository.String()) {
-		if !isIssueBranch {
-			return nil, nil, nil
-		}
-		return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
-	}
-	fact, err := pullRequestFact(named, branch, raw)
-	return fact, nil, err
-}
-
-func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact, error) {
-	number, action, ok := githubIdentity(raw)
-	if !ok {
-		return nil, nil
-	}
-	sha, _ := rawString(raw, "head_sha")
-	base, _ := rawString(raw, "base_ref")
-	body, _ := rawString(raw, "body")
-	updatedAt, _ := rawTimestamp(raw, "updated_at")
-	var draft *bool
-	if action == "opened" || action == "reopened" || action == "synchronize" {
-		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
-			draft = new(flag == "true")
-		}
-	}
-	switch action {
-	case "opened", "reopened":
-		if sha == "" {
-			return nil, nil
-		}
-		url, _ := rawString(raw, "url")
-		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
-			Reopened: action == "reopened", Draft: draft}, nil
-	case "synchronize":
-		if sha == "" {
-			return nil, nil
-		}
-		before, _ := rawString(raw, "before")
-		sender, _ := rawString(raw, "sender")
-		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
-			UpdatedAt: updatedAt, Draft: draft}, nil
-	case "edited":
-		state, _ := rawString(raw, "state")
-		if state != "open" || base == "" || sha == "" || updatedAt.IsZero() {
-			return nil, nil
-		}
-		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base,
-			UpdatedAt: updatedAt, BaseOnly: true}, nil
-	case "closed":
-		if merged, _ := rawString(raw, "merged"); merged == "true" {
-			return mergedFact(repo, number, sha, base, raw), nil
-		}
-		closedAt, _ := rawTimestamp(raw, "closed_at")
-		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
-	case "dequeued":
-		if sha == "" {
-			return nil, nil
-		}
-		reason, _ := rawString(raw, "reason")
-		dequeued := PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha, Reason: reason}
-		if merged, _ := rawString(raw, "merged"); merged == "true" {
-			merge := mergedFact(repo, number, sha, base, raw)
-			dequeued.Merge = &merge
-		}
-		return dequeued, nil
-	case "review_requested", "review_request_removed":
-		if sha == "" {
-			return nil, nil
-		}
-		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
-	case "converted_to_draft", "ready_for_review":
-		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
-	default:
-		return nil, nil
-	}
-}
-
-func mergedFact(repo string, number int, sha, base string, raw map[string]json.RawMessage) PullRequestMerged {
-	mergeSHA, _ := rawString(raw, "merge_commit_sha")
-	mergedAt, _ := rawTimestamp(raw, "merged_at")
-	return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}
-}
-
-func linkName(links *linkIndex, repository ghrepo.Repository, number int) string {
-	if named, linked := links.linked(repository.String(), number); linked {
-		return named
-	}
-	return repository.String()
-}
-
-func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
-	number, action, ok := githubIdentity(raw)
-	if !ok || (action != "submitted" && action != "dismissed") {
-		return nil, nil, nil
-	}
-	state, _ := rawString(raw, "state")
-	commitID, _ := rawString(raw, "commit_id")
-	headSHA, _ := rawString(raw, "head_sha")
-	author, _ := rawString(raw, "author")
-	body, _ := rawString(raw, "body")
-	bodyTruncated, _ := rawString(raw, "body_truncated")
-	var id int64
-	if text, ok := rawString(raw, "review_id"); ok && text != "" {
-		parsed, err := strconv.ParseInt(text, 10, 64)
-		if err != nil || parsed <= 0 {
-			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
-		}
-		id = parsed
-	}
-	if action == "dismissed" {
-		if id == 0 {
-			return nil, nil, fmt.Errorf("dismissed review has no review_id")
-		}
-		state = "dismissed"
-	}
-	submittedAt, ok := rawTimestamp(raw, "submitted_at")
-	var unread []string
-	if !ok {
-		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
-	}
-	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
-}
-
-func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
-	ref, _ := rawString(raw, "ref")
-	branch, isHead := strings.CutPrefix(ref, "refs/heads/")
-	if !isHead || branch == "" {
-		return nil, nil
-	}
-	after, ok := rawString(raw, "after")
-	if !ok || after == "" {
-		return nil, nil
-	}
-	named := repository.String()
-	before, _ := rawString(raw, "before")
-	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
-		linked := false
-		if !commitid.Zero(after) {
-			named, linked = links.headLinked(named, branch)
-		}
-		if !linked {
-			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
-		}
-	}
-	if commitid.Zero(after) {
-		return nil, nil
-	}
-	pusher, _ := rawString(raw, "pusher")
-	sender, _ := rawString(raw, "sender")
-	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
-	if named != repository.String() {
-		push.BaseRepo = repository.String()
-	}
-	return push, nil
-}
-
-func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (fact Fact, unread []string, refused string) {
-	number, ok := rawNumber(raw, "number")
-	if !ok {
-		return nil, nil, "number is absent or not a pull request number"
-	}
-	if subject != GitHubRepositoryPrefix(repository)+".pr."+strconv.Itoa(number)+".checks" {
-		return nil, nil, fmt.Sprintf("number %d is not the pull request its subject names", number)
-	}
-	headSHA, ok := rawString(raw, "sha")
-	if !ok {
-		return nil, nil, "sha is absent or not a string"
-	}
-	if headSHA == "" {
-		return nil, nil, "sha is empty"
-	}
-	runs, unread, defect := rawCheckRuns(raw["check_runs"])
-	if defect != "" {
-		return nil, nil, "check_runs " + defect
-	}
-	generation, ok := rawInt64(raw, "generation")
-	if !ok {
-		return nil, nil, "generation is absent or not a whole number"
-	}
-	if generation < 0 {
-		return nil, nil, fmt.Sprintf("generation is %d, below 0", generation)
-	}
-	snapshot, ok := rawString(raw, "snapshot")
-	if !ok {
-		return nil, nil, "snapshot is absent or not a string"
-	}
-	if snapshot == "" {
-		return nil, nil, "snapshot is empty"
-	}
-	failed, defect := rawStatusGroup(raw["failed"])
-	if defect != "" {
-		return nil, nil, "failed " + defect
-	}
-	cancelled, defect := rawStatusGroup(raw["cancelled"])
-	if defect != "" {
-		return nil, nil, "cancelled " + defect
-	}
-	if value, present := raw["skipped"]; present {
-		skipped, unreadable := rawStatusGroup(value)
-		if unreadable != "" {
-			unread = append(unread, "skipped "+unreadable+": no check run of "+headSHA+" is read as skipped")
-		}
-		for _, name := range skipped {
-			if i, found := slices.BinarySearchFunc(runs, name, func(run record.AttemptRun, name string) int {
-				return strings.Compare(run.Name, name)
-			}); found {
-				runs[i].Conclusion = record.RunSkipped
-			}
-		}
-	}
-	concluded, unreadConcluded := rawConcludedRuns(raw["concluded_runs"])
-	unread = append(unread, unreadConcluded...)
-	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
-		Snapshot: snapshot, Failing: failed, Cancelled: cancelled, Concluded: concluded}
-	statuses, defect := rawStatuses(raw["statuses"])
-	if defect != "" {
-		checks.StatusesUnread = true
-		return checks, append(unread, "statuses "+defect+": the pull request keeps the statuses it holds for "+headSHA), ""
-	}
-	checks.Statuses = statuses
-	return checks, unread, ""
-}
-
-var concludedGroups = map[string]record.RunConclusion{
-	"passed":    record.RunSucceeded,
-	"failed":    record.RunFailed,
-	"cancelled": record.RunCancelled,
-	"skipped":   record.RunSkipped,
-}
-
-func rawConcludedRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string) {
-	if value == nil || string(value) == "null" {
-		return nil, nil
-	}
-	var incoming []struct {
-		Name       string          `json:"name"`
-		ID         int64           `json:"id"`
-		Conclusion json.RawMessage `json:"conclusion"`
-		Group      string          `json:"group"`
-	}
-	if err := json.Unmarshal(value, &incoming); err != nil {
-		return nil, []string{"concluded_runs does not parse as a list of runs, each a name, an id and a group: no older run of a skipped check is read"}
-	}
-	seen := make(map[string]struct{}, len(incoming))
-	for _, item := range incoming {
-		conclusion, grouped := concludedGroups[item.Group]
-		_, twice := seen[item.Name]
-		var defect string
-		switch {
-		case item.Name == "":
-			defect = "concluded_runs names a run with no name"
-		case item.ID <= 0:
-			defect = fmt.Sprintf("concluded_runs[%s] has the id %d, not above 0", item.Name, item.ID)
-		case !grouped:
-			defect = fmt.Sprintf("concluded_runs[%s] is in the group %q, not passed, failed, cancelled or skipped", item.Name, item.Group)
-		case twice:
-			defect = fmt.Sprintf("concluded_runs names %q twice", item.Name)
-		}
-		if defect != "" {
-			unread = append(unread, defect+": that run is not read")
-			continue
-		}
-		seen[item.Name] = struct{}{}
-		word, unreadable := rawConclusionWord(item.Conclusion)
-		if unreadable != "" {
-			unread = append(unread, "concluded_runs["+item.Name+"].conclusion "+unreadable+": the run is read without it")
-		}
-		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, Conclusion: conclusion, GitHubConclusion: word})
-	}
-	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
-	return runs, unread
-}
-
-func githubIdentity(raw map[string]json.RawMessage) (int, string, bool) {
-	number, numberOK := rawNumber(raw, "number")
-	action, actionOK := rawString(raw, "action")
-	return number, action, numberOK && actionOK
-}
-
-func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []string, defect string) {
-	if value == nil {
-		return nil, nil, "is absent"
-	}
-	var incoming []struct {
-		Name       string          `json:"name"`
-		ID         int64           `json:"id"`
-		Conclusion json.RawMessage `json:"conclusion"`
-		AppID      json.RawMessage `json:"app_id"`
-	}
-	if err := json.Unmarshal(value, &incoming); err != nil {
-		return nil, nil, "does not parse as a list of check runs, each a name and an id"
-	}
-	if len(incoming) == 0 {
-		return nil, nil, "is an empty list"
-	}
-	seen := make(map[string]struct{}, len(incoming))
-	runs = make([]record.AttemptRun, 0, len(incoming))
-	for _, item := range incoming {
-		if item.Name == "" {
-			return nil, nil, "names a run with no name"
-		}
-		if item.ID <= 0 {
-			return nil, nil, fmt.Sprintf("names %q with the id %d, not above 0", item.Name, item.ID)
-		}
-		if _, duplicate := seen[item.Name]; duplicate {
-			return nil, nil, fmt.Sprintf("names %q twice", item.Name)
-		}
-		seen[item.Name] = struct{}{}
-		word, unreadable := rawConclusionWord(item.Conclusion)
-		if unreadable != "" {
-			unread = append(unread, "check_runs["+item.Name+"].conclusion "+unreadable+": the run is named by its conclusion")
-		}
-		app, unreadable := rawAppID(item.AppID)
-		if unreadable != "" {
-			unread = append(unread, "check_runs["+item.Name+"].app_id "+unreadable+": the run is read with no App")
-		}
-		runs = append(runs, record.AttemptRun{Name: item.Name, ID: item.ID, GitHubConclusion: word, AppID: app})
-	}
-	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
-	return runs, unread, ""
-}
-
-func rawAppID(value json.RawMessage) (app int64, defect string) {
-	if value == nil || string(value) == "null" {
-		return 0, ""
-	}
-	app, ok := rawInt64Value(value)
-	if !ok {
-		return 0, fmt.Sprintf("is %d bytes that are no whole number", len(value))
-	}
-	if app <= 0 {
-		return 0, fmt.Sprintf("is %d, not above 0", app)
-	}
-	return app, ""
-}
-
-var conclusionWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
-
-func rawConclusionWord(value json.RawMessage) (string, string) {
-	if value == nil || string(value) == "null" {
-		return "", ""
-	}
-	var word string
-	if err := json.Unmarshal(value, &word); err != nil {
-		return "", "is not a string"
-	}
-	if len(word) > 32 {
-		return "", fmt.Sprintf("is a string of %d bytes, longer than a word's 32", len(word))
-	}
-	if !conclusionWord.MatchString(word) {
-		return "", fmt.Sprintf("is %q, not a word of lower-case letters and underscores", word)
-	}
-	return word, ""
-}
-
-func rawStatusGroup(value json.RawMessage) ([]string, string) {
-	if value == nil {
-		return nil, "is absent"
-	}
-	var group struct {
-		Count  int      `json:"count"`
-		Checks []string `json:"checks"`
-	}
-	if err := json.Unmarshal(value, &group); err != nil {
-		return nil, "is not a group of check names"
-	}
-	if group.Count < 0 || len(group.Checks) != group.Count {
-		return nil, fmt.Sprintf("counts %d checks and names %d", group.Count, len(group.Checks))
-	}
-	if slices.Contains(group.Checks, "") {
-		return nil, "names a check with no name"
-	}
-	return group.Checks, ""
-}
-
-func rawString(raw map[string]json.RawMessage, key string) (string, bool) {
-	value, present := raw[key]
-	if !present {
-		return "", false
-	}
-	var decoded string
-	if err := json.Unmarshal(value, &decoded); err != nil {
-		return "", false
-	}
-	return decoded, true
-}
-
-func rawNumber(raw map[string]json.RawMessage, key string) (int, bool) {
-	value, present := raw[key]
-	if !present {
-		return 0, false
-	}
-	var integer int64
-	if rawInt, ok := rawInt64Value(value); ok {
-		integer = rawInt
-	} else {
-		var text string
-		if err := json.Unmarshal(value, &text); err != nil || !decimalDigits.MatchString(text) {
-			return 0, false
-		}
-		parsed, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			return 0, false
-		}
-		integer = parsed
-	}
-	if integer < 0 || integer > int64(math.MaxInt) {
-		return 0, false
-	}
-	return int(integer), true
-}
-
-func rawInt64(raw map[string]json.RawMessage, key string) (int64, bool) {
-	value, present := raw[key]
-	if !present {
-		return 0, false
-	}
-	return rawInt64Value(value)
-}
-
-func rawInt64Value(value json.RawMessage) (int64, bool) {
-	var integer int64
-	if err := json.Unmarshal(value, &integer); err != nil {
-		return 0, false
-	}
-	return integer, true
-}
-
-var decimalDigits = regexp.MustCompile(`^[0-9]+$`)
-
-func rawTimestamp(raw map[string]json.RawMessage, key string) (time.Time, bool) {
-	value, present := raw[key]
-	if !present || string(value) == "null" {
-		return time.Time{}, true
-	}
-	var text string
-	if err := json.Unmarshal(value, &text); err != nil {
-		return time.Time{}, false
-	}
-	if text == "" {
-		return time.Time{}, true
-	}
-	parsed, err := time.Parse(time.RFC3339, text)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return parsed.UTC(), true
 }

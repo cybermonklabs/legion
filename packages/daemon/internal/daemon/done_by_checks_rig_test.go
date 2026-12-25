@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,13 +17,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -79,93 +76,6 @@ type doneByChecksRig struct {
 	standIn                             *doneByChecksGitHub
 	controllerSession, controllerSecret string
 	readAfterDispatchMerge              bool
-}
-
-func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
-	t.Helper()
-	natsURL := options.natsURL
-	if natsURL == "" {
-		natsURL = workflowNATS(t)
-	}
-	proof := newLiveProofOn(t, natsURL)
-	proof.cfg.Project = doneByChecksProject
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: options.production}}
-	proof.cfg.AdmissionCap = 8
-	if options.controllerWake > 0 {
-		proof.cfg.ControllerWakeInterval = options.controllerWake
-	}
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	standIn := newDoneByChecksGitHub(t)
-	githubURL := standIn.url
-	if options.githubURL != nil {
-		githubURL = options.githubURL(githubURL)
-	}
-	var dispatchEnv []string
-	if options.seedStagedDocuments {
-		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
-	}
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
-	r := &doneByChecksRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: scratch,
-		github: &stepRecordsGitHub{t: t, url: githubURL}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
-		standIn: standIn}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	if options.dispatchURL != nil {
-		r.cfg.DispatchURL = options.dispatchURL(r.dispatch.base)
-		if r.cfg.DispatchURL != r.dispatch.base {
-			r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
-		}
-	}
-	r.tune = options.tune
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	if r.dispatch.github != "" {
-		r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-			"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
-			"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
-		}, http.StatusOK, nil)
-		t.Logf("Dispatch reads GitHub at %s: delivery settings saved for %s", standIn.url, liveRepo)
-	}
-	made := make([]madeIssue, len(options.issues))
-	for place, issue := range options.issues {
-		made[place] = r.makeIssue(issue)
-	}
-	if options.seedStagedDocuments {
-		r.dispatch.stop()
-		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
-			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
-		})
-		r.dispatch.start()
-	}
-	if made[0].Key != doneByChecksIssue {
-		t.Fatalf("Dispatch made the project's first issue %q, want %s", made[0].Key, doneByChecksIssue)
-	}
-	for place, issue := range options.issues {
-		r.on(made[place].Key)
-		r.standIn.open(issue.number, claim.IssueBranch(r.key), issue.head)
-		r.seedIssue(issue, made[place])
-		opened := r.publishPull(issue.number, "opened")
-		t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", issue.number, liveRepo, claim.IssueBranch(r.key), issue.head, opened)
-		if issue.mergedAs != "" {
-			r.mergedBeforeTheBoot(issue)
-		}
-	}
-	if options.beforeBoot != nil {
-		options.beforeBoot(r, made)
-	}
-	r.boot()
-	for _, issue := range made {
-		r.on(issue.Key)
-		r.worker(claim.RoleArchitect)
-	}
-	r.registerController()
-	r.on(made[0].Key)
-	return r
 }
 
 func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
@@ -281,23 +191,6 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	writePrompt(t, r.cfg, reviewer)
 }
 
-func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
-	t := r.t
-	t.Helper()
-	root := r.key
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": child.title, "parent": root}, http.StatusCreated, &created)
-	r.documents(created.Key, child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, title: child.title, number: child.number})
-	r.waitPhaseOf(created.Key, phase.Planning)
-	r.standIn.open(child.number, claim.IssueBranch(created.Key), child.head)
-	opened := r.publishPull(child.number, "opened")
-	t.Logf("%s filed under %s as a person files a child; the daemon admitted it and it stands in planning. GitHub opened pull request #%d from %s at %s: envelope %s",
-		created.Key, root, child.number, claim.IssueBranch(created.Key), child.head, opened)
-	return created.Key
-}
-
 func (r *doneByChecksRig) stepOf(issue string, role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -373,20 +266,6 @@ func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
 }
 
-func (r *doneByChecksRig) walkReviewMerged(head string) {
-	r.t.Helper()
-	r.walk("the reviewer's round on the merged pull request", func() { r.reviewMerged(head, phase.Accepting) })
-}
-
-func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
-	r.t.Helper()
-	c := r.worker(claim.RoleReviewer)
-	r.taskOf(c)
-	c.endTurn()
-	r.publishReview(r.number, "APPROVED")
-	r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, next)
-}
-
 func (r *doneByChecksRig) walkSignOff() {
 	r.t.Helper()
 	r.walk("the architect's sign-off", r.accept)
@@ -445,62 +324,6 @@ func (r *doneByChecksRig) relaunched(c *stepClaimant) {
 	t.Logf("the daemon launched %s again (%q resumed); its pane comes up in session %s", c.token, launch.ResumeSessionFile, c.session)
 }
 
-func (r *doneByChecksRig) merge() string {
-	r.t.Helper()
-	r.mergeOf(r.key, r.number, doneByChecksMergeCommit)
-	return doneByChecksMergeCommit
-}
-
-func (r *doneByChecksRig) mergeOf(issue string, number int, commit string) time.Time {
-	t := r.t
-	t.Helper()
-	merger := r.tokenOf(issue, claim.RoleMerger)
-	r.awaitLaunch(merger)
-	t.Logf("the merger launched: the fake runtime's launch of %s", merger)
-	r.standIn.merge(number, commit)
-	return r.mergeFact(number)
-}
-
-func (r *doneByChecksRig) mergeAndComplete(number int, commit string) (time.Time, int, string) {
-	r.t.Helper()
-	return r.mergeAndCompleteAfter(number, commit, func() {})
-}
-
-func (r *doneByChecksRig) mergeAndCompleteAfter(number int, commit string, beforeFact func()) (time.Time, int, string) {
-	t := r.t
-	t.Helper()
-	merger := r.worker(claim.RoleMerger)
-	r.taskOf(merger)
-	t.Logf("the merger took its task: %s in session %s", merger.token, merger.session)
-	r.standIn.merge(number, commit)
-	beforeFact()
-	at := r.mergeFact(number)
-	pull, _ := r.standIn.pullRequest(number)
-	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged #" + strconv.Itoa(number), Commit: pull.head})
-	merger.endTurn()
-	t.Logf("the merger's completion of #%d at %s after the merge = %d %s", number, pull.head, status, body)
-	return at, status, body
-}
-
-func (r *doneByChecksRig) mergeFact(number int) time.Time {
-	t := r.t
-	t.Helper()
-	pull, _ := r.standIn.pullRequest(number)
-	if r.readAfterDispatchMerge {
-		issue := r.key
-		r.heldOutbox.hold(issue, record.OutboxKindCloseRead)
-		defer r.heldOutbox.releaseKind(issue, record.OutboxKindCloseRead)
-	}
-	event := r.publishPull(number, "closed")
-	processedAt := r.awaitProcessed("github", event)
-	if r.readAfterDispatchMerge {
-		r.awaitDispatchMerge(number, pull.merge)
-	}
-	t.Logf("the merge fact applied: processed_events row (source github, event_id %s, processed_at %s) of GitHub's merge of #%d at %s, head %s, onto %s",
-		event, processedAt.UTC().Format(time.RFC3339Nano), number, pull.merge, pull.head, pull.base)
-	return processedAt
-}
-
 func (r *doneByChecksRig) awaitDispatchMerge(number int, commit string) {
 	t := r.t
 	t.Helper()
@@ -535,24 +358,6 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 		t.Fatalf("the daemon wrote no processed_events row of %s event %s within %s", source, event, stepRecordsWait)
 	}
 	return processedAt
-}
-
-func (r *doneByChecksRig) publishPull(number int, action string) string {
-	r.t.Helper()
-	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
-}
-
-func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
-	r.t.Helper()
-	pull, held := r.standIn.pullRequest(number)
-	if !held {
-		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
-	}
-	title, body := doneByChecksTitle, ""
-	if pull.prose != nil {
-		title, body = pull.prose.title, pull.prose.body
-	}
-	return publishRigPull(&r.liveProof, pull.rigGitHubPull, title, body, action, event)
 }
 
 func (r *doneByChecksRig) record(verdict, commit string) string {
@@ -1628,77 +1433,4 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 	}
 	g.setRef(branch, after, "updateRefs", "daemon")
 	return ""
-}
-
-func (r *doneByChecksRig) seedProductionRepair() record.Defect {
-	t := r.t
-	t.Helper()
-	r.publishPull(doneByChecksPull, "closed")
-	r.awaitAnswer("the predecessor merge before boot", func(answer doneByChecksAnswer) error {
-		for _, basis := range answer.ComparedWith {
-			if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) &&
-				basis.MergeCommit == doneByChecksMergeCommit {
-				return nil
-			}
-		}
-		return fmt.Errorf("compared_with names no entry of branch main at merge_commit %s", doneByChecksMergeCommit)
-	})
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	pull, _ := r.standIn.pullRequest(doneByChecksPull)
-	merge := record.Merge{Repo: liveRepo, Number: doneByChecksPull, Head: stepRecordsHead,
-		SHA: doneByChecksMergeCommit, Base: "main", MergedAt: pull.mergedAt.UTC()}
-	issue := r.issueRow(r.key)
-	issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
-	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
-	issue.CloseWaitSince = &merge.MergedAt
-	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
-	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
-		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
-			return err
-		}
-		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {
-			return err
-		}
-		if err = r.records.PutNextChangeStart(ctx, tx, r.key, merge); err != nil {
-			return err
-		}
-		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
-			return err
-		}
-		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
-		task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
-			State: record.TaskWaiting, StepsByDefault: true}
-		defaults := (config.Project{}).RunsByDefault()
-		steps := make([]record.PlanStep, len(defaults))
-		for at, step := range defaults {
-			steps[at] = record.PlanStep{Issue: r.key, Generation: 2, Task: "default", Position: at + 1,
-				Role: step.Role, AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
-		}
-		if err = r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		failure.ID, err = r.records.PutDefect(ctx, tx, failure)
-		if err != nil {
-			return err
-		}
-		return r.records.PutProductionCheck(ctx, tx, record.ProductionCheck{Issue: r.key, Project: r.cfg.Project, Tree: r.key,
-			Repo: liveRepo, Number: merge.Number, MergeSHA: merge.SHA, Role: claim.RoleTester, Generation: 1, OpenedGeneration: 1,
-			OpenedAt: now.Add(-time.Minute), BoundAt: now.Add(time.Hour), ClosedAt: &now, Outcome: record.CheckDefect, Looks: 1})
-	}); err != nil {
-		t.Fatalf("seed the production repair of %s: %v", r.key, err)
-	}
-	tester := r.token(claim.RoleTester)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: tester, Project: r.project, Tree: r.key, Issue: r.key,
-		Role: claim.RoleTester, Generation: 1, State: supervise.StateLaunching,
-		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
-		t.Fatalf("record the preceding tester of %s: %v", r.key, err)
-	}
-	writePrompt(t, r.cfg, tester)
-	return failure
 }

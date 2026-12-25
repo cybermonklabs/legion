@@ -5,14 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
 type rigGitHubCore struct {
@@ -325,32 +321,4 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 		g.refs[pull.base] = push.Main
 	}
 	g.parents[push.Head] = push.Parents
-}
-
-func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
-	p.t.Helper()
-	subject, payload := rigPullEvent(p.t, pull, title, body, action)
-	return p.publish(subject, "github", event, payload)
-}
-
-func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) (string, string) {
-	t.Helper()
-	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": title,
-		"url": pull.url(), "body": body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
-		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-	}
-	if action == "synchronize" && pull.before != "" {
-		fields["before"] = pull.before
-	}
-	if pull.merged {
-		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
-		fields["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number), string(payload)
 }

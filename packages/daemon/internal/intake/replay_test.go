@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -34,7 +33,7 @@ func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSp
 
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
+	giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec}, handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -49,7 +48,7 @@ func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, da
 func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, deliveries int) record.IntakeFailure {
 	t.Helper()
 	consumer, seq := message.Consumer, message.StreamSeq
-	decoded, err := decodeMessage(message.Subject, "CAPTURE", capturedRepositories, nil, message.Payload, nil)
+	decoded, err := decodeMessage(message.Subject, "CAPTURE", message.Payload, nil)
 	if err != nil {
 		t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -271,126 +270,6 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 	}
 }
 
-func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		consumer string
-		subject  string
-		data     func(t *testing.T, feed *dispatchFeed) []byte
-		heard    []ghrepo.Repository
-	}{
-		{name: "a review of another repository's pull request, which decodes to no fact", consumer: githubConsumerName("CAPTURE"),
-			subject: "notifications.github.sjawhar.legion.pr.42.review", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "review.json") },
-			heard: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}},
-		{name: "a GitHub event of a repository the daemon no longer hears", consumer: githubConsumerName("CAPTURE"),
-			subject: "notifications.github.sjawhar.legion.pr.42", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "pr-opened.json") },
-			heard: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}},
-		{name: "another project's issue event, which decodes to no fact", consumer: dispatchConsumerName("CAPTURE"),
-			subject: replayIssueSubject("OTHER-3"), data: func(t *testing.T, feed *dispatchFeed) []byte { return replayIssueEnvelope(t, feed, "OTHER-3", 7903) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			feed := newDispatchFeed()
-			spec := replaySpec(t, &lockedBuffer{}, feed)
-			if row.heard != nil {
-				spec.Repositories = row.heard
-			}
-			handler := &keysHandler{}
-			given := storedGiveUp(t, pool, row.consumer, row.subject, row.data(t, feed), 7, 21)
-			answer, err := giveUpsOf(t, pool, spec, handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
-			if err != nil {
-				t.Fatalf("replay give-up %d: %v", given.ID, err)
-			}
-			if want := (ReplayedGiveUp{ID: given.ID, Consumer: row.consumer, StreamSeq: 7, Outcome: ReplayNoFact}); len(answer.Replayed) != 1 || answer.Replayed[0] != want || answer.Remaining != 0 {
-				t.Fatalf("the replay answered %+v, want %+v and none remaining", answer, want)
-			}
-			if handled := handler.handled(); len(handled) != 0 {
-				t.Errorf("the handler was handed %d facts, want none", len(handled))
-			}
-			if all, _ := processedFacts(t, pool, "", ""); all != 0 {
-				t.Errorf("processed_events holds %d facts, want none", all)
-			}
-			if closed := replayedRecord(t, pool, given.ID); closed.ClosedHow != record.IntakeNoFact || closed.ClosedBy != "operator" || closed.ClosedAt != replayNow {
-				t.Errorf("the record = %+v, want it closed as no fact by the operator at %s", closed, replayNow)
-			}
-		})
-	}
-}
-
-func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	feed := newDispatchFeed()
-	spec := replaySpec(t, &lockedBuffer{}, feed)
-	handler := &keysHandler{}
-	given := storedGiveUp(t, pool, githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review",
-		capturedGitHubEnvelope(t, "review.json"), 7, 21)
-	answer, err := giveUpsOf(t, pool, spec, handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
-	if err != nil {
-		t.Fatalf("replay give-up %d: %v", given.ID, err)
-	}
-	if want := (ReplayedGiveUp{ID: given.ID, Consumer: githubConsumerName("CAPTURE"), StreamSeq: 7, Outcome: ReplayApplied}); len(answer.Replayed) != 1 || answer.Replayed[0] != want {
-		t.Fatalf("the replay answered %+v, want %+v", answer, want)
-	}
-	if handled := handler.handled(); len(handled) != 0 {
-		t.Errorf("the handler was handed %d facts, want none: a kept fact runs no handler", len(handled))
-	}
-	var kept int
-	if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where kind = 'review' and number = 42`).Scan(&kept); err != nil {
-		t.Fatal(err)
-	}
-	if kept != 1 {
-		t.Fatalf("%d kept reviews of #42, want the replayed one", kept)
-	}
-	if closed := replayedRecord(t, pool, given.ID); closed.ClosedHow != record.IntakeApplied || closed.ClosedBy != "operator" {
-		t.Errorf("the record = %+v, want it closed as applied by the operator", closed)
-	}
-}
-
-func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
-	t.Parallel()
-	earlier, current := replayNow.Add(-3*time.Hour).Truncate(time.Microsecond), replayNow.Add(-time.Hour).Truncate(time.Microsecond)
-	for _, row := range []struct {
-		name          string
-		streamCreated time.Time
-		want          time.Time
-	}{
-		{"recorded on an earlier stream", earlier, earlier},
-		{"recorded before records held the stream", time.Time{}, time.Time{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			spec := replaySpec(t, &lockedBuffer{}, newDispatchFeed())
-			message := intakeTestMessage(githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"), 7)
-			message.StreamCreated = row.streamCreated
-			given := storedGiveUpOf(t, pool, message, 21)
-			if !given.StoredAt.Before(current) {
-				t.Fatalf("the record's message was stored at %s, want it before the current stream's creation at %s", given.StoredAt, current)
-			}
-			giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
-				&keysHandler{})
-			if err != nil {
-				t.Fatalf("NewGiveUps: %v", err)
-			}
-			answer, err := giveUps.Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
-			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
-				t.Fatalf("the replay of give-up %d = %+v, %v, want the review kept", given.ID, answer, err)
-			}
-			var created time.Time
-			var seq int64
-			if err := pool.QueryRow(context.Background(), `select stream_created, stream_seq from kept_pull_request_facts where kind = 'review' and number = 42`).
-				Scan(&created, &seq); err != nil {
-				t.Fatalf("read the kept review: %v", err)
-			}
-			if !created.Equal(row.want) || seq != 7 {
-				t.Fatalf("the review is kept at (%s, %d), want (%s, 7)", created.UTC(), seq, row.want)
-			}
-		})
-	}
-}
-
 func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 	t.Parallel()
 	dispatch := dispatchConsumerName("CAPTURE")
@@ -588,42 +467,6 @@ func TestADiscardNeedsAReasonAndClosesTheRecord(t *testing.T) {
 	}
 	if all, _ := processedFacts(t, raw, "", ""); all != 0 {
 		t.Errorf("processed_events holds %d facts after the discard, want none", all)
-	}
-}
-
-func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	dispatch, github := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")
-	feed := newDispatchFeed()
-	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), &keysHandler{})
-	ids := map[uint64]int64{}
-	for _, seq := range []uint64{20, 10, 30, 5} {
-		key := fmt.Sprintf("CAPTURE-%d", seq)
-		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, feed, key, int64(7000+seq)), seq, 21).ID
-	}
-	other := storedGiveUp(t, pool, github, "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"), 15, 21)
-	if _, err := giveUps.Discard(ctx, record.IntakeSelector{ID: ids[5]}, "operator", "the first discard"); err != nil {
-		t.Fatalf("discard give-up %d: %v", ids[5], err)
-	}
-
-	closed, err := giveUps.Discard(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 20}, "controller session ses-controller", "GitHub sent events the listener should not publish")
-	if err != nil || !slices.Equal(closed, []int64{ids[10], ids[20]}) {
-		t.Fatalf("the bulk discard closed %v (%v), want %v, in stream order", closed, err, []int64{ids[10], ids[20]})
-	}
-	for _, seq := range []uint64{10, 20} {
-		if discarded := replayedRecord(t, pool, ids[seq]); discarded.ClosedHow != record.IntakeDiscarded || discarded.DiscardedBy != "controller session ses-controller" {
-			t.Errorf("record %d = %+v, want it discarded by the controller's session", seq, discarded)
-		}
-	}
-	for name, id := range map[string]int64{"the record above the sequence": ids[30], "another consumer's record": other.ID} {
-		if open := replayedRecord(t, pool, id); !open.ClosedAt.IsZero() {
-			t.Errorf("%s = %+v, want it open", name, open)
-		}
-	}
-	if first := replayedRecord(t, pool, ids[5]); first.DiscardReason != "the first discard" || first.DiscardedBy != "operator" {
-		t.Errorf("the record discarded before = %+v, want its first discard kept", first)
 	}
 }
 

@@ -990,6 +990,36 @@ func (r *upgradeRun) issueRecord() (*record.Issue, error) {
 	return issue, err
 }
 
+func (r *upgradeRun) issueRecord() (*record.Issue, error) {
+	var issue *record.Issue
+	err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issue, err = record.NewStore().Issue(ctx, tx, r.issue)
+		return err
+	})
+	return issue, err
+}
+
+func (r *upgradeRun) issueRecord() (*record.Issue, error) {
+	var issue *record.Issue
+	err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issue, err = record.NewStore().Issue(ctx, tx, r.issue)
+		return err
+	})
+	return issue, err
+}
+
+func (r *upgradeRun) issueRecord() (*record.Issue, error) {
+	var issue *record.Issue
+	err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issue, err = record.NewStore().Issue(ctx, tx, r.issue)
+		return err
+	})
+	return issue, err
+}
+
 func (r *upgradeRun) listed(token claim.Token) map[string]any {
 	status, body := r.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
 	if status != http.StatusOK {

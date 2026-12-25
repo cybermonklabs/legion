@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -60,34 +59,13 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 }
 
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID})
 }
 
 func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
 	source, eventID := w.bootFact(fact.Boot)
-	for {
-		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
-		if err == nil {
-			break
-		}
-		var held *intake.KeptReviewHold
-		without, left := fact, false
-		if errors.As(err, &held) {
-			without, left = intake.BootWithout(fact, held)
-		}
-		if !left {
-			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
-		}
-		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
-			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
-		fact = without
-	}
-	if fact.Links != nil {
-		for _, read := range fact.Links.Reads {
-			if read.Branch != "" {
-				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)
-			}
-		}
+	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
+		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
 	return nil
 }

@@ -2,83 +2,12 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
-	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	facts := testpg.ForProject(pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	for _, step := range []struct {
-		id   string
-		fact intake.Fact
-	}{
-		{"checks", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne,
-			CheckRuns: []record.AttemptRun{{Name: "unit\x00tests", ID: 1}}, Generation: 1, Snapshot: "settled\x00" + headOne,
-			Failing: []string{"unit\x00tests"}}},
-		{"push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "au\x00thor"}},
-	} {
-		result, err := intake.ApplyFact(ctx, testpg.ForProject(facts), "github", step.id, step.fact, engine, admissionStub{})
-		if err != nil || result.Refusal != nil {
-			t.Errorf("apply the %s fact = %+v, %v; want it applied", step.id, result.Refusal, err)
-		}
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-
-	var checkRunsJSON, failingJSON, pushesJSON []byte
-	var snapshot string
-	if err := pool.QueryRow(ctx, `select check_runs, failing, snapshot, pushes from pull_requests where issue = $1`, "LEGION-208").
-		Scan(&checkRunsJSON, &failingJSON, &snapshot, &pushesJSON); err != nil {
-		t.Fatalf("read the pull request of LEGION-208: %v", err)
-	}
-	var checkRuns []record.AttemptRun
-	var failing []string
-	var pushes []record.ClassifiedPush
-	for _, column := range []struct {
-		name string
-		data []byte
-		into any
-	}{{"check_runs", checkRunsJSON, &checkRuns}, {"failing", failingJSON, &failing}, {"pushes", pushesJSON, &pushes}} {
-		if err := json.Unmarshal(column.data, column.into); err != nil {
-			t.Fatalf("the stored %s %s do not decode: %v", column.name, column.data, err)
-		}
-	}
-	var names []string
-	for _, run := range checkRuns {
-		names = append(names, run.Name)
-	}
-	if want := []string{"unit\uFFFDtests"}; !slices.Equal(names, want) {
-		t.Errorf("the stored check runs are named %q, want %q", names, want)
-	}
-	if want := []string{"unit\uFFFDtests"}; !slices.Equal(failing, want) {
-		t.Errorf("the stored failing checks are %q, want %q", failing, want)
-	}
-	if want := "settled\uFFFD" + headOne; snapshot != want {
-		t.Errorf("the stored snapshot is %q, want %q", snapshot, want)
-	}
-	if want := []record.ClassifiedPush{{SHA: headTwo, Before: headOne, Sender: "au\uFFFDthor"}}; !slices.Equal(pushes, want) {
-		t.Errorf("the stored pushes are %+v, want %+v", pushes, want)
-	}
-}
 
 func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing.T) {
 	t.Parallel()

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -159,9 +158,6 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
-		return err
-	}
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 		"Legion recorded defect %d of %s at head %s: the %s's failure names work already on main, which no return can take back. %s The next change of %s carries it; withdraw it with withdraw_defect where it is no defect.",
 		id, issue.Key, head, role, strings.TrimSpace(text), issue.Key)}); err != nil {
@@ -285,10 +281,6 @@ func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return nil
 }
 
-func (e *Engine) JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	return e.judgeClose(ctx, tx, issue)
-}
-
 func (e *Engine) FactOpen(ctx context.Context) bool {
 	_, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	return ok
@@ -332,14 +324,6 @@ func (e *Engine) RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return err
 	}
 	return e.rateRetro(ctx, tx, s, rating)
-}
-
-func (e *Engine) ReadMergeStateOnCommit(ctx context.Context, repo string, number int) {
-	if e.cfg.ReadMergeState == nil {
-		return
-	}
-	read := PullRequestKey{Repo: repo, Number: number}
-	pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 }
 
 func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error) {

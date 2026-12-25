@@ -29,13 +29,9 @@ import (
 
 const (
 	callerPullRequestReads  = "pull_request_reads"
-	callerMergeStateReads   = "merge_state_reads"
 	callerOutbox            = "outbox"
-	callerReviewPermission  = "review_permission"
 	callerDefaultBranch     = "default_branch"
 	callerRoleFile          = "role_file"
-	callerWatchedRun        = "watched_run"
-	callerBootLinks         = "boot_links"
 	callerProjectVisibility = "project_visibility"
 	callerRepositoryRefresh = "repository_refresh"
 	callerAppLogins         = "app_logins"

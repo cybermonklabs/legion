@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -253,17 +252,6 @@ func (l *forwardCountLive) decoy() {
 	}
 }
 
-func (l *forwardCountLive) clear() {
-	p := l.project(forwardCountCLEAR, []forwardCountIssue{
-		{title: "A clean change walks to its merge", spec: "The change walks to its merge with no return.\n"},
-	})
-	p.on("CLEAR-1")
-	l.walk(p, "CLEAR-1", "implementer", "reviewer", "acceptance:owner")
-	p.retro()
-	l.mergeOnGitHub(p)
-	l.note("CLEAR-1: its retro passed and GitHub merged its pull request, so its task's last step passed")
-}
-
 func (l *forwardCountLive) collect() {
 	t := l.t
 	out := filepath.Join(l.evidence, "count")
@@ -370,74 +358,6 @@ const forwardCountVerification = ":::check{#" + forwardCountCheck +
 	` negative_control="Break the unit limits and watch the run fail." ci_check="` + forwardCountJob + "\"}\n" +
 	"The unit limits hold at the head.\n:::\n"
 
-func (l *forwardCountLive) project(key string, issues []forwardCountIssue) *ownerStepsRig {
-	t := l.t
-	t.Helper()
-	proof := forwardCountProof(t, l.natsURL)
-	proof.cfg.Project = key
-	proof.cfg.Projects = map[string]config.Project{key: {}}
-	proof.cfg.AdmissionCap = 8
-	var err error
-	if proof.project, err = claim.ProjectToken(key); err != nil {
-		t.Fatal(err)
-	}
-	r := &ownerStepsRig{
-		stepRecordsRig: &stepRecordsRig{
-			liveProof: proof, dispatch: l.dispatch, github: &stepRecordsGitHub{t: t, url: l.standIn.url},
-			claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16),
-		},
-		specs: map[string]string{},
-	}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(l.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = l.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Forward count " + key}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+key+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
-		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
-	}, http.StatusOK, nil)
-	for _, issue := range issues {
-		var created struct {
-			createdIssue
-			PrimaryArtifactID string `json:"primary_artifact_id"`
-		}
-		r.person(http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": key, "title": issue.title, "spec": issue.spec, "force": true}, http.StatusCreated, &created)
-		if created.PrimaryArtifactID == "" {
-			t.Fatalf("Dispatch created %s with no primary document", created.Key)
-		}
-		if issue.verification != "" {
-			r.person(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
-				map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
-		}
-		made := created.createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key,
-			map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &made)
-		l.number++
-		r.specs[created.Key] = created.PrimaryArtifactID
-		r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: l.number})
-		r.on(created.Key)
-		l.standIn.open(l.number, claim.IssueBranch(created.Key), stepRecordsHead)
-		r.seedAdmitted(made.Rank, made.LastSeq)
-	}
-	r.boot()
-	for _, issue := range r.issues {
-		r.on(issue.key)
-		r.worker(claim.RoleArchitect)
-		pull, held := l.standIn.pullRequest(issue.number)
-		if !held {
-			t.Fatalf("the run opened no pull request #%d", issue.number)
-		}
-		publishRigPull(&r.liveProof, pull.rigGitHubPull, forwardCountPullTitle, "", "opened", fmt.Sprintf("pr-%d-opened", issue.number))
-	}
-	r.on(r.issues[0].key)
-	t.Logf("%s: %d issues on the shared Dispatch, a daemon of its own, pull requests %d to %d",
-		key, len(issues), r.issues[0].number, r.issues[len(r.issues)-1].number)
-	return r
-}
-
 func (l *forwardCountLive) pullOf(r *ownerStepsRig, issue string) int {
 	l.t.Helper()
 	for _, walk := range r.issues {
@@ -478,24 +398,6 @@ func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason str
 	c.endTurn()
 	r.waitPhase(phase.Implementing)
 	return c
-}
-
-func (l *forwardCountLive) mergeOnGitHub(r *ownerStepsRig) {
-	t := l.t
-	t.Helper()
-	r.awaitLaunch(r.token(claim.RoleMerger))
-	l.standIn.merge(r.number, fmt.Sprintf("%040x", r.number))
-	r.waitProcessed(r.publishMergeOf(r.number, r.key, stepRecordsHead, "main"))
-	r.waitStepsOf(r.key, "the passed merge record of "+r.key, func(read stepRecordsRead) error {
-		var last string
-		for _, run := range read.records() {
-			if run.Kind == "merge" && run.Result == "passed" {
-				return nil
-			}
-			last = fmt.Sprintf("%s %s %s", run.Kind, run.Role, run.Result)
-		}
-		return fmt.Errorf("Dispatch holds no passed merge record of %s within %s; the last record read was %s", r.key, stepRecordsWait, last)
-	})
 }
 
 func (l *forwardCountLive) writeTranscript(issue, session string, number int) {

@@ -53,7 +53,6 @@ type overrides struct {
 	stopBudget              time.Duration
 	controllerFirstWake     time.Duration
 	controllerTicks         <-chan time.Time
-	keptSweepTicks          <-chan time.Time
 	idleTick                time.Duration
 	mergeStateRetry         time.Duration
 	catchUpRetry            time.Duration
@@ -129,8 +128,6 @@ type plan struct {
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
-	firstMessageKeepEnds    func(ctx context.Context, c supervise.Claim) (time.Time, error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)

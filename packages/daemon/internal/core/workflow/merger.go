@@ -140,7 +140,6 @@ func (st *stepping) mergerCompleted(r Report, entry Run) {
 		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Commit, y.Commit), cmp.Compare(x.Generation, y.Generation), cmp.Compare(x.Entry, y.Entry))
 	})
 	st.s.MergerOwed = mergerOwed(st.s)
-	st.emit(Effect{Kind: EffectJudgeClose})
 }
 
 func (st *stepping) servesNoRun(t Task, r Report) (State, []Effect) {

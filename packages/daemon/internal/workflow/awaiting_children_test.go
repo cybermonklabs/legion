@@ -537,43 +537,6 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 	})
 }
 
-func TestFactsDuringTheWaitStartNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Testing)
-	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-	apply("conflict", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
-	if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren {
-		t.Fatalf("the parent after a conflict = phase %s; want it waiting still", got.Phase)
-	}
-
-	apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
-	got := storedIssue(t, pool, cwParent)
-	if got.Phase != phase.AwaitingChildren || !sameChildrenWait(got.ChildrenWait, waiting.ChildrenWait) {
-		t.Fatalf("the parent after the merge = phase %s, held start %+v; want it waiting still, the held start as it was",
-			got.Phase, got.ChildrenWait)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().MergePullRequest(t.Context(), tx, cwParent)
-		if err != nil || pr == nil {
-			return fmt.Errorf("read the pull request of %s: %v", cwParent, err)
-		}
-		if pr.State != record.PullRequestMerged {
-			t.Errorf("pull request #%d of %s = %s after the merge, want it recorded merged", pr.Number, cwParent, pr.State)
-		}
-		return nil
-	})
-	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
-		t.Fatalf("start rows = %+v, want none", starts)
-	}
-	if ended := cwPhaseEnded(t, pool, cwParent); len(ended) != 0 {
-		t.Fatalf("phase-ended messages = %+v, want none", ended)
-	}
-}
-
 func TestAnOpenChildHoldsTheRetryOfAnEnteredStep(t *testing.T) {
 	t.Parallel()
 	engine := engineRunningByDefault(t, "implementer", "tester")

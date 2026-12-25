@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -20,18 +18,6 @@ import (
 type waitAcceptWalk struct {
 	*retroWaitWalk
 	merger *stepClaimant
-}
-
-func newWaitAcceptWalk(t *testing.T) *waitAcceptWalk {
-	t.Helper()
-	w := newRetroWaitWalk(t)
-	w.agent.endTurn()
-	merger := w.r.worker(claim.RoleMerger)
-	if task := merger.take().Message; !strings.Contains(task, "Phase: merging.") {
-		t.Fatalf("the merger's task = %q, want its task of the merging phase", task)
-	}
-	merger.endTurn()
-	return &waitAcceptWalk{retroWaitWalk: w, merger: merger}
 }
 
 func (w *waitAcceptWalk) declares(c *stepClaimant, waitingOn string, wakeAt time.Time) api.WaitView {
@@ -234,121 +220,5 @@ func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
 	}
 	if owed := w.owedWait(c); owed != nil {
 		t.Fatalf("%s's owed answer names the wait %+v once the time of %s came, want none", c.token, owed, id)
-	}
-}
-
-func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *testing.T) {
-	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	wakeAt := time.Now().UTC().Add(30 * time.Second).Truncate(time.Microsecond)
-
-	wait := w.declares(w.merger, "the CI run of the merge's head", wakeAt)
-
-	if wait.Kind != record.PlaceMerge || wait.Claim != w.merger.token || !wait.WakeAt.Equal(wakeAt) || wait.WakeAt.Sub(wait.DeclaredAt) >= time.Minute {
-		t.Fatalf("the merger's declaration answered %+v, want a wait on its merge run until %s, under a minute after its declaration", wait, wakeAt)
-	}
-	if s := w.stored(wait.ID); s.kind != record.PlaceMerge || s.claim != string(w.merger.token) || s.mark != string(record.RunOpen) || s.ended ||
-		!s.wakeAt.Equal(wakeAt) {
-		t.Fatalf("the run of wait %s = %+v, want the merger's open merge run with the wait until %s standing", wait.ID, s, wakeAt)
-	}
-	if due := w.timerWrittenDue(wait.ID); !due.Equal(wakeAt) {
-		t.Fatalf("the timer of wait %s was written due at %s, want its wake time %s", wait.ID, due, wakeAt)
-	}
-	w.parkTimer(wait.ID)
-	w.requireStands(w.merger, wait.ID, "the declaration")
-
-	w.runTimer(wait.ID, wait.DeclaredAt.Add(20*time.Second))
-	pool := w.r.st.Pool()
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the early run of the timer of wait "+wait.ID, func() bool {
-		var attempts int
-		if err := pool.QueryRow(context.Background(), `select coalesce(max(attempts), 0) from outbox where issue = $1 and kind = $2 and payload->>'id' = $3`,
-			w.r.key, string(record.OutboxKindWaitDue), wait.ID).Scan(&attempts); err != nil {
-			t.Fatalf("read the timer of wait %s: %v", wait.ID, err)
-		}
-		return attempts > 0
-	})
-	w.parkTimer(wait.ID)
-	w.requireStands(w.merger, wait.ID, "its timer's run 20 seconds after the declaration")
-
-	w.runTimer(wait.ID, wait.DeclaredAt.Add(31*time.Second))
-	w.timeCame(w.merger, wait.ID)
-}
-
-func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
-	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	wakeAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-
-	wait := w.declares(w.merger, "the review that was due a minute ago", wakeAt)
-
-	if wait.Kind != record.PlaceMerge || wait.Claim != w.merger.token || !wait.WakeAt.Equal(wakeAt) || !wait.WakeAt.Before(wait.DeclaredAt) {
-		t.Fatalf("the merger's declaration answered %+v, want a wait on its merge run until %s, before its declaration", wait, wakeAt)
-	}
-	if due := w.timerWrittenDue(wait.ID); !due.Equal(wait.DeclaredAt) {
-		t.Fatalf("the timer of wait %s was written due at %s, want the declaration %s: its wake time %s had passed", wait.ID, due, wait.DeclaredAt, wakeAt)
-	}
-	w.timeCame(w.merger, wait.ID)
-	if s := w.stored(wait.ID); !s.wakeAt.Equal(wakeAt) || s.kind != record.PlaceMerge {
-		t.Fatalf("the run of wait %s = %+v, want the merge run keeping the wake time %s the merger named", wait.ID, s, wakeAt)
-	}
-}
-
-func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T) {
-	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	seeded := w.clock.Now().UTC().Truncate(time.Second)
-	w.seed(w.merger, "news/for-a", seeded.Add(time.Hour))
-	w.seed(w.agent, "due/for-b", seeded.Add(10*time.Minute))
-
-	for _, id := range []string{"news", "news/for-a/x"} {
-		if answer := w.news(w.merger, id); answer.Ended {
-			t.Fatalf("the merger's news of %q = %+v, want no wait ended: no wait's whole id is %q", id, answer, id)
-		}
-		w.requireStands(w.merger, "news/for-a", "the merger's news of "+id)
-	}
-	if answer := w.news(w.merger, "news/for-a"); !answer.Ended {
-		t.Fatalf("the merger's news of news/for-a = %+v, want its wait ended", answer)
-	}
-	if s := w.stored("news/for-a"); !s.ended || s.cause != "news reached the session" || s.by != "news:news/for-a" {
-		t.Fatalf("the merger's wait after its news = %+v, want news/for-a ended by that news", s)
-	}
-	w.requireStands(w.agent, "due/for-b", "the merger's news of news/for-a")
-
-	w.runTimer("due/for-b", seeded.Add(10*time.Minute+time.Second))
-	w.timeCame(w.agent, "due/for-b")
-	if starts := w.writtenStarts("news/for-a"); len(starts) != 0 {
-		t.Fatalf("the daemon wrote the starts %v of the time of the merger's ended wait, want none", starts)
-	}
-}
-
-func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith(t *testing.T) {
-	t.Parallel()
-	w := newWaitAcceptWalk(t)
-	seeded := w.clock.Now().UTC().Truncate(time.Second)
-	w.seed(w.merger, "2-ci", seeded.Add(10*time.Minute))
-	w.seed(w.agent, "ci", seeded.Add(time.Hour))
-
-	for _, id := range []string{"2/ci", "ci"} {
-		if answer := w.news(w.merger, id); answer.Ended {
-			t.Fatalf("the merger's news of %q = %+v, want no wait ended: the merger holds no wait %q", id, answer, id)
-		}
-		w.requireStands(w.agent, "ci", "the merger's news of "+id)
-		w.requireStands(w.merger, "2-ci", "the merger's news of "+id)
-	}
-
-	w.runTimer("2-ci", seeded.Add(10*time.Minute+time.Second))
-	w.timeCame(w.merger, "2-ci")
-	w.requireStands(w.agent, "ci", "the time of the merger's wait")
-
-	if answer := w.news(w.merger, "2-ci"); answer.Ended {
-		t.Fatalf("the merger's late news of its own 2-ci = %+v, want nothing ended: its time ended it", answer)
-	}
-	w.requireStands(w.agent, "ci", "the merger's late news of 2-ci")
-
-	if answer := w.news(w.agent, "ci"); !answer.Ended {
-		t.Fatalf("the retro's agent's news of its own ci = %+v, want its wait ended", answer)
-	}
-	if s := w.stored("ci"); !s.ended || s.cause != "news reached the session" || s.by != "news:ci" || s.claim != string(w.agent.token) {
-		t.Fatalf("the retro's agent's wait after its news = %+v, want ci ended by that news", s)
 	}
 }

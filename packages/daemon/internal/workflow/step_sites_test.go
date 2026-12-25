@@ -337,18 +337,6 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	}
 }
 
-func TestAConflictEndsNoStep(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool)
-	if got := recordedPR(t, pool, "LEGION-208").ConflictingHead; got != conflictHead {
-		t.Fatalf("confirmed conflict at %q, want %s", got, conflictHead)
-	}
-	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
-		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)
-	}
-}
-
 func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -550,115 +538,6 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
-	t.Parallel()
-	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	reviewer := treeRoleToken(t, "LEGION-208", claim.RoleReviewer)
-	for _, tc := range []struct {
-		name          string
-		decision      string
-		completeFirst bool
-		want          phase.Phase
-	}{
-		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing},
-		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing},
-		{name: "approved on a clean head, then the reviewer completes", decision: "approved", want: phase.Accepting},
-		{name: "the reviewer completes, then an approval on a clean head", decision: "approved", completeFirst: true, want: phase.Accepting},
-	} {
-		for _, counted := range []bool{true, false} {
-			name := tc.name + ", a review this release counted"
-			if !counted {
-				name = tc.name + ", a review running at the upgrade"
-			}
-			t.Run(name, func(t *testing.T) {
-				pool := migratedPool(t)
-				seedReview(t, pool, "green")
-				startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
-				engine := testEngine(config.DesignGateRootIssues, nil)
-				var starts int64
-				if counted {
-					factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-						issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-						if err != nil {
-							return err
-						}
-						return engine.StartStepRecord(ctx, tx, *issue)
-					})
-					starts = 1
-				} else {
-					openUncountedRuns(t, pool, engine)
-				}
-				entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4),
-					record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."})
-				apply := applyFacts(t, pool, engine)
-				review := func() {
-					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: "the review", Submitted: reviewerSubmitted(headOne)})
-				}
-				complete := func() {
-					if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-						Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
-						t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
-					}
-				}
-				if tc.completeFirst {
-					complete()
-					review()
-				} else {
-					review()
-					complete()
-				}
-				if got := issueAt(t, pool, "LEGION-208"); got != tc.want {
-					t.Fatalf("LEGION-208 stands at %s, want %s", got, tc.want)
-				}
-				run := StepID("LEGION-208", 1, placeOf("step", 4), starts)
-				var reviewWrites, ends, late []record.StepRecord
-				reports := map[string]int{}
-				for _, w := range writesAt(stepWrites(t, pool, "LEGION-208"), "step", 4) {
-					if w.ID != run || w.Task != "default" || w.Role != "reviewer" || w.Type != "review" || w.Agent != reviewer || w.Generation != 1 {
-						t.Fatalf("a write of the review = %+v, want the identity of its run: id %s, role reviewer, type review, agent %s, generation 1",
-							w, run, reviewer)
-					}
-					reviewWrites = append(reviewWrites, w)
-					switch {
-					case isEnd(w):
-						ends = append(ends, w)
-					case !isStart(w):
-						late = append(late, w)
-					}
-					if w.Report != nil {
-						reports[*w.Report]++
-					}
-				}
-				if counted && (len(reviewWrites) == 0 || !isStart(reviewWrites[0])) {
-					t.Fatalf("the writes of the review = %+v, want its counted start first", reviewWrites)
-				}
-				if len(ends) != 1 || len(reports) != 1 || reports[report] != 1 {
-					t.Fatalf("the writes of the review = %+v with reports %v, want one end and one write naming %s", reviewWrites, reports, report)
-				}
-				if tc.completeFirst && (ends[0].Report == nil || len(late) != 0) || !tc.completeFirst && (ends[0].Report != nil || len(late) != 1) {
-					t.Fatalf("the review's end = %+v and its later writes %+v, want the report on the end when the completion landed first, else on one write after it",
-						ends[0], late)
-				}
-				if tc.want != phase.Accepting {
-					return
-				}
-				apply("sign-off", rootsSignOff(t, pool, engine, "LEGION-208"))
-				var ended bool
-				for _, w := range writesAt(stepWrites(t, pool, "LEGION-208"), "step", 5) {
-					if w.Report != nil {
-						t.Fatalf("a write of the acceptance names report %s, want none: the reviewer's handoff is the review's", *w.Report)
-					}
-					ended = ended || isEnd(w)
-				}
-				if !ended {
-					t.Fatal("the sign-off wrote no end of the acceptance")
-				}
-			})
-		}
 	}
 }
 

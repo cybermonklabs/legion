@@ -65,7 +65,6 @@ type specs struct {
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit               string
-	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
@@ -213,11 +212,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 				break
 			}
 		}
-	} else if !exact && reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
-		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
-		if err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
-		}
 	}
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
@@ -297,156 +291,6 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		workspace.ReviewBaseEnv:    spec.ReviewBase,
 		workspace.ReviewGitExecEnv: executable,
 	}, nil
-}
-
-func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {
-	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pr, reviews, assigned = nil, false, false
-		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews {
-			return err
-		}
-		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
-		return err
-	})
-	if err != nil {
-		return nil, false, false, fmt.Errorf("read the pull request head of %s: %w", issue, err)
-	}
-	return pr, reviews, assigned, nil
-}
-
-func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews bool, err error) {
-	held, err := w.records.Issue(ctx, tx, issue)
-	if err != nil {
-		return nil, false, err
-	}
-	var run record.Run
-	ran := false
-	if held != nil {
-		if run, ran, err = w.records.RunOfClaim(ctx, tx, issue, held.Generation, token); err != nil {
-			return nil, false, err
-		}
-	}
-	if !ran {
-		if held != nil {
-			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue); err != nil {
-				return nil, false, err
-			}
-		}
-		return pr, pr != nil || !claim.IsPlanRoleName(role), nil
-	}
-	if run.Role != role {
-		return nil, false, nil
-	}
-	if pr, err = w.records.PullRequestRowOfRun(ctx, tx, run.Ref); err != nil {
-		return nil, false, err
-	}
-	if pr == nil && run.Mark == record.RunEnded && claim.IsPlanRoleName(role) && run.Ref.Kind() == record.PlaceStep {
-		before, err := w.precedesItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Task().String(), run.Ref.Position())
-		if err != nil {
-			return nil, false, err
-		}
-		if before {
-			if pr, err = w.records.PullRequestRowOfTask(ctx, tx, run.Ref.Task()); err != nil {
-				return nil, false, err
-			}
-		}
-	}
-	reviews = pr != nil || !claim.IsPlanRoleName(role)
-	if !reviews && run.Ref.Kind() == record.PlaceStep {
-		reviews, err = w.followsItsImplementer(ctx, tx, issue, run.Ref.Generation(), run.Ref.Place().Task, run.Ref.Position())
-	}
-	return pr, reviews, err
-}
-
-func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
-	if err != nil || assignment == nil {
-		return selected, false, err
-	}
-	if selected == nil || selected.Number != assignment.Number || !strings.EqualFold(selected.Repo, assignment.Repo) {
-		held, err := w.records.Issue(ctx, tx, issue)
-		if err != nil || held == nil {
-			return selected, false, err
-		}
-		planned, err := w.records.Plan(ctx, tx, issue, held.Generation)
-		if err != nil || len(planned.MergingTasks()) > 1 {
-			return selected, false, err
-		}
-	}
-	assignedPR := assignment.PullRequest()
-	return &assignedPR, true, nil
-}
-
-func (w *workflowRuntime) followsItsImplementer(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int) (bool, error) {
-	planned, err := w.records.Plan(ctx, tx, issue, generation)
-	if err != nil || planned == nil {
-		return false, err
-	}
-	steps := planned.Steps[task]
-	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
-	return at >= 0 && position > steps[at].Position, nil
-}
-
-func (w *workflowRuntime) precedesItsImplementer(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, position int) (bool, error) {
-	planned, err := w.records.Plan(ctx, tx, issue, generation)
-	if err != nil || planned == nil {
-		return false, err
-	}
-	current, found := planned.TaskOf(task)
-	if !found || current.Place.Rank() <= (record.TaskPlace{Kind: record.PlaceStep, Position: position}).Rank() {
-		return false, nil
-	}
-	steps := planned.Steps[task]
-	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
-	return at >= 0 && position < steps[at].Position, nil
-}
-
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error) {
-	pr, _, _, err := w.recordedReviewPR(ctx, issue, role, token)
-	if err != nil || pr == nil {
-		return "", err
-	}
-	return pr.HeadSHA, nil
-}
-
-func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error) {
-	pr, reviews, assigned, err := w.recordedReviewPR(ctx, issue, role, token)
-	if err != nil || !reviews {
-		return "", "", err
-	}
-	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
-	}
-	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
-	return pr.HeadSHA, base, err
-}
-
-func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.Claim) (time.Time, error) {
-	var ends time.Time
-	if c.LastStartRow == 0 {
-		return ends, nil
-	}
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		run, err := w.records.RoleRun(ctx, tx, c.Token, *issue, c.Role)
-		if err != nil {
-			return err
-		}
-		for _, queued := range run.Queued {
-			if queued.ID == c.LastStartRow && queued.Request.Op == "start" && queued.Request.FirstMessage {
-				ends = queued.QueuedAt.Add(firstMessageKeepBound)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
-	}
-	return ends, nil
 }
 
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, app appauth.AppRole, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {

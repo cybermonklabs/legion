@@ -3,13 +3,11 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,9 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -56,126 +51,6 @@ var sizeRefused = []struct{ size, editRule string }{
 	{"1h30m", sizeHeldRule}, {"90m", sizeHeldRule}, {"2d", sizeHeldRule}, {"0", sizeRule},
 	{"-1", sizeHeldRule}, {"-5", sizeHeldRule}, {"+5", sizeHeldRule}, {"10001", sizeRule},
 	{"1.5", sizeHeldRule}, {"30s", sizeHeldRule},
-}
-
-func TestPlanTaskSizeLive(t *testing.T) {
-	t.Parallel()
-	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
-	root := liveCheckout(t)
-	v16 := requiredSizeInput(t, sizeV16Env)
-	reader := requiredSizeInput(t, "LEGION_E2E_SIZE_READER_BINARY")
-	writer := requiredSizeInput(t, "LEGION_E2E_SIZE_WRITER_BINARY")
-	cli := ""
-	if os.Getenv(sizeDispatchCLIEnv) != "" {
-		cli = requiredSizeInput(t, sizeDispatchCLIEnv)
-	}
-	options := scratchDispatchOptions{root: root, binary: v16}
-	if log := os.Getenv(liveDaemonLogEnv); log != "" {
-		options.log = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
-	}
-	d := startScratchDispatchOn(t, options)
-	key := createScratchDispatchIssue(t, d.base)
-	doc := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: liveProof{t: t}, dispatch: d, walkIssue: walkIssue{key: key}}}
-	conn, err := pgx.Connect(t.Context(), d.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	proof.step("c-size-document", func() {
-		stored, anchored := v16StoresSizes(doc, conn, key)
-		proof.note("version-16 build %s stored %d plans holding a size in its unit form, and %s, a copy of %s", v16, len(stored), anchored.name, stored[0].name)
-		if !d.stop() {
-			t.Fatal("stop the version-16 build")
-		}
-		d.binary = reader
-		d.start()
-		schema := readSizeSchema(doc)
-		size := schema.attribute(t, "plan_task", "size")
-		proof.note("ordinary build %s, over the version-16 build's store, serves block schema version %d: plan_task.size %+v", reader, schema.Version, size)
-		if size.Kind != "minutes" || size.Default != nil {
-			t.Fatalf("the ordinary build's plan_task.size = %+v, want an optional minutes attribute with no default", size)
-		}
-		ordinaryWritesNewSize(doc, conn)
-		if size.Since != sizeSince || size.CreatableSince != sizeCreatableSince || schema.Version < size.Since || schema.Version >= size.CreatableSince {
-			t.Fatalf("the ordinary build at version %d: plan_task.size %+v, want since %d, at or below the version, and creatable_since %d, above it",
-				schema.Version, size, sizeSince, sizeCreatableSince)
-		}
-		ordinaryReadsStoredSizes(doc, conn, key, stored)
-		ordinaryKeepsStoredSizes(doc, conn, key, stored)
-		ordinaryKeepsAnchoredSize(doc, conn, key, anchored)
-
-		if !d.stop() {
-			t.Fatal("stop the ordinary build before starting the candidate")
-		}
-		d.binary = writer
-		d.start()
-		requireSizeSchema(doc, size.CreatableSince)
-		proof.note("candidate writer %s serves block schema version %d, which creates size", writer, size.CreatableSince)
-		plan, sizes := candidateWritesSize(doc, conn, key, cli)
-
-		if !d.stop() {
-			t.Fatal("stop the candidate writer")
-		}
-		d.binary = reader
-		d.start()
-		requireSizeSchema(doc, schema.Version)
-		for index, held := range sizes {
-			what := fmt.Sprintf("the ordinary build's read of the candidate's version %d", index+1)
-			read := sizeUnitForm(held)
-			version := requireVersionSizes(doc, what, plan, index+1, sizeTask{"a", read, sizeBody})
-			if version.Markdown != sizePlan(read) {
-				t.Fatalf("%s: markdown = %q, want %q", what, version.Markdown, sizePlan(read))
-			}
-		}
-		proof.note("the ordinary build at version %d reads the %d versions the candidate stored, sizes %q, each written in the stored form", schema.Version, len(sizes), sizes)
-
-		if !d.stop() {
-			t.Fatal("stop the ordinary build")
-		}
-		d.binary = writer
-		d.start()
-		requireSizeSchema(doc, size.CreatableSince)
-	})
-	proof.step("c-size-plan", func() {
-		r := newOwnerStepsRig(t, proof, d, 1, config.Project{})
-		artifact := r.document("plan.md", sizePlan("45"))
-		status, body := r.registerPlan(artifact, 1)
-		requireSizeRegistration(r, 1, status, body)
-		r.openGate(phase.Implementing)
-		implementer := r.worker(claim.RoleImplementer)
-		_ = implementer.take()
-		before := observeSizeRun(r, implementer)
-		if before.State != string(supervise.StateWorking) || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
-			t.Fatalf("the implementer is not held working at an entry of its own claim %s: %+v", implementer.token, before)
-		}
-		first := requireSizeDocument(r, conn, artifact, 1, "45")
-		r.editPlan(artifact, sizeOp("a", "90"), 2)
-		second := requireSizeDocument(r, conn, artifact, 2, "90")
-		if first.Live.Token == second.Live.Token || strings.Replace(first.Live.Markdown, `size="45"`, `size="90"`, 1) != second.Live.Markdown {
-			t.Fatalf("version 2 changes more than task a's size: version 1 %+v, version 2 %+v", first.Live, second.Live)
-		}
-		status, body = r.registerPlan(artifact, 2)
-		if got, want := requireSizeRegistration(r, 2, status, body), []api.RunningStep{{Kind: "step", Place: 1, Role: string(claim.RoleImplementer)}}; !slices.Equal(got, want) {
-			t.Fatalf("register_plan of the size-only version names task a running at %+v, want %+v: step 1, the implementer", got, want)
-		}
-		var registered int
-		if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1`, r.key).Scan(&registered); err != nil || registered != 2 {
-			t.Fatalf("registered plan version = %d, %v; want 2", registered, err)
-		}
-		if after := observeSizeRun(r, implementer); !reflect.DeepEqual(after, before) {
-			t.Fatalf("the size-only version changed the running task: before %+v, after %+v", before, after)
-		}
-		select {
-		case prompt := <-implementer.prompts:
-			t.Fatalf("the size-only version sent the working implementer a task: %q", prompt.Message)
-		case <-time.After(liveSettle):
-		}
-		after := observeSizeRun(r, implementer)
-		if !reflect.DeepEqual(after, before) {
-			t.Fatalf("the size-only version later changed the running task: before %+v, after %+v", before, after)
-		}
-		r.note("registered version %d; task a's size 45 -> 90; running task before=%+v after=%+v", registered, before, after)
-	})
 }
 
 type sizeStoredDocument struct {

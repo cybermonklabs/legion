@@ -62,7 +62,6 @@ func (g Gates) Steps() []record.DesignStep {
 type Project struct {
 	SlackChannels           []string
 	CommitIssueTrailerRepos []ghrepo.Repository
-	WatchedWorkflows        []WatchedWorkflow
 	Memory                  Memory
 	Experiments             []Experiment
 	ProductionCheck         claim.Role
@@ -207,6 +206,9 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	if namesKey(value, "deploys") {
 		warnings = []string{fmt.Sprintf("%s.deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml", key)}
 	}
+	if namesKey(value, "watched_workflows") {
+		warnings = append(warnings, fmt.Sprintf("%s.watched_workflows is set and ignored: the daemon no longer hears GitHub's workflow runs, so no failed run of the workflows this key names is alerted on; remove it from the deployment's legion.yaml", key))
+	}
 	var project Project
 	if channels := fields["slack_channels"]; channels != nil {
 		if project.SlackChannels, err = readSlackChannels(channels, key+".slack_channels"); err != nil {
@@ -215,11 +217,6 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	}
 	if repos := fields["commit_issue_trailer_repos"]; repos != nil {
 		if project.CommitIssueTrailerRepos, err = readCommitIssueTrailerRepos(repos, key+".commit_issue_trailer_repos"); err != nil {
-			return Project{}, nil, err
-		}
-	}
-	if workflows := fields["watched_workflows"]; workflows != nil {
-		if project.WatchedWorkflows, err = readWatchedWorkflows(workflows, key+".watched_workflows"); err != nil {
 			return Project{}, nil, err
 		}
 	}

@@ -12,178 +12,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
-
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if pr == nil {
-		e.logDroppedSettlement(ctx, fact, NoRecordedPullRequestLine)
-		return intake.Result{}, nil
-	}
-	candidate := settlementCandidate(fact)
-	told := settledViewOf(*pr)
-	settled, applied := classify.ApplyCheckSettlement(*pr, candidate)
-	if !applied {
-		e.logUnappliedSettlement(ctx, fact, *pr, candidate)
-		if pr.Run != nil {
-			*pr = settled
-			if err := e.store.PutPullRequest(ctx, tx, *pr); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		return intake.Result{}, nil
-	}
-	*pr = settled
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
-}
-
-func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
-	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
-		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
-}
-
-func (e *Engine) logUnappliedSettlement(ctx context.Context, fact intake.PullRequestChecks, pr record.PullRequest, candidate classify.SettlementCandidate) {
-	stood, stands := classify.SettlementFor(pr, candidate)
-	if !stands {
-		e.logDroppedSettlement(ctx, fact, "workflow: a checks settlement stands for no head the record holds",
-			"recorded_head", pr.HeadSHA, "checked_head", pr.CheckedHead, "head_run_open", pr.Run != nil, "issue", pr.Issue)
-		return
-	}
-	switch classified := classify.ClassifySettlement(stood, candidate); classified {
-	case classify.SettlementStale, classify.SettlementConflict:
-		e.logDroppedSettlement(ctx, fact, "workflow: a checks settlement of the head was not applied",
-			"classification", string(classified), "recorded_generation", stood.Generation, "recorded_snapshot", stood.Snapshot, "issue", pr.Issue)
-	}
-}
-
-func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullRequestChecks, msg string, args ...any) {
-	identity := fact.Identity()
-	args = append(identity.Attributes(), args...)
-	pg.OnCommit(ctx, func() {
-		if e.droppedSettlements.Add(identity) {
-			e.log.Info(msg, args...)
-		}
-	})
-}
-
 const conflictConfirmWait = time.Minute
-
-const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was read"
-
-func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeability) (intake.Result, error) {
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil {
-		return intake.Result{}, err
-	}
-	base := pr.Base
-	if fact.Base != "" {
-		base = fact.Base
-	}
-	e.logOnCommit(ctx, MergeStateReadLine,
-		"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", fact.HeadSHA, "recordedHead", pr.HeadSHA,
-		"base", base, "baseSha", fact.BaseSHA, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState), "readAt", fact.ReadAt)
-	if fact.HeadSHA != pr.HeadSHA {
-		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the record does not hold; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "answered", fact.HeadSHA, "head", pr.HeadSHA,
-			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
-		return intake.Result{}, nil
-	}
-	if !fact.ReadAt.IsZero() && (fact.ReadAt.Before(pr.StateReadAt) ||
-		!pr.MergeReadFence.IsZero() && !fact.ReadAt.After(pr.MergeReadFence)) {
-		e.logOnCommit(ctx, "workflow: GitHub's merge state answered before the read the record holds; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "stateReadAt", pr.StateReadAt, "mergeReadFence", pr.MergeReadFence,
-			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
-		return intake.Result{}, nil
-	}
-	if fact.MergeState == record.MergeStateDraft && !pr.Draft && !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.DraftChangedAt) {
-		e.logOnCommit(ctx, "workflow: GitHub's merge state answers draft from before the daemon recorded the pull request ready; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftChangedAt", pr.DraftChangedAt,
-			"mergeable", string(fact.Mergeable))
-		return intake.Result{}, nil
-	}
-	readAt := fact.ReadAt
-	if readAt.IsZero() {
-		readAt = e.now()
-	}
-	prior := *pr
-	conflicting, first := pr.ConflictingHead, pr.ConflictRead
-	switch fact.Mergeable {
-	case record.MergeabilityConflicting:
-		switch {
-		case pr.State != record.PullRequestOpen:
-		case conflicting == pr.HeadSHA:
-		case first != nil && first.Head == pr.HeadSHA && first.Base == base:
-			if readAt.Sub(first.At) >= conflictConfirmWait {
-				conflicting, first = pr.HeadSHA, nil
-			}
-		default:
-			first = &record.ConflictRead{Head: pr.HeadSHA, Base: base, At: readAt}
-			if err := e.enqueueAt(ctx, tx, pr.Issue, record.ConflictConfirm{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, FirstReadAt: readAt}, readAt.Add(conflictConfirmWait)); err != nil {
-				return intake.Result{}, err
-			}
-			e.logOnCommit(ctx, "workflow: a conflict read waits for a second read",
-				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "readAt", readAt)
-		}
-	case record.MergeabilityMergeable:
-		if conflicting == pr.HeadSHA {
-			conflicting = ""
-			if notice := pr.ConflictNotice; notice != nil && !notice.Delivered {
-				pr.ConflictNotice = nil
-			}
-		}
-		if first != nil {
-			e.logOnCommit(ctx, "workflow: a second read did not confirm the conflict",
-				"issue", pr.Issue, "pullRequest", pr.Number, "head", first.Head, "base", first.Base,
-				"firstReadAt", first.At, "readAt", readAt, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
-			first = nil
-		}
-	}
-	stateReadAt := pr.StateReadAt
-	if !fact.ReadAt.IsZero() {
-		stateReadAt = fact.ReadAt
-	}
-	nulls, since := 0, time.Time{}
-	if fact.Mergeable == record.MergeabilityUnknown {
-		nulls, since = 1, stateReadAt
-		if classify.NullMergeableStanding(*pr) {
-			nulls, since = pr.NullMergeableReads+1, pr.NullMergeableSince
-		}
-	}
-	if pr.Mergeability != fact.Mergeable || pr.MergeState != fact.MergeState || !classify.SameCount(pr.ReviewsRequested, fact.ReviewsRequested) ||
-		pr.HeadChecks != fact.HeadChecks || pr.NullMergeableReads != nulls || !pr.NullMergeableSince.Equal(since) ||
-		!pr.EvidenceReadAt.Equal(stateReadAt) || pr.Base != base || pr.BaseMoved != "" || pr.ConflictingHead != conflicting ||
-		pr.ConflictRead != first || !stateReadAt.Equal(pr.StateReadAt) {
-		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks = fact.Mergeable, fact.MergeState, fact.ReviewsRequested, fact.HeadChecks
-		pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt = nulls, since, stateReadAt
-		pr.Base, pr.BaseMoved, pr.ConflictingHead, pr.ConflictRead, pr.StateReadAt = base, "", conflicting, first, stateReadAt
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return intake.Result{}, err
-		}
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	if fact.Mergeable == record.MergeabilityConflicting && conflicting != "" {
-		if err := e.tellConfirmedConflict(ctx, tx, s, pr); err != nil {
-			return intake.Result{}, err
-		}
-	}
-	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byMergeState)
-}
 
 func settledChecks(pr record.PullRequest) string {
 	return settledViewOf(pr).line()
@@ -235,35 +69,6 @@ func (v settledView) line() string {
 	return "CI settled at " + v.head + ": " + namedConclusions(v.shown) + v.statuses + skippedClause(v.shown)
 }
 
-func (v settledView) changesOnlySkippedRuns(told settledView) bool {
-	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
-		return false
-	}
-	for name, word := range told.shown {
-		if now, kept := v.shown[name]; !kept || now != word {
-			return false
-		}
-	}
-	skipped := false
-	for name, word := range v.shown {
-		_, said := told.shown[name]
-		id, ran := v.runs[name]
-		toldID, toldRan := told.runs[name]
-		if said && ran == toldRan && id == toldID {
-			continue
-		}
-		switch {
-		case word == string(record.RunSkipped):
-			skipped = true
-		case !said:
-			return false
-		case word != "success" && word != string(record.RunSucceeded):
-			return false
-		}
-	}
-	return skipped
-}
-
 func headChecks(pr record.PullRequest) string {
 	runs := classify.HeadRuns(pr)
 	shown := make(map[string]string, len(runs))
@@ -301,8 +106,6 @@ func namedConclusions(shown map[string]string) string {
 
 const skippedRanNothing = "a skipped check ran nothing on this head"
 
-const neutralWord = "neutral"
-
 func skippedClause(shown map[string]string) string {
 	for _, word := range shown {
 		if word == string(record.RunSkipped) {
@@ -338,121 +141,6 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 
 const settlementUnnamedLine = "workflow: a CI settlement left out a recipient whose claim the daemon cannot name"
 
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
-	now := settledViewOf(*pr)
-	settled := now.line()
-	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
-		return nil
-	}
-	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || recorded == nil {
-		return err
-	}
-	if recorded.Phase == phase.AwaitingChildren {
-		return nil
-	}
-	stored, err := e.store.Plan(ctx, tx, recorded.Key, recorded.Generation)
-	if err != nil {
-		return err
-	}
-	scope, steps, selected, err := e.settlementReachOn(ctx, tx, *recorded, *pr, stored)
-	if err != nil {
-		return err
-	}
-	issue := *recorded
-	at, hold, task := issue.Phase, issue.Hold, ""
-	if selected {
-		at, hold = scope.standing()
-		task = scope.walk.Task
-	}
-	if at == phase.AwaitingChildren {
-		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
-	}
-	owner := issue.Key
-	if at != phase.Accepting {
-		owner, err = e.owningArchitect(ctx, tx, *recorded)
-		if err != nil {
-			return err
-		}
-	}
-	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	tell := func(task string, role claim.Role) error {
-		if role == claim.RoleArchitect {
-			return nil
-		}
-		to := roleRecipient{issue: issue.Key, role: role, row: issue.Key}
-		var err error
-		if task != "" {
-			s, ok := scopeOrNoPlan(issue, stored, task)
-			if !ok {
-				return fmt.Errorf("tell the checks of %s to task %s: its plan holds no such task", issue.Key, task)
-			}
-			var run record.Run
-			if place, placed := s.walk.runPlace(role); placed {
-				run, _ = record.RunOfStep(runs, issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
-			}
-			to.worker, err = entryWorker(s, role, run)
-		}
-		if err != nil {
-			return err
-		}
-		recipients = append(recipients, to)
-		return nil
-	}
-	working := record.StandsAtOf(at, hold)
-	for _, step := range steps {
-		if step.Phase != working {
-			continue
-		}
-		if err := tell(step.Task, step.Role); err != nil {
-			return err
-		}
-	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
-	if err != nil {
-		return err
-	}
-	if ok {
-		if err := tell(stopped.Task, stopped.Role); err != nil {
-			return err
-		}
-	}
-	if working != phase.Merging {
-		s, err := pullRequestScopeIn(issue, stored, *pr)
-		if err != nil {
-			return err
-		}
-		if role, named := implementationAgent(s.walk, s.standsAt()); named {
-			if err := tell(task, role); err != nil {
-				return err
-			}
-		}
-	}
-	unnamable := e.logUnnamable(ctx, settlementUnnamedLine, "repo", pr.Repo, "pullRequest", pr.Number, "head", now.head)
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, unnamable, nil)
-	if err != nil {
-		return err
-	}
-	checks, statuses := ciListed(*pr, statusesUnread)
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
-	for _, to := range addressed {
-		if slices.Contains(woken, to.token) {
-			continue
-		}
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return issue.Tree, nil
@@ -468,57 +156,8 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return walk.Owner(issue, false), nil
 }
 
-func (e *Engine) byReviewer(review intake.PullRequestReview, reviewer claim.Token) bool {
-	return e.byReviewApp(review.Author) && reviewer != "" && submission(review).Claim == reviewer
-}
-
-func (e *Engine) reviewerDecides(review intake.PullRequestReview, reviewer claim.Token) bool {
-	return !e.cfg.CommentReviews && e.byReviewer(review, reviewer)
-}
-
 func (e *Engine) CommentReviews() bool {
 	return e.cfg.CommentReviews
-}
-
-func (e *Engine) DecidesRound(review intake.PullRequestReview, reviewer claim.Token) bool {
-	return e.reviewerDecides(review, reviewer) || review.AuthorCanWrite
-}
-
-type RoundRefusal struct {
-	Reason string
-	Lasts  RefusalLasts
-}
-
-type RefusalLasts int
-
-const (
-	RefusedAtThisHead RefusalLasts = iota + 1
-	RefusedAtEveryHead
-)
-
-func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewer claim.Token) RoundRefusal {
-	if !e.DecidesRound(review, reviewer) {
-		switch {
-		case !e.byReviewApp(review.Author):
-			return RoundRefusal{Reason: "its author is neither the review App nor an account with write access to the repository", Lasts: RefusedAtEveryHead}
-		case e.cfg.CommentReviews:
-			return RoundRefusal{Reason: commentReviewsDecideNothing + ", the reviewer's own included", Lasts: RefusedAtEveryHead}
-		case review.Submitted == nil:
-			return RoundRefusal{Reason: "the review App submitted it and the daemon has no record of submitting it, so it is nobody's", Lasts: RefusedAtEveryHead}
-		}
-		return RoundRefusal{Reason: fmt.Sprintf("the daemon submitted it for the claim %s, not the reviewer's", review.Submitted.Claim), Lasts: RefusedAtEveryHead}
-	}
-	return e.refusesRound(review, pr)
-}
-
-func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
-	if !e.byReviewApp(review.Author) {
-		return RoundRefusal{}
-	}
-	if head := submission(review).Head; head != pr.HeadSHA {
-		return RoundRefusal{Reason: fmt.Sprintf("it was submitted at %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
-	}
-	return RoundRefusal{}
 }
 
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Token, error) {
@@ -526,26 +165,6 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, s TaskScope) (cl
 		return "", nil
 	}
 	return e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
-}
-
-func (e *Engine) recordGitHubReview(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) error {
-	pr, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil || fact.ID == 0 {
-		return err
-	}
-	if strings.EqualFold(fact.State, "dismissed") {
-		if (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) || slices.Contains(pr.DismissedReviewIDs, fact.ID) {
-			return nil
-		}
-		pr.DismissedReviewIDs = append(pr.DismissedReviewIDs, fact.ID)
-		return e.putPullRequest(ctx, tx, *pr)
-	}
-	order := fact.Order()
-	if order.ID != pr.ReviewSeen.ID && order.After(pr.ReviewSeen) {
-		pr.ReviewSeen = order
-		return e.putPullRequest(ctx, tx, *pr)
-	}
-	return nil
 }
 
 func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -600,36 +219,11 @@ func takeBackPushedDecision(pr *record.PullRequest) bool {
 	return true
 }
 
-func keptReviewAt(pr record.PullRequest) bool {
-	kept := pr.DirectReview
-	if kept == nil || kept.Head != pr.HeadSHA || kept.Order.ID != pr.ReviewSeen.ID || pr.ReviewAppliedHead == "" || pr.ReviewAppliedHead == pr.HeadSHA {
-		return false
-	}
-	fence, fenced := pr.ReviewFences[kept.Head]
-	return !fenced || kept.Order.After(fence)
-}
-
 const (
 	byCompletion       = "the reviewer's completion"
-	byPush             = "a push"
-	byDraft            = "GitHub's draft flag of the pull request"
 	byMerge            = "the pull request's merge"
-	byMergeState       = "a read of GitHub's merge state for the head"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
-	byReopen           = "the pull request's reopen"
 )
-
-func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
-		return intake.Result{}, err
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
-}
 
 type roundOutcome int
 
@@ -901,12 +495,6 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
-			if err != nil || !ready {
-				return false, err
-			}
-		}
 		if joined > 0 {
 			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
 		}
@@ -955,13 +543,6 @@ func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r 
 	}
 	return e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
 		Summary: by, Reason: r.reason, Topic: topic})
-}
-
-func reviewDecisionCopy(decision *record.ReviewDecision) record.ReviewDecision {
-	if decision != nil {
-		return *decision
-	}
-	return record.ReviewDecision{}
 }
 
 func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, r round, by string) error {
@@ -1028,136 +609,6 @@ func toldFinding(r round) record.StuckTold {
 		return record.StuckTold{Hold: r.hold}
 	}
 	return record.StuckTold{State: r.state}
-}
-
-func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
-	if e.cfg.ReadMergeState == nil {
-		return nil
-	}
-	var prs []record.PullRequest
-	var pr *record.PullRequest
-	var err error
-	var moved bool
-	var settled string
-	switch fact := fact.(type) {
-	case intake.PullRequestOpened:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		moved = true
-	case intake.PullRequestBranchReadDone:
-		for _, opened := range fact.Open {
-			found, readErr := e.pullRequestRow(ctx, tx, opened.Repo, opened.Number)
-			if readErr != nil {
-				return readErr
-			}
-			if found != nil {
-				prs = append(prs, *found)
-			}
-		}
-		moved = true
-	case intake.PullRequestSynchronized:
-		if fact.BaseOnly {
-			return nil
-		}
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		moved = true
-	case intake.Push:
-		prs, err = e.pullRequestRowsOnBranch(ctx, tx, fact.Repo, fact.Branch)
-	case intake.PullRequestChecks:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		settled = fact.HeadSHA
-	case intake.PullRequestReview:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.PullRequestReviewRequests:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.PullRequestDraft:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.HandoffComplete:
-		if fact.Role != claim.RoleReviewer {
-			return nil
-		}
-		pr, err = e.completedPullRequestRow(ctx, tx, fact)
-	case intake.BasePush:
-		return nil
-	default:
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if pr != nil {
-		if settled != "" && settled != pr.HeadSHA {
-			moved = true
-		}
-		prs = append(prs, *pr)
-	}
-	for at := range prs {
-		owed, _, err := e.mergeStateOwed(ctx, tx, &prs[at], moved)
-		if err != nil {
-			return err
-		}
-		if owed {
-			read := keyOf(prs[at])
-			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
-		}
-	}
-	return nil
-}
-
-func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (*record.PullRequest, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return e.scopePullRequestRow(ctx, tx, s)
-}
-
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
-	if pr.State != record.PullRequestOpen {
-		return false, nil, nil
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return false, nil, err
-	}
-	issue := &s.issue
-	if !record.InWorkflow(*issue) {
-		return false, issue, nil
-	}
-	if moved {
-		return true, issue, nil
-	}
-	if !s.reviewRoundOpen() {
-		return false, issue, nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, issue, err
-	}
-	own := true
-	if pr.Linked {
-		ownPR, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return false, issue, err
-		}
-		own = e.roundsOwn(ownPR, *pr)
-		if !mergesInRound(*pr, own) {
-			return false, issue, nil
-		}
-		if !own {
-			reviewer = decisionRow(reviewer, pr.ReviewDecision)
-		}
-	}
-	r := e.pullRound(s.roundAt(), reviewer, pr, own)
-	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
-}
-
-func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
-	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, false)
-	return owed, err
 }
 
 func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest,

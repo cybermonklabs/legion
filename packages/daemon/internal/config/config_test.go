@@ -230,7 +230,6 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
-		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -752,6 +751,46 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 	}
 }
 
+func TestLoadWarnsOncePerProjectThatStillSetsWatchedWorkflows(t *testing.T) {
+	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
+		"  DEMO:\n    watched_workflows:\n"+
+		"      - acme/widgets/x.yaml@schedule,push\n"+
+		"  OTHER:\n    watched_workflows: []\n"+
+		"  QUIET: {}\n", 1)
+	cfg, err := Load(writeConfigFile(t, body), noEnv)
+	if err != nil {
+		t.Fatalf("Load a file that still sets watched_workflows: %v", err)
+	}
+	want := []string{
+		"projects.DEMO.watched_workflows is set and ignored: the daemon no longer hears GitHub's workflow runs, so no failed run of the workflows this key names is alerted on; remove it from the deployment's legion.yaml",
+		"projects.OTHER.watched_workflows is set and ignored: the daemon no longer hears GitHub's workflow runs, so no failed run of the workflows this key names is alerted on; remove it from the deployment's legion.yaml",
+	}
+	if !reflect.DeepEqual(cfg.Warnings, want) {
+		t.Errorf("Warnings = %#v, want one line for each of the two projects that set the key: %#v", cfg.Warnings, want)
+	}
+}
+
+func TestLoadReadsNothingFromProjectWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, workflows string }{
+		{"a string where the reader wanted a list", "acme/widgets/x.yaml"},
+		{"an entry of no workflow's form", "[acme/widgets]"},
+		{"an event GitHub has no trigger for", "[acme/widgets/x.yaml@nosuchevent]"},
+		{"one workflow twice", "[acme/widgets/x.yaml, Acme/Widgets/x.yaml@push]"},
+		{"the key with nothing under it", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+tc.workflows+"\n", 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "projects.DEMO.watched_workflows is set and ignored") {
+				t.Errorf("Warnings = %#v, want the one line DEMO's key raises", cfg.Warnings)
+			}
+		})
+	}
+}
+
 func TestLoadReadsProjectCommitIssueTrailerRepos(t *testing.T) {
 	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
 		"  DEMO:\n    commit_issue_trailer_repos: [acme/widgets, acme/infra]\n"+
@@ -829,185 +868,6 @@ func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 			_, err := Load(writeConfigFile(t, body+tc.renames), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("Load error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func watchedWorkflowsFile(t *testing.T, entries ...string) string {
-	t.Helper()
-	var list strings.Builder
-	for _, entry := range entries {
-		list.WriteString("      - " + entry + "\n")
-	}
-	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows:\n"+list.String(), 1)
-	if body == minimalFile {
-		t.Fatal("the fixture's projects block was not replaced")
-	}
-	return body
-}
-
-func TestLoadReadsProjectWatchedWorkflows(t *testing.T) {
-	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
-		"  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n"+
-		"      - acme/widgets/y.yml\n"+
-		"      - Acme/Gadgets/nightly-e2e.yaml@workflow_dispatch,schedule\n"+
-		"  OTHER: {}\n"+
-		"  EMPTY: { watched_workflows: [] }\n", 1)
-	cfg, err := Load(writeConfigFile(t, body), noEnv)
-	if err != nil {
-		t.Fatalf("Load project watched_workflows: %v", err)
-	}
-	want := []WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly-e2e.yaml", Events: []string{"workflow_dispatch", "schedule"}},
-	}
-	if got := cfg.Projects["DEMO"].WatchedWorkflows; !reflect.DeepEqual(got, want) {
-		t.Errorf("DEMO watched_workflows = %#v, want %#v", got, want)
-	}
-	for _, key := range []string{"OTHER", "EMPTY"} {
-		if got := cfg.Projects[key].WatchedWorkflows; got != nil {
-			t.Errorf("%s watched_workflows = %#v, want nil", key, got)
-		}
-	}
-}
-
-func TestLoadRefusesProjectWatchedWorkflows(t *testing.T) {
-	const form = `"<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
-	const fileRule = `the workflow file is not a file name of .github/workflows: letters, digits, ".", "_" and "-", ending in ".yml" or ".yaml"`
-	const emptyEvent = `"@" must be followed by trigger events, comma-separated, none of them empty; an entry with no "@" watches schedule runs alone`
-	const triggerEvents = `one of GitHub's trigger events, which a workflow's "on:" names in lower case (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)`
-	const notAnEvent = `is not ` + triggerEvents
-	const repositoryRule = `the repository must be "owner/name": an owner of at most 39 ASCII letters, digits, "-" and "_", beginning with a letter or digit, ` +
-		`and a name of at most 100 ASCII letters, digits, "-", "_" and ".", other than "." and "..", not ending in ".git"`
-	long := strings.Repeat("a", 40)
-	for _, tc := range []struct {
-		name    string
-		entries []string
-		want    string
-	}{
-		{"an owner past 39 characters", []string{long + "/widgets/x.yaml"},
-			`projects.DEMO.watched_workflows[0]: ` + repositoryRule},
-		{"an owner with a dot", []string{"acme/widgets/x.yaml", "ac.me/widgets/x.yaml"},
-			`projects.DEMO.watched_workflows[1]: ` + repositoryRule},
-		{"a repository with a slash", []string{"acme/wid/gets/x.yaml"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a repository ending in .git", []string{"acme/widgets.git/x.yaml"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets.git/x.yaml": the repository "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
-		{"a repository ending in .git, in an entry of no entry's shape", []string{"acme/widgets.git/x.yaml@Push"},
-			`projects.DEMO.watched_workflows[0]: the repository "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
-		{"a file with a space", []string{"acme/widgets/x y.yaml"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a file with a dollar sign", []string{"acme/widgets/x$.yaml"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a JSON file", []string{"acme/widgets/x.json"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a file that does not end in its .yaml", []string{"acme/widgets/x.yaml.txt"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a file with a slash", []string{"acme/widgets/.github/workflows/x.yaml"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a repository and no file", []string{"acme/widgets"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a file under a directory", []string{"acme/widgets/sub/x.yaml"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"an empty string", []string{`""`},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a number", []string{"acme/widgets/x.yaml", "42"},
-			`projects.DEMO.watched_workflows[1] is a number, not a string: an entry is ` + form},
-		{"a mapping", []string{"{repo: acme/widgets, file: x.yaml}"},
-			`projects.DEMO.watched_workflows[0] is a mapping, not a string: an entry is ` + form},
-		{"an @ with no event", []string{"acme/widgets/x.yaml@"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@": ` + emptyEvent},
-		{"an empty event after a comma", []string{"acme/widgets/x.yaml@schedule,"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@schedule,": ` + emptyEvent},
-		{"no such event", []string{"acme/widgets/x.yaml@nosuchevent"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@nosuchevent": "nosuchevent" ` + notAnEvent},
-		{"dynamic, an event a run can name that no workflow triggers on", []string{"acme/widgets/x.yaml@schedule,dynamic"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@schedule,dynamic": "dynamic" ` + notAnEvent},
-		{"an event in another case", []string{"acme/widgets/x.yaml@Schedule"},
-			`projects.DEMO.watched_workflows[0] event 1 has no key's shape (` + keyShapeWords + `): it must be ` + triggerEvents},
-		{"an event of a key's shape beside one of none", []string{"acme/widgets/x.yaml@pussh,Push"},
-			`projects.DEMO.watched_workflows[0]: "pussh" ` + notAnEvent},
-		{"one event twice", []string{"acme/widgets/x.yaml@push,push"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@push,push" names the event "push" twice`},
-		{"one workflow twice, the owner and the repository in another case", []string{"acme/widgets/x.yaml", "Acme/Widgets/x.yaml@push"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml" and projects.DEMO.watched_workflows[1] "Acme/Widgets/x.yaml@push" name one workflow: ` +
-				`GitHub compares an owner and a repository without case, and a file with it; name the workflow once, with every event it watches`},
-		{"two files that differ in case alone", []string{"acme/widgets/x.yaml", "acme/widgets/X.yaml"}, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, watchedWorkflowsFile(t, tc.entries...)), noEnv)
-			if tc.want == "" {
-				if err != nil {
-					t.Fatalf("Load: %v, want both workflows taken", err)
-				}
-				if got := cfg.Projects["DEMO"].WatchedWorkflows; len(got) != len(tc.entries) {
-					t.Fatalf("DEMO watched_workflows = %#v, want one workflow for each of %q", got, tc.entries)
-				}
-				return
-			}
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Load error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestLoadRefusesProjectWatchedWorkflowsThatAreNoList(t *testing.T) {
-	const each = `, not a list of entries, each "<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
-	for value, want := range map[string]string{
-		"acme/widgets/x.yaml": `projects.DEMO.watched_workflows is "acme/widgets/x.yaml"` + each,
-		"acme/widgets":        `projects.DEMO.watched_workflows is a string` + each,
-		"{x: y}":              `projects.DEMO.watched_workflows is a mapping` + each,
-	} {
-		body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+value+"\n", 1)
-		if _, err := Load(writeConfigFile(t, body), noEnv); err == nil || err.Error() != want {
-			t.Errorf("Load of watched_workflows: %s, error = %v, want %q", value, err, want)
-		}
-	}
-}
-
-func TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent(t *testing.T) {
-	for _, event := range []string{
-		"branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment",
-		"deployment_status", "discussion", "discussion_comment", "fork", "gollum", "image_version",
-		"issue_comment", "issues", "label", "merge_group", "milestone", "page_build", "public",
-		"pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_target",
-		"push", "registry_package", "release", "repository_dispatch", "schedule", "status", "watch",
-		"workflow_call", "workflow_dispatch", "workflow_run",
-	} {
-		t.Run(event, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, watchedWorkflowsFile(t, "acme/widgets/x.yaml@"+event)), noEnv)
-			if err != nil {
-				t.Fatalf("Load acme/widgets/x.yaml@%s: %v", event, err)
-			}
-			want := []WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{event}}}
-			if got := cfg.Projects["DEMO"].WatchedWorkflows; !reflect.DeepEqual(got, want) {
-				t.Errorf("DEMO watched_workflows = %#v, want %#v", got, want)
-			}
-		})
-	}
-}
-
-func TestWatchedWorkflowsNeedNoControllerSetting(t *testing.T) {
-	const list = "    watched_workflows:\n      - acme/widgets/x.yaml@schedule,push\n"
-	tmux := strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO:\n"+list, 1)
-	for _, tc := range []struct{ name, body, project string }{
-		{"controller: operator under the kubernetes runtime, with no secrets broker",
-			"controller: operator\n" + kubernetesWith("  LEGSMOKE: {}\n", "  LEGSMOKE:\n"+list), "LEGSMOKE"},
-		{"the tmux runtime, with no controller key", tmux, "DEMO"},
-		{"controller: daemon under the tmux runtime", "controller: daemon\n" + tmux, "DEMO"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
-			if err != nil {
-				t.Fatalf("LoadForValidation: %v, want it to load", err)
-			}
-			want := []WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}}}
-			if got := cfg.Projects[tc.project].WatchedWorkflows; !reflect.DeepEqual(got, want) {
-				t.Errorf("%s watched_workflows = %#v, want %#v", tc.project, got, want)
 			}
 		})
 	}
@@ -2561,6 +2421,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
+		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",

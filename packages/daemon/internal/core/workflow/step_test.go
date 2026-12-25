@@ -1468,7 +1468,7 @@ func sequences() []sequence {
 			control: "a recorded report of a left phase keeps MergerOwed",
 			start:   verifying(),
 			steps: []step{
-				{NewReport(200, mergerReport()), mergedOnce(), []Effect{judgeClose(1)}},
+				{NewReport(200, mergerReport()), with(mergedOnce(), func(s *State) { s.LastEffect = 0 }), nil},
 			},
 		},
 		{
@@ -1690,9 +1690,4 @@ func noPlan(s State) State {
 			s.Owed[i].Task = ""
 		}
 	})
-}
-
-func unread(r Report) Report {
-	r.GitHubUnread = true
-	return r
 }

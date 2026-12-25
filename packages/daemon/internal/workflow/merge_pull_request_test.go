@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -102,28 +101,6 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 }
 
-func TestSeveralMergesKeepAVerifyingTaskWhenTheNewestMergeIsLinked(t *testing.T) {
-	t.Parallel()
-	m := mergingTasks(t)
-	m.merge(t)
-	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-		if _, err := tx.Exec(ctx, `update plan_tasks set merges = true, state = 'done', running_kind = 'merge', position = 0
-			where issue = $1 and generation = $2`, child.Key, int64(child.Generation)); err != nil {
-			return err
-		}
-		child.Phase, child.OwnState = phase.Verifying, record.IssueVerifying
-		child.Merge = record.Merge{Repo: "acme/deploy", Number: 6691, SHA: "merge-deploy"}
-		scope, err := m.engine.verifyingScope(ctx, tx, child)
-		if err != nil {
-			return err
-		}
-		if scope.at() != phase.Verifying || scope.walk.Place.Kind != record.PlaceMerge {
-			t.Fatalf("the linked snapshot left no task at verifying: %s at %+v", scope.at(), scope.walk.Place)
-		}
-		return nil
-	})
-}
-
 func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -166,172 +143,6 @@ func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
 	}
 	if delivered == nil || delivered.IsZero() || number == nil || *number != merged.Number {
 		t.Fatalf("delivery time = %v, pull request = %v; want task a's merge #%d", delivered, number, merged.Number)
-	}
-}
-
-func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
-	t.Parallel()
-
-	for _, row := range []struct {
-		reader       string
-		open, merged func(t *testing.T, m mergingIssue)
-	}{
-		{
-			reader: "PhaseFinished",
-			open: func(t *testing.T, m mergingIssue) {
-				if mergingFinished(t, m) {
-					t.Fatal("LEGION-209's merging is finished while b's pull request #45 is open, want it not: a's #43 is the work of a task that does not merge")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if !mergingFinished(t, m) {
-					t.Fatal("LEGION-209's merging is not finished once b's pull request #45 merged, want it finished")
-				}
-			},
-		},
-		{
-			reader: "sweepMerged",
-			open: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error { return m.engine.sweepMerged(ctx, tx) })
-				m.assertMerging(t)
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error { return m.engine.sweepMerged(ctx, tx) })
-				m.assertVerifyingOnB(t)
-			},
-		},
-		{
-			reader: "cutoverStoppedMerger",
-			open: func(t *testing.T, m mergingIssue) {
-				m.engine.cfg.Pods = wakePods(t, m.pool)
-				seedPhase(t, m.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: "head-b"})
-				if !cutoverStopped(t, m) {
-					t.Fatal("LEGION-209's released merger is not one the cutover left stopped while #45 is open, want it one")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if cutoverStopped(t, m) {
-					t.Fatal("LEGION-209's released merger is one the cutover left stopped once #45 merged, want it not")
-				}
-			},
-		},
-		{
-			reader: "leave",
-			open: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.leave(ctx, tx, child, record.DoneStatus, "a test")
-				})
-				if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
-					t.Fatalf("a done of LEGION-209 while #45 is open opened the production check %+v, want none", check)
-				}
-				if closed := noticesOfKind(t, m.pool, "LEGION-209", "child-closed"); len(closed) != 1 || !strings.Contains(closed[0].Reason, "sjawhar/legion#45") {
-					t.Fatalf("the child-closed notices of LEGION-209 are %+v, want one naming its open pull request sjawhar/legion#45", closed)
-				}
-			},
-		},
-		{
-			reader: "openChecksIfMerged",
-			open: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return openCheckOfMerge(ctx, tx, m.engine, child)
-				})
-				if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
-					t.Fatalf("LEGION-209 has the production check %+v while #45 is open, want none", check)
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return openCheckOfMerge(ctx, tx, m.engine, child)
-				})
-				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Number != 45 || check.MergeSHA != "merge-45" {
-					t.Fatalf("the production check of LEGION-209 = %+v, want one on #45 at merge-45", check)
-				}
-			},
-		},
-		{
-			reader: "closeAwaitingMerge",
-			open: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					_, err := m.engine.closeAwaitingMerge(ctx, tx, child, nil, "the test's judge of its merge")
-					return err
-				})
-				m.assertMerging(t)
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					_, err := m.engine.closeAwaitingMerge(ctx, tx, child, nil, "the test's judge of its merge")
-					return err
-				})
-				m.assertVerifyingOnB(t)
-			},
-		},
-		{
-			reader: "unfinishedHandOvers",
-			open: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); !slices.Equal(handed, []string{"LEGION-209"}) {
-					t.Fatalf("a parked LEGION-208 hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); len(handed) != 0 {
-					t.Fatalf("a parked LEGION-208 hands over %v once #45 merged, want none", handed)
-				}
-			},
-		},
-		{
-			reader: "mergeCanLand",
-			open: func(t *testing.T, m mergingIssue) {
-				if !mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge cannot land after its tree's linger closed while #45 is open, want it can")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge can still land after its tree's linger closed once #45 merged, want it cannot")
-				}
-			},
-		},
-		{
-			reader: "MergingAt",
-			open: func(t *testing.T, m mergingIssue) {
-				if pr, why := mergingAt(t, m); pr == nil || pr.Number != 45 || why != "" {
-					t.Fatalf("MergingAt of LEGION-209 at #45's head reads %+v and %q, want #45 and no reason: the workflow works its merging", pr, why)
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if pr, why := mergingAt(t, m); pr == nil || pr.Number != 45 || why != "the pull request is merged" {
-					t.Fatalf("MergingAt of LEGION-209 at #45's head reads %+v and %q once #45 merged, want #45, merged", pr, why)
-				}
-			},
-		},
-		{
-			reader: "closeCheckOfARunThatLeft",
-			open: func(t *testing.T, m mergingIssue) {
-				putProductionCheck(t, m.pool, record.ProductionCheck{
-					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41", Role: claim.RoleTester,
-					OpenedAt: checkOpened, BoundAt: checkOpened.Add(checkBound), Looks: 1, LookOpen: true, LookWakeAt: &checkOpened,
-					LastWakeKind: wakeMerge, LastWakeDetail: "merge-41", LastWakeAt: &checkOpened,
-					LookID: "LOOKIDOFANEARLIERRUN000001", LookIDLook: 1, LookIDOpenedAt: checkOpened, OpenedGeneration: 2,
-				})
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus)
-				})
-				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Open() || check.Outcome != record.CheckNotRun {
-					t.Fatalf("the check of an earlier run after a done of LEGION-209 while #45 is open = %+v, want it closed as not run", check)
-				}
-			},
-		},
-	} {
-		t.Run(row.reader, func(t *testing.T) {
-			t.Parallel()
-			m := mergingTasks(t)
-			row.open(t, m)
-			if row.merged == nil {
-				return
-			}
-			m.merge(t)
-			row.merged(t, m)
-		})
 	}
 }
 

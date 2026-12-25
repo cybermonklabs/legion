@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -79,4 +81,28 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 		t.Fatalf("the child in implementing carries status %q, want in_progress", got.Status)
 	}
 	assertQueuedStatusWrites(t, pool)
+}
+
+func assertQueuedStatusWrites(t *testing.T, pool *pgxpool.Pool, want ...statusRow) {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select issue, payload->>'status', payload->>'observedStatus'
+		from outbox where kind = $1 order by id`, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		t.Fatalf("read the queued status writes: %v", err)
+	}
+	defer rows.Close()
+	got := []statusRow{}
+	for rows.Next() {
+		var row statusRow
+		if err := rows.Scan(&row.issue, &row.status, &row.observed); err != nil {
+			t.Fatalf("scan a queued status write: %v", err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the queued status writes: %v", err)
+	}
+	if !reflect.DeepEqual(got, append([]statusRow{}, want...)) {
+		t.Fatalf("queued status writes = %+v, want %+v", got, want)
+	}
 }

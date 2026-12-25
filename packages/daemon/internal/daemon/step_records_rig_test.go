@@ -9,12 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
-	"net/http/httptest"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -114,75 +108,6 @@ type walkIssue struct {
 	title       string
 	number      int
 	retroBefore bool
-}
-
-func newStepRecordsRig(t *testing.T, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
-	t.Helper()
-	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues, beforeBoot...)
-}
-
-func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
-	t.Helper()
-	return newStepRecordsRigOn(t, proof, dispatch, issues, nil, beforeBoot...)
-}
-
-func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
-	t.Helper()
-	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
-		r.seed(created.Rank, created.LastSeq, spec)
-		return true
-	}, beforeBoot...)
-}
-
-func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
-	t.Helper()
-	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed, beforeBoot...)
-}
-
-func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
-	seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
-	t.Helper()
-	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = 4
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
-		waits: make(chan claim.Token, 16), environ: environ}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Step records"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	launched := map[string]bool{}
-	for place := range issues {
-		created, spec := r.approvedIssue(walkTitles[place])
-		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
-		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
-		r.on(created.Key)
-		r.github.open("legion/"+r.key, r.number)
-		launched[created.Key] = seed(r, created, spec)
-	}
-	for _, seed := range beforeBoot {
-		seed(r)
-	}
-	r.boot()
-	for _, issue := range r.issues {
-		if !launched[issue.key] {
-			continue
-		}
-		r.on(issue.key)
-		r.worker(claim.RoleArchitect)
-	}
-	r.on(r.issues[0].key)
-	return r
 }
 
 var walkTitles = []string{"One issue walks to done", "A second change rates its plan", "Third piece merges after its retro", "Fourth job refused unrated",
@@ -576,19 +501,6 @@ func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteReques
 	return status, string(body)
 }
 
-func (r *stepRecordsRig) review(state string, next phase.Phase) {
-	r.t.Helper()
-	c := r.worker(claim.RoleReviewer)
-	c.take()
-	c.endTurn()
-	if state == "APPROVED" {
-		r.approve(c, r.number)
-	} else {
-		r.publishReview(r.number, state)
-	}
-	r.waitPhase(next)
-}
-
 func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
 	r.t.Helper()
 	r.approveAt(reviewer, number, stepRecordsHead)
@@ -605,26 +517,6 @@ func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head stri
 	if submitted.Head != head {
 		r.t.Fatalf("the daemon posted the reviewer's approval of %s#%d at %s, want %s", repository, number, submitted.Head, head)
 	}
-}
-
-func (r *stepRecordsRig) publishReview(number int, state string) {
-	t := r.t
-	t.Helper()
-	r.reviews++
-	repository := r.githubRepository
-	if repository == "" {
-		repository = liveRepo
-	}
-	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
-		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": stepRecordsPerson, "body": "round " + strconv.Itoa(r.reviews),
-		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
-	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 func (r *stepRecordsRig) accept() {
@@ -649,19 +541,6 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 		return into != "" && into != phase.Accepting
 	})
 	return into
-}
-
-func (r *stepRecordsRig) merge() {
-	r.t.Helper()
-	r.awaitLaunch(r.token(claim.RoleMerger))
-	number, head := r.number, stepRecordsHead
-	if r.github.servedRepository() != nil {
-		number, head = r.github.mergedServed(claim.IssueBranch(r.key))
-	} else {
-		r.github.merged(r.number)
-	}
-	r.publishMergeOf(number, r.key, head, "main")
-	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
 func (r *stepRecordsRig) waitPhase(want phase.Phase) {
@@ -1739,70 +1618,6 @@ type stepRecordsPull struct {
 
 var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 
-func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
-	t.Helper()
-	g := &stepRecordsGitHub{t: t}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if g.reviews.serve(w, r) {
-			return
-		}
-		if repository := g.servedRepository(); repository != nil && (g.servedPullRead(w, r, repository) || repository.Handler(w, r)) {
-			return
-		}
-		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
-		answer, known := "", false
-		if number, err := strconv.Atoi(strings.TrimPrefix(rest, "/pulls/")); err == nil && strings.HasPrefix(rest, "/pulls/") {
-			answer, known = g.pullRequest(number)
-		}
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"):
-			n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"))
-			linked, known := g.pullRequest(n)
-			if err != nil || !known || !g.inRepository(n, linkedDeploy) {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-				return
-			}
-			_, _ = io.WriteString(w, linked)
-		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
-			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.Count(r.URL.Path, "/") == 3:
-			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
-			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
-		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
-			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
-			g.mu.Lock()
-			var head string
-			if i := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch }); i >= 0 {
-				head = cmp.Or(g.pulls[i].head, stepRecordsHead)
-			}
-			g.mu.Unlock()
-			if head == "" {
-				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
-		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{}`)
-		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(r.URL.Query().Get("state") == "open"), ","))
-		case r.Method == http.MethodGet && isRepository && known:
-			_, _ = io.WriteString(w, answer)
-		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
-			_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
-		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
-			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-		}
-	}})
-	return g
-}
-
 func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1813,76 +1628,6 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.repository
-}
-
-func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
-	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
-	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
-		return false
-	}
-	if _, err := strconv.Atoi(strings.TrimPrefix(rest, "/")); rest != "" && err != nil {
-		return false
-	}
-	recorded := httptest.NewRecorder()
-	repository.Handler(recorded, r)
-	if recorded.Code != http.StatusOK {
-		w.WriteHeader(recorded.Code)
-		_, _ = w.Write(recorded.Body.Bytes())
-		return true
-	}
-	var answer any
-	if err := json.Unmarshal(recorded.Body.Bytes(), &answer); err != nil {
-		g.t.Errorf("decode the served repository's pull requests %s: %v", recorded.Body, err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return true
-	}
-	pulls, listed := answer.([]any)
-	if !listed {
-		pulls = []any{answer}
-	}
-	g.mu.Lock()
-	merges := maps.Clone(g.servedMerges)
-	g.mu.Unlock()
-	mergeOf := func(each any) (string, bool) {
-		pull, _ := each.(map[string]any)
-		number, _ := pull["number"].(float64)
-		sha, merged := merges[int(number)]
-		return sha, merged
-	}
-	if listed && cmp.Or(r.URL.Query().Get("state"), "open") == "open" {
-		pulls = slices.DeleteFunc(pulls, func(each any) bool {
-			_, merged := mergeOf(each)
-			return merged
-		})
-		answer = pulls
-	}
-	for _, each := range pulls {
-		pull, ok := each.(map[string]any)
-		if !ok {
-			continue
-		}
-		if sha, merged := mergeOf(pull); merged {
-			pull["state"], pull["merge_commit_sha"] = "closed", sha
-			if _, read := pull["merged"]; read {
-				pull["merged"] = true
-			}
-		}
-		pull["mergeable"], pull["mergeable_state"] = true, "unknown"
-		if pull["state"] == "open" {
-			pull["mergeable_state"] = "clean"
-		}
-		if _, ok := pull["updated_at"]; !ok {
-			pull["updated_at"] = stepRecordsPullUpdated.Format(time.RFC3339)
-		}
-	}
-	body, err := json.Marshal(answer)
-	if err != nil {
-		g.t.Errorf("encode the served repository's pull requests: %v", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return true
-	}
-	_, _ = w.Write(body)
-	return true
 }
 
 func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {

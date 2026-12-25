@@ -87,8 +87,6 @@
 ["TestExchangeAudienceNeedsAgentSecrets"]	300
 ["TestFactScopeDefaultsToTreeAndRefusesUnknownValues"]	300
 ["TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp"]	300
-["TestGitHubGraphQLShareRefuses"]	300
-["TestGitHubGraphQLShareTakesAShareOfAWhole"]	300
 ["TestHashExperimentRefusesWeightsOutsideBothClientsRange"]	300
 ["TestHashExperimentRequiresAnIssueUnit"]	300
 ["TestHashExperimentRequiresUTCWholeSecondStart"]	300
