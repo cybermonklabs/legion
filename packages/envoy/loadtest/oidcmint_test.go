@@ -358,8 +358,9 @@ func healthyAt(t *testing.T, what string, p *cmdtest.Process, base string) map[s
 
 func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRest(t *testing.T) {
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Target: "../cmd/listener"})
+	armed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Target: "../cmd/listener", Flags: []string{"-ldflags", "-X main.identityGiveUpBuild=none"}})
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject, testStrangerSubject)
-	listener, port := startCopysListener(t, "the copy's listener", binary, issuer, testDispatchSubject+","+testRunnerSubject)
+	listener, port := startCopysListener(t, "the copy's listener", armed, issuer, testDispatchSubject+","+testRunnerSubject)
 	strandedIssuer := "http://" + testport.Refused(t)
 	stranded, strandedPort := startCopysListener(t, "the listener given an unreachable issuer", binary, strandedIssuer, testDispatchSubject)
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
@@ -367,7 +368,7 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 
 	send := func(token string) (int, string) {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodPost, base+"/v1/messages/send", strings.NewReader(identityProbeBody))
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/messages/send", strings.NewReader(identityProbeBody))
 		if err != nil {
 			t.Fatal(err)
 		}

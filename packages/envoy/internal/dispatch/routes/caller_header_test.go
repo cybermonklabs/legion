@@ -271,6 +271,7 @@ var tableRowTakes = map[string][]string{
 	"any":     {credentialCookie, credentialPersonal, credentialShared, credentialCut, credentialSession},
 	"bearer":  {credentialPersonal, credentialShared, credentialCut, credentialSession},
 	"browser": {credentialCookie},
+	"sign-in": {credentialCookie},
 	"public":  nil,
 }
 
@@ -598,16 +599,6 @@ func (rig *callerRig) readWithLine(t *testing.T, logged *logBuffer, credential c
 	return response, accesslogtest.Timings(t, line)[1]
 }
 
-// An issue's comment list that a person's token read is answered to another person's token, with
-// no change between, from the kept answer (list_answers.go), which holds the list's bytes and no
-// caller: the second answer names the second person, not the first. That the second read was
-// answered from the kept answer is read off the two access-log lines: the kept answer is written
-// once the list's validator is read and reads no comment, so the second read sends fewer
-// statements (db_calls) than the first, which built the list. Each token is used once before, on
-// GET /api/v2/me, so the two reads resolve their callers alike. The count of answers the cache
-// wrote (listAnswerCache.answered) is the api package's own and no route of it answers it, so this
-// package reads the line.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog), whose access-log lines count each read's statements.
 func TestAKeptCommentListAnswerNamesEachRequestsOwnCaller(t *testing.T) {
 	rig := newCallerRig(t)
@@ -628,29 +619,41 @@ func TestAKeptCommentListAnswerNamesEachRequestsOwnCaller(t *testing.T) {
 	readers := []callerCredential{
 		rig.withMe(t, bearer("alice's personal token", rig.personalToken(t, alice, "kept-list", "person"))),
 		rig.withMe(t, bearer("bob's personal token", rig.personalToken(t, bob, "kept-list", "person"))),
+		rig.withMe(t, bearer("alice's approving token", rig.personalToken(t, alice, "kept-list-approve", "person", "approve"))),
 	}
-	if reflect.DeepEqual(readers[0].me, readers[1].me) {
-		t.Fatalf("GET /api/v2/me answers alice's and bob's tokens alike, %v", readers[0].me)
+	for index, one := range readers {
+		for _, other := range readers[index+1:] {
+			if reflect.DeepEqual(one.me, other.me) {
+				t.Fatalf("GET /api/v2/me answers %s and %s alike, %v", one.name, other.name, one.me)
+			}
+		}
 	}
 
 	path := "/api/v1/issues/" + issue.Key + "/comments"
-	first, built := rig.readWithLine(t, logged, readers[0], path)
-	second, kept := rig.readWithLine(t, logged, readers[1], path)
-	for index, response := range []*httptest.ResponseRecorder{first, second} {
+	var first *httptest.ResponseRecorder
+	var built [2]int64
+	for _, index := range []int{0, 1, 2, 0, 1, 2} {
+		reader := readers[index]
+		response, statements := rig.readWithLine(t, logged, reader, path)
 		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s with %s answered %d %s, want 200", path, readers[index].name, response.Code, response.Body.String())
+			t.Fatalf("GET %s with %s answered %d %s, want 200", path, reader.name, response.Code, response.Body.String())
 		}
-	}
-	if !bytes.Equal(first.Body.Bytes(), second.Body.Bytes()) || first.Header().Get("ETag") == "" || first.Header().Get("ETag") != second.Header().Get("ETag") {
-		t.Fatalf("the two reads of one list with no change between answered %s under %q and %s under %q, want one answer under one ETag",
-			first.Body.String(), first.Header().Get("ETag"), second.Body.String(), second.Header().Get("ETag"))
-	}
-	if kept >= built {
-		t.Fatalf("the second read sent %d statements and the first, which built the list, %d: the second was not answered from the kept answer", kept, built)
-	}
-	for index, response := range []*httptest.ResponseRecorder{first, second} {
-		if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), readers[index].me); problem != "" {
-			t.Errorf("the read of the comment list with %s (sending %d statements): %s", readers[index].name, []int64{built, kept}[index], problem)
+		if first == nil {
+			first = response
+		}
+		if !bytes.Equal(first.Body.Bytes(), response.Body.Bytes()) || response.Header().Get("ETag") == "" {
+			t.Fatalf("GET %s with %s answered %s under %q, want the unchanged list and a validator",
+				path, reader.name, response.Body.String(), response.Header().Get("ETag"))
+		}
+		owner := index % 2
+		if built[owner] == 0 {
+			built[owner] = statements
+		} else if statements >= built[owner] {
+			t.Fatalf("GET %s with %s sent %d statements after the reader's first read sent %d: the repeat was not answered from the kept answer",
+				path, reader.name, statements, built[owner])
+		}
+		if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), reader.me); problem != "" {
+			t.Errorf("the read of the comment list with %s (sending %d statements): %s", reader.name, statements, problem)
 		}
 	}
 }

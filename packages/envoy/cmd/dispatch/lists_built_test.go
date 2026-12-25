@@ -90,9 +90,13 @@ func (s *builtServer) brokerCredential(name, token string, answer ciphertoken.In
 	}}
 }
 
-func (p *dispatchProcess) personalToken(t *testing.T, login string) string {
+func (p *dispatchProcess) personalToken(t *testing.T, login string, scopes ...string) string {
 	t.Helper()
-	answer := p.send(t, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"lists-built","scopes":["person"]}`, asUser(login))
+	body, err := json.Marshal(map[string]any{"name": "lists-built", "scopes": scopes})
+	if err != nil {
+		t.Fatalf("encode %s's token request: %v", login, err)
+	}
+	answer := p.send(t, http.MethodPost, "/api/v1/me/agent-tokens", string(body), asUser(login))
 	var minted struct {
 		Token string `json:"token"`
 	}
@@ -126,22 +130,6 @@ func requireCallersApart(t *testing.T, credentials ...builtCredential) {
 	}
 }
 
-// TestEachAnswerNamesItsCallerOnABuiltServer holds c-identity (dispatch://INFRA-7293, R2) on the
-// server this tree builds. The read the command lines make first, GET /api/v1/issues/{key}, is
-// sent once with each of three credentials - a person's personal token, the deployment's shared
-// token and a broker token with a cut - and each answer's Dispatch-Caller, an RFC 9651
-// Dictionary, holds GET /api/v2/me's identity and cut for the same credential, member by member
-// (callerheadertest.Difference): the caller's identity and, for the token with a cut, its effective
-// cut. The three name three different callers, so a header naming another's fails.
-//
-// Then one issue's comment list is read twice with no change between, first with alice's
-// personal token and then with bob's. The second is answered from the answer the server kept
-// (api/list_answers.go), which this test reads off the process itself: the two access-log lines'
-// db_calls, since the kept answer is written once the list's validator is read and reads no
-// comment, so the second read sends fewer statements than the first, which built the list. The
-// base build exposes no count of kept answers, so the line is the fact read. Each answer names
-// its own reader, and the second does not name alice, whose me differs from bob's: a header kept
-// with the list's bytes would.
 func TestEachAnswerNamesItsCallerOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	server := startBuiltServer(t)
@@ -159,7 +147,7 @@ func TestEachAnswerNamesItsCallerOnABuiltServer(t *testing.T) {
 	}
 	cutAnswer.AsOf = cut.Format(time.RFC3339Nano)
 
-	alice := server.withMe(t, bearerCredential("alice's personal token", server.process.personalToken(t, dispatchTestLogin)))
+	alice := server.withMe(t, bearerCredential("alice's personal token", server.process.personalToken(t, dispatchTestLogin, "person")))
 	credentials := []builtCredential{
 		alice,
 		server.withMe(t, bearerCredential("the shared token", dispatchTestAgentToken)),
@@ -179,31 +167,37 @@ func TestEachAnswerNamesItsCallerOnABuiltServer(t *testing.T) {
 		}
 	}
 
-	bob := server.withMe(t, bearerCredential("bob's personal token", server.process.personalToken(t, "bob")))
-	readers := []builtCredential{alice, bob}
+	bob := server.withMe(t, bearerCredential("bob's personal token", server.process.personalToken(t, "bob", "person")))
+	approver := server.withMe(t, bearerCredential("alice's approving token", server.process.personalToken(t, dispatchTestLogin, "person", "approve")))
+	readers := []builtCredential{alice, bob, approver}
 	requireCallersApart(t, readers...)
 	path := "/api/v1/issues/" + issue + "/comments"
-	first := server.read(t, alice, path)
-	second := server.read(t, bob, path)
-	for index, answer := range []builtAnswer{first, second} {
+	var first *builtAnswer
+	var built [2]int64
+	for _, index := range []int{0, 1, 2, 0, 1, 2} {
+		reader := readers[index]
+		answer := server.read(t, reader, path)
 		if answer.status != http.StatusOK {
-			t.Fatalf("GET %s with %s answered %s, want 200", path, readers[index].name, answer)
+			t.Fatalf("GET %s with %s answered %s, want 200", path, reader.name, answer)
 		}
-	}
-	if string(first.body) != string(second.body) || first.header.Get("ETag") == "" || first.header.Get("ETag") != second.header.Get("ETag") {
-		t.Fatalf("the two reads of one list with no change between answered %s under %q and %s under %q, want one answer under one ETag",
-			first.body, first.header.Get("ETag"), second.body, second.header.Get("ETag"))
-	}
-	built, builtLine := server.statements(t, first)
-	kept, keptLine := server.statements(t, second)
-	t.Logf("GET %s sent %d statements with %s, which built the list, and %d with %s; their access-log lines:\n%s\n%s",
-		path, built, alice.name, kept, bob.name, builtLine, keptLine)
-	if kept >= built {
-		t.Fatalf("the second read sent %d statements and the first, which built the list, %d: the second was not answered from the kept answer", kept, built)
-	}
-	for index, answer := range []builtAnswer{first, second} {
-		if problem := callerheadertest.Difference(answer.header.Values(callerheadertest.Header), readers[index].me); problem != "" {
-			t.Errorf("the read of the comment list with %s (sending %d statements): %s", readers[index].name, []int64{built, kept}[index], problem)
+		if first == nil {
+			first = &answer
+		}
+		if string(first.body) != string(answer.body) || answer.header.Get("ETag") == "" {
+			t.Fatalf("GET %s with %s answered %s under %q, want the unchanged list and a validator",
+				path, reader.name, answer.body, answer.header.Get("ETag"))
+		}
+		statements, line := server.statements(t, answer)
+		t.Logf("GET %s with %s sent %d statements: %s", path, reader.name, statements, line)
+		owner := index % 2
+		if built[owner] == 0 {
+			built[owner] = statements
+		} else if statements >= built[owner] {
+			t.Fatalf("GET %s with %s sent %d statements after the reader's first read sent %d: the repeat was not answered from the kept answer",
+				path, reader.name, statements, built[owner])
+		}
+		if problem := callerheadertest.Difference(answer.header.Values(callerheadertest.Header), reader.me); problem != "" {
+			t.Errorf("the read of the comment list with %s (sending %d statements): %s", reader.name, statements, problem)
 		}
 	}
 }

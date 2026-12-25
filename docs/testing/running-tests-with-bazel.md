@@ -102,6 +102,9 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
+After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
+Work the test starts in other goroutines or processes can continue during those waits without being counted.
+The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
