@@ -117,35 +117,31 @@ func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
 	const query = "RCOND-1 -slate"
 	const excludedTitle, excludedSpec = "Slate roster", "Check the slate each morning."
 	const literalTitle, literalSpec = "Harbour inventory", "The inventory refers to RCOND-1."
-	const meaningTitle, meaningSpec = "Coastal duties", "The keeper records each visit."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		query: queryVector(),
 		issueEmbeddingText(excludedTitle, excludedSpec): angledVector(0.9, 2),
 		issueEmbeddingText(literalTitle, literalSpec):   angledVector(0.85, 3),
-		issueEmbeddingText(meaningTitle, meaningSpec):   angledVector(0.8, 4),
 	}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
-	excluded := createInteractionIssue(t, handler, "RCOND", excludedTitle, excludedSpec).Key
+	createInteractionIssue(t, handler, "RCOND", excludedTitle, excludedSpec)
 	literal := createInteractionIssue(t, handler, "RLIT", literalTitle, literalSpec).Key
-	meaning := createInteractionIssue(t, handler, "RMEAN", meaningTitle, meaningSpec).Key
 	processAllPending(t, database, embedder)
 	lookup := url.Values{"q": {query}, "kind": {"issue"}}.Encode()
-	control := searchResponse(t, handler, lookup)
-	if control.Degraded != "" || control.Query.Broadened || len(control.Results) != 3 ||
-		control.Results[0].ID != literal || control.Results[1].ID != excluded || control.Results[2].ID != meaning {
-		t.Fatalf("fixture must find the named issue by meaning without giving it the lead: %+v", control)
-	}
-
+	var sent []rerank.Input
 	served.deps.SearchReranking = SearchReranking{
 		Timeout: time.Second,
-		Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
-			return []int{0, 2, 1}, nil
+		Client: rerankForTest(func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+			sent = slices.Clone(inputs)
+			return []int{0}, nil
 		}),
 	}
 	got := searchResponse(t, handler, lookup)
-	if got.RerankFallback != "" || len(got.Results) != 3 ||
-		got.Results[0].ID != literal || got.Results[1].ID != meaning || got.Results[2].ID != excluded {
-		t.Fatalf("a named meaning hit must keep its reranked position when its text fails the exclusion: %+v", got)
+	if got.Degraded != "" || got.Query.Broadened || got.RerankFallback != "" ||
+		len(got.Results) != 1 || got.Results[0].ID != literal {
+		t.Fatalf("want only the issue that meets the exclusion, got %+v", got)
+	}
+	if len(sent) != 1 || sent[0].OwnerKey != literal {
+		t.Fatalf("provider received %+v; want only %s after applying the exclusion", sent, literal)
 	}
 }
 
