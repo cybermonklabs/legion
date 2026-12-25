@@ -254,7 +254,7 @@ func (g *rig) childStart(generation uint64, marker string, files map[string]stri
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
 		Argv: append([]string{self}, reentry(g.t, "TestLauncherChild")...),
-		Env: []string{launcherChildEnv + "=1", "TEST_TIMEOUT=", "LEGION_LAUNCHER_MARKER=" + marker,
+		Env: []string{launcherChildEnv + "=1", "LEGION_LAUNCHER_MARKER=" + marker,
 			"LEGION_WORKSPACE=" + filepath.Join(g.t.TempDir(), "workspace"),
 			"ENVOY_TOKEN_FILE=" + filepath.Join(dir, "ENVOY_TOKEN"),
 			"LEGION_LAUNCHER_SOCKET=" + filepath.Join(dir, ompsessions.SocketName)},

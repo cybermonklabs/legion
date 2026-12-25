@@ -291,14 +291,17 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		t.Fatalf("make the rig's scratch directory: %v", err)
 	}
-	script += "export TMPDIR=" + shellQuote(scratch) + "\nunset TEST_TIMEOUT\n"
-	timeout := time.Duration(0)
+	script += "export TMPDIR=" + shellQuote(scratch) + "\n"
+	script += "unset TEST_TIMEOUT\n"
+	left := "left=" + strconv.Itoa(int((testwait.DefaultSpan+testwait.Margin)/time.Second)) + "\n"
 	if deadline, bounded := t.Deadline(); bounded {
-		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
+		end := deadline.Add(-replySpare)
+		script += idleRigDeadlineVariable + "=" + shellQuote(end.UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
-		timeout = max(time.Until(deadline).Truncate(time.Second), time.Second)
+		left = "left=$((" + strconv.FormatInt(end.Unix(), 10) + " - $(date +%s)))\n"
 	}
-	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=" + timeout.String() + " -test.count=1 \"$@\"\n"
+	script += left + "[ \"$left\" -ge 1 ] || left=1\n"
+	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=${left}s -test.count=1 \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the rig's legion stand-in: %v", err)
 	}
