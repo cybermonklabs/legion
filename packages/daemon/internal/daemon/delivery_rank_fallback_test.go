@@ -141,8 +141,8 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	if !slices.Equal(holders, []string{"RANK-3"}) {
 		t.Fatalf("slot holders after the no-route read = %v, want [RANK-3], the first issue of the order before the reader release", holders)
 	}
-	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
-		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
+	if got, want := rankLineWaiting(t, w), []string{"RANK-3", "RANK-2", "RANK-1"}; !slices.Equal(got, want) {
+		t.Fatalf("waiting line = %v, want %v: priority first, then board rank, the root that took the slot at its head", got, want)
 	}
 	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})

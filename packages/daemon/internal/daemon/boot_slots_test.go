@@ -140,8 +140,8 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	if len(first.owed) != 1 || first.owed[0].Issue != child {
 		t.Fatalf("the starts owed after the first boot = %#v, want the resumed child's alone", first.owed)
 	}
-	if !reflect.DeepEqual(first.waiting, []string{child}) {
-		t.Fatalf("admission.waiting after the first boot = %#v, want the child whose start waits", first.waiting)
+	if !reflect.DeepEqual(first.waiting, []string{root, child}) {
+		t.Fatalf("admission.waiting after the first boot = %#v, want the root whose first phase starts as soon as its tree runs, with no design gate before it, and the child whose start waits", first.waiting)
 	}
 	if got := deliverableStarts(t, pool, child); got != 1 {
 		t.Fatalf("the child holds %d start rows carrying a task after the first boot, want one", got)
@@ -313,8 +313,8 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	if len(working) <= 2 {
 		t.Fatalf("the first boot left %d slot holders, want it above the cap of 2: the surplus is the migration's and drains as issues finish", len(working))
 	}
-	if waiting := readBootAdmission(t, pool).waiting; !reflect.DeepEqual(waiting, []string{queued}) {
-		t.Fatalf("admission.waiting after the first boot = %v, want the root that never ran", waiting)
+	if waiting := readBootAdmission(t, pool).waiting; !reflect.DeepEqual(waiting, []string{spec, queued}) {
+		t.Fatalf("admission.waiting after the first boot = %v, want the root whose first phase starts as soon as its tree runs, with no design gate before it, and the root that never ran", waiting)
 	}
 
 	finish(t, pool, records, heldReady)
