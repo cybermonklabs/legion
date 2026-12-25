@@ -273,8 +273,12 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			t.Run(route.label, func(t *testing.T) {
 				row := hidden[index]
 				for _, caller := range callers {
-					proof.pair(t, "agent", "a row access's read of the credential does not admit", route, caller,
+					missing, unseen, _, _, _ := proof.pairAnswers(t, "agent", "a row access's read of the credential does not admit", route, caller,
 						row.id, row.etag, route.bodyFor(t, caller), unreadableKeyAuto, !route.needsPerson())
+					if route.needsPerson() {
+						missing.require(t, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+						unseen.require(t, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+					}
 				}
 			})
 		}
@@ -926,9 +930,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			missing := proof.writeKeyed(t, route, approveOnly, unreadableMissingID, "", key("missing"), body)
 			unseen := proof.writeKeyed(t, route, approveOnly, id, "", key("row"), body)
 			requireUnreadableSame(t, route, approveOnly, c.what, missing, unseen, id)
-			if c.keyed || route.version() == "v1" {
-				requireUnreadableMissing(t, route, approveOnly, c.what, missing)
-			}
+			requireUnreadableMissing(t, route, approveOnly, c.what, missing)
 			requireUnreadableKeyHeaders(t, route, approveOnly, c.what, missing, unseen, key("missing"), key("row"))
 			lines.Write(unreadableLine(t, route.name()+" ("+c.what+")", route, approveOnly, unseen, id))
 		}
