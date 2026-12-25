@@ -49,7 +49,18 @@ type buildPlan struct {
 	BaseFiles     map[string]string `json:"base_files"`
 	TargetsSHA256 string            `json:"targets_sha256"`
 	Targets       []buildTarget     `json:"targets"`
+	Dropped       []buildDropped    `json:"dropped"`
 	Parts         []buildPlanPart   `json:"parts"`
+}
+
+const (
+	droppedManual       = "manual"
+	droppedIncompatible = "incompatible"
+)
+
+type buildDropped struct {
+	Label  string `json:"label"`
+	Reason string `json:"reason"`
 }
 
 type buildTarget struct {
@@ -244,15 +255,37 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 		return fmt.Sprintf("the plan's base is %s, not the staging's %s", p.Base, s.BaseSHA)
 	case targetsSHA256(labels) != p.TargetsSHA256:
 		return "the plan's list does not have its SHA-256"
-	case len(p.Parts) != parts:
-		return fmt.Sprintf("the plan splits the list into %d parts, not %d", len(p.Parts), parts)
+	case len(p.Parts) != parts && len(p.Parts) != parts+1:
+		return fmt.Sprintf("the plan splits the list into %d parts, not %d and at most one Arm part", len(p.Parts), parts)
 	case !slices.Equal(p.BazelOptions, settings.BazelOptions):
 		return fmt.Sprintf("the plan's Bazel options %q are not the settings' %q", p.BazelOptions, settings.BazelOptions)
+	}
+	listed := map[string]bool{}
+	for _, target := range p.Targets {
+		listed[target.Label] = true
+	}
+	dropped := map[string]bool{}
+	for _, d := range p.Dropped {
+		switch {
+		case d.Reason != droppedManual && d.Reason != droppedIncompatible:
+			return fmt.Sprintf("the plan drops target %s for the reason %q", d.Label, d.Reason)
+		case listed[d.Label]:
+			return fmt.Sprintf("the plan both lists and drops target %s", d.Label)
+		case dropped[d.Label]:
+			return fmt.Sprintf("the plan drops target %s twice", d.Label)
+		}
+		dropped[d.Label] = true
 	}
 	seen := map[string]int{}
 	for i, part := range p.Parts {
 		if part.Part != i+1 {
 			return fmt.Sprintf("the plan's part %d is numbered %d", i+1, part.Part)
+		}
+		if want := map[bool]string{true: "amd64", false: "arm64"}[i < parts]; part.Arch != want {
+			return fmt.Sprintf("the plan's part %d runs on %s, not %s", part.Part, part.Arch, want)
+		}
+		if i == parts && len(part.Targets) == 0 {
+			return "the plan has an Arm part with no target"
 		}
 		for _, l := range part.Targets {
 			seen[l]++
@@ -299,6 +332,18 @@ type bepTargetEvent struct {
 	Aborted *struct {
 		Reason string `json:"reason"`
 	} `json:"aborted"`
+	Finished *struct {
+		ExitCode struct {
+			Code int `json:"code"`
+		} `json:"exitCode"`
+	} `json:"finished"`
+	LastMessage bool `json:"lastMessage"`
+}
+
+type bepRun struct {
+	finished    bool
+	exit        int
+	lastMessage bool
 }
 
 type bepTarget struct {
@@ -312,7 +357,7 @@ func (b bepTarget) result(test bool) buildTargetResult {
 		return buildTargetFailed
 	case b.aborted:
 		return buildTargetBlocked
-	case b.passedSummary:
+	case b.passedSummary && b.built:
 		return buildTargetPassed
 	case b.built && !test:
 		return buildTargetPassed
@@ -320,8 +365,9 @@ func (b bepTarget) result(test bool) buildTargetResult {
 	return 0
 }
 
-func bepTargetResults(data []byte) (map[string]bepTarget, error) {
+func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 	results := map[string]bepTarget{}
+	var run bepRun
 	edit := func(label string, f func(*bepTarget)) {
 		label = strings.TrimPrefix(label, "@@")
 		t := results[label]
@@ -337,8 +383,12 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 		}
 		var e bepTargetEvent
 		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("a BEP event does not decode: %w", err)
+			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
 		}
+		if e.Finished != nil {
+			run.finished, run.exit = true, e.Finished.ExitCode.Code
+		}
+		run.lastMessage = run.lastMessage || e.LastMessage
 		switch {
 		case e.Aborted != nil && e.ID.TargetCompleted != nil:
 			edit(e.ID.TargetCompleted.Label, func(t *bepTarget) { t.aborted = true })
@@ -364,7 +414,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, error) {
 			})
 		}
 	}
-	return results, sc.Err()
+	return results, run, sc.Err()
 }
 
 type buildPartOutcome struct {
@@ -405,9 +455,19 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	if err != nil {
 		return buildPartOutcome{}, fmt.Sprintf("part %d's group.exit is %q", part.Part, fields[0])
 	}
-	results, err := bepTargetResults(objects[BuildBEPObject])
+	results, run, err := bepTargetResults(objects[BuildBEPObject])
 	if err != nil {
 		return buildPartOutcome{}, fmt.Sprintf("part %d: %v", part.Part, err)
+	}
+	if len(want) > 0 {
+		switch {
+		case !run.finished:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no buildFinished event: the build did not end", part.Part)
+		case !run.lastMessage:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP never reached its last message", part.Part)
+		case run.exit != exit:
+			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ended with exit %d, and its group.exit is %d", part.Part, run.exit, exit)
+		}
 	}
 	planned := map[string]bool{}
 	for _, target := range p.Targets {
@@ -450,16 +510,7 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	}
 	if len(out.failed) > 0 {
 		if data, ok := objects[BuildFailedObject]; ok {
-			out.evidence = DecodeFailedTargets(data)
-			if file := out.evidence.File; file != nil && !file.TargetsOnly {
-				for _, label := range out.failed {
-					if results[label].result(tests[label]) == buildTargetFailed &&
-						!slices.ContainsFunc(file.Targets, func(target FailedTarget) bool { return target.Label == label }) {
-						out.evidence = FailedTargetEvidence{DecodeError: fmt.Errorf("the part's failed-target file does not account for %s", label)}
-						break
-					}
-				}
-			}
+			out.evidence = checkPartFailedTargets(data, out.failed, results, tests)
 		} else {
 			const reason = "the part stored no failed-target file"
 			file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Reason: reason, Infrastructure: reason}
@@ -474,6 +525,33 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 		}
 	}
 	return out, ""
+}
+
+func checkPartFailedTargets(data []byte, failed []string, results map[string]bepTarget, tests map[string]bool) FailedTargetEvidence {
+	evidence := DecodeFailedTargets(data)
+	if evidence.File == nil {
+		return evidence
+	}
+	unreported := make(map[string]bool, len(failed))
+	for _, label := range failed {
+		if results[label].result(tests[label]) == buildTargetFailed {
+			unreported[label] = true
+		}
+	}
+	for _, target := range evidence.File.Targets {
+		if !unreported[target.Label] {
+			return FailedTargetEvidence{DecodeError: fmt.Errorf("the part's failed-target file lists an unexpected or repeated target %s", target.Label)}
+		}
+		delete(unreported, target.Label)
+	}
+	if !evidence.File.TargetsOnly {
+		for _, label := range failed {
+			if unreported[label] {
+				return FailedTargetEvidence{DecodeError: fmt.Errorf("the part's failed-target file does not account for %s", label)}
+			}
+		}
+	}
+	return evidence
 }
 
 func mapsEqual(a, b map[string]string) bool {

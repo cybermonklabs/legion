@@ -14,7 +14,12 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 	own := func(t *testing.T) (*buildRig, string) {
 		r := newBuildRig(t)
 		r.read()
-		return r, r.jobsOf(BuildRolePlan)[0]
+		// The name the API server gave the plan Job, which a delete names.
+		return r, r.jobName(r.jobsOf(BuildRolePlan)[0])
+	}
+	uidOf := func(r *buildRig, name string) string {
+		job, _, _ := r.mgr.GetJob(ctx, name)
+		return job.UID
 	}
 	refused := func(t *testing.T, r *buildRig, name string, err error) {
 		t.Helper()
@@ -25,14 +30,14 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 			t.Fatalf("a refused delete reached the API server: %v", r.mgr.deletes)
 		}
 		refusals := r.jr.kinds(BuildRefusal)
-		if len(refusals) != 1 || refusals[0].Job != name {
+		if len(refusals) != 1 || refusals[0].Name != name {
 			t.Fatalf("refusals %+v, want one record naming %s", refusals, name)
 		}
 	}
 	t.Run("own_job_deleted", func(t *testing.T) {
 		t.Parallel()
 		r, name := own(t)
-		uid := r.jobUID(name)
+		uid := uidOf(r, name)
 		if err := r.tester.DeleteOwnJob(ctx, r.s.Repo, name); err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +51,7 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 	t.Run("own_job_cancelled", func(t *testing.T) {
 		t.Parallel()
 		r, name := own(t)
-		uid := r.jobUID(name)
+		uid := uidOf(r, name)
 		r.now = r.now.Add(61 * r.tester.Settings.AdmitLimit / 60)
 		wantNoResult(t, r.read(), "not admitted")
 		if len(r.mgr.deletes) != 1 || r.mgr.deletes[0] != name+"/"+uid {
@@ -61,6 +66,13 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 		if r.jr.kinds(BuildRefusal)[0].Labels["legion-remote-test/run"] != "x" {
 			t.Fatal("the refusal does not record the Job's labels")
 		}
+	})
+	t.Run("job_named_like_the_run_key_refused", func(t *testing.T) {
+		t.Parallel()
+		r, _ := own(t)
+		run := r.jobsOf(BuildRolePlan)[0]
+		r.mgr.put(BuildJob{Name: run, UID: "uid-other-sender", Labels: map[string]string{rigLabel: r.token(run)}})
+		refused(t, r, run, r.tester.DeleteOwnJob(ctx, r.s.Repo, run))
 	})
 	t.Run("same_name_other_uid_refused", func(t *testing.T) {
 		t.Parallel()

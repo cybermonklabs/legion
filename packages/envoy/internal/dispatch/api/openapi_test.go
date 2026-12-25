@@ -695,3 +695,50 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 		}
 	})
 }
+
+// A push's base_runs names a GitHub run and attempt, both required since the cause reader shipped.
+// A client built against that schema refuses an item without the two numbers, so the build
+// tester's staging and push pair, which is another fact, rides in build.result.base_runs instead.
+func TestTheV2PushBaseRunsStayRunAndAttemptAndBuildBasesRideInTheBuildResult(t *testing.T) {
+	t.Parallel()
+	tree, _ := readOpenAPITreeOf(t, apiV2)
+	root, _ := tree.(map[string]any)
+	resolve := func(schema map[string]any) map[string]any {
+		for {
+			reference, names := schema["$ref"].(string)
+			if !names {
+				return schema
+			}
+			schema = openAPIAt(root, "components", "schemas", strings.TrimPrefix(reference, openAPISchemaPrefix))
+		}
+	}
+	members := func(schema map[string]any) []string {
+		properties, _ := schema["properties"].(map[string]any)
+		return slices.Sorted(maps.Keys(properties))
+	}
+	push := openAPIAt(root, "components", "schemas", "MergeBotStagingPushV2")
+	if len(members(push)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of MergeBotStagingPushV2, so this test reads nothing")
+	}
+	base := resolve(openAPIAt(push, "properties", "base_runs", "items"))
+	if got := members(base); !slices.Equal(got, []string{"attempt", "run"}) {
+		t.Errorf("an item of a push's base_runs holds %v, want run and attempt alone", got)
+	}
+	if got := openAPIRequiredOf(t, "an item of a push's base_runs", base); !slices.Equal(got, []string{"attempt", "run"}) {
+		t.Errorf("an item of a push's base_runs requires %v, want run and attempt", got)
+	}
+	result := openAPIAt(resolve(openAPIAt(push, "properties", "build")), "properties", "result")
+	if refs := openAPIAnyOfRefs(result); len(refs) > 0 {
+		result = map[string]any{"$ref": refs[0]}
+	}
+	result = resolve(result)
+	if len(members(result)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of a push's build.result, so this test reads nothing")
+	}
+	if got := members(resolve(openAPIAt(result, "properties", "base_runs", "items"))); !slices.Equal(got, []string{"push", "staging"}) {
+		t.Errorf("an item of build.result.base_runs holds %v, want the staging and push pair of the build tester's journal", got)
+	}
+	if required := openAPIRequiredOf(t, "build.result", result); slices.Contains(required, "base_runs") {
+		t.Errorf("build.result requires base_runs (%v), want a member an older client need not get", required)
+	}
+}

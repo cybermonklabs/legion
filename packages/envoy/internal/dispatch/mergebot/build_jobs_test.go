@@ -1,0 +1,89 @@
+package mergebot
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// TestBuildJobRenderMakesEveryRunNameTheJobs: the route writes its run's name and ref into labels,
+// annotations and other containers' env, and each becomes the dispatched Job's.
+func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
+	t.Parallel()
+	// The route's rendered Job: its pod template's deadline is the route's 10800 seconds, and the
+	// test container keeps the run's store key.
+	template := strings.Replace(string(rigNativeJob), `"spec":{"initContainers"`, `"spec":{"activeDeadlineSeconds":10800,"initContainers"`, 1)
+	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"}`, 1)
+	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour}
+	commit := strings.Repeat("c", 40)
+	raw, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := buildJobsAdmission(raw); err != nil {
+		t.Fatalf("the manager's admission refuses the Job: %v", err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "legion-rt-template-run") || strings.Contains(text, strings.Repeat("f", 40)) {
+		t.Fatalf("the Job keeps the template's run or ref: %s", text)
+	}
+	var job struct {
+		Metadata struct {
+			Name         string            `json:"name"`
+			GenerateName string            `json:"generateName"`
+			Namespace    string            `json:"namespace"`
+			Labels       map[string]string `json:"labels"`
+			Annotations  map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Spec struct {
+			ActiveDeadlineSeconds int64 `json:"activeDeadlineSeconds"`
+			Template              struct {
+				Metadata struct {
+					Labels map[string]string `json:"labels"`
+				} `json:"metadata"`
+				Spec struct {
+					ActiveDeadlineSeconds int64 `json:"activeDeadlineSeconds"`
+					InitContainers        []struct {
+						Env []struct{ Name, Value string } `json:"env"`
+					} `json:"initContainers"`
+					Containers []struct {
+						Name string
+						Env  []struct{ Name, Value string } `json:"env"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		t.Fatal(err)
+	}
+	m := job.Metadata
+	if m.Name != "" || m.GenerateName != "mbb-1-plan-" || job.Spec.Template.Spec.ActiveDeadlineSeconds != 3600 || m.Namespace != "builds" || m.Labels["legion-remote-test/run"] != "mbb-1-plan" || m.Labels["example.invalid/run-token"] != "token" ||
+		m.Annotations["theorem.dev/run"] != "mbb-1-plan" || job.Spec.ActiveDeadlineSeconds != 3600 || job.Spec.Template.Metadata.Labels["legion-remote-test/run"] != "mbb-1-plan" {
+		t.Fatalf("metadata %+v, deadline %d", m, job.Spec.ActiveDeadlineSeconds)
+	}
+	claim := job.Spec.Template.Spec.InitContainers[0].Env
+	if claim[0].Value != "mbb-1-plan" || claim[1].Value != "out/legion/mbb-1-plan/one-shot-claim" {
+		t.Fatalf("the claim container's env %+v", claim)
+	}
+	env := map[string]string{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" || !strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") {
+		t.Fatalf("the test container's env %v", env)
+	}
+	_ = uuid.Nil
+	// A Job deadline above the template's keeps the template's shorter pod deadline.
+	s.Deadline = 4 * time.Hour
+	raw, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := buildJobsAdmission(raw); err != nil || !strings.Contains(string(raw), `"activeDeadlineSeconds":10800`) || !strings.Contains(string(raw), `"activeDeadlineSeconds":14400`) {
+		t.Fatalf("a 4-hour deadline: admission %v, Job %s", err, raw)
+	}
+}

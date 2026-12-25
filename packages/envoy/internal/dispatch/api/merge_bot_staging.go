@@ -55,7 +55,10 @@ type mergeBotBuildRunV2 struct {
 }
 
 type mergeBotBuildJobV2 struct {
+	// Name is the name the API server gave the Job, empty before its create's answer; Run is its
+	// run key: its generateName prefix, its RT_RUN and its objects' directory.
 	Name           string                    `json:"name"`
+	Run            string                    `json:"run"`
 	Role           string                    `json:"role" enum:"plan,part"`
 	Part           int                       `json:"part"`
 	Arch           string                    `json:"arch"`
@@ -81,9 +84,15 @@ type mergeBotBuildPodV2 struct {
 }
 
 type mergeBotBuildResultV2 struct {
-	Outcome    string    `json:"outcome" enum:"passed,failed,none"`
-	Reason     string    `json:"reason"`
-	RecordedAt time.Time `json:"recorded_at"`
+	Outcome    string                   `json:"outcome" enum:"passed,failed,none"`
+	Reason     string                   `json:"reason"`
+	RecordedAt time.Time                `json:"recorded_at"`
+	BaseRuns   []mergeBotBuildBaseRunV2 `json:"base_runs,omitempty"`
+}
+
+type mergeBotBuildBaseRunV2 struct {
+	Staging string `json:"staging"`
+	Push    int    `json:"push"`
 }
 
 type mergeBotRetryPairV2 struct {
@@ -273,10 +282,17 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
 	run := &mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
 	jobs := map[string]int{}
 	pods := map[string]map[string]int{}
+	var cause *mergebot.Cause
 	for _, e := range events {
 		if e.Kind == mergebot.BuildResult {
 			if run.Result == nil {
 				run.Result = &mergeBotBuildResultV2{Outcome: e.Result, Reason: e.Reason, RecordedAt: e.RecordedAt.UTC()}
+			}
+			continue
+		}
+		if e.Kind == mergebot.BuildEvidence && e.Job == "" {
+			if cause == nil {
+				cause = e.Cause
 			}
 			continue
 		}
@@ -288,13 +304,13 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
 			i = len(run.Jobs)
 			jobs[e.Job] = i
 			pods[e.Job] = map[string]int{}
-			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Name: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
+			run.Jobs = append(run.Jobs, mergeBotBuildJobV2{Run: e.Job, Role: e.Role, Part: e.Part, Arch: e.Arch, Token: e.Token, End: "running",
 				Pods: []mergeBotBuildPodV2{}, Objects: []mergebot.BuildObjectRef{}})
 		}
 		j := &run.Jobs[i]
 		switch e.Kind {
 		case mergebot.BuildJobCreated:
-			j.ManagerUID = e.UID
+			j.Name, j.ManagerUID = e.Name, e.UID
 		case mergebot.BuildJobAdmitted:
 			j.Worker = e.Worker
 		case mergebot.BuildJobWorker:
@@ -324,6 +340,11 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent) *mergeBotBuildRunV2 {
 				pods[e.Job][e.Pod.UID] = len(j.Pods)
 				j.Pods = append(j.Pods, pod)
 			}
+		}
+	}
+	if run.Result != nil && cause != nil {
+		for _, ref := range cause.BaseBuilds {
+			run.Result.BaseRuns = append(run.Result.BaseRuns, mergeBotBuildBaseRunV2{Staging: ref.Staging.String(), Push: ref.Push})
 		}
 	}
 	return run

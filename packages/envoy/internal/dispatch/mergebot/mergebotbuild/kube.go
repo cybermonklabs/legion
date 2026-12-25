@@ -32,6 +32,8 @@ type Kube struct {
 	endpoint  Endpoint
 	namespace string
 	client    *http.Client
+	// WorkloadAPIVersion is the served version of Kueue's Workload API, v1beta2 where unset.
+	WorkloadAPIVersion string
 }
 
 // NewKube is a client of the endpoint's API server in namespace, with tokens from tokens.
@@ -139,19 +141,19 @@ func (k *Kube) jobsPath() string {
 
 // CreateJob creates job. A call that sent the Job and got no answer, or an answer that cannot be
 // read, is ErrBuildNoAnswer: the Job may exist.
-func (k *Kube) CreateJob(ctx context.Context, job json.RawMessage) (string, error) {
+func (k *Kube) CreateJob(ctx context.Context, job json.RawMessage) (string, string, error) {
 	var created kubeJob
 	err := k.do(ctx, http.MethodPost, k.jobsPath(), job, &created)
 	var s statusError
 	switch {
-	case err == nil && created.Metadata.UID != "":
-		return created.Metadata.UID, nil
+	case err == nil && created.Metadata.UID != "" && created.Metadata.Name != "":
+		return created.Metadata.Name, created.Metadata.UID, nil
 	case err == nil:
-		return "", fmt.Errorf("%w: the answer gave no UID", mergebot.ErrBuildNoAnswer)
+		return "", "", fmt.Errorf("%w: the answer gave no name or UID", mergebot.ErrBuildNoAnswer)
 	case errors.As(err, &s) && s.code < 500:
-		return "", err
+		return "", "", err
 	default:
-		return "", fmt.Errorf("%w: %v", mergebot.ErrBuildNoAnswer, err)
+		return "", "", fmt.Errorf("%w: %v", mergebot.ErrBuildNoAnswer, err)
 	}
 }
 
@@ -208,7 +210,11 @@ func (k *Kube) Workload(ctx context.Context, uid string) (mergebot.BuildWorkload
 			} `json:"status"`
 		} `json:"items"`
 	}
-	path := "/apis/kueue.x-k8s.io/v1beta1/namespaces/" + url.PathEscape(k.namespace) + "/workloads?labelSelector=" + url.QueryEscape("kueue.x-k8s.io/job-uid="+uid)
+	version := k.WorkloadAPIVersion
+	if version == "" {
+		version = "v1beta2"
+	}
+	path := "/apis/kueue.x-k8s.io/" + url.PathEscape(version) + "/namespaces/" + url.PathEscape(k.namespace) + "/workloads?labelSelector=" + url.QueryEscape("kueue.x-k8s.io/job-uid="+uid)
 	if err := k.do(ctx, http.MethodGet, path, nil, &list); err != nil {
 		return mergebot.BuildWorkload{}, false, err
 	}

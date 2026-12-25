@@ -35,34 +35,60 @@ func newFakeManager() *fakeManager { return &fakeManager{jobs: map[string]*fakeB
 
 func (m *fakeManager) newUID() string { m.uids++; return fmt.Sprintf("uid-manager-%d", m.uids) }
 
-func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func buildJobsAdmission(raw json.RawMessage) error {
 	var job struct {
 		Metadata struct {
-			Name   string            `json:"name"`
-			Labels map[string]string `json:"labels"`
+			Name         string `json:"name"`
+			GenerateName string `json:"generateName"`
+		} `json:"metadata"`
+		Spec struct {
+			ActiveDeadlineSeconds *int64 `json:"activeDeadlineSeconds"`
+			Template              struct {
+				Spec struct {
+					ActiveDeadlineSeconds *int64 `json:"activeDeadlineSeconds"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if job.Metadata.Name != "" || job.Metadata.GenerateName == "" {
+		return errors.New("build-jobs denied request: a build Job's name is the API server's: set metadata.generateName and no metadata.name")
+	}
+	own, pod := job.Spec.ActiveDeadlineSeconds, job.Spec.Template.Spec.ActiveDeadlineSeconds
+	if own == nil || pod == nil || *pod > *own {
+		return errors.New("build-jobs denied request: a build Job's pod template sets activeDeadlineSeconds no longer than the Job's own")
+	}
+	return nil
+}
+
+func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := buildJobsAdmission(raw); err != nil {
+		return "", "", err
+	}
+	var job struct {
+		Metadata struct {
+			GenerateName string            `json:"generateName"`
+			Labels       map[string]string `json:"labels"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &job); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if m.refuse {
-		return "", errors.New("admission webhook refused the Job")
-	}
-	m.creates = append(m.creates, job.Metadata.Name)
-	if _, exists := m.jobs[job.Metadata.Name]; exists {
-		if m.noAnswer {
-			return "", ErrBuildNoAnswer
-		}
-		return "", errors.New("AlreadyExists")
+		return "", "", errors.New("admission webhook refused the Job")
 	}
 	uid := m.newUID()
-	m.jobs[job.Metadata.Name] = &fakeBuildJob{job: BuildJob{Name: job.Metadata.Name, UID: uid, Labels: job.Metadata.Labels}, raw: raw}
+	name := fmt.Sprintf("%sx%04d", job.Metadata.GenerateName, m.uids)
+	m.creates = append(m.creates, name)
+	m.jobs[name] = &fakeBuildJob{job: BuildJob{Name: name, UID: uid, Labels: job.Metadata.Labels}, raw: raw}
 	if m.noAnswer {
-		return "", ErrBuildNoAnswer
+		return "", "", ErrBuildNoAnswer
 	}
-	return uid, nil
+	return name, uid, nil
 }
 
 func (m *fakeManager) GetJob(_ context.Context, name string) (BuildJob, bool, error) {
@@ -238,17 +264,20 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	if j.readFail {
 		return nil, errors.New("the journal's database is unreachable")
 	}
+	key := job
+	for _, e := range j.events {
+		if e.Repo == repo && e.Kind == BuildJobCreated && e.Name == job {
+			key = e.Job
+			break
+		}
+	}
 	var out []BuildEvent
 	for _, e := range j.events {
-		if e.Repo == repo && e.Job == job {
+		if e.Repo == repo && (e.Job == job || e.Job == key) {
 			out = append(out, e)
 		}
 	}
 	return out, nil
-}
-
-func (j *memJournal) AcceptedStagingBuildRunsAt(context.Context, string, string) ([]BuildRunRef, error) {
-	return nil, nil
 }
 
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
@@ -281,22 +310,25 @@ const (
 	rigLabel  = "example.invalid/run-token"
 )
 
-var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"template","labels":{"legion-remote-test/run":"template"}},
-"spec":{"template":{"spec":{"containers":[{"name":"test","env":[{"name":"RT_REF","value":"x"},{"name":"RT_RUN","value":"x"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
+var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"legion-rt-template-run","labels":{"legion-remote-test/run":"legion-rt-template-run"},
+"annotations":{"theorem.dev/run":"legion-rt-template-run"}},
+"spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[{"name":"claim","env":[{"name":"RT_RUN","value":"legion-rt-template-run"},
+{"name":"RT_CLAIM","value":"out/legion/legion-rt-template-run/one-shot-claim"}]}],
+"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
 
 type buildRig struct {
-	t       *testing.T
-	tester  *BuildTester
-	mgr     *fakeManager
-	wk      *fakeWorker
-	bkt     *fakeBucket
-	jr      *memJournal
-	s       Staging
-	push    StagingPush
-	now     time.Time
-	targets []buildTarget
-	arm     map[int]bool
-	podN    int
+	t          *testing.T
+	tester     *BuildTester
+	mgr        *fakeManager
+	wk         *fakeWorker
+	bkt        *fakeBucket
+	jr         *memJournal
+	s          Staging
+	push       StagingPush
+	now        time.Time
+	targets    []buildTarget
+	armTargets []string
+	podN       int
 }
 
 func newBuildRig(t *testing.T) *buildRig {
@@ -309,7 +341,6 @@ func newBuildRig(t *testing.T) *buildRig {
 		push:    StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
 		now:     time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
 		targets: []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
-		arm:     map[int]bool{},
 	}
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", Worker: rigWorker, TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
@@ -339,8 +370,17 @@ func (r *buildRig) jobsOf(role string) []string {
 	return names
 }
 
-func (r *buildRig) jobUID(name string) string {
-	j, _, _ := r.mgr.GetJob(context.Background(), name)
+func (r *buildRig) jobName(run string) string {
+	for _, e := range r.jr.kinds(BuildJobCreated) {
+		if e.Job == run {
+			return e.Name
+		}
+	}
+	return ""
+}
+
+func (r *buildRig) jobUID(run string) string {
+	j, _, _ := r.mgr.GetJob(context.Background(), r.jobName(run))
 	return j.UID
 }
 
@@ -359,20 +399,33 @@ func (r *buildRig) plan() buildPlan {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BaseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
-		TargetsSHA256: targetsSHA256(labels), Targets: r.targets}
+		TargetsSHA256: targetsSHA256(labels), Targets: r.targets,
+		Dropped: []buildDropped{{Label: "//m:manual_test", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
-		arch := "amd64"
-		if r.arm[i] {
-			arch = "arm64"
-		}
-		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: arch, Targets: []string{}})
+		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
 	}
 	sorted := slices.Clone(labels)
 	slices.Sort(sorted)
-	for i, l := range sorted {
-		p.Parts[i%len(p.Parts)].Targets = append(p.Parts[i%len(p.Parts)].Targets, l)
+	n := 0
+	for _, l := range sorted {
+		if slices.Contains(r.armTargets, l) {
+			continue
+		}
+		p.Parts[n%len(p.Parts)].Targets = append(p.Parts[n%len(p.Parts)].Targets, l)
+		n++
+	}
+	if len(r.armTargets) > 0 {
+		arm := slices.Clone(r.armTargets)
+		slices.Sort(arm)
+		p.Parts = append(p.Parts, buildPlanPart{Part: len(p.Parts) + 1, Arch: "arm64", Targets: arm})
 	}
 	return p
+}
+
+func (r *buildRig) armPart() int {
+	r.targets = append(r.targets, buildTarget{Label: "//r:arm_only_test", Test: true})
+	r.armTargets = append(r.armTargets, "//r:arm_only_test")
+	return r.tester.Settings.Parts + 1
 }
 
 type jobRun struct {
@@ -398,12 +451,13 @@ type runPod struct {
 }
 
 func (r *buildRig) admit(name string) (workerUID string) {
-	r.mgr.edit(name, func(j *fakeBuildJob) {
+	jn := r.jobName(name)
+	r.mgr.edit(jn, func(j *fakeBuildJob) {
 		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
 	})
 	workerUID = "uid-worker-" + name
 	r.wk.mu.Lock()
-	r.wk.copies[rigWorker+"/"+name] = BuildJob{Name: name, UID: workerUID, Labels: map[string]string{rigLabel: r.token(name)}}
+	r.wk.copies[rigWorker+"/"+jn] = BuildJob{Name: jn, UID: workerUID, Labels: map[string]string{rigLabel: r.token(name)}}
 	r.wk.mu.Unlock()
 	return workerUID
 }
@@ -411,11 +465,12 @@ func (r *buildRig) admit(name string) (workerUID string) {
 func (r *buildRig) run(name string, run jobRun) {
 	r.t.Helper()
 	workerUID := r.admit(name)
+	jn := r.jobName(name)
 	if run.workerToken != "" {
 		r.wk.mu.Lock()
-		c := r.wk.copies[rigWorker+"/"+name]
+		c := r.wk.copies[rigWorker+"/"+jn]
 		c.Labels = map[string]string{rigLabel: run.workerToken}
-		r.wk.copies[rigWorker+"/"+name] = c
+		r.wk.copies[rigWorker+"/"+jn] = c
 		r.wk.mu.Unlock()
 	}
 	if len(run.pods) == 0 {
@@ -499,7 +554,7 @@ func (r *buildRig) run(name string, run jobRun) {
 		run.afterPublish(r, name, m)
 	}
 	r.read()
-	r.mgr.edit(name, func(j *fakeBuildJob) {
+	r.mgr.edit(jn, func(j *fakeBuildJob) {
 		switch {
 		case run.end == "" || run.end == "complete":
 			j.job.Complete = true
@@ -509,7 +564,7 @@ func (r *buildRig) run(name string, run jobRun) {
 	})
 	r.wk.mu.Lock()
 	delete(r.wk.pods, workerUID)
-	delete(r.wk.copies, rigWorker+"/"+name)
+	delete(r.wk.copies, rigWorker+"/"+jn)
 	r.wk.mu.Unlock()
 }
 
@@ -562,7 +617,11 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 			bep = append(bep, bepLine(l, result))
 		}
 	}
-	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(strings.Join(bep, "\n") + "\n"), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
+	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(strings.Join(bep, "\n") + "\n" + bepEnd(exit)), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
+}
+
+func bepEnd(exit int) string {
+	return fmt.Sprintf(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":%d}}}`+"\n"+`{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`+"\n", exit)
 }
 
 func (r *buildRig) toParts(plan jobRun) []string {
@@ -576,7 +635,7 @@ func (r *buildRig) toParts(plan jobRun) []string {
 	r.run(r.jobsOf(BuildRolePlan)[0], plan)
 	read := r.read()
 	parts := r.jobsOf(BuildRolePart)
-	if read.State != BuildPending || len(parts) != r.tester.Settings.Parts {
+	if read.State != BuildPending || len(parts) != len(r.plan().Parts) {
 		r.t.Fatalf("after the plan: state %v (%s), %d part Jobs", read.State, read.Reason, len(parts))
 	}
 	return parts

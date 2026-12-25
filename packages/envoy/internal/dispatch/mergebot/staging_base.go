@@ -59,27 +59,28 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	if s.BaseSHA == "" {
 		return nil
 	}
-	read := func(ref BuildRunRef) (BuildRead, error) {
+	read := func(ref BuildRunRef) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
-			return BuildRead{}, nil
+			return BuildRead{}, false, nil
 		}
 		events, err := t.Journal.BuildEvents(ctx, s.Repo, ref.Staging, ref.Push)
 		if err != nil {
-			t.log().Warn("cannot read the accepted base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
-			return BuildRead{}, err
+			t.log().Warn("cannot read the base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
+			return BuildRead{}, false, err
 		}
 		result, _ := replayResult(events)
-		return result, nil
+		if result.State != BuildPassed && result.State != BuildFailed {
+			return BuildRead{}, false, nil
+		}
+		return result, true, nil
 	}
 	var files []BaseFile
-	ahead, err := t.Journal.AcceptedStagingBuildRunsAt(ctx, s.Repo, s.BaseSHA)
-	if err != nil {
-		t.log().Warn("cannot list accepted staging builds at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
-	}
-	for _, ref := range ahead {
-		run, err := read(ref)
-		if err == nil {
-			files = append(files, buildBaseFilesOf(ref, run)...)
+	if t.PredecessorRunAt != nil {
+		ref, err := t.PredecessorRunAt(ctx, s)
+		if err != nil {
+			t.log().Warn("cannot read the group's predecessor at the base", "repo", s.Repo, "base", s.BaseSHA, "staging", s.ID, "error", err)
+		} else if run, accepted, err := read(ref); err == nil && accepted {
+			files = buildBaseFilesOf(ref, run)
 		}
 	}
 	if t.MainRunsAt == nil {
@@ -93,11 +94,11 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	var accepted BuildRunRef
 	var result BuildRead
 	for _, ref := range main {
-		run, err := read(ref)
+		run, ok, err := read(ref)
 		if err != nil {
 			return files
 		}
-		if run.State != BuildPassed && run.State != BuildFailed {
+		if !ok {
 			continue
 		}
 		if accepted.valid() {

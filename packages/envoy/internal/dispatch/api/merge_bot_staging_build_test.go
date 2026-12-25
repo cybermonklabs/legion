@@ -56,7 +56,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 			},
 			2: {
 				{Kind: mergebot.BuildJobIntent, Job: "mbb-x-2-b-plan", Token: "t2", Role: mergebot.BuildRolePlan, Arch: "amd64"},
-				{Kind: mergebot.BuildJobCreated, Job: "mbb-x-2-b-plan", UID: "uid-m2"},
+				{Kind: mergebot.BuildJobCreated, Job: "mbb-x-2-b-plan", Name: "mbb-x-2-b-plan-q7x2k", UID: "uid-m2"},
 				{Kind: mergebot.BuildJobAdmitted, Job: "mbb-x-2-b-plan", Worker: "dispatch"},
 				{Kind: mergebot.BuildJobWorker, Job: "mbb-x-2-b-plan", UID: "uid-w"},
 				{Kind: mergebot.BuildPodSeen, Job: "mbb-x-2-b-plan", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Running"}},
@@ -82,12 +82,62 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 		t.Fatalf("second push's run %+v", second)
 	}
 	job := second.Jobs[0]
-	if job.End != "complete" || job.Worker != "dispatch" || job.WorkerUID != "uid-w" || len(job.Pods) != 1 || job.Pods[0].Phase != "Succeeded" ||
+	if job.Name != "mbb-x-2-b-plan-q7x2k" || job.Run != "mbb-x-2-b-plan" || job.End != "complete" || job.Worker != "dispatch" || job.WorkerUID != "uid-w" || len(job.Pods) != 1 || job.Pods[0].Phase != "Succeeded" ||
 		job.Pods[0].EndedAt == nil || job.ManifestDigest != strings.Repeat("a", 64) || job.Objects[0].Generation != 5 {
 		t.Fatalf("second push's Job %+v", job)
 	}
 	data, _ := json.Marshal(job.Pods[0])
 	if !strings.Contains(string(data), `"exit_code":0`) || !strings.Contains(string(data), `"owner_uid":"uid-w"`) {
 		t.Fatalf("pod JSON %s", data)
+	}
+}
+
+// TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult: the staging and push pair of each base
+// the cause compared rides in build.result.base_runs, and a push's base_runs, which names a GitHub
+// run and attempt, stays empty for a build staging. The cause is seeded as the journal keeps it.
+func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	baseStaging := uuid.New()
+	var cause mergebot.Cause
+	if err := json.Unmarshal([]byte(`{"Complete":true,"BaseBuilds":[{"staging":"`+baseStaging.String()+`","push":2}]}`), &cause); err != nil {
+		t.Fatal(err)
+	}
+	reads := &buildStagingReads{
+		stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
+		events: map[int][]mergebot.BuildEvent{1: {
+			{Kind: mergebot.BuildJobIntent, Job: "mbb-x-1-a-p1", Role: mergebot.BuildRolePart, Part: 1},
+			{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
+			{Kind: mergebot.BuildEvidence, Cause: &cause},
+		}},
+	}
+	answer, err := mergeBotStagingDay(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushes := answer.Stagings[0].Pushes
+	if len(pushes) != 1 || len(pushes[0].BaseRuns) != 0 {
+		t.Fatalf("a build staging's pushes %+v, want one that names no GitHub base run", pushes)
+	}
+	data, err := json.Marshal(pushes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answered struct {
+		Build struct {
+			Result struct {
+				BaseRuns []struct {
+					Staging string `json:"staging"`
+					Push    int    `json:"push"`
+				} `json:"base_runs"`
+			} `json:"result"`
+		} `json:"build"`
+	}
+	if err := json.Unmarshal(data, &answered); err != nil {
+		t.Fatal(err)
+	}
+	base := answered.Build.Result.BaseRuns
+	if len(base) != 1 || base[0].Staging != baseStaging.String() || base[0].Push != 2 {
+		t.Fatalf("the push answered %s, which does not name the base build %s/2", data, baseStaging)
 	}
 }
