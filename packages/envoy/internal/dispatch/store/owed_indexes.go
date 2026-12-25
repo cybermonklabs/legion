@@ -239,18 +239,19 @@ func (s *Store) DeclaredIndexes(ctx context.Context) ([]DeclaredIndex, error) {
 	if err != nil {
 		return nil, err
 	}
+	texts := &setTexts{set: set}
 	return slices.DeleteFunc(declared, func(index DeclaredIndex) bool {
-		return IndexRetired(index.Schema+"."+index.Index) || droppedAfter(set, index.Version, index.Schema, index.Index)
+		return IndexRetired(index.Schema+"."+index.Index) || droppedAfter(texts, index.Version, index.Schema, index.Index)
 	}), nil
 }
 
-func droppedAfter(set []pgmigrate.Migration, version int, schema, name string) bool {
+func droppedAfter(texts *setTexts, version int, schema, name string) bool {
 	if schema == migrationSchema {
 		schema = ""
 	}
 	index := pgmigrate.RelationName{Schema: schema, Name: name}
-	for _, migration := range set {
-		if migration.Version > version && slices.ContainsFunc(indexReadings.get(migration.SQL, readIndexes).drops, index.Same) {
+	for i, migration := range texts.set {
+		if migration.Version > version && texts.dropsIndex(i, index) {
 			return true
 		}
 	}

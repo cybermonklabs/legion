@@ -1025,8 +1025,12 @@ func TestTheEmbeddingsWindowIndexesBuildInTheStepWhileTheirDropsArePending(t *te
 // OwableIndexes holds the embedded set's marked builds whose indexes no later migration drops:
 // graph_tuples_current_in, and none of the four whose indexes later migrations drop. A store whose
 // set holds a marked build of a retired index (RetiredIndexes) leaves it out, and one opened with
-// WithNoLongerOwedIndexes leaves out each index that option names. The control is an owable set of
-// every marked build, which holds all of them.
+// WithNoLongerOwedIndexes leaves out each index that option names. A later drop leaves an index
+// out in each spelling PostgreSQL reads as its name, its letters upper-case, quoted or as a
+// Unicode escape, and with a comment between its keywords, though the owable read reads only the
+// later texts that hold drop and index and name the index; a drop of another index whose name
+// holds the index's leaves it in. The control is an owable set of every marked build, which holds
+// all of them.
 func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 	t.Parallel()
 	names := func(t *testing.T, store *Store) []string {
@@ -1075,6 +1079,34 @@ func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 	}
 	if len(held) != len(embedded)-1 {
 		t.Errorf("that store owes %d indexes, want the embedded set's %d less graph_tuples_current_in", len(held), len(embedded))
+	}
+	for _, row := range []struct{ drop string }{
+		{drop: "DROP INDEX IF EXISTS IB_SPELLED"},
+		{drop: `drop index if exists "ib_spelled"`},
+		{drop: `drop index if exists U&"ib\005Fspelled"`},
+		{drop: "drop /* the build of an earlier release */ index if exists ib_spelled"},
+	} {
+		set, err := extendedMigrations(fstest.MapFS{
+			"29991231000004_spelled.up.sql": {Data: markedBuildText("ib_spelled", "issues (title)")},
+			"29991231000005_drop.up.sql":    {Data: []byte(row.drop)},
+			"29991231000006_other.up.sql":   {Data: []byte("drop index if exists ib_spelled_other")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := names(t, &Store{migrations: set}); slices.Contains(held, "public.ib_spelled") {
+			t.Errorf("the owable indexes of a set that drops ib_spelled later as %q hold public.ib_spelled", row.drop)
+		}
+	}
+	set, err := extendedMigrations(fstest.MapFS{
+		"29991231000004_spelled.up.sql": {Data: markedBuildText("ib_spelled", "issues (title)")},
+		"29991231000005_other.up.sql":   {Data: []byte("drop index if exists ib_spelled_other")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := names(t, &Store{migrations: set}); !slices.Contains(held, "public.ib_spelled") {
+		t.Errorf("the owable indexes of a set that drops only ib_spelled_other later do not hold public.ib_spelled")
 	}
 }
 

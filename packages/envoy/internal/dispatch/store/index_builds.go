@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -161,9 +160,14 @@ func (o OwableIndex) qualifiedTable() string { return o.Schema + "." + o.Table }
 // version order: the marked builds of the set Migrate applies, the embedded set or, in a test
 // process, the embedded set joined by WithExtraMigrations' files, less those whose index
 // RetiredIndexes retires, NoLongerOwedIndexes or WithNoLongerOwedIndexes lists, or a later
-// migration of the set drops. It reads the set with pgmigrate.ReadStatements once per store and
-// answers a copy of that reading. A run of MigrateSet over a set of its own declares that set's
-// builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
+// migration of the set drops. It reads with pgmigrate.ReadStatements each marked build, and each
+// later migration whose text, lower-cased, holds drop followed by index, by a comment or by white
+// space alone, and the build's index name or a Unicode escape (u&), since no other text can drop
+// it: a reading of the whole set costs a process about half a second of CPU and 66 MiB of
+// allocations, which every process would spend as it starts, at the overdue check's first read. It
+// reads once per store and answers a copy of that reading. A run of MigrateSet over a set of its
+// own declares that set's builds by the same rule (applyMarkedBuild); the store's owed set stays
+// this one.
 func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 	s.owable.once.Do(func() {
 		set, err := s.migrationSet()
@@ -181,16 +185,18 @@ func (s *Store) noLongerOwedIndexes() []string {
 }
 
 func owableIn(set []pgmigrate.Migration, noLongerOwed []string) []OwableIndex {
+	texts := &setTexts{set: set}
 	var owable []OwableIndex
 	for i := range set {
-		if index, owed := owableAt(set, i, noLongerOwed); owed {
+		if index, owed := owableAt(texts, i, noLongerOwed); owed {
 			owable = append(owable, index)
 		}
 	}
 	return owable
 }
 
-func owableAt(set []pgmigrate.Migration, i int, noLongerOwed []string) (OwableIndex, bool) {
+func owableAt(texts *setTexts, i int, noLongerOwed []string) (OwableIndex, bool) {
+	set := texts.set
 	index, ok := indexBuildOf(set[i])
 	if !ok {
 		return OwableIndex{}, false
@@ -200,12 +206,51 @@ func owableAt(set []pgmigrate.Migration, i int, noLongerOwed []string) (OwableIn
 	}
 	build := indexReadings.get(set[i].SQL, readIndexes).build
 	name := pgmigrate.RelationName{Schema: build.Table.Schema, Name: build.Index.Name}
-	for _, later := range set[i+1:] {
-		if later.Baseline == nil && slices.ContainsFunc(indexReadings.get(later.SQL, readIndexes).drops, name.Same) {
+	for later := i + 1; later < len(set); later++ {
+		if set[later].Baseline == nil && texts.dropsIndex(later, name) {
 			return index, false
 		}
 	}
 	return index, true
+}
+
+type setTexts struct {
+	set   []pgmigrate.Migration
+	texts []setText
+}
+
+type setText struct {
+	read    bool
+	lowered string
+}
+
+func (t *setTexts) dropsIndex(i int, index pgmigrate.RelationName) bool {
+	if t.texts == nil {
+		t.texts = make([]setText, len(t.set))
+	}
+	text := &t.texts[i]
+	if !text.read {
+		text.read = true
+		if lowered := strings.ToLower(t.set[i].SQL); holdsIndexDrop(lowered) {
+			text.lowered = lowered
+		}
+	}
+	return text.lowered != "" &&
+		(strings.Contains(text.lowered, strings.ToLower(index.Name)) || strings.Contains(text.lowered, "u&")) &&
+		slices.ContainsFunc(indexReadings.get(t.set[i].SQL, readIndexes).drops, index.Same)
+}
+
+func holdsIndexDrop(lowered string) bool {
+	for rest := lowered; ; {
+		at := strings.Index(rest, "drop")
+		if at < 0 {
+			return false
+		}
+		rest = strings.TrimLeft(rest[at+len("drop"):], " \t\n\r\f\v")
+		if strings.HasPrefix(rest, "index") || strings.HasPrefix(rest, "/*") || strings.HasPrefix(rest, "--") {
+			return true
+		}
+	}
 }
 
 func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
@@ -292,9 +337,9 @@ func windowIndexException(ctx context.Context, conn *pgx.Conn, migrations []pgmi
 }
 
 type indexBuildStep struct {
-	budget    time.Duration
-	spent     time.Duration
-	readAhead sync.Once
+	budget time.Duration
+	spent  time.Duration
+	texts  *setTexts
 }
 
 type indexBuildStepKey struct{}
@@ -382,10 +427,7 @@ func (s *Store) closeRunKey(ctx context.Context, conn *pgx.Conn) {
 }
 
 func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex, waits bool) error {
-	if step := indexBuildStepOf(ctx); step != nil {
-		step.readAhead.Do(func() { readIndexesAfter(migrations, migration) })
-	}
-	declare := s.declares(migrations, migration)
+	declare := s.declares(ctx, migrations, migration)
 	exception, err := windowIndexException(ctx, conn, migrations, migration)
 	if err != nil {
 		return err
@@ -429,22 +471,17 @@ func partitionedBuildRefusal(migration pgmigrate.Migration, index OwableIndex, b
 		why: "the step read the table right before the statement, partitioned, and PostgreSQL builds no index of a partitioned table concurrently (SQLSTATE 0A000), so neither the step nor the background job can build it, at any size"}
 }
 
-func (s *Store) declares(migrations []pgmigrate.Migration, migration pgmigrate.Migration) bool {
+func (s *Store) declares(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) bool {
 	i := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == migration.Version })
 	if i < 0 {
 		return false
 	}
-	_, owed := owableAt(migrations, i, s.noLongerOwedIndexes())
+	texts := &setTexts{set: migrations}
+	if step := indexBuildStepOf(ctx); step != nil && step.texts != nil && len(step.texts.set) == len(migrations) && &step.texts.set[0] == &migrations[0] {
+		texts = step.texts
+	}
+	_, owed := owableAt(texts, i, s.noLongerOwedIndexes())
 	return owed
-}
-
-func readIndexesAfter(set []pgmigrate.Migration, migration pgmigrate.Migration) {
-	later := set[slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Version == migration.Version })+1:]
-	onProcessors(len(later), func(i int) {
-		if later[i].Baseline == nil {
-			indexReadings.get(later[i].SQL, readIndexes)
-		}
-	})
 }
 
 func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err error) error {

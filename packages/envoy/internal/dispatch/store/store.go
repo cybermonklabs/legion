@@ -535,7 +535,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		return err
 	}
 	superseded := s.supersededByVersion()
-	ctx = withIndexBuildStep(withGuardPlan(ctx, guard), &indexBuildStep{budget: s.budget})
+	ctx = withIndexBuildStep(withGuardPlan(ctx, guard), &indexBuildStep{budget: s.budget, texts: &setTexts{set: migrations}})
 	for _, migration := range plan.Steps {
 		if entry, ok := superseded[migration.Version]; ok {
 			if err := s.recordSupersededMigration(ctx, run, migrations, migration, entry); err != nil {

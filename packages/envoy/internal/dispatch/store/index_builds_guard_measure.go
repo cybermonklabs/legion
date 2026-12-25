@@ -200,13 +200,33 @@ func (m measure) refused(v verdict, bound int64, atStatement bool) *LargeTableRe
 }
 
 func measureBlock(number int, m measure, bound int64) string {
-	return fmt.Sprintf(measureBlockTemplate, measureVerdict(m, bound), measureSQLState, number)
+	return fmt.Sprintf(measureBlockTemplate, measureVerdict(m, bound), measureSQLState, number,
+		sqlText(pgx.Identifier{"public", m.relation}.Sanitize()), !m.anySize, bound)
 }
 
 const measureBlockTemplate = `do $dispatch_measure$
 declare
-	dispatch_measure_verdict pg_catalog.jsonb := %[1]s;
+	dispatch_measure_relation pg_catalog.oid := pg_catalog.to_regclass(%[4]s);
+	dispatch_measure_table pg_catalog.oid;
+	dispatch_measure_kind pg_catalog."char";
+	dispatch_measure_children pg_catalog.bool;
+	dispatch_measure_verdict pg_catalog.jsonb;
 begin
+	if dispatch_measure_relation is null then
+		return;
+	end if;
+	if %[5]t then
+		select dispatch_measure_c.oid, dispatch_measure_c.relkind, dispatch_measure_c.relhassubclass
+			into dispatch_measure_table, dispatch_measure_kind, dispatch_measure_children
+			from pg_catalog.pg_class dispatch_measure_c
+			where dispatch_measure_c.oid operator(pg_catalog.=) coalesce((select dispatch_measure_i.indrelid from pg_catalog.pg_index dispatch_measure_i
+				where dispatch_measure_i.indexrelid operator(pg_catalog.=) dispatch_measure_relation), dispatch_measure_relation);
+		if dispatch_measure_kind operator(pg_catalog.<>) 'p' and not dispatch_measure_children
+			and pg_catalog.pg_total_relation_size(dispatch_measure_table) operator(pg_catalog.<=) %[6]d then
+			return;
+		end if;
+	end if;
+	dispatch_measure_verdict := %[1]s;
 	if dispatch_measure_verdict is not null then
 		raise exception using errcode = '%[2]s', message = '%[3]d ' || dispatch_measure_verdict::pg_catalog.text;
 	end if;
@@ -218,13 +238,28 @@ $dispatch_measure$
 const settingsHead = "settings"
 
 func settingsBlock(piece int, pinned guardSettings) string {
-	return fmt.Sprintf(settingsBlockTemplate, settingsMoved(pinned), measureSQLState, settingsHead, piece)
+	return fmt.Sprintf(settingsBlockTemplate, settingsMoved(pinned), measureSQLState, settingsHead, piece,
+		sqlText(pinned.path), pgmigrate.StandardConformingStrings, sqlText(pinned.schemas))
 }
 
 const settingsBlockTemplate = `do $dispatch_measure$
 declare
-	dispatch_measure_moved pg_catalog.text := %[1]s;
+	dispatch_measure_schema pg_catalog.name;
+	dispatch_measure_schemas pg_catalog.oid[] := '{}';
+	dispatch_measure_moved pg_catalog.text;
 begin
+	if pg_catalog.current_setting('search_path') operator(pg_catalog.=) %[5]s
+		and pg_catalog.current_setting('standard_conforming_strings') operator(pg_catalog.=) '%[6]s'
+		and pg_catalog.pg_my_temp_schema() operator(pg_catalog.=) 0::pg_catalog.oid then
+		foreach dispatch_measure_schema in array pg_catalog.current_schemas(true) loop
+			dispatch_measure_schemas := pg_catalog.array_append(dispatch_measure_schemas,
+				pg_catalog.to_regnamespace(pg_catalog.quote_ident(dispatch_measure_schema))::pg_catalog.oid);
+		end loop;
+		if dispatch_measure_schemas::pg_catalog.text operator(pg_catalog.=) %[7]s then
+			return;
+		end if;
+	end if;
+	dispatch_measure_moved := %[1]s;
 	if dispatch_measure_moved is not null then
 		raise exception using errcode = '%[2]s', message = '%[3]s %[4]d ' || dispatch_measure_moved;
 	end if;

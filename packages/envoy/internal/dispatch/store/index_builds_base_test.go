@@ -253,7 +253,7 @@ func TestABaselinesDropIndexLeavesAnEarlierMarkedBuildOwed(t *testing.T) {
 		{"a baseline whose text drops the index", pgmigrate.Migration{Version: 2, Name: "0002_baseline.up.sql", SQL: drop, Baseline: &pgmigrate.Baseline{}}, true},
 		{"control: a later migration that drops the index", pgmigrate.Migration{Version: 2, Name: "0002_drop.up.sql", SQL: drop}, false},
 	} {
-		if _, owed := owableAt([]pgmigrate.Migration{build, row.later}, 0, nil); owed != row.owed {
+		if _, owed := owableAt(&setTexts{set: []pgmigrate.Migration{build, row.later}}, 0, nil); owed != row.owed {
 			t.Errorf("%s: the marked build of ib_owed is owed: %v, want %v", row.name, owed, row.owed)
 		}
 	}
