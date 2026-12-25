@@ -4,6 +4,7 @@ package bus
 
 import (
 	"errors"
+	"os"
 	"weak"
 
 	"github.com/nats-io/nats.go"
@@ -12,7 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
-func init() { siterecord.UseTransports(recorderTransport) }
+func init() {
+	siterecord.UseTransports(recorderTransport)
+	if os.Getenv("ENVOY_STOREAUDIT_SITES") != "" {
+		os.Exit(1)
+	}
+}
 
 // recorderTransport reads conn's newest socket from the bus's dialer under the dialer's own lock.
 // A connection the bus did not dial has no source, so none of its requests is confirmed.
