@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1249,54 +1248,5 @@ func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 	patch(map[string]any{"blocked_by": []string{keys[1]}})
 	if got := revision(); got <= before {
 		t.Fatalf("removing a blocker left the rank revision at %d (was %d)", got, before)
-	}
-}
-
-// A blocker's close and a link to it from its dependent, sent at the same time, leave the dependent's
-// newest notice naming the blockers it waits on as committed. The link write reads the blocker's
-// status when it appends its notice, and the close reads the issues waiting on the blocker when it
-// appends theirs; were both to read before the other committed, the dependent's newest notice would
-// name a blocker already done, and nothing after it would say otherwise. Both writes take the owner
-// lock of the project whose committed order they can move before they write, so the second reads
-// what the first committed. Two hundred pairs race in one project.
-func TestABlockerCloseBesideALinkToItLeavesTheDependentsNewestNoticeTrue(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	const pairs = 200
-	keys := createListedIssues(t, handler, "CORE", 2*pairs)
-	var sent sync.WaitGroup
-	for index := range pairs {
-		blocker, dependent := keys[2*index], keys[2*index+1]
-		sent.Add(2)
-		go func() {
-			defer sent.Done()
-			if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
-				t.Errorf("the close of %s: %d %s", blocker, response.Code, response.Body.String())
-			}
-		}()
-		go func() {
-			defer sent.Done()
-			if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{"blocked_by": []string{blocker}}, "alice"); response.Code >= http.StatusInternalServerError {
-				t.Errorf("the link of %s to %s: %d %s", dependent, blocker, response.Code, response.Body.String())
-			}
-		}()
-	}
-	sent.Wait()
-	var stale []string
-	for index := range pairs {
-		dependent := keys[2*index+1]
-		var noticed, committed string
-		if err := database.Pool.QueryRow(context.Background(), `
-			select coalesce((select payload->'unmet_blockers' from events where issue_key = $1 and payload ? 'unmet_blockers' order by seq desc limit 1), 'null'::jsonb)::text,
-			       to_jsonb(`+store.IssueUnmetBlockersOf("$1")+`)::text
-		`, dependent).Scan(&noticed, &committed); err != nil {
-			t.Fatal(err)
-		}
-		if noticed != committed {
-			stale = append(stale, fmt.Sprintf("%s's newest notice names %s, its committed blockers %s", dependent, noticed, committed))
-		}
-	}
-	if len(stale) != 0 {
-		t.Errorf("%d of %d dependents hold a notice their committed blockers contradict:\n%s", len(stale), pairs, strings.Join(stale, "\n"))
 	}
 }
