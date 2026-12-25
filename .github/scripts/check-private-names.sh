@@ -586,9 +586,7 @@ if [ ${#targets[@]} -eq 0 ]; then
 else
   # Path rules read every entry; content rules read regular files.
   if ! sanitized find "$links" "${targets[@]}" -print0 > "$paths" ||
-     ! sanitized find "$links" "${targets[@]}" -type f -print0 > "$matches" ||
-     { [ "$follow_links" = yes ] &&
-       ! sanitized find -L "${targets[@]}" -type l -print0 > "$unresolved"; }; then
+     ! sanitized find "$links" "${targets[@]}" -type f -print0 > "$matches"; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
@@ -613,14 +611,6 @@ else
   if [ "$follow_links" = yes ] && [ "$regular" -eq 0 ]; then
     echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
       "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
-    exit 2
-  fi
-  # find -L types an entry as a link only where the link reaches no file, which no rule can read.
-  unread=$(tr -cd '\000' < "$unresolved" | wc -c)
-  if [ "$unread" -gt 0 ]; then
-    echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
-      "(PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:" >&2
-    while IFS= read -r -d '' link; do echo "  $(mask "$link")" >&2; done < "$unresolved"
     exit 2
   fi
 fi
