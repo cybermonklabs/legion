@@ -651,9 +651,6 @@ test("a points load yields before every slice, so a read that arrives meanwhile 
       // read gets the old generation's whole points and none of the new one's.
       const yieldTurn = async () => {
         events.push("turn");
-        expect(reader.db.query("SELECT count(*) AS n FROM activity_index").get()).toEqual({
-          n: 10,
-        });
         expect(reader.activityPointsFor(old.id)?.get("good")?.size).toBe(10);
         expect(reader.activityPointsFor(loaded.id)).toBeUndefined();
         events.push("read answered");

@@ -63,19 +63,17 @@ function watched(share: number) {
   return { file, watch, finish, fail };
 }
 
-test("a re-read that fails backs off like one that stays below 90 %, instead of reading again at once", async () => {
+test("a re-read that fails backs off instead of reading again at once, and does not say the memory is too small", async () => {
   const quiet = [spyOn(console, "warn"), spyOn(console, "log"), spyOn(console, "error")].map(
     (spy) => spy.mockImplementation(() => undefined)
   );
   try {
-    const { file, watch, fail } = watched(0.1);
+    const { file, watch, finish, fail } = watched(0.1);
     const minute = 60_000;
     watch.check();
     await fail();
-    expect([watch.state(), watch.overdue()]).toEqual([
-      { state: "short", resident: 0.1 },
-      "unavailable",
-    ]);
+    // A failed read says nothing about the memory limit: no short state, no `unavailable`.
+    expect([watch.state(), watch.overdue()]).toEqual([{ state: "resident" }, "busy"]);
     watch.check();
     watch.check(true);
     expect(file.warms).toBe(1);
@@ -90,7 +88,26 @@ test("a re-read that fails backs off like one that stays below 90 %, instead of 
     file.now = 30 * minute;
     watch.check();
     expect(file.warms).toBe(3);
+    // A re-read that stays below 90 % is short; one that then fails keeps that outcome and
+    // backs off again.
+    await finish(0.5);
+    expect(watch.state()).toEqual({ state: "short", resident: 0.5 });
+    file.now = 40 * minute;
+    watch.check();
+    expect(file.warms).toBe(4);
     await fail();
+    expect([watch.state(), watch.overdue()]).toEqual([
+      { state: "short", resident: 0.5 },
+      "unavailable",
+    ]);
+    file.now = 60 * minute - 1;
+    watch.check();
+    expect(file.warms).toBe(4);
+    file.now = 60 * minute;
+    watch.check();
+    expect(file.warms).toBe(5);
+    await finish(0.95);
+    expect(watch.state()).toEqual({ state: "resident" });
   } finally {
     for (const spy of quiet) spy.mockRestore();
   }

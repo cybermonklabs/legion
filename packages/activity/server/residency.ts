@@ -106,11 +106,17 @@ export function residencyWatch(options: {
   const now = options.now ?? (() => performance.now());
   let rereading: { done: Promise<void>; progress: number } | undefined;
   let short: { resident: number; retryAt: number; waitMs: number } | undefined;
+  // The last re-read failed (it threw): no re-read starts before `retryAt`. It says nothing about
+  // the memory limit, so the state does not become short.
+  let failed: { retryAt: number; waitMs: number } | undefined;
 
-  // The last re-read could not bring the file to 90 %: hold that outcome and wait before the next,
-  // 10 minutes, doubling to an hour.
+  // The wait after `last`: 10 minutes, doubling to an hour.
+  const nextWaitMs = (last?: { waitMs: number }) =>
+    last ? Math.min(last.waitMs * 2, longestShortWaitMs) : firstShortWaitMs;
+
+  // The last re-read could not bring the file to 90 %: hold that outcome and wait before the next.
   function backOff(resident: number) {
-    const waitMs = short ? Math.min(short.waitMs * 2, longestShortWaitMs) : firstShortWaitMs;
+    const waitMs = nextWaitMs(short);
     short = { resident, retryAt: now() + waitMs, waitMs };
     return waitMs;
   }
@@ -127,6 +133,7 @@ export function residencyWatch(options: {
         current.progress = fraction;
       }, options.signal)
       .then(() => {
+        failed = undefined;
         const after = options.residency() ?? 1;
         console.log(
           `Activity read model read into memory again in ${Math.round(now() - started)} ms (${Math.floor(after * 100)}% resident)`
@@ -142,8 +149,15 @@ export function residencyWatch(options: {
       })
       .catch((cause: unknown) => {
         if (options.signal.aborted) return;
-        // A re-read that failed did not bring the file to 90 % either, so it backs off too.
-        const waitMs = backOff(short?.resident ?? share);
+        // A re-read that failed waits like one that stayed short, so it does not read the file
+        // again at every check. In the short state that is the short back-off; otherwise a
+        // back-off of its own, which says nothing about memory.
+        let waitMs: number;
+        if (short) waitMs = backOff(short.resident);
+        else {
+          waitMs = nextWaitMs(failed);
+          failed = { retryAt: now() + waitMs, waitMs };
+        }
         console.error(
           `Activity could not read its model again; next try in ${waitMs / 60_000} min.`,
           cause
@@ -160,6 +174,7 @@ export function residencyWatch(options: {
    */
   function check(afterTimeout = false) {
     if (options.signal.aborted || rereading) return;
+    if (failed && now() < failed.retryAt) return;
     const share = options.residency();
     if (short) {
       if (share !== null) short.resident = share;

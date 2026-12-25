@@ -57,18 +57,19 @@ export type ReadPoolOptions = {
 };
 export interface ReadPool extends RouteRunner {
   /**
-   * Unavailable while no worker, or no worker of a lane whose last start failed, has loaded the
-   * read model; warming until every model-lane worker and one store-lane worker have loaded; then
-   * ready while every worker has, and degraded while some have not.
+   * Unavailable while no worker has loaded the read model, or while a lane fails (no loaded
+   * worker, its last start failed, none of its workers starting); warming until every model-lane
+   * worker and one store-lane worker have loaded; then ready while every worker has, and degraded
+   * while some have not.
    */
   health(): Health;
   /** A worker serves the request's route and it reads the read model, not the transcript store. */
   readsModel(request: Request): boolean;
   /**
    * Why the request passed its deadline, if it waited in the queue the whole time: `warming`
-   * while a worker of its lane was loading, else `busy`. Undefined when a worker ran it, so the
-   * caller decides (the read itself was slow). A request of a failing lane answers 503
-   * `unavailable` at once instead of waiting.
+   * while a worker of its lane was starting, `unavailable` while its lane failed, else `busy`.
+   * Undefined when a worker ran it, so the caller decides (the read itself was slow). A request
+   * of a failing lane answers 503 `unavailable` at once instead of waiting.
    */
   overdue(request: Request): OverdueReason | undefined;
   close(): Promise<void>;
@@ -147,15 +148,24 @@ export async function startReadPool({
     return [...readers].filter((one) => one.lane === lane && one.ready && !one.stopping).length;
   }
 
-  // The lane has no loaded worker and its last start failed: its reads cannot be served soon.
-  function failing(lane: ReadLane) {
-    return loadedIn(lane) === 0 && failures[lane] > 0;
+  // A worker of the lane has started and not yet loaded the read model. A worker that waits for
+  // its delayed restart has not started.
+  function starting(lane: ReadLane) {
+    return [...readers].some((one) => one.lane === lane && !one.ready && !one.stopping);
   }
 
-  // Why a request of `lane` that is still in the queue at its deadline did not run. A failing
-  // lane answers its queued requests at once (see `exited`), so none of them waits this long.
+  // The lane has no loaded worker, its last start failed, and no worker of it is starting: its
+  // reads cannot be served soon. While a worker of the lane starts, its reads wait for it, as the
+  // start's failure report does.
+  function failing(lane: ReadLane) {
+    return loadedIn(lane) === 0 && failures[lane] > 0 && !starting(lane);
+  }
+
+  // Why a request of `lane` that is still in the queue at its deadline did not run: `warming`
+  // only while a worker of its lane starts, `unavailable` while the lane fails, else `busy`.
   function queueReason(lane: ReadLane): OverdueReason {
-    return loadedIn(lane) < lanes[lane] ? "warming" : "busy";
+    if (failing(lane)) return "unavailable";
+    return starting(lane) ? "warming" : "busy";
   }
 
   function launch(lane: ReadLane) {

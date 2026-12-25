@@ -17,15 +17,15 @@ const temp = temporaryDirectories("activity-points-load");
 const entries = temporaryDirectories("activity-points-load-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
-/** Ten sessions of host `good` whose IDs start with `prefix`. */
-function sessions(prefix: string): Sources {
+/** `count` sessions of host `good` whose IDs start with `prefix`. */
+function sessions(prefix: string, count: number): Sources {
   return {
     async *issues() {
       yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
     },
     async *memberships() {},
     async *activity() {
-      for (let index = 0; index < 10; index++)
+      for (let index = 0; index < count; index++)
         yield { host: "good", sessionId: `${prefix}-${index}`, at: 50, count: 1 };
     },
     async *intervals() {},
@@ -38,20 +38,30 @@ function sessions(prefix: string): Sources {
     },
   };
 }
-const keys = (prefix: string) => Array.from({ length: 10 }, (_, index) => `${prefix}-${index}`);
+/** The digest a worker reports for the points of `count` sessions starting with `prefix`. */
+const digest = (prefix: string, count: number) =>
+  String(
+    Bun.hash(
+      Array.from({ length: count }, (_, index) => `${prefix}-${index}`)
+        .sort()
+        .join(",")
+    )
+  );
+// The second generation's load takes many slices, so reads land during it.
+const [oldCount, newCount] = [10, 30_000];
 
 type Answer = {
   pid: number;
   openedWith: string | null;
   current: string | null;
-  points: Record<string, string[] | null>;
+  points: Record<string, string | null>;
 };
 
 /**
  * Starts the service on a read model with one published generation. Its writer process does
  * nothing, so only this test publishes. `/api/points` (model lane) and `/api/points-store`
- * (store lane) report, for each generation in `ids`, the sessions of host `good` whose points
- * the answering worker holds, or null when it holds none for that generation.
+ * (store lane) report, for each generation in `ids`, a digest of the sessions of host `good`
+ * whose points the answering worker holds, or null when it holds none for that generation.
  */
 async function startWithModel() {
   const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
@@ -59,9 +69,13 @@ async function startWithModel() {
   const settings = await serviceSettings(directory, store.url);
   mkdirSync(dirname(settings.ACTIVITY_DB_PATH), { recursive: true });
   const model = openModel(settings.ACTIVITY_DB_PATH);
-  const publish = (prefix: string, observedAt: number) =>
-    model.refresh(sessions(prefix), { from: 0, to: 100, observedAt }, new AbortController().signal);
-  const first = await publish("a", 200);
+  const publish = (prefix: string, count: number, observedAt: number) =>
+    model.refresh(
+      sessions(prefix, count),
+      { from: 0, to: 100, observedAt },
+      new AbortController().signal
+    );
+  const first = await publish("a", oldCount, 200);
   const entryPath = join(await entries(), "entry.ts");
   await Bun.write(
     entryPath,
@@ -78,7 +92,7 @@ const schema = z.strictObject({
   pid: z.int(),
   openedWith: z.string().nullable(),
   current: z.string().nullable(),
-  points: z.record(z.string(), z.array(z.string()).nullable()),
+  points: z.record(z.string(), z.string().nullable()),
 });
 const parameters = [{ name: "ids", required: true, description: "Generation IDs." }];
 const points = {
@@ -92,7 +106,8 @@ const points = {
       points: Object.fromEntries(
         (url.searchParams.get("ids") ?? "").split(",").map((id) => {
           const held = model.activityPointsFor(id);
-          return [id, held === undefined ? null : [...(held.get("good")?.keys() ?? [])].sort()];
+          const keys = held === undefined ? null : [...(held.get("good")?.keys() ?? [])].sort();
+          return [id, keys === null ? null : String(Bun.hash(keys.join(",")))];
         })
       ),
     });
@@ -133,25 +148,39 @@ processRow(
       const g1 = running.first.id;
       expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
         200,
-        { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: keys("a") } },
+        {
+          pid: expect.any(Number),
+          openedWith: g1,
+          current: g1,
+          points: { [g1]: digest("a", oldCount) },
+        },
       ]);
-      const g2 = (await running.publish("b", 300)).id;
+      const g2 = (await running.publish("b", newCount, 300)).id;
+      const published = performance.now();
       const answers: Answer[] = [];
-      // A worker that opened with the old generation loads the new points itself; a restarted
-      // worker, which loads them when it opens, does not count.
+      // Two reads at a time, so both model-lane workers that serve answer, also during their
+      // loads. A worker that opened with the old generation loads the new points itself; a
+      // restarted worker, which loads them when it opens, does not count.
       await until("a model-lane worker to load the new generation's points", async () => {
-        const [status, answer] = await running.get(`/api/points?ids=${g1},${g2}`);
-        expect(status).toBe(200);
-        answers.push(answer);
-        return answer.openedWith === g1 && answer.points[g2] !== null;
+        const batch = await Promise.all(
+          [1, 2].map(() => running.get(`/api/points?ids=${g1},${g2}`))
+        );
+        for (const [status, answer] of batch) {
+          expect(status).toBe(200);
+          answers.push(answer);
+        }
+        return batch.some(([, answer]) => answer.openedWith === g1 && answer.points[g2] !== null);
       });
+      // The check runs every second, so the load starts within a second of the publish; 5 s
+      // leaves room for the load itself on a busy machine.
+      expect(performance.now() - published).toBeLessThan(5_000);
       // Each answer holds exactly one generation's whole points: the old generation's until the
       // worker's load completes, then the new one's, never both and never none.
       for (const { points } of answers) {
         const held = [g1, g2].filter((id) => points[id] !== null);
         expect(held).toHaveLength(1);
-        if (points[g1] !== null) expect(points[g1]).toEqual(keys("a"));
-        if (points[g2] !== null) expect(points[g2]).toEqual(keys("b"));
+        if (points[g1] !== null) expect(points[g1]).toBe(digest("a", oldCount));
+        if (points[g2] !== null) expect(points[g2]).toBe(digest("b", newCount));
       }
       // A worker that opened with the old generation never goes back to it after its load.
       for (const pid of new Set(answers.map((answer) => answer.pid))) {
@@ -161,12 +190,7 @@ processRow(
         const loadedAt = seen.indexOf("new");
         if (loadedAt >= 0) expect(seen.slice(loadedAt)).not.toContain("old");
       }
-      expect(answers.at(-1)).toEqual({
-        pid: expect.any(Number),
-        openedWith: g1,
-        current: g2,
-        points: { [g1]: null, [g2]: keys("b") },
-      });
+      expect(answers.some(({ points }) => points[g2] === digest("b", newCount))).toBe(true);
     } finally {
       await running.stop();
     }
@@ -183,7 +207,12 @@ processRow(
       // A model-lane worker holds the generation's points; the store-lane worker does not.
       expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
         200,
-        { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: keys("a") } },
+        {
+          pid: expect.any(Number),
+          openedWith: g1,
+          current: g1,
+          points: { [g1]: digest("a", oldCount) },
+        },
       ]);
       expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
         200,
