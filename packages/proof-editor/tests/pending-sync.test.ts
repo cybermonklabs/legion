@@ -1390,7 +1390,7 @@ test("no report counts an edit whose write is in flight or that the store refuse
 
   type("stored");
   refused = type(" refused");
-  await settled("the refused row's write reaching its hold", held.running);
+  await held.reached("the refused row");
   expect(
     states.map((state) => state.count),
     "while the write is in flight"

@@ -1,5 +1,4 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { settled } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import { Window } from "happy-dom";
 import * as Y from "yjs";
@@ -214,7 +213,7 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   cleanups.push(() => logged.mockRestore());
 
   const moving = moveUnloadFallback(storage);
-  await settled("the refused kept edit's write reaching its hold", held.running);
+  await held.reached("the refused kept edit");
   held.refuse();
 
   const { recorded: moved, unrecorded } = await moving;
