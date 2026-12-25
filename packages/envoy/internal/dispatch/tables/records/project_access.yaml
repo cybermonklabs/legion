@@ -2,7 +2,7 @@ table: project_access
 owner: projects
 class: entity
 lifecycle: lasting
-as_of: refused-under-cut
+as_of: cut-read
 triggers:
   - name: project_access_question_revisions_changed
     function: project_access_question_revisions

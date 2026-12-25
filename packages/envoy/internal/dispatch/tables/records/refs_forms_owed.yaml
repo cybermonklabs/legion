@@ -2,9 +2,6 @@ table: refs_forms_owed
 owner: graph
 class: queue
 lifecycle: lasting
-lifecycle_reason: >-
-  owed form indexing, fed by the triggers of migrations `20261117025901`-`04`, drained in
-  `D/refs/refs.go:233`
 as_of: refused-under-cut
 triggers:
   - name: refs_forms_owed_decisions_relay
@@ -12,6 +9,11 @@ triggers:
     owner: graph
     writes:
       - refs_decisions_forms_owed
+  - name: refs_forms_owed_one_source_relay
+    function: refs_one_source_relay
+    owner: graph
+    writes:
+      - refs_one_source_owed
   - name: refs_forms_owed_result_relay
     function: refs_result_forms_relay
     owner: graph
@@ -24,9 +26,13 @@ triggers:
       - refs_store_forms_owed
 functions:
   - refs_decisions_forms_relay
+  - refs_one_source_relay
   - refs_result_forms_relay
   - refs_store_forms_relay
 written_by:
+  - document_blocks_owe_asks_added
+  - document_blocks_owe_asks_gone
+  - document_blocks_owe_asks_moved
   - refs_forms_owe
   - refs_forms_owe_deleted
   - refs_forms_owe_deleted_ask_block_refs

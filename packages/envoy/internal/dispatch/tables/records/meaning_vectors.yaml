@@ -1,0 +1,16 @@
+table: meaning_vectors
+owner: search
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - meaning_vectors_embedding_clear_stmt
+  - meaning_vectors_embedding_delete_stmt
+  - meaning_vectors_embedding_insert
+  - meaning_vectors_embedding_truncate
+  - meaning_vectors_embedding_update
+  - meaning_vectors_fill_batch
+  - meaning_vectors_repair_owner
+  - meaning_vectors_sync

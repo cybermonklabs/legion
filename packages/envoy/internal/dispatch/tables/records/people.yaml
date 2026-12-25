@@ -2,7 +2,11 @@ table: people
 owner: identity
 class: entity
 lifecycle: lasting
-as_of: refused-under-cut
-triggers: []
-functions: []
+as_of: cut-read
+triggers:
+  - name: people_signin_epoch_advance
+    function: people_signin_epoch_advance
+    owner: identity
+functions:
+  - people_signin_epoch_advance
 written_by: []

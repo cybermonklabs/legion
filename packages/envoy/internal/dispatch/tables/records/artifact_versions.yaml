@@ -14,6 +14,11 @@ triggers:
     owner: search
     writes:
       - document_search
+  - name: artifact_versions_file_text
+    function: artifact_versions_file_text
+    owner: documents
+    writes:
+      - file_text
   - name: artifact_versions_issue_embeddings_enqueue
     function: embeddings_enqueue_issue_spec
     owner: search
@@ -51,6 +56,16 @@ triggers:
   - name: artifact_versions_search
     function: artifact_versions_search
     owner: documents
+  - name: artifact_versions_version_count_delete
+    function: artifact_versions_version_count
+    owner: documents
+    writes:
+      - artifact_version_counts
+  - name: artifact_versions_version_count_insert
+    function: artifact_versions_version_count
+    owner: documents
+    writes:
+      - artifact_version_counts
   - name: search_coverage_artifact_versions_delete
     function: search_coverage_count_rows
     owner: search
@@ -73,11 +88,20 @@ triggers:
       - search_coverage_counts
       - search_coverage_deltas
       - search_coverage_issues
+  - name: task_progress_owe_versions
+    function: task_progress_owe
+    owner: documents
+    writes:
+      - task_progress_owed
+    notifies:
+      - dispatch_task_progress_owed
 functions:
   - artifact_versions_document_search
+  - artifact_versions_file_text
   - artifact_versions_issues_search
   - artifact_versions_question_revisions
   - artifact_versions_search
+  - artifact_versions_version_count
   - document_block_versions_owe
   - embeddings_enqueue
   - embeddings_enqueue_issue_spec
@@ -97,6 +121,7 @@ functions:
   - search_document_text
   - search_text
   - search_vector
+  - task_progress_owe
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

@@ -18,6 +18,14 @@ triggers:
     owner: documents
     writes:
       - artifact_reviews
+  - name: check_states_owe_verification_approval
+    function: check_states_owe_verification_approval
+    owner: checks
+    writes:
+      - check_state_serials
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
 functions:
   - artifact_review_carried_version
   - artifact_review_content_sha256_insert
@@ -27,5 +35,7 @@ functions:
   - artifact_reviews_event_seq
   - artifact_reviews_own_row
   - artifact_version_text_sha256
+  - check_states_owe
+  - check_states_owe_verification_approval
 written_by:
   - artifact_reviews_event_seq

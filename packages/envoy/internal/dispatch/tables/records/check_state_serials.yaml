@@ -1,0 +1,17 @@
+table: check_state_serials
+owner: checks
+class: machinery
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: check_states_notify_unstamped_publication
+    function: check_states_notify_unstamped_publication
+    owner: checks
+    notifies:
+      - dispatch_check_states_owed
+functions:
+  - check_states_notify_unstamped_publication
+written_by:
+  - check_states_owe_project_approval_requirement
+  - check_states_owe_reparented_approval
+  - check_states_owe_verification_approval

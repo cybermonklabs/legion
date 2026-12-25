@@ -1,0 +1,9 @@
+table: artifact_version_counts
+owner: documents
+class: projection
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+written_by:
+  - artifact_versions_version_count

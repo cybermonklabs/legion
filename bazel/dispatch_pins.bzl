@@ -17,13 +17,31 @@ def parse_pins(text, path):
         pins[name] = value
     return pins
 
+def _is_release_tag(value):
+    prefix = "legion-envoy-v"
+    if not value.startswith(prefix):
+        return False
+    parts = value[len(prefix):].split(".")
+    return len(parts) == 3 and all([part and not part.strip("0123456789") for part in parts])
+
 def read_dispatch_pins(ctx, path):
-    """Read the checked-in pins, overriding only the previous release when requested."""
+    """Read the checked-in pins, overriding the previous release commit and tag together when requested."""
     pins = parse_pins(ctx.read(path), str(path))
+    if "PREVIOUS_RELEASE_TAG" in pins and not _is_release_tag(pins["PREVIOUS_RELEASE_TAG"]):
+        fail("%s: PREVIOUS_RELEASE_TAG=%r is not legion-envoy-v<major>.<minor>.<patch>" % (path, pins["PREVIOUS_RELEASE_TAG"]))
     previous = ctx.getenv("TWO_BUILDS_PREVIOUS", "")
+    previous_tag = ctx.getenv("TWO_BUILDS_PREVIOUS_TAG", "")
+    if previous_tag and not previous:
+        fail("TWO_BUILDS_PREVIOUS_TAG requires TWO_BUILDS_PREVIOUS so the commit and tag move together")
     if previous:
         if len(previous) != 40 or any([char not in "0123456789abcdef" for char in previous.elems()]):
             fail("TWO_BUILDS_PREVIOUS must be a full commit (40 lower-case hex characters)")
+        if previous != pins.get("PREVIOUS_RELEASE_COMMIT", "") and not previous_tag:
+            fail("TWO_BUILDS_PREVIOUS requires TWO_BUILDS_PREVIOUS_TAG=legion-envoy-v<major>.<minor>.<patch> so the commit and tag move together")
+        if previous_tag:
+            if not _is_release_tag(previous_tag):
+                fail("TWO_BUILDS_PREVIOUS_TAG=%r is not legion-envoy-v<major>.<minor>.<patch>" % previous_tag)
+            pins["PREVIOUS_RELEASE_TAG"] = previous_tag
         pins["PREVIOUS_RELEASE_COMMIT"] = previous
     return pins
 

@@ -1,3 +1,4 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")  # keep
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
@@ -353,6 +354,7 @@ sh_binary(
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
+        "//packages/envoy/internal/dispatch/tables:owner_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
 )
@@ -365,15 +367,29 @@ with_tools_test(
         "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
         "--base-state",
         "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
+        "--tables-base-state",
+        "$${TEST_SRCDIR}/$(rlocationpath @dispatch_tables_base//:base)",
+        "--postgres",
+        "$${PGBIN}/postgres",
     ],
     data = [
         "//:bazel_pins",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "@dispatch_change//:context",
+        "@dispatch_tables_base//:base",
         "@envoy_migrations_base//:base",
     ],
+    deadline = 60,
+    env = {
+        "DISPATCH_CHANGE_PULL_REQUESTS": "$(rlocationpath @dispatch_change//:context)",
+        "DISPATCH_PREVIOUS_RELEASE_TAG": PINS["PREVIOUS_RELEASE_TAG"],
+    },
     tags = ["x86_64"],
     test = ":edited_migrations_command",
-    tools = ["source_tree"],
+    tools = [
+        "postgresql_server",
+        "source_tree",
+    ],
 )
 
 # keep

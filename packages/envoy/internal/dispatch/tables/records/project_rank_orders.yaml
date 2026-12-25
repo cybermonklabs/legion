@@ -2,7 +2,14 @@ table: project_rank_orders
 owner: projects
 class: settings
 lifecycle: lasting
-as_of: shadowed
-triggers: []
-functions: []
+as_of: refused-under-cut
+triggers:
+  - name: delivery_rank_setting_revision
+    function: delivery_rank_setting_revision
+    owner: issues
+    writes:
+      - delivery_rank_project_revisions
+functions:
+  - delivery_rank_advance_project
+  - delivery_rank_setting_revision
 written_by: []
