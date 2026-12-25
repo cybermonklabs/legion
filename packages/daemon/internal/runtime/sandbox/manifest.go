@@ -463,6 +463,10 @@ func sessionIDFault(id string) string {
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+func (l launch) resumesOMP() bool {
+	return !l.runsClaude() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
+}
+
 func (l launch) slot() claim.Agent {
 	slot, _ := l.spec.Claim.Slot()
 	return slot
@@ -1218,7 +1222,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
-	if !l.runsClaude() && (spec.ResumeSessionFile != "" || spec.ResumeSession != "") {
+	if l.resumesOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env
