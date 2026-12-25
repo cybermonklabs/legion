@@ -612,21 +612,10 @@
 // lift for the next part. Recognized advisory-only waits need no extra part. A statement after
 // a restore runs under the restored bound even where its prepare ran under a lift.
 //
-// The recognized boundary is one SELECT or PERFORM of scalar expressions: literals, parameters,
-// column names, parentheses, OPERATOR(pg_catalog.||), and casts to unquoted bigint, integer, int,
-// smallint or boolean, or pg_catalog.int8, int4, int2, text or bool, including arrays. Calls are
-// limited to pg_catalog.pg_advisory_lock[_shared], pg_catalog.pg_advisory_xact_lock[_shared],
-// pg_catalog.hashtext, pg_catalog.hashtextextended, pg_catalog.lower, pg_catalog.btrim and
-// pg_catalog.count of a recognized expression.
-// FROM holds only the reviewed public.owner_lock function, pg_catalog.unnest of an explicitly
-// scalar-array-cast parameter, ROWS FROM of those unnest calls, parenthesized VALUES, or a
-// parenthesized recognized SELECT. Aliases, DISTINCT, ORDER BY column names and OFFSET 0 are
-// supported. Quoted catalog names must match exactly. Recognition stops at 256 tokens or
-// 16 nested expressions or queries. Other functions, types, operators and shapes are conservative,
-// including unqualified catalog names: a caller's search_path or overload can change resolution.
-// public.owner_lock is accepted only with a literal mode ('exclusive', 'shared' or 'try'),
-// namespace and key-array parameters, a pg_catalog.text[] cast on the keys and two zero windows;
-// its reviewed result has scalar columns only.
+// Recognition proves a closed scalar expression or a complete reviewed query template, not just
+// an SQL spelling. External parameters pin the catalog overloads they use, and the owner-lock
+// calls pin the reviewed five-argument signature. Unknown names and query shapes remain
+// conservative. The store README's "Lock-wait preparation" section defines the boundary.
 // The timeout-setting statements also qualify their catalog functions and operators.
 //
 // A session-level lock's wait sends the lift and the lock in one extended-protocol batch on a

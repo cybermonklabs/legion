@@ -164,7 +164,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
 			where datname = current_database() and application_name = $1
-			and query like '%pg_advisory_xact_lock($1)%' and `+lockwaittest.WaitingOn("advisory")+`)`, candidateTickApplication)
+			and query like '%pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)%' and `+lockwaittest.WaitingOn("advisory")+`)`, candidateTickApplication)
 	})
 	waitReadyz(t, b.b, "registry")
 	if migrateRead[bool](t, b.database, `select node_kind is not null or node_address is not null

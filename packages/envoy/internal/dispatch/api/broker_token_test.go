@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -2165,100 +2167,116 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 // check from no answer at all.
 func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		socket  bool
-		revoked bool
-	}{
-		{name: "whoami, the token revoked during the tie", revoked: true},
-		{name: "whoami, the token still live"},
-		{name: "a live socket's upgrade, the token revoked during the tie", socket: true, revoked: true},
-		{name: "a live socket's upgrade, the token still live", socket: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fake := clocktest.New(time.Now())
-			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
-			caller := newBrokerCaller(t)
-			const token = "a-token-whose-first-tie-waits"
-			answer := liveNamedTokenAt(caller.jkt, fake.Now())
-			sent := fake.Now()
-			rig.broker.Says(token, answer)
+	for _, path := range []string{"default", "shadowed"} {
+		t.Run(path, func(t *testing.T) {
+			for _, row := range []struct {
+				name    string
+				socket  bool
+				revoked bool
+			}{
+				{name: "whoami, the token revoked during the tie", revoked: true},
+				{name: "whoami, the token still live"},
+				{name: "a live socket's upgrade, the token revoked during the tie", socket: true, revoked: true},
+				{name: "a live socket's upgrade, the token still live", socket: true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					fake := clocktest.New(time.Now())
+					database := storetest.Open(t)
+					if path == "shadowed" {
+						if _, err := database.Pool.Exec(t.Context(), `create function public.hashtext(pg_catalog.text) returns pg_catalog.int4 language sql immutable as $$ select pg_catalog.hashtext($1) # (-1) $$`); err != nil {
+							t.Fatal(err)
+						}
+						database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+							config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
+						})
+						var contrasts bool
+						if err := database.Pool.QueryRow(t.Context(), `select hashtext('lock-key'::pg_catalog.text) <> pg_catalog.hashtext('lock-key'::pg_catalog.text)`).Scan(&contrasts); err != nil || !contrasts {
+							t.Fatalf("the public hash contrasts with the catalog hash: %t, %v", contrasts, err)
+						}
+					}
+					rig := newBrokerTokenRigOn(t, testServerOptions{store: database}, func(options *ciphertoken.Options) { options.Now = fake.Now })
+					caller := newBrokerCaller(t)
+					const token = "a-token-whose-first-tie-waits"
+					answer := liveNamedTokenAt(caller.jkt, fake.Now())
+					sent := fake.Now()
+					rig.broker.Says(token, answer)
 
-			hold, err := rig.database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatalf("begin the transaction that holds the lock: %v", err)
-			}
-			testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
-			var holder uint32
-			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
-				t.Fatalf("read the holding backend: %v", err)
-			}
-			if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-				accessrule.SessionOwnerLock, brokerTestPerson); err != nil {
-				t.Fatalf("take the person's session-owner lock: %v", err)
-			}
+					hold, err := rig.database.Pool.Begin(t.Context())
+					if err != nil {
+						t.Fatalf("begin the transaction that holds the lock: %v", err)
+					}
+					testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+					var holder uint32
+					if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
+						t.Fatalf("read the holding backend: %v", err)
+					}
+					if err := accessrule.RecordReachedProjects(t.Context(), hold, []string{brokerTestProject}, []string{brokerTestPerson}); err != nil {
+						t.Fatalf("take the person's session-owner lock: %v", err)
+					}
 
-			path, handler := "/api/v1/whoami", rig.handler
-			opened := make(chan time.Time, 1)
-			if row.socket {
-				path = liveSocketPattern
-				handler = rig.served.liveSocketHandler(func(_ http.ResponseWriter, r *http.Request) {
-					kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
-					opened <- kept.get()
-				})
-			}
-			request := caller.presenting(t, http.MethodGet, path, token, nil)
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, request)
-				answered <- response
-			}()
-			testwait.UntilBeforeAnswer(t, "the request's tie waits on the person's session-owner lock", "the request", answered, func() (bool, bool) {
-				var waits bool
-				err := hold.QueryRow(t.Context(), `
+					path, handler := "/api/v1/whoami", rig.handler
+					opened := make(chan time.Time, 1)
+					if row.socket {
+						path = liveSocketPattern
+						handler = rig.served.liveSocketHandler(func(_ http.ResponseWriter, r *http.Request) {
+							kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+							opened <- kept.get()
+						})
+					}
+					request := caller.presenting(t, http.MethodGet, path, token, nil)
+					answered := make(chan *httptest.ResponseRecorder, 1)
+					go func() {
+						response := httptest.NewRecorder()
+						handler.ServeHTTP(response, request)
+						answered <- response
+					}()
+					testwait.UntilBeforeAnswer(t, "the request's tie waits on the person's session-owner lock", "the request", answered, func() (bool, bool) {
+						var waits bool
+						err := hold.QueryRow(t.Context(), `
 					select exists (
 						select 1 from pg_locks
 						where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
 					)`, holder).Scan(&waits)
-				return waits, err == nil && waits
-			})
+						return waits, err == nil && waits
+					})
 
-			fake.Set(sent.Add(time.Duration(*answer.ValidFor) * time.Second))
-			released := fake.Now()
-			if row.revoked {
-				rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-			} else {
-				rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
-			}
-			if err := hold.Rollback(t.Context()); err != nil {
-				t.Fatalf("release the person's session-owner lock: %v", err)
-			}
-			response := <-answered
+					fake.Set(sent.Add(time.Duration(*answer.ValidFor) * time.Second))
+					released := fake.Now()
+					if row.revoked {
+						rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+					} else {
+						rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
+					}
+					if err := hold.Rollback(t.Context()); err != nil {
+						t.Fatalf("release the person's session-owner lock: %v", err)
+					}
+					response := <-answered
 
-			if asked := rig.broker.Count(); asked != 2 {
-				t.Errorf("the request cost %d introspections, want 2: the answer that ran out during the tie is asked for once more", asked)
-			}
-			switch {
-			case row.revoked:
-				if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
-					t.Errorf("a token revoked while its tie waited: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, refusal)
-				}
-				if len(opened) != 0 {
-					t.Errorf("a token revoked while its tie waited opened a live socket")
-				}
-			case row.socket:
-				if len(opened) != 1 {
-					t.Fatalf("a token still live after its tie opened no live socket: status=%d body=%s", response.Code, response.Body.String())
-				}
-				if kept, want := <-opened, released.Add(time.Duration(*answer.ValidFor)*time.Second); !kept.Equal(want) {
-					t.Errorf("the live socket counts its first check from %s, want %s: the end of the fresh answer that admitted it", kept, want)
-				}
-			default:
-				if response.Code != http.StatusOK {
-					t.Errorf("whoami of a token still live after its tie: status=%d body=%s, want 200", response.Code, response.Body.String())
-				}
+					if asked := rig.broker.Count(); asked != 2 {
+						t.Errorf("the request cost %d introspections, want 2: the answer that ran out during the tie is asked for once more", asked)
+					}
+					switch {
+					case row.revoked:
+						if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+							t.Errorf("a token revoked while its tie waited: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, refusal)
+						}
+						if len(opened) != 0 {
+							t.Errorf("a token revoked while its tie waited opened a live socket")
+						}
+					case row.socket:
+						if len(opened) != 1 {
+							t.Fatalf("a token still live after its tie opened no live socket: status=%d body=%s", response.Code, response.Body.String())
+						}
+						if kept, want := <-opened, released.Add(time.Duration(*answer.ValidFor)*time.Second); !kept.Equal(want) {
+							t.Errorf("the live socket counts its first check from %s, want %s: the end of the fresh answer that admitted it", kept, want)
+						}
+					default:
+						if response.Code != http.StatusOK {
+							t.Errorf("whoami of a token still live after its tie: status=%d body=%s, want 200", response.Code, response.Body.String())
+						}
+					}
+				})
 			}
 		})
 	}

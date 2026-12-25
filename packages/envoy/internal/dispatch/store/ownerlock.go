@@ -48,10 +48,10 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
 
 const (
-	ownerLock        = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2::pg_catalog.text)) as owner_lock`
-	ownersLock       = `select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`
-	ownersLockShared = `select locked_key from public.owner_lock('shared', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`
-	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`
+	ownerLock        = `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text)) as owner_lock`
+	ownersLock       = `select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+	ownersLockShared = `select locked_key from public.owner_lock('shared'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+	ownersTryLock    = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
 )
 
 type ownerLockLevel struct {

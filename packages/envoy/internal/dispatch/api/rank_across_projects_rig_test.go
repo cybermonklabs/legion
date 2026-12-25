@@ -353,7 +353,7 @@ func (r *crossRankRig) chain(key string) []string {
 func (r *crossRankRig) rankKey(project string) int64 {
 	r.t.Helper()
 	var key int64
-	if err := r.db.Pool.QueryRow(context.Background(), `select hashtext('issue-rank:' || $1)::bigint`, project).Scan(&key); err != nil {
+	if err := r.db.Pool.QueryRow(context.Background(), `select pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text)::bigint`, project).Scan(&key); err != nil {
 		r.t.Fatal(err)
 	}
 	return key
@@ -366,7 +366,7 @@ func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 		r.t.Fatal(err)
 	}
 	testcleanup.Add(r.t, func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	if _, err := tx.Exec(context.Background(), `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`, project); err != nil {
 		r.t.Fatal(err)
 	}
 	return tx

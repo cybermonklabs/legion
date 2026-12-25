@@ -3753,11 +3753,15 @@ window's start and at its end; the columns are the differences.
   `rooms.round_trips` counts them. The startup's `ReadyForQuery` is no round trip.
 - A round trip is **room work** when one of its statements (the SQL of a `Parse`, the statement a
   `Bind` names, or a `Query`'s text), matched case-insensitively, names `doc_updates`,
-  `doc_checkpoints`, `doc_pending_authors` or `doc_settlements_pending`, or takes, tries or frees
-  the document's advisory lock as Dispatch writes it: `pg_advisory_(xact_)lock(hashtext($n))`,
-  `pg_try_advisory_lock(hashtext($n))`, `pg_advisory_unlock(hashtext($n))`. A lock on
-  `hashtext` of a literal (`'issue-rank:' || $1`) or on two keys is not a room's. The match is on
-  the SQL text, so it counts the same on any build.
+  `doc_checkpoints`, `doc_pending_authors` or `doc_settlements_pending`, or is a complete `select`
+  that takes, tries or frees the document's advisory lock: `pg_advisory_lock(hashtext($n))`,
+  `pg_advisory_xact_lock(hashtext($n))`, `pg_try_advisory_lock(hashtext($n))` or
+  `pg_advisory_unlock(hashtext($n))`.
+  The lock and hash function may each carry `pg_catalog.`, and the parameter may carry
+  `::pg_catalog.text`, so current and comparison builds use the same counter.
+  Whitespace and a trailing semicolon do not change classification.
+  A lock on a literal, prefixed text, two keys or an extended hash is not a room's.
+  A matching lock expression inside another statement's literal or comment is not room work.
 - The proxy counts every connection through it: Dispatch's, and no other, since `loadgen`'s
   samplers reach Postgres directly. A connection whose stream the parser cannot follow (a frame it
   cannot read, an encrypted stream, or a parser 4,096 chunks behind the relay) is not counted from

@@ -220,12 +220,12 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if err := store.ExecSessionLockWait(ctx, c.conn, `select pg_catalog.pg_advisory_lock($1)`, key); err != nil {
+		if err := store.ExecSessionLockWait(ctx, c.conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, key); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	locked, err := store.TrySessionLock(ctx, c.conn, `select pg_catalog.pg_try_advisory_lock($1)`, key)
+	locked, err := store.TrySessionLock(ctx, c.conn, `select pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`, key)
 	if err != nil {
 		return false, err
 	}
@@ -241,7 +241,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, `select pg_catalog.pg_advisory_unlock($1)`, c.held)
+	err := duty.FreeSessionLock(c.conn, `select pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`, c.held)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -362,7 +362,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 
 // kept for one release: decisions-step
 func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error) {
-	if _, err := c.conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock($1)`, decisionStepLock); err != nil {
+	if _, err := c.conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`, decisionStepLock); err != nil {
 		return false, fmt.Errorf("release the decision step's lock: %w", err)
 	}
 	c.held = 0

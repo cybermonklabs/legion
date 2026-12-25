@@ -109,6 +109,35 @@ After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersion
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
 A failed catalog read logs a warning and does not stop startup.
 
+## Lock-wait preparation
+
+pgx prepares new statements before executing a batch.
+Preparation can wait for a relation's lock through a table reference, a composite type or function resolution, before a timeout lift queued in that batch executes.
+`SendBatch` and `WriteBatch.Send` therefore split after a lift when the part began unlifted and the following lock statement is not proved relation-free.
+A part that begins lifted prepares all its statements under that lift, even where one later restores the previous bound.
+Argument-size cuts preserve that state for the next part.
+
+The recognizer accepts a closed scalar expression or a complete reviewed query template.
+Its scalar branch accepts one `SELECT` of an advisory-lock call whose arguments contain literals, explicitly catalog-cast parameters, parentheses, closed catalog scalar casts and text concatenation through `OPERATOR(pg_catalog.||)`.
+It accepts no `FROM`, bare or dotted row name, subquery, generic output alias, `ORDER BY` or `PERFORM`.
+The complete scalar `ownerLock` template is the sole output-alias exception, with its fixed final `as owner_lock`.
+The permitted catalog calls are `pg_advisory_lock`, `pg_advisory_lock_shared`, `pg_advisory_xact_lock` and `pg_advisory_xact_lock_shared` with an `int8` key or two `int4` keys; `hashtext(text)`; `hashtextextended(text,int8)`; `lower(text)`; and `btrim(text)`.
+The closed types are `pg_catalog.text`, `pg_catalog.int4`, `pg_catalog.int8` and `pg_catalog.bool`.
+The type of each expression must establish the catalog signature, including the built-in widening of an `int4` key to `int8`; a Go argument's type or a pgx-inferred OID proves nothing about this boundary.
+
+The complete templates cover the three modes of `public.owner_lock`, single and same-repository pull-request head locks, mixed-repository pull-request head locks, and the ordered session-owner lock for access revocation.
+Each template has one SQL source shared with its production callers.
+Every owner-function argument pins the reviewed `(pg_catalog.text, pg_catalog.int4, pg_catalog.text[], pg_catalog.float8, pg_catalog.float8)` signature, including the two zero windows.
+Template comparison ignores only whitespace, comments and unquoted keyword case.
+Literals, quoted identifiers, casts, parameter positions and statement boundaries remain exact; no prefix, wildcard or extra clause matches.
+Recognition stops at 256 tokens or 16 nested expressions.
+Unknown syntax or a bound overflow takes the conservative path.
+
+`ExecSessionLockWait` runs on a connection outside a transaction and sends the lift and lock as one extended-protocol batch with one Sync.
+Their implicit transaction keeps the lift in force while the lock runs, but their cold preparation still runs under the session default.
+The helper therefore refuses unrecognized SQL before sending anything and leaves the session open.
+A batch failure closes the session because a lock can be granted before the statement reports an error.
+
 ## Migration guardrails
 
 There is no pre-deploy migration census, and the loader refuses migration-census companions.

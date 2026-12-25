@@ -54,6 +54,16 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 			bound: 16, ends: []int{2, 4},
 		},
 		{
+			name:  "a dotted field function lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select pg_catalog.pg_advisory_xact_lock(v.lock_key) from (values (1)) as v(k)`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "an unpinned owner overload lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
 			name:  "reviewed owner lock functions share one part",
 			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, ownersLock, RestoreStatementTimeout},
 			bound: 16, ends: []int{4},
@@ -61,7 +71,7 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		{
 			name: "reviewed scalar keys in a derived select share one part",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
-				`select pg_catalog.pg_advisory_xact_lock(key) from (select distinct pg_catalog.hashtextextended('pull-request-link-read:' OPERATOR(pg_catalog.||) pg_catalog.lower($1) OPERATOR(pg_catalog.||) '#' OPERATOR(pg_catalog.||) number::pg_catalog.text, 0) as key from pg_catalog.unnest($2::pg_catalog.int8[]) as pr(number) order by key offset 0) keys`,
+				PullRequestHeadsLock,
 				RestoreStatementTimeout},
 			bound: 16, ends: []int{4},
 		},

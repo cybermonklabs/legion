@@ -105,7 +105,7 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('access_group:' OPERATOR(pg_catalog.||) $1, 0))`, name); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('access_group:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`, name); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -709,14 +709,14 @@ end
 // canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
 // (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
 // already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
+// events.SessionAccessChannel. It takes login's store.SessionOwnerLock shared for the statement,
 // so it is ordered with a change that takes a project from that person
 // (accessrule.RecordReachedProjects).
 func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
 	var written int
 	if err := q.QueryRow(ctx, `
 		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+			select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext($3::pg_catalog.text), pg_catalog.hashtext($2::pg_catalog.text))
 		), written as (
 			insert into session_owners (session_id, login)
 			select $1, $2 from locked
@@ -725,7 +725,7 @@ func TieSession(ctx context.Context, q store.Queryer, session, login string) err
 			returning 1
 		)
 		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
+	`, session, login, store.SessionOwnerLock).Scan(&written, nil); err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
@@ -965,7 +965,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 // lock, so no two writes wait on each other in a cycle. Its errors name no person: an error can
 // reach a log line (TestNoAccessErrorNamesAPerson).
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-group-owner'), pg_catalog.hashtext($1))`, owner); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-group-owner'), pg_catalog.hashtext($1::pg_catalog.text))`, owner); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int

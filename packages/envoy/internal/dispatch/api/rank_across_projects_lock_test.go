@@ -111,8 +111,8 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	var pair []string
 	if err := r.db.Pool.QueryRow(context.Background(), `select array_agg(p order by p collate "C") from (
 		select p from (select 'K' || n as p from generate_series(1, 400000) as n) names
-		where hashtext('issue-rank:' || p) = (
-			select hashtext('issue-rank:' || ('K' || n)) from generate_series(1, 400000) as n
+		where pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) p) = (
+			select pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) ('K' || n)) from generate_series(1, 400000) as n
 			group by 1 having count(*) > 1 limit 1)
 		limit 2) found`).Scan(&pair); err != nil || len(pair) != 2 {
 		t.Fatalf("find two project names of one rank key: %v %v", pair, err)
@@ -124,7 +124,7 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	var rr string
 	if err := r.db.Pool.QueryRow(context.Background(), `select p from (select 'K' || n as p from generate_series(1, 400000) as n) names
 		where p collate "C" > $1::text collate "C" and p collate "C" < $2::text collate "C"
-			and hashtext('issue-rank:' || p) <> hashtext('issue-rank:' || $1::text)
+			and pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) p) <> pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text)
 		order by p collate "C" limit 1`, p, tt).Scan(&rr); err != nil {
 		t.Fatalf("find a project name between %s and %s: %v", p, tt, err)
 	}
@@ -181,7 +181,7 @@ func testCrossRankContention(t *testing.T) {
 			testcleanup.Add(t, func() { _ = next.Rollback(context.Background()) })
 			queued := make(chan error, 1)
 			go func() {
-				_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")
+				_, err := next.Exec(context.Background(), `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`, "BB")
 				queued <- err
 			}()
 			nextPID := next.Conn().PgConn().PID()
@@ -288,7 +288,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
-		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext($1)")
+		return s.Request == "create under a parent" && strings.Contains(s.SQL, "pg_catalog.hashtext('dispatch-issue-dependencies'), pg_catalog.hashtext($1::pg_catalog.text)")
 	})
 	defer trace.Release()
 	r := newCrossRankRig(t, trace)
@@ -316,7 +316,7 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $1
 			and locktype = 'advisory' and objsubid = 2
 			and database = (select oid from pg_database where datname = current_database())
-			and classid = hashtext('dispatch-issue-dependencies')::oid and objid = hashtext('PP')::oid)`, pid).Scan(&waiting); err != nil {
+			and classid = pg_catalog.hashtext('dispatch-issue-dependencies')::oid and objid = pg_catalog.hashtext('PP')::oid)`, pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return pid != 0 && waiting

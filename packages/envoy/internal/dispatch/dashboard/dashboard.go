@@ -355,14 +355,14 @@ func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 }
 
 func lockAssetsShared(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext($1))`, lockName); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext($1::pg_catalog.text))`, lockName); err != nil {
 		return fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	return nil
 }
 
 func lockAssets(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1))`, lockName); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))`, lockName); err != nil {
 		return fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	return nil

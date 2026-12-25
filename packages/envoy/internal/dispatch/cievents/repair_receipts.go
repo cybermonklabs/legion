@@ -237,5 +237,5 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 }
 
 func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))`, key)
+	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::pg_catalog.text,0))`, key)
 }

@@ -50,6 +50,20 @@ func wideTestPool(t *testing.T, pool *store.Pool) *store.Pool {
 	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) { config.MaxConns = 16 }).Pool
 }
 
+func shadowChangeLockPool(t *testing.T, ctx context.Context, pool *store.Pool) *store.Pool {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		create function public.pg_advisory_xact_lock(pg_catalog.int4, pg_catalog.int4)
+		returns void language sql as $$
+			select pg_catalog.pg_advisory_xact_lock($1, $2 + 1)
+		$$`); err != nil {
+		t.Fatalf("create the contrasting public advisory function: %v", err)
+	}
+	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
+	}).Pool
+}
+
 func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx {
 	t.Helper()
 	gate, err := pool.Begin(ctx)
@@ -57,10 +71,25 @@ func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx 
 		t.Fatalf("begin the gate: %v", err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, changeLockClass, changeLockObject); err != nil {
+	if _, err := gate.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, $2::pg_catalog.int4)`, changeLockClass, changeLockObject); err != nil {
 		t.Fatalf("take the change log's lock: %v", err)
 	}
 	return gate
+}
+
+func requireChangeLockWaiter(t *testing.T, ctx context.Context, holder pgx.Tx, pid uint32) {
+	t.Helper()
+	var waiting, waitingPID int
+	if err := holder.QueryRow(ctx, `
+		select count(*), count(*) filter (where pid = $1) from pg_catalog.pg_locks
+		where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
+		  and database = (select oid from pg_catalog.pg_database where datname = current_database())
+	`, pid).Scan(&waiting, &waitingPID); err != nil {
+		t.Fatalf("read the waiters on the change log's advisory lock: %v", err)
+	}
+	if waiting != 1 || waitingPID != 1 {
+		t.Fatalf("%d backends wait on catalog advisory key (6900, 0), backend %d among them %d times; want that backend alone", waiting, pid, waitingPID)
+	}
 }
 
 type timedCall struct {
@@ -423,10 +452,13 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 	}
 
 	t.Run("after waiting for the change log lock", func(t *testing.T) {
+		pool := shadowChangeLockPool(t, ctx, pool)
 		recordPending(t, ctx, pool, "LATE", 1)
 		gate := takeChangeLock(t, ctx, pool)
+		defer func() { _ = gate.Rollback(context.Background()) }()
+		drainPool, drainPID := oneConnectionPool(t, pool)
 		drained := goTimed(func() error {
-			n, more, err := DrainPendingBatch(ctx, pool)
+			n, more, err := DrainPendingBatch(ctx, drainPool)
 			if err != nil {
 				return err
 			}
@@ -435,7 +467,10 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 			}
 			return nil
 		})
-		storetest.WaitForLockWaiters(t, gate, 1)
+		if early, answered := storetest.WaitForQueuedBehind(t, gate, drainPID, drained); answered {
+			t.Fatalf("the drain answered (%v) before it waited on catalog advisory key (6900, 0)", early.err)
+		}
+		requireChangeLockWaiter(t, ctx, gate, drainPID)
 		var earlier Change
 		if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
 			t.Fatal(err)

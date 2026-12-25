@@ -27,15 +27,15 @@
 // A helper site's claim is checked from the source. In a function, or a field's function literals,
 // every call whose arguments carry the text of a lock that waits (argumentTexts) is a helper,
 // called by its selector's name or a bare identifier, and each statement of the site is carried by
-// such a call or returned. A statement returned makes the function a builder, as store's
-// lockSessionOwnersSQL is, and every call of it in scope gives its answer to a helper: as an
-// argument, or as the call a range runs over whose element goes only to helpers. In a
-// package-level value that is text, every call in scope that carries the value in an argument is a
-// helper: store.QueueLockOwner queuing ownerLock with b.Queue is reported. A call is matched to a
-// builder or a value through go/types: in the builder's or the value's own package directly, and in
-// a package that imports it through the fact (lockBuilder, lockValue) the declaring package's pass
-// exports on an exported function, method or value. A field's builder is called through its field,
-// which only its own package can name, so it exports no fact.
+// such a call or returned. A statement returned makes the function a builder, and every call of
+// it in scope gives its answer to a helper: as an argument, or as the call a range runs over whose
+// element goes only to helpers. In a package-level value that is text, every call in scope that
+// carries the value in an argument is a helper: store.QueueLockOwner queuing ownerLock with b.Queue
+// is reported. A call is matched to a builder or a value through go/types: in the builder's or the
+// value's own package directly, and in a package that imports it through the fact (lockBuilder,
+// lockValue) the declaring package's pass exports on an exported function, method or value.
+// A field's builder is called through its field, which only its own package can name, so it
+// exports no fact.
 //
 // Its reach is the fold's and two steps more. It reads a lock spelled in a literal, in a chain of
 // literals, constants and package-level string variables, or in a Sprintf, wherever it stands, so a
@@ -235,11 +235,11 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
-	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
-	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
+	"internal/dispatch/store/accessrule/access_rule.go":              {"RecordReachedProjects"},
 	"internal/dispatch/store/cursor_fill.go":                         {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
+	"internal/dispatch/store/lock_sql.go":                            {"PullRequestHeadLock", "PullRequestHeadsLock", "PullRequestHeadRowsLock", "SessionOwnersLock", "reviewedLockTemplates"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
@@ -260,7 +260,7 @@ type exemption struct {
 var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/access/store.go": {
 		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
-		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
+		"TieSession":   {{"with locked as ( select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext($3::pg_catalog.text), pg_catalog.hashtext($2::pg_catalog.text)) )", lockInsideALargerStatement}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
@@ -356,7 +356,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/service.go": {
-		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
+		"lockSettlementCursor": {{"select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},

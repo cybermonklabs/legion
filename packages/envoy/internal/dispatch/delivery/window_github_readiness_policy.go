@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const readinessPolicyLockKey = `pg_catalog.hashtextextended('merge-window-readiness-policy:' OPERATOR(pg_catalog.||) $1, 0)`
+const readinessPolicyLockKey = `pg_catalog.hashtextextended('merge-window-readiness-policy:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0)`
 
 func lockReadinessPolicy(ctx context.Context, tx pgx.Tx, repo string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(`+readinessPolicyLockKey+`)`, repo)

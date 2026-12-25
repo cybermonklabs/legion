@@ -176,7 +176,7 @@ type copiedSource struct {
 	document string
 }
 
-const projectCopiesLock = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2))`
+const projectCopiesLock = `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`
 
 const copiedAsksLockNamespace int32 = 0x434F5059
 
@@ -304,7 +304,7 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 	if len(projects) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select p from unnest($1::text[]) as p group by p order by hashtext(p), p`, projects)
+	rows, err := tx.Query(ctx, `select p from unnest($1::text[]) as p group by p order by pg_catalog.hashtext(p), p`, projects)
 	if err != nil {
 		return nil, fmt.Errorf("read project lock order: %w", err)
 	}

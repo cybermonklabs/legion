@@ -46,7 +46,7 @@ func rankAcrossOwnerOrder(t *testing.T, ctx context.Context, database *store.Sto
 		first, second := q+"-1", q+"-2"
 		a = p + "-1"
 		var hashFirst, hashSecond, hashA int32
-		if err := database.Pool.QueryRow(ctx, `select hashtext($1), hashtext($2), hashtext($3)`,
+		if err := database.Pool.QueryRow(ctx, `select pg_catalog.hashtext($1::pg_catalog.text), pg_catalog.hashtext($2::pg_catalog.text), pg_catalog.hashtext($3::pg_catalog.text)`,
 			store.IssueOwner(first).LockKey(), store.IssueOwner(second).LockKey(), store.IssueOwner(a).LockKey()).
 			Scan(&hashFirst, &hashSecond, &hashA); err != nil {
 			t.Fatalf("hash the owner keys of %s, %s and %s: %v", first, second, a, err)
@@ -272,7 +272,7 @@ func rankAcrossHasOwner(t *testing.T, ctx context.Context, database *store.Store
 	if err := database.Pool.QueryRow(ctx, `select exists (
 		select from pg_locks where pid = $1 and granted = $2
 		and locktype = 'advisory' and mode = 'ExclusiveLock' and objsubid = 2
-		and classid::bigint = $3 and objid = (hashtext($4)::bigint & 4294967295)::oid
+		and classid::bigint = $3 and objid = (pg_catalog.hashtext($4::pg_catalog.text)::bigint & 4294967295)::oid
 	)`, pid, granted, store.OwnerLockNamespace, owner.LockKey()).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.S
 		from unnest($2::text[]) as held (key)
 		join pg_locks l on l.locktype = 'advisory' and l.granted and l.objsubid = 2
 			and l.database = (select oid from pg_database where datname = current_database())
-			and l.classid::bigint = $1 and l.objid = (hashtext(held.key)::bigint & 4294967295)::oid
+			and l.classid::bigint = $1 and l.objid = (pg_catalog.hashtext(held.key)::bigint & 4294967295)::oid
 		join pg_stat_activity a on a.pid = l.pid
 		order by held.key, l.pid`, store.OwnerLockNamespace, keys)
 	if err != nil {
@@ -314,7 +314,7 @@ func rankAcrossHasRankKey(t *testing.T, ctx context.Context, database *store.Sto
 	if err := database.Pool.QueryRow(ctx, `select exists (
 		select from pg_locks where pid = $1 and granted = $2
 		and locktype = 'advisory' and mode = 'ExclusiveLock' and objsubid = 1
-		and ((classid::bigint << 32) | objid::bigint) = hashtext($3)::bigint
+		and ((classid::bigint << 32) | objid::bigint) = pg_catalog.hashtext($3::pg_catalog.text)::bigint
 	)`, pid, granted, "issue-rank:"+project).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}

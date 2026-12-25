@@ -153,10 +153,11 @@ func run(pass *analysis.Pass) (any, error) {
 
 func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 	reach := map[*program.Func]Effect{}
+	copyLockTaker := p.Func(docsPackage, "lockProjectCopies")
 	for _, fn := range p.Functions {
 		var effect Effect
 		for _, statement := range fn.Function.Statements {
-			if statement.Kinds&program.AdvisoryLock != 0 && strings.Contains(statement.Text, copyLock) {
+			if fn == copyLockTaker && statement.Kinds&program.AdvisoryLock != 0 && strings.Contains(statement.Text, copyLock) {
 				effect |= CopyLock
 			}
 			if statement.Kinds&program.PendingRow != 0 {

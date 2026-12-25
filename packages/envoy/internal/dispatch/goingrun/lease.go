@@ -16,7 +16,7 @@ const (
 	leaseTerm        = 30 * time.Second
 	workingPerPerson = 3
 	claimBatch       = 32
-	instanceLock     = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('going_agent:' OPERATOR(pg_catalog.||) $1, 0))`
+	instanceLock     = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('going_agent:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
 	historyFullTurns = 8
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"

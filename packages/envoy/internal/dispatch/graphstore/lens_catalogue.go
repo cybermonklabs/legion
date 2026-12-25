@@ -46,7 +46,7 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('lens-kind:' OPERATOR(pg_catalog.||) $1))`, kind.ID); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('lens-kind:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`, kind.ID); err != nil {
 		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
 	}
 	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {
