@@ -54,6 +54,7 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
+	pullExpires                 time.Duration
 	subjectsRereadClock         clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
@@ -457,6 +458,7 @@ type Client struct {
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
 	pullClock               clock.Clock
+	pullExpires             time.Duration
 	clock                   clock.Clock
 	dialClock               clock.Clock
 	requestWait             time.Duration
@@ -642,6 +644,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
+		pullExpires:                 opts.pullExpires,
 		subjectsRereadClock:         opts.subjectsRereadClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,

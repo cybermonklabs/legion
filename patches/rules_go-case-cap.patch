@@ -86,10 +86,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..402e3ca
+index 0000000..bc3bc13
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,182 @@
 +package bzltestutil
 +
 +import (
@@ -115,7 +115,8 @@ index 0000000..402e3ca
 +	out        *json.Encoder
 +	now        func() time.Time
 +	active     map[string]caseClock
-+	terminal   string
++	ended      bool
++	failed     bool
 +	completed  int
 +	allowEmpty bool
 +	err        error
@@ -140,12 +141,13 @@ index 0000000..402e3ca
 +		return
 +	}
 +	clock, active := c.active[name]
-+	if c.terminal != "" || (action == "run") == active || (active && (action == "cont") != clock.paused) {
++	if (action == "run") == active || (active && (action == "cont") != clock.paused) {
 +		if c.err == nil {
 +			c.err = fmt.Errorf("unexpected framed %s for %s", action, name)
 +		}
 +		return
 +	}
++	c.ended = false
 +	now := c.now()
 +	switch action {
 +	case "run", "cont":
@@ -170,21 +172,29 @@ index 0000000..402e3ca
 +	}
 +}
 +
-+func (c *caseCap) end(status string) {
-+	if c.terminal != "" && c.err == nil {
-+		c.err = fmt.Errorf("multiple framed package terminals")
++func (c *caseCap) unfinished() error {
++	if len(c.active) == 0 {
++		return nil
 +	}
-+	c.terminal = status
++	names := make([]string, 0, len(c.active))
++	for name := range c.active {
++		names = append(names, name)
++	}
++	sort.Strings(names)
++	return fmt.Errorf("unfinished Go cases: %s", strings.Join(names, ", "))
++}
++
++func (c *caseCap) end(status string) {
++	if err := c.unfinished(); err != nil && c.err == nil {
++		c.err = err
++	}
++	c.ended = true
++	c.failed = c.failed || status != "PASS"
 +}
 +
 +func (c *caseCap) finish(passed bool) error {
-+	if len(c.active) != 0 {
-+		names := make([]string, 0, len(c.active))
-+		for name := range c.active {
-+			names = append(names, name)
-+		}
-+		sort.Strings(names)
-+		return fmt.Errorf("unfinished Go cases: %s", strings.Join(names, ", "))
++	if err := c.unfinished(); err != nil {
++		return err
 +	}
 +	if c.err != nil {
 +		return c.err
@@ -192,7 +202,10 @@ index 0000000..402e3ca
 +	if !passed {
 +		return nil
 +	}
-+	if c.terminal != "PASS" {
++	if c.failed {
++		return fmt.Errorf("a framed package FAIL from Go testing.M.Run, but the test binary exited 0")
++	}
++	if !c.ended {
 +		return fmt.Errorf("no framed package PASS from Go testing.M.Run")
 +	}
 +	if c.completed == 0 && !c.allowEmpty {
@@ -261,10 +274,10 @@ index 0000000..402e3ca
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000..5433336
+index 0000000..1552de2
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,82 @@
 +package bzltestutil
 +
 +import (
@@ -317,6 +330,7 @@ index 0000000..5433336
 +
 +// Stream-state controls; no sleeps.
 +func TestCaseClockRequiresRunnerCompletion(t *testing.T) {
++	const one = "\x16=== RUN   TestOne\n\x16--- PASS: TestOne (0.00s)\n"
 +	for _, tc := range []struct {
 +		name, stream       string
 +		allowEmpty, passes bool
@@ -326,6 +340,11 @@ index 0000000..5433336
 +		{"truncated", "\x16PASS", true, false},
 +		{"unexpected empty", "\x16PASS\n", false, false},
 +		{"empty shard", "\x16PASS\n", true, true},
++		{"every run", one + "\x16PASS\n" + one + "\x16PASS\n", false, true},
++		{"run without cases", one + "\x16PASS\n\x16PASS\n", false, true},
++		{"unterminated run", one + "\x16PASS\n" + one, true, false},
++		{"failed run", "\x16=== RUN   TestOne\n\x16--- FAIL: TestOne (0.00s)\n\x16FAIL\n" + one + "\x16PASS\n", true, false},
++		{"case across runs", "\x16=== RUN   TestOne\n\x16PASS\n\x16--- PASS: TestOne (0.00s)\n\x16PASS\n", true, false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			var records bytes.Buffer
@@ -334,7 +353,8 @@ index 0000000..5433336
 +			io.WriteString(c, tc.stream)
 +			c.Close()
 +			err := c.caseCap.finish(true)
-+			if (err == nil) != tc.passes || strings.Contains(records.String(), "complete") != tc.passes {
++			if (err == nil) != tc.passes || strings.Contains(records.String(), "complete") != tc.passes ||
++				tc.passes && strings.Count(records.String(), `"case"`) != strings.Count(tc.stream, "--- ") {
 +				t.Fatalf("stream %q got %v and records %q", tc.stream, err, records.String())
 +			}
 +		})
