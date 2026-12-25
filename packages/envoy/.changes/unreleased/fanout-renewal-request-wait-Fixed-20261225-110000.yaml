@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A fan-out owner's liveness renewal no longer loses its partition when the liveness stream's old
+  leader drops the renewal's write at a leader change. Each request of a renewal, and of a
+  contender's read of the liveness key, waits for its answer at most half of the renewal interval
+  (1 s), not nats.go's default of five seconds, so the read at the leader and the next renewal land
+  within the bucket's seven-second age.
+time: 2026-12-25T11:00:00Z
+custom:
+  Issue: INFRA-8633

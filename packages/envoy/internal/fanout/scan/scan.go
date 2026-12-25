@@ -707,7 +707,9 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 		readers.Add(1)
 		go func() {
 			defer readers.Done()
-			entry, err := liveness.Get(ctx, store.LivenessKey(p))
+			get, cancel := a.cfg.clock().WithTimeout(ctx, store.LivenessRequestWait(a.cfg.LivenessEvery))
+			defer cancel()
+			entry, err := liveness.Get(get, store.LivenessKey(p))
 			switch {
 			case errors.Is(err, jetstream.ErrKeyNotFound):
 				reads[p].ok = true

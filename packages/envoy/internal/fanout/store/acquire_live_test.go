@@ -487,10 +487,12 @@ func (w *world) awaitLiveness(t *testing.T, partition uint32, after uint64) uint
 // A contender that finds the partition's liveness key gone reads it again, and where that read
 // answers not found too, through the guard's reads at the stream's leader. The drained owner's
 // liveness key, its delete marker, is listed at the guard's index read; the rig's proxy holds the
-// guard's get of the key until the marker has left the bucket by its age, so the get finds no
-// message, and the guard reads the index again, finds the key gone, and answers it absent: the
-// contender takes the owner key, with no unavailable answer and no alert. A reader that took that
-// get's "no message" for a record its leader cannot read would refuse the step unavailable.
+// guard's get of the key while the operator purges the key's subject from the stream, as the
+// bucket's age takes the marker, within the guard read's wait (store.LivenessRequestWait), so the
+// get finds no message, and the guard reads the index again, finds the key gone, and answers it
+// absent: the contender takes the owner key, with no unavailable answer and no alert. A reader
+// that took that get's "no message" for a record its leader cannot read would refuse the step
+// unavailable.
 func TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent(t *testing.T) {
 	w := startWorld(t)
 	ctx := testnats.Context(t)
@@ -521,7 +523,14 @@ func TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- b.TakeOwnerKeyIfFree(ctx) }()
 	testwait.Receive(t, "the guard's get of the liveness key", held.Held())
-	testwait.Until(t, "the drained owner's liveness marker to leave the bucket by its age", func() (uint64, bool) {
+	stream, err := w.ops.JetStream(fanouttest.LivenessStream).Stream(ctx, fanouttest.LivenessStream)
+	if err != nil {
+		t.Fatalf("open %s: %v", fanouttest.LivenessStream, err)
+	}
+	if err := stream.Purge(ctx, jetstream.WithPurgeSubject(subject)); err != nil {
+		t.Fatalf("purge %s from %s as its age would: %v", subject, fanouttest.LivenessStream, err)
+	}
+	testwait.Until(t, "the drained owner's liveness marker to leave the bucket", func() (uint64, bool) {
 		status, err := w.ops.Leader(fanouttest.LivenessStream).StreamStatus(ctx, fanouttest.LivenessStream, subject)
 		if err != nil {
 			t.Fatalf("read the liveness bucket's index of %s: %v", key, err)

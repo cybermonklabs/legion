@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -78,17 +80,24 @@ var ErrLiveOwner = errors.New("store: a live owner holds the partition")
 // ErrLiveOwner. A key the leader's index does not list, or whose last message is its delete or
 // purge marker, is absent, and a record the leader lists and cannot read is ErrKeyUnavailable. A
 // key that leaves by its age between the guard's reads is absent: the guard reads the index again
-// where its get finds no message.
+// where its get finds no message. Each read waits for its answer as a renewal's does
+// (livenessWait), so a read the stream's old leader drops at a leader change costs at most half of
+// LivenessEvery.
 func (c *Contender) livenessFree(ctx context.Context) error {
 	key := LivenessKey(c.cfg.Partition)
-	entry, err := c.h.liveness.Get(ctx, key)
+	clk := cmp.Or[clock.Clock](c.cfg.Clock, clock.Real())
+	get, cancel := livenessWait(ctx, clk, c.cfg.LivenessEvery)
+	entry, err := c.h.liveness.Get(get, key)
+	cancel()
 	switch {
 	case err == nil:
 		return c.liveOwner(entry.Value())
 	case !errors.Is(err, jetstream.ErrKeyNotFound):
 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
 	}
-	read, err := bus.ReadSubjectMessage(ctx, c.h.api, livenessStream, livenessSubject(key), guardWriter)
+	guard, cancel := livenessWait(ctx, clk, c.cfg.LivenessEvery)
+	defer cancel()
+	read, err := bus.ReadSubjectMessage(guard, c.h.api, livenessStream, livenessSubject(key), guardWriter)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return keyUnavailable(logger(c.cfg), livenessStream, key, err)
