@@ -51,6 +51,8 @@ mkrun() { # mkrun <dir> [part...]: a run dir whose every part (or only the named
     # Control 10's originals ran at the harness's 15 s idle close, before a Job's log said what it decides.
     case $part in
       cpage-v25w10?) { echo 'CPF-JUDGES first-save'; cat "${logs[$part]}"; } > "$d/keep/job-$part/pod.log" ;;
+      # Its test of the refs relation had another name when this original ran.
+      step1-ckept-1) sed -E 's#TestTheWorkerKeepsQ/refs\b#TestTheWorkerKeepsQOfRefs#; s#TestTheWorkerKeepsQ\b#TestTheWorkerKeepsQOfRefs#' "${logs[$part]}" > "$d/keep/job-$part/pod.log" ;;
       *) cp "${logs[$part]}" "$d/keep/job-$part/pod.log" ;;
     esac
     echo '{}' > "$d/ends/job-$part.json"

@@ -6,6 +6,7 @@
 # source when collected> <sha256 of the copy>". The two differ for make-clag.sh, whose one scratch
 # path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/, for
 # fill-jobs/cloudlog.sh, whose copy fails on a page that Cloud Logging refuses, for
+# step1-m9/csame.re, whose copy leaves out a test that main deleted, for
 # step2-m9/page/cpagefz.sh, whose copy runs the awaited-save inventory and takes JUDGES and an idle
 # time in seconds, as its source does not, so collecting either again drops those, and for
 # freeze/shaped/jobs/corpus.sh,

@@ -40,11 +40,15 @@ case $name in
   csame-2) ref=$(ctl csame-2); args=(--second-ref "$BASE" --mem 8Gi --deadline 5400 --sh "$(csame '^(TestReadForm|TestTheNewFormMissSendsNoIssueCountStatement)$')") ;;
   csame-3) ref=$(ctl csame-3); args=(--mem 8Gi --deadline 5400 --sh "$(cat "$T/ctl3-cmd.sh")") ;;
   csame-4b) ref=$(ctl csame-4b); args=(--class build-nosandbox --mem 16Gi --work-disk 40Gi --deadline 10800 --bazel "$(gate_target "$ref")") ;;
-  ckept-1) ref=$(ctl ckept-1); args=(--go packages/envoy ./internal/dispatch/refs/ --run '^TestTheWorkerKeepsQ$/^refs$/^insert$' --count 1 -v) ;;
+  ckept-1) ref=$(ctl ckept-1); args=(--go packages/envoy ./internal/dispatch/refs/ --run '^TestTheWorkerKeepsQOfRefs$/^insert$' --count 1 -v) ;;
   ckept-2 | ckept-3 | ckept-4) ref=$(ctl "$name"); args=(--go packages/envoy ./internal/dispatch/api/ --run "$STORED" --count 1 -v) ;;
   ckept-5) ref=$(ctl ckept-5); args=(--go packages/envoy ./internal/dispatch/refs/ --run '^TestTheFillHoldsAtMostNPassesAcrossProcesses$' --count 1 -v) ;;
   cdbcalls-2) ref=$(ctl cdbcalls-2); args=(--go packages/envoy ./internal/dispatch/api/ --run "$COST" --count 1 -v) ;;
   *) echo "step1.sh: no Job $name" >&2; exit 1 ;;
 esac
+# go test exits 0 for a name that no test has, so a Job that names one would prove nothing of it.
+missing=$(comm -23 <(printf '%s\n' "${args[@]}" | grep -oE '\bTest[A-Z][A-Za-z0-9_]*' | sort -u) \
+  <(/usr/bin/git --git-dir="${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}" grep -hoE '^func Test[A-Za-z0-9_]+' "$ref" -- 'packages/envoy/*_test.go' | sed 's/^func //' | sort -u))
+[ -z "$missing" ] || { echo "step1.sh: $name names tests that $ref does not hold: $(paste -sd' ' <<< "$missing")" >&2; exit 1; }
 "$R" --ref "$ref" --title "INFRA-7290 frozen step1 $name at $ref; head $HEAD, base $BASE" --dry-run --out "${OUT%.json}.rt.log" "${args[@]}"
 cp "${OUT%.json}.rt.job.json" "$OUT"
