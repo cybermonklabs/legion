@@ -108,7 +108,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 			if tc.left {
-				root.Phase, root.Status = phase.Done, "done"
+				root.Phase, root.Status, root.TreeAlreadyLeft = phase.Done, "done", true
 			}
 			parent := root.Key
 			child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
