@@ -497,6 +497,10 @@ type healthAnswer struct {
 
 func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if laterWaiting.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if d := deps.Load(); d != nil {
 			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
@@ -1552,6 +1556,9 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if cfg.MachineID == "dispatch-listener" {
+		waitForLaterAfterReadiness(client, logger.Slog())
+	}
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())

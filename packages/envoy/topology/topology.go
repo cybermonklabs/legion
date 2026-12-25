@@ -313,6 +313,11 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
+		{
+			Bucket: &nats.KeyValueConfig{Bucket: "envoy_storeaudit_later", History: 1, Storage: nats.FileStorage, Replicas: 3},
+			Owner:  "dispatch://INFRA-9444",
+			Source: "a store a later release adds, for the store audit's control",
+		},
 	}
 }
 
