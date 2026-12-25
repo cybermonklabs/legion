@@ -4,6 +4,7 @@ import { Y } from "@legion/proof-editor/sync-wire";
 import {
   checkedOutput,
   digest,
+  lifecycleChecks,
   type Marker,
   markerNames,
   namesFor,
@@ -180,6 +181,16 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
 
   if (scenario.control !== "none") {
     const marker = mutations[scenario.control];
+    for (const { path, checks } of scenario.documents) {
+      for (const name of lifecycleChecks) {
+        const check = checks.find((entry) => entry.name === name);
+        if (!check?.passed) {
+          reasons.push(
+            `${path}: ${name} was not confirmed (${check?.observed ?? "no observation"})`
+          );
+        }
+      }
+    }
     if (marker === "D") {
       for (const { path, rawSocket } of scenario.documents) {
         if (rawSocket.status !== 101 || rawSocket.scope !== "read-write" || !rawSocket.sent) {
