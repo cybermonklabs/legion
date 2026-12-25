@@ -1225,8 +1225,20 @@ export class ConversationPage {
                   places.has(drawnKey) ? [drawnKey] : []
                 );
                 if (standing.length !== order.length) return { kind: "changed" as const };
+                const keyNode = drawnTurns.find(({ key: drawnKey }) => drawnKey === key)?.node;
+                // Opening another turn's folds scrolls the thread away from this part, and a part
+                // that leaves the band is held again, so the other turns wait until it formats.
+                const keyFormats =
+                  keyNode !== undefined &&
+                  !held(keyNode) &&
+                  closedFolds(keyNode).all.length === 0 &&
+                  keyNode.querySelector("[data-markdown-pending]") !== null;
                 for (const { id, key: drawnKey, node } of drawnTurns) {
                   if (!pending.has(drawnKey) || held(node)) continue;
+                  if (keyFormats && drawnKey !== key) {
+                    opened = true;
+                    continue;
+                  }
                   if (standing.indexOf(drawnKey) !== places.get(drawnKey)) {
                     return { kind: "misplaced" as const, id };
                   }
@@ -1252,7 +1264,13 @@ export class ConversationPage {
                           unformatted.scrollIntoView({ block: "center", inline: "nearest" });
                           nearSince.set(unformatted, performance.now());
                         } else if (performance.now() - since >= drawMs) {
-                          return { kind: "unformatted" as const, id };
+                          const part = unformatted.getBoundingClientRect();
+                          const box = root.getBoundingClientRect();
+                          return {
+                            kind: "unformatted" as const,
+                            id,
+                            stood: `${Math.round(part.top - box.top)} px from the top of a ${Math.round(box.height)} px thread`,
+                          };
                         }
                       }
                       opened = true;
@@ -1327,7 +1345,7 @@ export class ConversationPage {
       }
       if (read.kind === "unformatted") {
         throw new Error(
-          `A part of the thread's turn ${read.id} was not formatted within ${HELD_TURN_DRAW_MS} ms of being scrolled into view`
+          `A part of the thread's turn ${read.id} was not formatted within ${HELD_TURN_DRAW_MS} ms of being scrolled into view; it stood ${read.stood}`
         );
       }
       if (read.kind === "misplaced") {
