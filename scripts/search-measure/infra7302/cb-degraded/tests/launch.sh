@@ -19,6 +19,7 @@ head=cec62c7d00bba768f7f602e178f810bfc998d88e
 exec bash "$runner" "${dry[@]}" \
   --ref "$MEASURE_REF" --second-ref "$head" \
   --class build-nosandbox --one-shot \
+  --owner engineering --project infra \
   --cpus 16 --mem 48Gi --work-disk 128Gi \
   --postgres-cpus 1 --postgres-mem 2Gi --postgres-data-disk 2Gi \
   --deadline 21600 --expect-secs 11700 \

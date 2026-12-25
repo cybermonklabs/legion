@@ -17,6 +17,7 @@ runner=${LEGION_REMOTE_TEST:?the pod names the remote runner in LEGION_REMOTE_TE
 exec bash "$runner" "${dry[@]}" \
   --ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
   --class build-nosandbox --one-shot \
+  --owner engineering --project infra \
   --cpus 16 --mem 48Gi --work-disk 128Gi \
   --postgres-cpus 1 --postgres-mem 2Gi --postgres-data-disk 2Gi \
   --deadline 21600 --expect-secs 11700 \

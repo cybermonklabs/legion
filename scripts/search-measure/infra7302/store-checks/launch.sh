@@ -47,6 +47,7 @@ fi
 printf 'measurement %s; selected head %s; runner sha256 %s; mode %s\n' "$MEASURE_REF" "$HEAD_REF" "$RUNNER_SHA256" "$mode"
 exec bash "$runner" "${dry[@]}" --ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
   --class build-nosandbox --one-shot \
+  --owner engineering --project infra \
   --cpus "$TEST_CPUS" --cpu-request "$TEST_CPU_REQUEST" --mem "$TEST_MEMORY" --mem-request "$TEST_MEMORY_REQUEST" --work-disk "$WORK_DISK" \
   --postgres-cpus "$POSTGRES_CPUS" --postgres-mem "$POSTGRES_MEMORY" --postgres-data-disk "$POSTGRES_DISK" \
   --deadline "$DEADLINE" --expect-secs "$EXPECT_SECS" --artifacts "$out" \
