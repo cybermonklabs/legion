@@ -198,6 +198,7 @@ These writes read an access fact before their locks and stand on that read, each
   It decides that at admission, by the route's sight check (`sightPath`) or, for a credential scoped to projects, by `withinProjectScope`; a removal of an issue's subscriber by a caller without the person scope decides it again on the request's viewer, which admission resolved (`requireSeenIssue`).
   No read under a lock decides it again.
   A person, or a credential that holds the person scope, may remove another session's subscription (`subscriptionRemover`).
+  Each right is the caller's own, read when the request is authenticated: a person's sign-in, or the scopes of the credential (`optionalActor`).
   Every removal stands on its admission read: a request admitted before a change of its project's visibility is ordered before that change.
 
 - A write that names a run of the command bar reads the run's author and whether the run is live once (`withinGoingRun`).
@@ -233,11 +234,15 @@ That read never decides what the write writes.
 So a read that went stale costs one lock taken for nothing, or one refusal, and no wrong record.
 
 For each write whose address names its project (`scopeProject`) and that neither list above names, `withinProjectScope` (`internal/dispatch/api/project_scope.go`) reads that project at the request's admission for a credential scoped to projects, and no read under a lock reads it again.
-Two reads of what a person sees are made the same way, on the pool before any lock, and no read under a lock makes them again.
-The sight gate reads, for each write route whose path names its row, whether that row exists and whether the caller sees it, and answers a row the caller does not see as one that does not exist: `holdToSightClass` (`internal/dispatch/api/sight.go`) for a route classed `sightPath` or `sightProjectSettings`, and `withinSeenTarget` (`seen_target.go`) for one whose path names an ask, or the issue of a comment's create.
+A second read under the project's owner lock would make each such write that does not take that lock already wait on every writer of its project.
+Reads of what a person sees are made at admission too, on the pool before any lock, and for each write that neither list above names, no read under a lock makes them again.
+The sight gate reads, for a route classed `sightPath` or `sightProjectSettings` whose path names its row, whether that row exists and whether the caller sees it (`holdToSightClass`, `internal/dispatch/api/sight.go`), and answers a row the caller does not see as one that does not exist, unless the route lets its caller through without that read, as a route marked `AdminsReach` lets an administrator through.
+`withinSeenTarget` (`seen_target.go`) reads whether the caller sees the ask whose id a path names, as an ask, a thread or a mark of either, or the issue of a comment's create.
+`withinSeenDocument` (`document_project.go`) reads whether the caller sees the document that the path of a route classed `sightUntilPrivate` names, the document of a mark among them.
+Each of the two answers one the caller does not see as one that does not exist.
+`PATCH /api/v2/me/marks` makes the same reads in its handler, before its transaction, for each document that its items name and each ask whose id an item of an ask or a thread names (`markHiddenMarkTargets`).
 An issue's create reads whether the person's viewer sees the project it creates in (`viewer.Sees`, `issue_create.go`); its read under the project's owner lock checks a credential scoped to projects alone.
 Each of these reads is the request's admission: a request admitted before a change of its project's visibility, or of what its caller sees, is ordered before that change, as an authorization at admission is.
-A second read under the project's owner lock would make each such write wait on every writer of its project.
 
 ## Timing a take in a batch
 
