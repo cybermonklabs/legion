@@ -1091,6 +1091,20 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).ReadMarker",
+      "call": "(github.com/nats-io/nats.go/jetstream.KeyValueManager).CreateKeyValue",
+      "store": "KV_envoy_session_consumers",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE",
+        "INFO",
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).TakeoverRecords",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "ENVOY_NOTIFICATIONS",

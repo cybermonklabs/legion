@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 )
@@ -119,6 +121,13 @@ func (c *Client) ReadMarker(ctx context.Context) error {
 	state, err := c.SelectionStore().State(ctx)
 	switch {
 	case errors.Is(err, consumernames.ErrNoStore):
+		if c.operatorMade {
+			if js, jerr := jetstream.New(conn); jerr == nil {
+				createCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				_, _ = js.CreateKeyValue(createCtx, consumernames.SessionBucketConfig(1))
+				cancel()
+			}
+		}
 		err = nil
 	case errors.Is(err, ErrPublishDenied):
 		err = fmt.Errorf("%w: %w", ErrConsumerNotGranted, err)
