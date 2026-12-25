@@ -594,6 +594,28 @@
     },
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "listenerHealth",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "KV_envoy_interests",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "listenerDurable",
       "call": "(*github.com/sjawhar/envoy/internal/bus.Client).StreamInfoTime",
       "store": "ENVOY_NOTIFICATIONS",

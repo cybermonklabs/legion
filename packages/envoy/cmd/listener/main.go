@@ -583,6 +583,11 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	if durableUnbound(consumerInfo, d.client) {
 		return dependencyHealth("durable consumer", errDurableUnbound, true)
 	}
+	if copies, err := strconv.Atoi(os.Getenv("ENVOY_NATS_REPLICAS")); err == nil {
+		if info, err := d.client.JS().StreamInfo("KV_"+bus.InterestBucket, nats.Context(ctx)); err == nil && info.Config.Replicas < copies {
+			return unhealthy(listenerwire.Health{Error: fmt.Sprintf("KV_%s holds %d copies, fewer than %d", bus.InterestBucket, info.Config.Replicas, copies)})
+		}
+	}
 	if len(held) > 0 {
 		slices.Sort(held)
 		return missingBucketHealth(held)
