@@ -63,6 +63,8 @@ func TestTheCatchupDefaultsKeepTheSpecsRelations(t *testing.T) {
 		{"second_read_after_the_longest_hold", catchup.ContextHoldAttemptLimit + catchup.ContextHoldTTL, catchup.ContextHoldReadAgain, false},
 		{"bound_covers_second_read_and_its_attempt", catchup.ContextHoldReadAgain + catchup.ContextHoldAttemptLimit, catchup.ContextHoldContextLimit, false},
 		{"s_below_an_hour", contracts.ClockSkewBound, time.Hour, true},
+		{"skip_window_plus_s_below_text_restore_age", catchup.FallbackSkipWindow + contracts.ClockSkewBound, catchup.TextRestoreAge, true},
+		{"text_restore_age_below_r", catchup.TextRestoreAge, catchup.CollectionRefreshAge, true},
 		{"queue_bounds_sum_below_r", catchup.DefaultMaxQueueAge + 2*contracts.ClockSkewBound + catchup.DefaultReadBound + catchup.AnswerMinute, catchup.DefaultResponseThreshold, true},
 	} {
 		t.Run("relation/"+row.name, func(t *testing.T) {

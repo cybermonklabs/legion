@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,14 @@ const (
 	// then is resolved by reading its key or subject again, within what is left of the operation.
 	recordAttemptWait = 3 * time.Second
 )
+
+func (h hooks) recordAttemptWait() time.Duration {
+	return cmp.Or(h.recordWait, recordAttemptWait)
+}
+
+func (h hooks) textRestoreAge() time.Duration {
+	return cmp.Or(h.textRestore, textRestoreAge)
+}
 
 // refusedError is an operation or a read the service refuses with refusal, which it answers in
 // place of a result.
@@ -373,7 +382,7 @@ func (s *Service) refreshTexts(ctx context.Context, conn *bus.Client, sid, cid s
 	}
 	for n, text := range texts {
 		switch {
-		case !text.held || s.now().Sub(text.msg.Time) <= textRestoreAge:
+		case !text.held || s.now().Sub(text.msg.Time) <= s.hooks.textRestoreAge():
 			continue
 		case !textHolds(text.msg.Data, digests[n]):
 			return contextRule(native.ContextRefusalTextMissing)
@@ -443,7 +452,7 @@ func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, c
 		return contextRule(native.ContextRefusalAuthorityMismatch)
 	}
 	for n, part := range read {
-		if s.now().Sub(part.msg.Time) <= textRestoreAge {
+		if s.now().Sub(part.msg.Time) <= s.hooks.textRestoreAge() {
 			continue
 		}
 		key, err := native.ContextAuthorityKey(sid, cid, uint64(n))
@@ -842,7 +851,7 @@ func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (hea
 		if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
 			return 0, err
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, expected)
 	})
@@ -908,7 +917,7 @@ func (s *Service) validateSlot(ctx context.Context, conn *bus.Client, sid string
 	s.hooks.bucketWrites(ctx, keyPrefix()+key)
 	var ack bus.StoredAck
 	send := func(ctx context.Context, expected uint64) (uint64, error) {
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		ack, err = conn.UpdateKeyAck(attempt, native.ContextRecordsBucket, key, body, expected)
 		return ack.Sequence, err
@@ -1070,7 +1079,7 @@ func (s *Service) commitWithSlot(ctx context.Context, conn *bus.Client, h head, 
 		if err := s.beforeBucketSend(ctx, headSubject, true); err != nil {
 			return 0, err
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		seqs, err := conn.PublishBatch(attempt, contextRecordsStream, []bus.BatchMessage{
 			{Subject: slotSubject, Data: record, ExpectedSubjectSeq: expected},

@@ -684,7 +684,7 @@ func (p *collectionPass) generationKey(ctx context.Context) error {
 	subject := keyPrefix() + key
 	_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindGeneration, func(ctx context.Context, expected uint64) (uint64, error) {
 		s.hooks.bucketWrites(ctx, subject)
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, expected)
 	})
@@ -1105,7 +1105,7 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	}
 	defer unlock()
 	s.hooks.bucketWrites(ctx, k.subject)
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
 	write := bus.SubjectWrite{Subject: k.subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: msg.Data}
 	if _, err := conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, write, "", msg.Sequence); err != nil {
@@ -1229,7 +1229,7 @@ func (p *collectionPass) storeIndexKey(ctx context.Context, conn *bus.Client, a 
 	if err := s.beforeBucketSend(ctx, subject, false); err != nil {
 		return err
 	}
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
 	if _, err := conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, value, headKey, h.revision); err != nil {
 		return fmt.Errorf("store the index key %s: %w", key, err)
@@ -1606,7 +1606,7 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 		}
 		err = p.c.s.beforeBucketSend(ctx, k.subject, false)
 		if err == nil {
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
 			_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
 			cancel()
 		}
@@ -1862,7 +1862,7 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		s.hooks.bucketWrites(ctx, key)
 		err = s.beforeBucketSend(ctx, key, false)
 		if err == nil {
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			_, err = conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, "", a.recorded.revision)
 			cancel()
 		}
@@ -1937,7 +1937,7 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 				if err != nil {
 					return err
 				}
-				attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+				attempt, cancel := context.WithTimeout(ctx, p.c.s.hooks.recordAttemptWait())
 				_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, slot, body, msg.Sequence)
 				cancel()
 				if err != nil {
@@ -2006,7 +2006,7 @@ func (p *collectionPass) removeSlotEntry(ctx context.Context, conn *bus.Client, 
 		if p.c.slotWriting != nil {
 			p.c.slotWriting(ctx, keyPrefix()+key)
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		_, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, revision)
 		cancel()
 		switch {
@@ -2121,7 +2121,7 @@ func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, 
 	if err := c.s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
 		return 0, err
 	}
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	attempt, cancel := context.WithTimeout(ctx, c.s.hooks.recordAttemptWait())
 	defer cancel()
 	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	if errors.Is(err, bus.ErrWrongLastSequence) {

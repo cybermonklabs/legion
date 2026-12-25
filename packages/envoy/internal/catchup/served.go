@@ -103,7 +103,7 @@ func (s *Service) writeServed(ctx context.Context) error {
 		return err
 	}
 	write := func(ctx context.Context, expected uint64) (uint64, error) {
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
 		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, listenerwire.CatchupServedKey, body, expected)
 		if err == nil {

@@ -31,13 +31,23 @@ func TestAPassSetsAsideAContextAnotherPassHoldsThenLeavesItToANewHolder(t *testi
 	setAsideRun(t, "new_holder")
 }
 
+// setAsideRun runs the hold's times of heldTimes beside a landing_wait of the renewal period, 4 s,
+// a request_time of 7 s, between the hold's TTL and T_a, and a drain limit of 7.5 s, between
+// request_time and T_a, as production's 10 s, 30 s, 40 s, 45 s and 120 s stand; the stored read's
+// wait bound of 3 s is the most New takes beside them, and the run makes no stored read.
 func setAsideRun(t *testing.T, shape string) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure})
+	configure := func(c *catchup.Config) {
+		heldTimes.configure(c)
+		c.Settings.LandingWait, c.Settings.RequestTime, c.Settings.DrainLimit = heldTimes.renewal, 7*time.Second, 7500*time.Millisecond
+		catchup.SetStoredReadWaitBound(c, 3*time.Second)
+		catchup.SetDrainPastRequestTime(c, 500*time.Millisecond)
+	}
+	a := r.start("a", 0, replicaConfig{now: clock.now, configure: configure})
 	var refuse atomic.Bool
 	aside := make(chan time.Time, 1)
-	b := r.start("b", 2, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{
+	b := r.start("b", 2, replicaConfig{now: clock.now, configure: configure, hooks: catchup.Hooks{
 		CollectionRecordWriting: func(context.Context, string) error {
 			if refuse.Swap(false) {
 				return bus.ErrSubjectInFlight

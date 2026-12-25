@@ -238,7 +238,7 @@ func (s *Service) storeAgain(ctx context.Context, conn *bus.Client, sid, cid, ke
 		}
 		s.hooks.bucketWrites(ctx, subject)
 		if err = s.beforeBucketSend(ctx, subject, false); err == nil {
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, data, headKey, headRevision)
 			cancel()
 		}
@@ -351,7 +351,7 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 			return err
 		}
 		if again {
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			_, err = conn.PublishBatch(attempt, contextRecordsStream, batch)
 			cancel()
 		} else {
@@ -448,11 +448,11 @@ func (s *Service) topicBatch(keys []topicKey, read []keyHeld, again bool) ([]bus
 		case !again:
 		case k.text && (!held || !textHolds(msg.Data, k.digest)):
 			return nil, contextRule(native.ContextRefusalTextMissing)
-		case k.text && s.now().Sub(msg.Time) <= textRestoreAge:
+		case k.text && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
 			continue
 		case k.text:
 			data = msg.Data
-		case held && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= textRestoreAge:
+		case held && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= s.hooks.textRestoreAge():
 			continue
 		}
 		batch = append(batch, bus.BatchMessage{Subject: k.subject, Data: data})

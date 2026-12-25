@@ -206,6 +206,8 @@ type hooks struct {
 	confirmReadEvery time.Duration
 	confirmRetry     time.Duration
 	peerSampleEvery  time.Duration
+	recordWait       time.Duration
+	textRestore      time.Duration
 	// passReadFails is asked before each read of ENVOY_CONTROL's pass subject (learnPass), after its
 	// first identity read, and fails the read with the error it answers, nil for none.
 	passReadFails func(ctx context.Context) error

@@ -78,6 +78,22 @@ func SetCollectionAttemptTimes(cfg *Config, attempt, readAgain, bound time.Durat
 	cfg.hooks.attemptLimit, cfg.hooks.readAgain, cfg.hooks.contextLimit = attempt, readAgain, bound
 }
 
+// SetRecordAttemptWait runs cfg's writes of envoy_context_records, of a predecessor's progress and
+// of a dead-letter record with wait as the time each waits for the stream's acknowledgement, the
+// 3 seconds of recordAttemptWait, zero for that, so a test runs that wait below its landing_wait.
+// SetHooks sets every point anew, so call it after SetHooks.
+func SetRecordAttemptWait(cfg *Config, wait time.Duration) {
+	cfg.hooks.recordWait = wait
+}
+
+// SetTextRestoreAge runs cfg's changes with age as the age past which step 2 stores again each
+// text, index key or part it relies on, the 24 hours of textRestoreAge, zero for that, so a test
+// whose hours are seconds keeps that age between its skip window with S and its refresh age.
+// SetHooks sets every point anew, so call it after SetHooks.
+func SetTextRestoreAge(cfg *Config, age time.Duration) {
+	cfg.hooks.textRestore = age
+}
+
 // SetStoredReadWaitBound runs cfg's stored and daemon reads with bound as the service's bound on
 // a read's wait, the 30 seconds of native.StoredReadMaxWaitMs, zero for that, and New then holds
 // Settings.RequestTime to at least bound plus landing_wait, so a test runs request_time below
