@@ -266,11 +266,8 @@ func globDestinationProblems(ctx context.Context, r *gitx.Repo, shared string, d
 		case dir != path.Dir(shared):
 			problems = append(problems, fmt.Sprintf("destination %s is a glob outside %s, the shared file's directory: a glob destination selects files beside the shared file", d, path.Dir(shared)))
 		default:
-			selected, err := manifest.Select(ctx, r, []string{d}, []string{shared})
-			if err != nil {
-				return nil, err
-			}
-			if selected[shared] {
+			matched, _ := path.Match(path.Base(d), path.Base(shared))
+			if matched {
 				problems = append(problems, fmt.Sprintf("destination %s selects the shared file %s itself, which holds the skeleton", d, shared))
 			}
 		}
