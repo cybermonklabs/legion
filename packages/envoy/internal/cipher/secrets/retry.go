@@ -36,6 +36,7 @@ type Retry struct {
 	Now      func() time.Time
 	Sleep    func(ctx context.Context, wait time.Duration) error
 	Draw     func(ceiling time.Duration) time.Duration
+	Bound    func(d time.Duration, end func()) (stop func() bool)
 	attempts *metrics.Counter
 
 	once   sync.Once
@@ -92,6 +93,34 @@ func (r *Retry) sleep(ctx context.Context, wait time.Duration) error {
 	}
 }
 
+// attemptContext is the context one attempt runs under: parent, ended once mintAttemptTimeout has
+// passed on the Retry's Bound, when it fails as a deadline does (context.DeadlineExceeded), as
+// context.WithTimeout's would. A nil Retry, or one with no Bound, is context.WithTimeout itself.
+func (r *Retry) attemptContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if r == nil || r.Bound == nil {
+		return context.WithTimeout(parent, mintAttemptTimeout)
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	stop := r.Bound(mintAttemptTimeout, func() { cancel(context.DeadlineExceeded) })
+	return boundContext{ctx}, func() {
+		stop()
+		cancel(context.Canceled)
+	}
+}
+
+// boundContext is an attempt's context whose Bound ended it: its Err is context.DeadlineExceeded,
+// the error a timeout gives, so a caller reads a bound that ended an attempt as it reads a
+// deadline (classify, AppFailure); an end its parent caused keeps the parent's error.
+type boundContext struct{ context.Context }
+
+func (c boundContext) Err() error {
+	err := c.Context.Err()
+	if err != nil && errors.Is(context.Cause(c.Context), context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return err
+}
+
 func (r *Retry) draw(ceiling time.Duration) time.Duration {
 	if ceiling <= 0 {
 		return 0
@@ -112,6 +141,7 @@ type mintRetry struct {
 	secretType string
 	waitLeft   time.Duration
 	once       bool
+	uncounted  bool
 }
 
 func (r *Retry) start(secretType string) *mintRetry {
@@ -122,8 +152,11 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, once: true}
 }
 
+func (r *Retry) startUncounted() *mintRetry {
+	return &mintRetry{retry: r, waitLeft: mintWaitBudget, uncounted: true}
+}
 func (m *mintRetry) count(outcome string, attempt int) {
-	if m.retry == nil {
+	if m.retry == nil || m.uncounted {
 		return
 	}
 	m.retry.attempts.Inc([2]string{"type", m.secretType}, [2]string{"outcome", outcome}, [2]string{"attempt", strconv.Itoa(attempt)})

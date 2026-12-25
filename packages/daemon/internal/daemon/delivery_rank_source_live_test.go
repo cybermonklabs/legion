@@ -98,9 +98,7 @@ func (p *deliveryRankProof) sourcePrivateBoundary() {
 	n := b.file("N: readable prerequisite of the private boundary", 2, nil)
 	d := b.file("D: readable dependant with its own higher place", 2, map[string]any{"blocked_by": []string{n.Key}})
 	board.order(d, n)
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	h.makePrivateForDaemon()
 	board.boot(b, h)
 	_, scoped := credentials.scoped(b.cfg.Project)
 	_, person := credentials.person("stranger@example.test")
@@ -358,9 +356,7 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 	r7 := a.file("R7: readable lender", 2, nil)
 	hiddenMixed := h.file("Private lender beside R7", 2, nil)
 	board.order(hiddenRank, hiddenMixed, publicUpper, r7, u2, u1, privateUpper, privateLower, onlyPrivate, l6, l7)
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	h.makePrivateForDaemon()
 	_, scoped := credentials.scoped(a.cfg.Project)
 	_, person := credentials.person("stranger@example.test")
 	pulls := []rankWindowPull{}

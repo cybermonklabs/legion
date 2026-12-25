@@ -132,7 +132,6 @@ type Config struct {
 	WorkerBackends              map[claim.Role]runtime.Backend
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
-	RolePromptFiles             map[claim.Role]RolePromptFile
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	StallLimits                 StallLimits
@@ -148,7 +147,7 @@ const (
 	defaultPort                 = 13370
 	defaultBind                 = "127.0.0.1"
 	defaultAdmissionCap         = 4
-	defaultWorkerWakesPerMinute = 8
+	defaultWorkerWakesPerMinute = 0
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
@@ -183,6 +182,7 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 }
 
 var migrationKeys = map[string]string{
@@ -258,7 +258,6 @@ type fileConfig struct {
 	WorkerBackends              map[claim.Role]runtime.Backend
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
-	RolePromptFiles             map[claim.Role]string
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
@@ -321,15 +320,6 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		}
 	} else {
 		cfg.SourceDigest = sha256.Sum256(data)
-	}
-	if purpose != loadLookup {
-		for _, role := range rolePromptFileRoles {
-			if file, ok := cfg.RolePromptFiles[role]; ok {
-				if _, err := file.Read(role); err != nil {
-					return Config{}, err
-				}
-			}
-		}
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
@@ -1105,19 +1095,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
-	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkWorkerSilence(cfg); err != nil {
-		return Config{}, err
-	}
-	if err := checkWorkerBackground(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkMemory(cfg); err != nil {
@@ -1143,11 +1125,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
-	warnings, err := checkDeploymentRoleKeys(cfg)
-	if err != nil {
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.Warnings = append(cfg.Warnings, warnings...)
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
@@ -1268,16 +1248,8 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
 		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
-func checkWorkerBackground(cfg Config) error {
-	if cfg.WorkerBackground > cfg.WorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
 }
 
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {

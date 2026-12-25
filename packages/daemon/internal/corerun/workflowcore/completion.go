@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type CompletionRunner interface {
@@ -87,10 +86,6 @@ func CompletionResult(result corerun.Result[composed.WorkflowEffect], f intake.H
 	if answer.Recorded {
 		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: AlreadyRecordedCode,
 			Message: "this completion was already received; this call changed nothing"}}
-	}
-	if result.Held != "" {
-		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode,
-			Message: result.Held + " Nothing of this completion was recorded; " + record.PlanSinksHeldInstruction}, Unspent: true}
 	}
 	if answer.Refusal != nil {
 		return intake.Result{Refusal: &intake.Refusal{Status: int(answer.Refusal.Status), Code: answer.Refusal.Code,

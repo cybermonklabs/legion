@@ -59,12 +59,12 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
   )
   const open: NatsConnection[] = []
 
-  beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS)
+  beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), 510_000)
   afterAll(async () => {
     const deadline = natsHookDeadline(NATS_STOP_HOOK_MS)
     for (const connection of open) await connection.close()
     await server.stop(deadline)
-  }, NATS_STOP_HOOK_MS)
+  }, 310_000)
 
   test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
     const decoder = new TextDecoder()

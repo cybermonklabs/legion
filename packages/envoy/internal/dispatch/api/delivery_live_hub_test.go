@@ -18,8 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -643,7 +643,7 @@ func upsertDeploy(t *testing.T, database *store.Store, id int64, head, done time
 	}
 	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: id, Name: "release / release", StartedAt: &head, CompletedAt: &done, Conclusion: &jobSuccess},
-	}, true); err != nil {
+	}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("upsert deploy run %d's job: %v", id, err)
 	}
 }
@@ -775,7 +775,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	}
 	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started},
-	}, false); err != nil {
+	}, delivery.ListedWhileRunning()); err != nil {
 		t.Fatalf("upsert the running production job: %v", err)
 	}
 	conn := newFakeLiveConn()
@@ -787,7 +787,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	success := delivery.DeliveryJobConclusionSuccess
 	if err := delivery.UpsertRunJobs(t.Context(), rig.database.Pool, "acme/widgets", 300, nil, []delivery.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 300, Name: "release / release", StartedAt: &started, CompletedAt: &done, Conclusion: &success},
-	}, false); err != nil {
+	}, delivery.ListedWhileRunning()); err != nil {
 		t.Fatalf("finish the production job: %v", err)
 	}
 	deliverytest.ShipAsALinearHistory(t, rig.database.Pool)
@@ -3019,7 +3019,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 		{Repo: "acme/widgets", RunID: 102, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobFailure},
 		{Repo: "acme/widgets", RunID: 102, Name: "release / release", Conclusion: &jobSkipped},
 	}
-	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs, true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("upsert run 102's jobs: %v", err)
 	}
 	other := hubPR(9, now.Add(-30*24*time.Hour))
@@ -3031,7 +3031,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	conn.snapshot(t, "p")
 	rig.settlePastQuiet(t)
 
-	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs[:1], true); err != nil {
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 102, nil, jobs[:1], delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("upsert run 102's first job again: %v", err)
 	}
 	upsertPR(t, rig.database, prs[0])

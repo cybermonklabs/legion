@@ -15,7 +15,7 @@ import (
 
 func (h *harness) startedBy(m *Machine, row int64) {
 	h.t.Helper()
-	if err := m.StartedBy(h.ctx, row, nil); err != nil {
+	if err := m.StartedBy(h.ctx, row, nil, nil); err != nil {
 		h.t.Fatalf("record start row %d against %s: %v", row, m.Claim().Token, err)
 	}
 }
@@ -176,7 +176,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	t.Run("the control: the marked row run again after its record of the row was owed keeps the first queue", func(t *testing.T) {
 		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
 		h.store.fail("PutClaim", brokenConnection())
-		if err := h.m.StartedBy(h.ctx, 41, nil); err == nil {
+		if err := h.m.StartedBy(h.ctx, 41, nil, nil); err == nil {
 			t.Fatal("the start row's record was written with the store away; want it owed and the row failed for its retry")
 		}
 		h.store.fail("PutClaim", nil)
@@ -262,7 +262,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		limiter := wakepace.New(wakeRate, 1, nil)
 		interval := limiter.Interval()
 		if want := 7500 * time.Millisecond; interval != want {
-			t.Fatalf("the interval at the shipped default of %d wakes a minute is %s, want %s", wakeRate, interval, want)
+			t.Fatalf("the interval at %d wakes a minute is %s, want %s", wakeRate, interval, want)
 		}
 		h.deps.WakePace = WakePace{Pacer: NewPacer(limiter, h.deps.Clock), Interval: interval, Rate: wakeRate, Burst: 1}
 		own := queuedClaim()

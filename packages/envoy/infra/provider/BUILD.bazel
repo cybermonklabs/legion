@@ -4,18 +4,21 @@ go_library(
     name = "provider",
     srcs = [
         "integers.go",
+        "lists.go",
         "provider.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/provider",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws",
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/gcp",
         "//packages/envoy/infra/host",
         "//packages/envoy/internal/bus",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
     ],
 )
 

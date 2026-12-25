@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -166,12 +168,13 @@ func liveLeakCheckMembers() map[string]leakguardtest.Member {
 		leakguardtest.ProgramName:  {Body: leakguardtest.Program, Mode: 0o644},
 		leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
 		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
+		"gitleaks.toml":            {Body: "# stand-in scanner config\n", Mode: 0o644},
 	}
 }
 
 func liveLeakCheckSetting() (leakguard.Setting, error) {
 	members := liveLeakCheckMembers()
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) {
+	digest, err := leakguard.Manifest(ghroute.ReadsProvenCheckTag, func(name string) ([]byte, error) {
 		member, ok := members[name]
 		if !ok {
 			return nil, os.ErrNotExist
@@ -264,4 +267,26 @@ type publicCloneTokens struct{}
 
 func (publicCloneTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 	return "public-repository-needs-no-token", nil
+}
+
+func TestBurstableKindLeakCheckInstalls(t *testing.T) {
+	t.Parallel()
+	setting, err := liveLeakCheckSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := leakCheckSource(outboxTokens{}, serveLiveLeakCheck(t), setting)
+	ctx := context.Background()
+	served, err := reader.Get(ctx, ghroute.ReadsProvenCheckTag)
+	if err != nil {
+		t.Fatalf("the runtime's read of the stand-in check: %v", err)
+	}
+	dir := filepath.Join(t.TempDir(), "leak-check")
+	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
+		t.Fatalf("the launcher's install of the stand-in check: %v", err)
+	}
+	env := []string{leakguard.TagVariable + "=" + ghroute.ReadsProvenCheckTag, leakguard.CheckerVar + "=" + setting.ManifestSHA256}
+	if installed, err := leakguard.Installed(env, dir); err != nil || installed == "" {
+		t.Fatalf("the install at %s reads back as %q, %v; want the check at %s under the manifest digest %s", dir, installed, err, ghroute.ReadsProvenCheckTag, setting.ManifestSHA256)
+	}
 }

@@ -102,13 +102,17 @@ func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, di
 	}
 	for _, entry := range entries {
 		isDir := entry.IsDir()
-		if (isDir && !strings.HasSuffix(entry.Name(), claim.GHDirSuffix)) || !remove(entry.Name(), isDir) {
+		if (isDir && !runtime.IsClaimDir(entry.Name())) || !remove(entry.Name(), isDir) {
 			continue
 		}
 		path := filepath.Join(resolved, entry.Name())
 		if isDir {
 			if err := rolefile.RemoveTree(path); err != nil {
-				log.Error("secrets: remove a pane's gh directory", "dir", entry.Name(), "error", err)
+				what := "secrets: remove a pane's gh directory"
+				if !strings.HasSuffix(entry.Name(), claim.GHDirSuffix) {
+					what = "secrets: remove a pane's agent-secrets directory"
+				}
+				log.Error(what, "dir", entry.Name(), "error", err)
 			}
 			continue
 		}

@@ -143,4 +143,10 @@ func TestEveryConstructorKeepsACopyOfItsArguments(t *testing.T) {
 			t.Errorf("%s sends %v after the caller changed its slice, want its first argument \"before\"", c.name, s.args)
 		}
 	}
+	keys := []string{"before"}
+	engineKeys := LockEngineKeys(keys)
+	keys[0] = "after"
+	if sent, _ := engineKeys.args[0].([]string); engineKeys.err != nil || len(sent) != 1 || sent[0] != "before" {
+		t.Errorf("LockEngineKeys sends %v (%v) after the caller changed its keys, want [before]", engineKeys.args, engineKeys.err)
+	}
 }

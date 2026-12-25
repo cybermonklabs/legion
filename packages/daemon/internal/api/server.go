@@ -63,6 +63,7 @@ type Options struct {
 	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills        func() []RepositorySkillFile
 	ControllerLaunched      bool
+	ControllerRegistered    func(ctx context.Context, c supervise.Claim)
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c supervise.Claim) bool
 	Backend                 func(role claim.Role) runtime.Backend
@@ -106,6 +107,7 @@ type Options struct {
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
 	AcceptanceRetryWait     time.Duration
 	Acceptance              AcceptanceJudge
+	ClaimTasks              ClaimTaskReader
 	Completions             workflowcore.CompletionRunner
 	IssueLocks              *issuelock.Locks
 	StatusWriteRead         func(ctx context.Context, route, issue string)
@@ -161,6 +163,7 @@ type server struct {
 	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills          func() []RepositorySkillFile
 	controllerLaunched        bool
+	controllerRegistered      func(ctx context.Context, c supervise.Claim)
 	pluginRelaunchable        bool
 	noPluginInstall           func(c supervise.Claim) bool
 	backend                   func(role claim.Role) runtime.Backend
@@ -198,6 +201,7 @@ type server struct {
 	statusWriteRead           func(ctx context.Context, route, issue string)
 	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
+	claimTasks                ClaimTaskReader
 	completions               workflowcore.CompletionRunner
 	issueLocks                *issuelock.Locks
 	reviewSubmissions         issuelock.Locks
@@ -255,6 +259,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
+		controllerRegistered:     opts.ControllerRegistered,
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
@@ -291,6 +296,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -381,6 +387,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/task", s.claimTask},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
@@ -404,7 +411,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
-		{"POST /legion/v1/phase/retry", s.phaseRetry},
+		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
 		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},

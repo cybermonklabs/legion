@@ -63,6 +63,9 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	}
 }
 
+// it, since no page is served there. A read there, and a write an agent's Authorization header
+// makes, with or without a cookie beside it, are answered as at the canonical Host: the API reads
+// such a write's Authorization header and not the cookie.
 func TestAFormerHostIsNotServed(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -96,16 +99,62 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if cookie == nil {
 			t.Fatal("the sign-in issued no session cookie")
 		}
-		read := func(at string) (int, string) {
+		for _, row := range []struct {
+			at     string
+			former bool
+		}{{"a.example.test", false}, {"b.example.test", false}, {host, true}} {
+			for _, signedIn := range []bool{false, true} {
+				request := httptest.NewRequest(http.MethodGet, "https://"+row.at+"/auth/whoami", nil)
+				wantStatus := http.StatusUnauthorized
+				if signedIn {
+					request.AddCookie(cookie)
+					wantStatus = http.StatusOK
+				}
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				var payload struct {
+					Former  *bool    `json:"former"`
+					Origins []string `json:"origins"`
+					Code    string   `json:"code"`
+					Login   string   `json:"login"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || response.Code != wantStatus {
+					t.Errorf("whoami at %s (signed in: %t) = %d %s (%v), want %d JSON", row.at, signedIn, response.Code, response.Body.String(), err, wantStatus)
+					continue
+				}
+				if row.former {
+					origins := []string{tableCanonical}
+					if signedIn {
+						origins = append(origins, tableServed, tableFormer)
+					}
+					if payload.Former == nil || !*payload.Former || !slices.Equal(payload.Origins, origins) {
+						t.Errorf("whoami at former host %s (signed in: %t) = %s, want former marker and origins %v", row.at, signedIn, response.Body.String(), origins)
+					}
+				} else if payload.Former != nil {
+					t.Errorf("whoami at active host %s unexpectedly reported former: %s", row.at, response.Body.String())
+				}
+				if !row.former && !signedIn && response.Body.String() != "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n" {
+					t.Errorf("signed-out whoami at active host %s changed the refusal: %s", row.at, response.Body.String())
+				}
+				if signedIn && payload.Login != rigGoogleEmail || !signedIn && payload.Code != "NO_IDENTITY" {
+					t.Errorf("whoami at %s changed the identity result: %s", row.at, response.Body.String())
+				}
+			}
+		}
+		refusedBearer := func(at string, withCookie bool) *httptest.ResponseRecorder {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/auth/whoami", nil)
-			request.AddCookie(cookie)
+			request.Header.Set("Authorization", "Bearer not-a-token")
+			if withCookie {
+				request.AddCookie(cookie)
+			}
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, request)
-			return response.Code, response.Body.String()
+			return response
 		}
-		canonicalStatus, canonicalBody := read("a.example.test")
-		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
-			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
+		current := refusedBearer("a.example.test", false)
+		former := refusedBearer(host, true)
+		if current.Code != http.StatusUnauthorized || former.Code != current.Code || former.Body.String() != current.Body.String() {
+			t.Errorf("whoami with a refused bearer at former host %s: %d %s; current host: %d %s; want the same 401 refusal", host, former.Code, former.Body.String(), current.Code, current.Body.String())
 		}
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
@@ -196,8 +245,12 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}
 	})
-	want := answer + `,"origins":["` + tableCanonical + `","` + tableServed + `","` + tableFormer + `"]}`
+	origins := `,"origins":["` + tableCanonical + `","` + tableServed + `","` + tableFormer + `"]}`
 	for _, host := range []string{"a.example.test", "b.example.test", "old.example.test", "other.example.test"} {
+		want := answer + origins
+		if host == "old.example.test" {
+			want = `{"event_head":"0","former":true,"kind":"user","login":"alice@example.com"` + origins
+		}
 		if status, body := rawWhoamiAt(t, lists, host, "alice@example.com"); status != http.StatusOK || body != want {
 			t.Errorf("whoami at Host %s = %d %s, want %s", host, status, body, want)
 		}

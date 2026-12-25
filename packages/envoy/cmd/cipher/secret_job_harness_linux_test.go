@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -169,7 +170,7 @@ func helperTimeout(t *testing.T) string {
 	if !ok {
 		return ""
 	}
-	return " -test.timeout=" + max(time.Until(deadline)-waitMargin, time.Millisecond).String()
+	return " -test.timeout=" + max(time.Until(deadline)-waitMargin(), time.Millisecond).String()
 }
 
 func (s *promptShell) start(wrapper bool, background bool) bool {
@@ -357,37 +358,29 @@ func TestPromptJobHelper(t *testing.T) {
 		}
 		reference = termiosKey(saved)
 	} else {
-		for ; ; time.Sleep(time.Millisecond) {
+		testwait.Eventually(t, "bash's line editor to take the terminal", func() bool {
 			tio, err := unix.IoctlGetTermios(0, unix.TCGETS)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tio.Lflag&unix.ICANON == 0 {
-				break
-			}
-			if waitsGaveUp(t) {
-				t.Fatal("bash's line editor never took the terminal")
-			}
-		}
+			return tio.Lflag&unix.ICANON == 0
+		})
 		fmt.Println("PROMPT_STARTING")
 		if os.Getenv("AGENT_SECRETS_JOB_AFTER_SHELL_EXIT") != "" {
 			shell, err := unix.Getsid(0)
 			if err != nil || shell <= 0 {
 				t.Fatalf("read the shell's session ID: %d, %v", shell, err)
 			}
-			for ; ; time.Sleep(time.Millisecond) {
+			testwait.Eventually(t, "the session-leader shell to exit", func() bool {
 				leader, err := readProcStat(shell)
-				if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) ||
-					(err == nil && (leader.state == 'Z' || leader.state == 'X')) {
-					break
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+					return true
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				if waitsGaveUp(t) {
-					t.Fatal("the session-leader shell never exited")
-				}
-			}
+				return leader.state == 'Z' || leader.state == 'X'
+			})
 			var group int
 			for {
 				group, err = unix.IoctlGetInt(0, unix.TIOCGPGRP)

@@ -289,6 +289,20 @@ func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	}
 }
 
+func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
+	for _, name := range []string{"session\u202eb", "ada devbox", "ada-*"} {
+		if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)}); !errors.Is(err, ErrSessionInvalid) {
+			t.Errorf("Create(ada's box, stating %q) = %v, want ErrSessionInvalid", name, err)
+		}
+	}
+	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
+		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs(t *testing.T) {
 	r := newPodPersonRig(t)
@@ -481,12 +495,12 @@ func TestAPersonsPodsSignedCallsFollowTheRoster(t *testing.T) {
 	var enrolled string
 	lookup := func() (bool, error) {
 		t.Helper()
-		thumbprint, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
+		enrollment, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
 		if enrolled == "" {
-			enrolled = thumbprint
+			enrolled = enrollment.Thumbprint
 		}
-		if err != nil && thumbprint != enrolled {
-			t.Fatalf("Lookup's refusal came with the thumbprint %q, want the enrolled %q", thumbprint, enrolled)
+		if err != nil && enrollment.Thumbprint != enrolled {
+			t.Fatalf("Lookup's refusal came with the thumbprint %q, want the enrolled %q", enrollment.Thumbprint, enrolled)
 		}
 		return live, err
 	}

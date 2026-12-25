@@ -161,6 +161,34 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	}
 }
 
+func TestMergeWindowDecisionsExportThePeerReadDeadline(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	seedExec(t, db, "peer read and ordinary unread rows", `
+		insert into merge_window_events
+			(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, peer_read_until)
+		values
+			('acme/widgets', 7, 'h7', 'push', 'github', 'h7', '2026-12-07T10:00:00Z', '2026-12-07T10:00:02Z', 'unread', true, '2026-12-07T10:15:02Z'),
+			('acme/widgets', 8, 'h8', 'push', 'github', 'h8', '2026-12-07T11:00:00Z', '2026-12-07T11:00:02Z', 'unread', true, null)`)
+	resp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo=acme/widgets&day=2026-12-07", nil, "alice")
+	var body struct {
+		Events []map[string]json.RawMessage `json:"events"`
+	}
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &body) != nil || len(body.Events) != 2 {
+		t.Fatalf("expected two repository events: status %d, body %s", resp.Code, resp.Body.String())
+	}
+	var until time.Time
+	deadline := body.Events[0]["peer_read_until"]
+	want, _ := time.Parse(time.RFC3339, "2026-12-07T10:15:02Z")
+	if err := json.Unmarshal(deadline, &until); err != nil || !until.Equal(want) || string(body.Events[0]["verdict"]) != `"unread"` {
+		t.Fatalf("the peer read did not retain the raw judgement and exact deadline: %s", resp.Body.String())
+	}
+	if _, ok := body.Events[1]["peer_read_until"]; ok {
+		t.Fatalf("an ordinary unread decision got peer read grace: %s", resp.Body.String())
+	}
+}
+
 func TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

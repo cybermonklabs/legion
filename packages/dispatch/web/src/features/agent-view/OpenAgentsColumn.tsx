@@ -94,9 +94,6 @@ export function WorkspaceEmptyLine({
   );
 }
 
-/** The row in hand while a reader drags one, portalled to `body` so no box of the list clips it.
- *  It stands above the Open agents sheet it may be dragged in (`z-50`), in the layer a
- *  reference's hover card takes (`z-[60]`), which no drag brings up. */
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
@@ -115,7 +112,6 @@ function OpenAgentDragOverlay(): ReactNode {
   );
 }
 
-/** Groups: agent and unread count, controls, then view state and pane on a second line. */
 function OpenAgentRow({
   compact,
   onClose,
@@ -277,7 +273,6 @@ export function OpenAgentsColumn({
     if (!split || panes === null) return MAX_COLUMN_WIDTH;
     const box = rowsShown ? column.current : null;
     const paneWidth = panes.getBoundingClientRect().width;
-    // Tailwind spacing steps are quarter-rem.
     const room =
       box === null
         ? railInsetRoom(parseFloat(getComputedStyle(document.documentElement).fontSize) / 4)
@@ -297,7 +292,6 @@ export function OpenAgentsColumn({
     return () => observer.disconnect();
   }, [area, compact, measureLimit, shown, split]);
   const resize = (next: number) => {
-    // Read both boxes at the write, not the previous observer delivery during a drag.
     const max = measureLimit();
     if (max >= MIN_COLUMN_WIDTH) onWidthChange(Math.min(next, max));
   };
@@ -528,10 +522,7 @@ export function OpenAgentsColumn({
     );
     body = compact ? (
       <>
-        {/* A modal sheet stands with its backdrop over the page, so nothing of the page can be
-            pressed while it is open: `z-50` is above the selection bar (`z-30`) and the chord
-            indicator (`z-40`), and the status corner, which takes `z-50` too, comes before the
-            sheet in the document, so the sheet is drawn over it. */}
+        {}
         <div
           aria-hidden="true"
           className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}

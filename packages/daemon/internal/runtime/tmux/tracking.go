@@ -19,19 +19,21 @@ func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Reposit
 
 func (r *Runtime) untrack(loc runtime.Locator) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	delete(r.tracked, loc.Incarnation)
+	r.trackedMu.Unlock()
+	r.endPaneSession(loc.Claim, loc.Incarnation)
 }
 
 func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	named := map[string]bool{}
 	for _, loc := range located {
 		named[loc.Incarnation] = true
 	}
+	var dropped []runtime.Locator
 	for incarnation, entry := range r.tracked {
 		if entry.issue == "" && !named[incarnation] {
+			dropped = append(dropped, entry.locator)
 			delete(r.tracked, incarnation)
 		}
 	}
@@ -43,11 +45,14 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 		entry.locator = loc
 		r.tracked[loc.Incarnation] = &entry
 	}
+	r.trackedMu.Unlock()
+	for _, loc := range dropped {
+		r.endPaneSession(loc.Claim, loc.Incarnation)
+	}
 }
 
 func (r *Runtime) untrackClaim(token claim.Token) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	for incarnation, entry := range r.tracked {
 		if entry.locator.Claim == token {
 			delete(r.tracked, incarnation)
@@ -59,6 +64,8 @@ func (r *Runtime) untrackClaim(token claim.Token) {
 			delete(r.paneReplaced, incarnation)
 		}
 	}
+	r.trackedMu.Unlock()
+	r.endPaneSession(token, "")
 }
 
 func (r *Runtime) displaceExactly(foreigners []runtime.Locator) {

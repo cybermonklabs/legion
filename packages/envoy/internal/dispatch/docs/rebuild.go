@@ -22,7 +22,14 @@ type RebuildReport struct {
 	ValidationError    string `json:"validation_error"`
 }
 
-func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error) {
+// precondition carries the count of deletes the caller made supplied markdown at
+// (model.EditPrecondition.DeleteCount), and supplied markdown made at another count than the
+// document's is refused (refuseStaleContent). Its content tokens are not read: the rebuild
+// replaces a history no reader can load, which no token describes.
+func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
+	if markdown != nil {
+		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
+	}
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
@@ -61,6 +68,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if owner.Removed {
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s", ErrDocumentDeleted, artifactID)
+	}
+	if err := refuseStaleContent(ctx, tx, artifactID); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)

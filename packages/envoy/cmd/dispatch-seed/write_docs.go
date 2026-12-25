@@ -135,7 +135,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, hold *refs.Trans
 	}
 
 	latest := drawn.latest()
-	located := text.ExtractAt(latest.markdown, seedOrigins)
+	located := refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins))
 	olderLeftOut := slices.Contains(r.sizes.leftOut, olderBlockIndexes)
 	for _, rendered := range drawn.indexed {
 		var citations []text.Located

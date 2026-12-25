@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The worker image's three frozen `bun install`s (the root workspace, the Oh My Pi plugins and the
+    CodeGraph CLI) end a registry request that sends nothing after 30 s of silence instead of Bun's
+    default 300 s, and Bun asks again, up to five times. Each install also has one total bound (9, 2
+    and 8 minutes), so a registry that answers nothing fails the build by name inside its 30 minutes.
+time: 2026-12-22T17:35:00Z
+custom:
+    Issue: INFRA-8091

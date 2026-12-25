@@ -31,7 +31,6 @@ for name in sys.argv[2:]:
 PY
 ```
 
-Biome then formats them, since the lint job checks every JSON file of the tree with it (`.github/scripts/check-biome-tree.sh`).
 The tests read them through `json.Unmarshal`, so the format changes nothing they read.
 The command and then this one, run from the repository's root with the Biome that `bun.lock` pins, write each golden again byte for byte:
 

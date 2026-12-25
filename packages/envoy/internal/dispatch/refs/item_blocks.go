@@ -914,10 +914,11 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 }
 
 // SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and
-// RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays
-// into) in the statement that records it indexed (queueRecordIndexed) and the one after it, so the
-// settle costs the write one statement beyond its own. A writer asks for it where this index is
-// the last of the writes that index the item's whole text, queued after the reconciliation of the
+// RefsOneSourceOwed, RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a
+// delete from it relays into) in the statement that records it indexed (queueRecordIndexed) and
+// the one after it, so the settle costs the write one statement beyond its own. A writer asks for
+// it where this index is the last of the writes that index the item's whole text, queued after the
+// reconciliation of the
 // item's own references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
 // That statement is the index's last, so the settle follows every delete of its block edges and
 // the references' delete before it, each of which owes the first queue the item (migrations
@@ -1032,10 +1033,10 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
 // block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
-// (SettlingGrammar), which relays nothing. The item's rows of refs_result_forms_owed,
-// refs_store_forms_owed and refs_decisions_forms_owed, which the forms delete relays at the end of
-// its statement, and its row of the Decisions page's bootstrap queue are deleted by a statement
-// after it (settleRelayedFormsStatement), never by the one that relays them.
+// (SettlingGrammar), which relays nothing. The item's rows of refs_one_source_owed,
+// refs_result_forms_owed, refs_store_forms_owed and refs_decisions_forms_owed, which the forms
+// delete relays at the end of its statement, and its rows of the two bootstrap queues are deleted
+// by a statement after it (settleRelayedFormsStatement), never by the one that relays them.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -1100,6 +1101,7 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
 	// kept for one release: result-forms-ref-repair
+	// kept for one release: one-source-ref-repair
 	if i.settleForms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
 			settleRelayedFormsStatement, string(i.kind), i.itemID)
@@ -1270,12 +1272,15 @@ func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]item
 // queueStateLock queues the item's state row, the first statements of the index's write phase:
 // its insert when it has none, then the row `for no key update`, which the reconciliation takes
 // as well (IndexOwedItemBlocks), so the index of one item is written by one transaction at a
-// time. Its row is not read back: the index was planned from the state the read phase found.
+// time. Its row is not read back: the index was planned from the state the read phase found. The
+// lock's wait lifts the session's default statement_timeout and keeps any bound the transaction
+// set of its own (store.WriteBatch.QueueLockWait): another index of the item ahead holds the row
+// through its whole transaction.
 func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 	b.Queue(fmt.Sprintf("create the block state of %s %s", i.kind, i.itemID), `
 		insert into `+i.tables.state+` (`+i.tables.item+`) values ($1::uuid) on conflict do nothing
 	`, i.itemID)
-	b.Queue(fmt.Sprintf("lock the block state of %s %s", i.kind, i.itemID), `
+	b.QueueLockWait(fmt.Sprintf("lock the block state of %s %s", i.kind, i.itemID), `
 		select 1 from `+i.tables.state+` where `+i.tables.item+` = $1::uuid for no key update
 	`, i.itemID)
 }
@@ -1816,12 +1821,12 @@ func itemsWindowText(ctx context.Context, q store.Queryer, kind ItemKind, tables
 		defer rows.Close()
 		for rows.Next() {
 			var askID string
-			ask, _, err := scanAskForParts(rows, "", &askID)
+			read, err := scanAskForParts(rows, "", &askID)
 			if err != nil {
 				return nil, fmt.Errorf("read the parts of ask %s for its windows: %w", askID, err)
 			}
-			ask.ID = askID
-			texts[askID] = itemWindowSource{blocks: AskParts(ask), context: ask.Question}
+			read.ask.ID = askID
+			texts[askID] = itemWindowSource{blocks: AskParts(read.ask), context: read.ask.Question}
 		}
 		return texts, rows.Err()
 	}
@@ -1885,11 +1890,11 @@ func storedItemsBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tabl
 // holder committed.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
-		ask, _, found, err := askForParts(ctx, tx, itemID)
+		read, found, err := askForParts(ctx, tx, itemID)
 		if err != nil || !found {
 			return nil, "", false, err
 		}
-		return AskParts(ask), ask.Question, true, nil
+		return AskParts(read.ask), read.ask.Question, true, nil
 	}
 	var body, title string
 	switch err := tx.QueryRow(ctx, `

@@ -314,10 +314,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		if cur.Given && r.IntN(4) != 0 {
 			owe(cur)
 		}
-		switch r.IntN(10) {
-		case 0:
-			t.State = workflow.TaskHeld
-		case 1:
+		if r.IntN(10) == 1 {
 			t.State = workflow.TaskPassed
 		}
 		if line[t.At-1].Phase == workflow.Reviewing {
@@ -358,7 +355,6 @@ func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 			if p.IntN(3) != 0 {
 				t.PullState = []string{workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed}[p.IntN(3)]
 				t.PullHead = []string{is.PullRequest.Head, "h1", "h2"}[p.IntN(3)]
-				t.PullMergedIntoIssueBase = t.PullState == workflow.PullRequestMerged && p.IntN(3) == 0
 			}
 			if t.PullState != "" {
 				t.PullRepo, t.PullNumber = []string{"acme/widgets", "o/r"}[p.IntN(2)], []int64{7, 42}[p.IntN(2)]
@@ -451,7 +447,6 @@ func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	}
 	pr.State = []string{workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestOpen,
 		workflow.PullRequestMerged, workflow.PullRequestClosed}[r.IntN(5)]
-	pr.MergedIntoIssueBase = pr.State == workflow.PullRequestMerged && r.IntN(3) == 0
 	if r.IntN(5) == 0 {
 		pr.Number++
 	}

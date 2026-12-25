@@ -468,11 +468,21 @@ test("the header variant draws the person and the priority bars on the trigger o
 
 test("inRow draws no label and the words of Details", async () => {
   const waiting = waitingLiveness();
+  const lastSeen = minutesFromNow(-90);
   const free: ClaimHolderLiveness = {
     holder_state: "unresponsive",
-    last_seen: minutesFromNow(-90),
+    last_seen: lastSeen,
     takeable_at: minutesFromNow(-30),
   };
+  stubs.listAgentStates.mockImplementation(
+    statesOf([
+      listed(LIVE_SESSION, "Implementer"),
+      {
+        ...listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+        last_seen: Date.parse(lastSeen),
+      },
+    ])
+  );
   const view = draw(
     <>
       <div data-case="held">

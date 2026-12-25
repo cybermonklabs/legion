@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   endAsAReload,
@@ -46,6 +47,7 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
+import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -214,7 +216,14 @@ async function openMargin(
     client.setQueryData(["issue", issue.key], first);
     client.setQueryData(["issue", secondIssue.key], secondIssue);
     client.setQueryData(["asks", secondIssue.key], []);
-    client.setQueryData(["comments", secondIssue.key], []);
+    client.setQueryData(
+      ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
+      []
+    );
+    client.setQueryData(
+      issueMarginCommentsKey(secondIssue.key, secondIssue.primary_artifact_id),
+      []
+    );
     return signedIn ? signedInAsReader(client) : client;
   };
   let queryClient = newClient();
@@ -222,8 +231,8 @@ async function openMargin(
     spyOn(api, "getIssue").mockImplementation(async (key) =>
       key === secondIssue.key ? secondIssue : first
     ),
-    spyOn(api, "listComments").mockImplementation(async (key) =>
-      key === secondIssue.key ? [] : [threadA, threadB]
+    spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+      commentThreadPage(key === secondIssue.key ? [] : [threadA, threadB])
     ),
   ];
   const createComment = spyOn(api, "createComment");

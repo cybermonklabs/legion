@@ -64,12 +64,90 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import * as controlNames from "./useControlName";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const mocks = installInboxApiMocks();
+
+test.each(["page", "drawer"])(
+  "the Inbox %s only renders the ask a refetch changes and reorders",
+  async (layout) => {
+    const [first, second, moved] = [
+      inboxIssue("first", "CORE-1", "First question", { created_at: soon(-1) }),
+      inboxIssue("second", "CORE-2", "Second question", { created_at: soon(-2) }),
+      inboxIssue("moved", "CORE-3", "Original question", { created_at: soon(-3) }),
+    ] as const;
+    const initial = [first, second, moved];
+    const changed = { ...moved, question: "Updated question", created_at: soon(-0.5) };
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValue(structuredClone([changed, first, second]));
+    const getAsk = mockAskReads(initial);
+    const getIssue = mockIssueReads();
+    const presentation = spyOn(controlNames, "useControlName");
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: layout === "page" });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
+      await afterFrameAndTasks();
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
+        new Set(["first", "second", "moved"])
+      );
+      presentation.mockClear();
+      await act(async () =>
+        queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
+      );
+      await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
+      await afterFrameAndTasks();
+      expect(shortRow("moved")).toHaveTextContent("Updated question");
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
+    } finally {
+      unmount();
+      presentation.mockRestore();
+      getInbox.mockRestore();
+      getAsk.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
+test("a drawer card held through a newer Inbox read seeds its thread at the older snapshot time", async () => {
+  const user = userEvent.setup();
+  const old = inboxIssue("held", "CORE-1", "Older question");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([old])
+    .mockResolvedValue([{ ...old, question: "Newer question" }]);
+  const getAsk = mockAskReads([old]);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox("/", { pane: false });
+  const thread = ["ask-thread", old.id];
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([old.id]));
+    const inbox = inboxQuery().queryKey;
+    const oldTime = queryClient.getQueryState(thread)?.dataUpdatedAt;
+    expect(oldTime).toBeGreaterThan(0);
+    await afterFrameAndTasks();
+    await user.hover(shortRow(old.id));
+    await act(async () => {
+      await queryClient.refetchQueries({ exact: true, queryKey: inbox });
+    });
+    expect(queryClient.getQueryState(inbox)?.dataUpdatedAt).toBeGreaterThan(oldTime ?? 0);
+    expect(queryClient.getQueryData<InboxRow[]>(inbox)?.[0]?.question).toBe("Newer question");
+    expect(shortRow(old.id)).toHaveTextContent("Older question");
+
+    act(() => queryClient.removeQueries({ exact: true, queryKey: thread }));
+    await user.click(within(shortRow(old.id)).getByRole("checkbox"));
+    await waitFor(() => expect(queryClient.getQueryState(thread)?.data).toBeDefined());
+    expect(queryClient.getQueryState(thread)?.dataUpdatedAt).toBe(oldTime);
+  } finally {
+    unmount();
+    getInbox.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
 
 function orphanAsk(id: string, key: string, question: string): InboxRow {
   return issueAsk(
@@ -340,7 +418,6 @@ test("below 1280 px Decline to answer of the last ask keeps the focus off the pa
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
     await user.click(shortRow("ask-a"));
     const view = await screen.findByTestId("inbox-reading-view");
-    // Decline to answer is the card's menu's, which More actions opens.
     act(() => within(view).getByRole("button", { name: "More actions" }).focus());
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
@@ -374,7 +451,6 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
     await waitFor(() => expect(rowIds()).toEqual([only.id]));
     await user.click(shortRow(only.id));
     const view = await screen.findByTestId("inbox-reading-view");
-    // Decline to answer is the card's menu's: More actions opens it, and is the dialog's opener.
     const opener = within(view).getByRole("button", { name: "More actions" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
@@ -460,7 +536,6 @@ test("below 1280 px Request changes on the last approval leaves focus on the Inb
     await afterFrameAndTasks();
     expect(submit).toHaveFocus();
 
-    // The review can close the view while the older Inbox read still shows the row.
     getInbox.mockReturnValue(reread.promise);
     await act(async () => written.resolve(review));
     await waitFor(() => expect(view).not.toBeInTheDocument());
@@ -777,7 +852,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
 });
 
 test.each([false, true])(
-  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %s)",
+  "the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list (phone: %j)",
   async (phone) => {
     const user = userEvent.setup();
     const restoreViewport = phone ? phoneViewport() : movableReadingPaneWidth(1024).restore;
@@ -1482,17 +1557,12 @@ test("below 1280 px picking an option after j does not hand off the previous ite
     const scroller = within(view).getByTestId("inbox-pane-scroller");
     expect(address()).toBe("/?item=ask-b");
     expect(oldControl).not.toBeInTheDocument();
-    // The step's own loss is answered by the view: the next question's scroller takes the focus
-    // (`paneFocus`). The reader then leaves it for the body, where a later pick must hand on
-    // nothing of the previous item's lost focus.
     expect(scroller).toHaveFocus();
     act(() => scroller.blur());
     expect(document.body).toHaveFocus();
     expect(pressArmed()).toBe(false);
 
     act(() => {
-      // Send just the keydown so the live update commits in the turn that arms the option's
-      // click. The shortcut changes the picked option without focusing it.
       document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "1" }));
       expect(pressArmed()).toBe(true);
       queryClient.setQueryData(["inbox"], [second]);

@@ -78,7 +78,12 @@ func requireSettingsRefusal(t *testing.T, what string, response *httptest.Respon
 
 func newSettingsScopeRig(t *testing.T) *controllerAPIRig {
 	t.Helper()
-	return newControllerAPIRig(t, architectureAppOptions(t, twoSourceFake()))
+	fake := twoSourceFake()
+	fake.workflows = map[string]string{
+		".github/workflows/deploy.yaml": ".github/workflows/deploy.yaml",
+		".github/workflows/ci.yaml":     ".github/workflows/ci.yaml",
+	}
+	return newControllerAPIRig(t, architectureAppOptions(t, fake))
 }
 
 // Every write of a setting, in /api/v1 and /api/v2, refuses a credential that does not hold the

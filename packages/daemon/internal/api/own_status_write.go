@@ -62,7 +62,7 @@ var rerunChildRoute = statusWriteRoute{name: "rerun_child", changed: func(readin
 
 func heldStatusWriteRefusal(reading dispatch.Issue) string {
 	return fmt.Sprintf("Another status write holds %s at sequence %d. No status request was sent and no new write intent was recorded for %s at that reading. "+
-		"The daemon may post a fence message so a later reading can advance; a writer still in flight is left alone.",
+		"The daemon may post a fence comment so a later reading can advance; a writer still in flight is left alone.",
 		reading.Key, reading.LastSeq, reading.Key)
 }
 

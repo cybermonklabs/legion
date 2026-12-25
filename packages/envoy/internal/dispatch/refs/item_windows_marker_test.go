@@ -470,7 +470,7 @@ func readIndex(t *testing.T, tx pgx.Tx, kind ItemKind, id string) ItemIndexing {
 		}
 		return plan.For(id, at)
 	}
-	ask, at, found, err := askForParts(ctx, tx, id)
+	read, found, err := askForParts(ctx, tx, id)
 	if err != nil || !found {
 		t.Fatalf("read ask %s: %v, %v", id, found, err)
 	}
@@ -478,7 +478,7 @@ func readIndex(t *testing.T, tx pgx.Tx, kind ItemKind, id string) ItemIndexing {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := PlanAskParts(index, NewReader(ctx, tx, prefixAuthor, "ask", id, testOrigins), ask, at)
+	plan, err := PlanAskParts(index, NewReader(ctx, tx, prefixAuthor, "ask", id, testOrigins), read.ask, AskIndexedText(read.ask, read.held), read.writtenAt)
 	if err != nil {
 		t.Fatal(err)
 	}

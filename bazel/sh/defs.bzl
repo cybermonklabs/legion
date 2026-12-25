@@ -2,9 +2,8 @@
 
 harness_test: one shell harness (a *.test.sh) as a test target. The target is named after the
 harness's file, with each - and . as _ (check-workflow-files.test.sh is check_workflow_files_test),
-in the package of the harness's own directory: its BUILD.bazel, or, for .github/scripts, the file of
-.github/scripts/families that holds its script's family. It holds //:bazel_pins in its data, as
-every test target does; data holds the scripts and fixtures the harness reads.
+in the BUILD.bazel of the package that owns the harness. The root package owns the harnesses
+under .github. The target holds //:bazel_pins and the scripts and fixtures the harness reads.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
@@ -41,17 +40,16 @@ the ports of the containers it starts (a network namespace of the test's own, bl
 reaches neither). It names the images it starts in `images`: a digest-pinned pull or a
 Bazel-built OCI image, through its registered loader (bazel/images). with-tools.sh loads
 those images before the test, and their bytes are inputs of its cache key. It starts each by
-the tag bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
-the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
-cannot pull and whose containers reach no address outside its own networks, and, for the test and
-every process it starts, no route but to that Docker's networks, where every container of the
-job's requires-docker tests is, and, on loopback, to TCP ports of the local port range, where
-Docker publishes them and where any other loopback listener of that range answers too
-(test-docker.sh names them). A Go test (bazel/go/defs.bzl), its service owners and their shared
-parts among them, a bun_test (bazel/bun/defs.bzl) and a tool_harness_test (bazel/tools/defs.bzl)
-take images; a service owner among them runs in the runner's network namespace too, not under
-block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says what such a test
-cannot also be.
+the tag bazel/images/tags.bzl gives its loader, which its target's env passes it.
+CI starts the test's Docker with bazel/tools/test-docker.sh.
+The daemon cannot pull, and its containers can reach only its own networks.
+The test and its processes can reach those networks and the local loopback TCP ports
+where Docker publishes containers and other listeners can also answer.
+A Go test (bazel/go/defs.bzl), its service owners and their shared
+parts among them, a bun_test or bun_script_test (bazel/bun/defs.bzl), and a tool_harness_test
+(bazel/tools/defs.bzl) take images. A service owner runs in the runner's network namespace,
+not under block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says
+what such a test cannot also be.
 
 requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
 executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
@@ -59,7 +57,8 @@ no-remote-exec to each, so a new one cannot forget it, and to no other test.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_itest//:itest.bzl", "service_test")
+load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
@@ -90,12 +89,12 @@ def docker_refusal(tags, images = [], env = {}):
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; each of its images is a registered loader of bazel/images/tags.bzl: a
-    digest-pinned OCI pull or a locally built OCI image. No value of its env is the tag of a
-    loader its images do not name, since the requires-docker tests of a job share one image
-    store. A service owner may be one: it runs under requires-network rather than block-network
-    (bazel/go/services.bzl's service_test_tags). images are absolute labels. The macros fail with
-    this reason, and bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
+    no-sandbox. Each absolute image label names a registered loader in bazel/images/tags.bzl:
+    a digest-pinned OCI pull or a locally built OCI image. No environment value names a loader's
+    tag unless the test declares that loader, because the Docker tests of one job share an image
+    store. A service owner may start containers: its tags allow network access
+    (bazel/go/services.bzl's service_test_tags). The macros fail with this reason.
+    """
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
     if docker != bool(images):
@@ -254,16 +253,22 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
     env_inherit = kwargs.pop("env_inherit", [])
     run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
-    sh_test(
+    sh_binary(
         name = name + "_run",
         srcs = [src],
         data = data,
-        tags = ["manual", "ci-service-inner"],
+        tags = ["ci-service-inner"],
+        testonly = True,
         **kwargs
     )
     public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
     service_name = name + "_service" if deadline != None else name
-    service_test(
+    service_rule = service_test if deadline == None else service_test_binary
+    service_attrs = dict(run_attrs, timeout = timeout, size = size) if deadline == None else dict(
+        {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
+        testonly = True,
+    )
+    service_rule(
         name = service_name,
         test = ":" + name + "_run",
         services = [SERVICES[service].label for service in services],
@@ -271,10 +276,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        timeout = None if deadline != None else timeout,
-        size = None if deadline != None else size,
-        **run_attrs
+        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        **service_attrs
     )
     if deadline != None:
         service_deadline_test(
@@ -414,12 +417,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
-    The manual `<name>_inner` sh_test, tagged ci-service-inner and inner_tags (a tag a graph check
-    reads off every test whose src is runner), holds the runner and data. The
-    service_test (with a deadline, the manual `<name>_service`, which the public timed_service_test
-    `<name>` bounds) carries args, env with each server's URL beside it (service_env, whose refusal
-    names caller), the run attributes and the public tags: the owner runs in the sandbox under
-    block-network, without the sandbox exits, but for the one exception service_test_tags names.
+    The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
+    The service runner passes the arguments and server URLs. With a deadline it is a
+    `<name>_service` executable; the timed test is the only test target. The owner runs
+    under block-network unless service_test_tags says otherwise.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
     runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).
@@ -429,17 +430,24 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     given = service_env(caller, services, env)
     data = {native.package_relative_label(label): label for label in service_data(services, data + [runner])}.values()
     env_inherit = kwargs.pop("env_inherit", [])
-    sh_test(
+    run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
+    runner_attrs = {key: value for key, value in kwargs.items() if key not in _RUN_ATTRS}
+    sh_binary(
         name = name + "_inner",
         srcs = [runner],
         data = data,
-        tags = ["manual", "ci-service-inner"] + inner_tags,
-        **kwargs
+        tags = ["ci-service-inner"] + inner_tags,
+        testonly = True,
+        **runner_attrs
     )
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
-    run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     service_name = name + "_service" if deadline != None else name
-    service_test(
+    service_rule = service_test if deadline == None else service_test_binary
+    service_attrs = run_attrs if deadline == None else dict(
+        {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
+        testonly = True,
+    )
+    service_rule(
         name = service_name,
         test = ":" + name + "_inner",
         services = [SERVICES[service].label for service in services],
@@ -447,8 +455,8 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        **run_attrs
+        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        **service_attrs
     )
     if deadline != None:
         service_deadline_test(

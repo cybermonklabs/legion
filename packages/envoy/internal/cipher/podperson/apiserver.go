@@ -74,8 +74,10 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 	var answer struct {
 		Kind     string `json:"kind"`
 		Metadata struct {
-			UID    string            `json:"uid"`
-			Labels map[string]string `json:"labels"`
+			UID               string            `json:"uid"`
+			Labels            map[string]string `json:"labels"`
+			CreationTimestamp string            `json:"creationTimestamp"`
+			OwnerReferences   []podOwner        `json:"ownerReferences"`
 		} `json:"metadata"`
 	}
 	who := "the read of the pod " + namespace + "/" + name
@@ -85,7 +87,36 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 	if answer.Kind != "Pod" {
 		return Pod{}, fmt.Errorf("%w: %s answered no Pod", ErrClusterUnavailable, who)
 	}
-	return Pod{UID: answer.Metadata.UID, Labels: answer.Metadata.Labels}, nil
+	return Pod{
+		UID: answer.Metadata.UID, Labels: answer.Metadata.Labels,
+		CreationTimestamp: answer.Metadata.CreationTimestamp, OwnerReferences: answer.Metadata.OwnerReferences,
+	}, nil
+}
+
+// Sandbox reads the named Sandbox's identity and annotations. ErrPodNotFound means the API server
+// holds no such Sandbox. The broker's account needs get on sandboxes of SandboxAPIVersion in each
+// namespace whose cutoff is set.
+func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbox, error) {
+	var answer struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   struct {
+			Name              string            `json:"name"`
+			Namespace         string            `json:"namespace"`
+			UID               string            `json:"uid"`
+			DeletionTimestamp *string           `json:"deletionTimestamp"`
+			Annotations       map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	who := "the read of the Sandbox " + namespace + "/" + name
+	if err := a.call(ctx, http.MethodGet, "/apis/"+SandboxAPIVersion+"/namespaces/"+url.PathEscape(namespace)+"/sandboxes/"+url.PathEscape(name), nil, who, &answer); err != nil {
+		return Sandbox{}, err
+	}
+	return Sandbox{
+		APIVersion: answer.APIVersion, Kind: answer.Kind,
+		Name: answer.Metadata.Name, Namespace: answer.Metadata.Namespace, UID: answer.Metadata.UID,
+		Deleting: answer.Metadata.DeletionTimestamp != nil, Annotations: answer.Metadata.Annotations,
+	}, nil
 }
 
 func (a *APIServer) call(ctx context.Context, method, path string, body []byte, who string, out any) error {

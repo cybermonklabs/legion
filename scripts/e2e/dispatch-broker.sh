@@ -10,7 +10,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
-for tool in bun go psql python3; do
+for tool in bun go psql python3 tmux; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
@@ -33,7 +33,7 @@ export_broker_database_url() {
   export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 }
 export_broker_database_url
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestARoleOpensADocumentWithItsOwnToken TestBrokerDaemonPublishesProjectController)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestARoleOpensADocumentWithItsOwnToken TestBrokerDaemonPublishesProjectController TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi

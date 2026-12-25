@@ -311,8 +311,8 @@ func (r *seedRun) relationsToVacuum(ctx context.Context) ([]string, bool, error)
 }
 
 // vacuum runs `vacuum (analyze)` on every relation relationsToVacuum lists, vacuumJobs at a time,
-// each on a pool connection of its own. Each one skips the database's frozen-xid update that a
-// vacuum statement ends with, which runs once after all of them (only_database_stats). Where
+// each job on a connection of its own (vacuumOn). Each one skips the database's frozen-xid update
+// that a vacuum statement ends with, which runs once after all of them (only_database_stats). Where
 // relationsToVacuum answers false, one database-wide `vacuum (analyze)` runs instead.
 func (r *seedRun) vacuum(ctx context.Context) error {
 	relations, eachRelation, err := r.relationsToVacuum(ctx)
@@ -320,24 +320,52 @@ func (r *seedRun) vacuum(ctx context.Context) error {
 		return err
 	}
 	if !eachRelation {
-		if _, err := r.database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
-			return fmt.Errorf("vacuum the database: %w", err)
-		}
-		return nil
-	}
-	vacuuming, vacuumCtx := errgroup.WithContext(ctx)
-	vacuuming.SetLimit(vacuumJobs)
-	for _, relation := range relations {
-		vacuuming.Go(func() error {
-			if _, err := r.database.Pool.Exec(vacuumCtx, `vacuum (analyze, skip_database_stats) `+relation); err != nil {
-				return fmt.Errorf("vacuum %s: %w", relation, err)
+		return r.vacuumOn(ctx, func(connection *pgx.Conn) error {
+			if _, err := connection.Exec(ctx, `vacuum (analyze)`); err != nil {
+				return fmt.Errorf("vacuum the database: %w", err)
 			}
 			return nil
+		})
+	}
+	queued := make(chan string, len(relations))
+	for _, relation := range relations {
+		queued <- relation
+	}
+	close(queued)
+	vacuuming, vacuumCtx := errgroup.WithContext(ctx)
+	for range min(vacuumJobs, len(relations)) {
+		vacuuming.Go(func() error {
+			return r.vacuumOn(vacuumCtx, func(connection *pgx.Conn) error {
+				for relation := range queued {
+					if _, err := connection.Exec(vacuumCtx, `vacuum (analyze, skip_database_stats) `+relation); err != nil {
+						return fmt.Errorf("vacuum %s: %w", relation, err)
+					}
+				}
+				return nil
+			})
 		})
 	}
 	if err := vacuuming.Wait(); err != nil {
 		return err
 	}
-	_, err = r.database.Pool.Exec(ctx, `vacuum (only_database_stats)`)
-	return err
+	return r.vacuumOn(ctx, func(connection *pgx.Conn) error {
+		_, err := connection.Exec(ctx, `vacuum (only_database_stats)`)
+		return err
+	})
+}
+
+func (r *seedRun) vacuumOn(ctx context.Context, vacuum func(*pgx.Conn) error) error {
+	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
+	return vacuum(connection)
 }

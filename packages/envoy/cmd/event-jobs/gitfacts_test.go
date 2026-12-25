@@ -63,9 +63,9 @@ func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
 		t.Errorf("git_runs = %+v, want %+v", s.runs, want)
 	}
 	wantRuns := map[uint64]gitPRRunRow{
-		1: {Repo: survivalRepo, PR: 1, RunAt: stamp, HeadSHA: h.m1, State: "open"},
-		2: {Repo: survivalRepo, PR: 2, RunAt: stamp, HeadSHA: h.p2, State: "open"},
-		3: {Repo: survivalRepo, PR: 3, RunAt: stamp, HeadSHA: h.m3, State: "open"},
+		1: {Repo: survivalRepo, PR: 1, RunAt: stamp, HeadSHA: h.m1, State: "open", StateAt: stamp},
+		2: {Repo: survivalRepo, PR: 2, RunAt: stamp, HeadSHA: h.p2, State: "open", StateAt: stamp},
+		3: {Repo: survivalRepo, PR: 3, RunAt: stamp, HeadSHA: h.m3, State: "open", StateAt: stamp},
 	}
 	if got := s.runsAt(stamp); !reflect.DeepEqual(got, wantRuns) {
 		t.Errorf("git_pr_runs = %+v, want %+v", got, wantRuns)
@@ -117,7 +117,7 @@ func TestGitFactsRunsAfterTheBackfillAskGitHubNothing(t *testing.T) {
 		}
 	}
 	items, _ := h.store.pullItems(context.Background(), survivalRepo)
-	if got := runList(items, nil); len(got) != 0 {
+	if got := runList(items, nil, nil); len(got) != 0 {
 		t.Fatalf("control: a list from the stored items alone = %+v, want none", got)
 	}
 }
@@ -221,6 +221,112 @@ func TestGitFactsReadsAClosedPullRequestOnceMoreAndThenNoMore(t *testing.T) {
 	later := h.run(5)
 	if got := slices.Sorted(maps.Keys(h.store.runsAt(later))); !slices.Equal(got, []uint64{1, 3}) {
 		t.Fatalf("the run after = %v, want #1 and #3: #2 left the list once its close was read", got)
+	}
+}
+
+// TestGitFactsReadsACloseTheStoreHeldOnlyAfterTheRunThatMissedIt has #2's close sent at day 3.2,
+// before the run at day 3.5 stamped, and stored only after that run read the stored items. That run
+// reads #2 open and keeps the backfill's state_at. The next run reads #2 closed, as of the close's
+// send time, and the run after leaves #2 out. The control: runList over the same read, with the
+// newest run's run_at in place of its state_at, as the job compared before, keeps #2 open, so no
+// run would read the close.
+func TestGitFactsReadsACloseTheStoreHeldOnlyAfterTheRunThatMissedIt(t *testing.T) {
+	h := buildFactsHistory(t)
+	backfill := h.run(3)
+	missed := h.run(3.5)
+	if got := h.store.runsAt(missed)[2]; got.State != "open" || got.StateAt != backfill {
+		t.Fatalf("#2's git_pr_runs row of the run that missed the close = %+v, want open as of the backfill's stamp %s", got, backfill)
+	}
+	h.store.items = append(h.store.items, prItem(2, "closed", factsAt(3.2)))
+
+	ctx := context.Background()
+	items, _ := h.store.pullItems(ctx, survivalRepo)
+	runs, _ := h.store.prRuns(ctx, survivalRepo)
+	byRun := slices.Clone(runs)
+	for i := range byRun {
+		byRun[i].StateMillis = millisOf(t, missed)
+	}
+	if got := runList(items, byRun, nil); !slices.ContainsFunc(got, func(p pullState) bool { return p.number == 2 && p.state == "open" }) {
+		t.Fatalf("control: runList against the newest run's run_at = %+v, want #2 open", got)
+	}
+
+	stamp := h.run(4)
+	if got := h.store.runsAt(stamp)[2]; got.State != "closed" || got.HeadSHA != h.p2 || got.StateAt != factsStamp(3.2) {
+		t.Fatalf("#2's git_pr_runs row at the next run = %+v, want it read closed as of %s", got, factsStamp(3.2))
+	}
+	if got := slices.Sorted(maps.Keys(h.store.conflictsAt(stamp))); !slices.Equal(got, []uint64{1, 3}) {
+		t.Fatalf("git_conflicts at the next run = %v, want the open #1 and #3 alone", got)
+	}
+	later := h.run(5)
+	if got := slices.Sorted(maps.Keys(h.store.runsAt(later))); !slices.Equal(got, []uint64{1, 3}) {
+		t.Fatalf("the run after = %v, want #1 and #3: #2 left the list once its close was read", got)
+	}
+}
+
+// TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater has GitHub hold #2 closed when the
+// backfill at day 3 reads it, and an open item of #2, sent at day 2.9, stored after the backfill.
+// The runs after do not read #2: the item is older than the state the backfill read. The control:
+// a list from the stored items alone reads #2 open. An item sent after the backfill, at day 4.5,
+// reopens #2 at the next run.
+func TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater(t *testing.T) {
+	h := buildFactsHistory(t)
+	h.github.addPull(2, factsAt(0.6), "closed")
+	backfill := h.run(3)
+	if got := h.store.runsAt(backfill)[2]; got.State != "closed" || got.StateAt != backfill {
+		t.Fatalf("#2's backfill row = %+v, want closed as of the backfill's stamp", got)
+	}
+	h.store.items = append(h.store.items, prItem(2, "open", factsAt(2.9)))
+	items, _ := h.store.pullItems(context.Background(), survivalRepo)
+	if got := runList(items, nil, nil); len(got) != 1 || got[0].number != 2 || got[0].state != "open" {
+		t.Fatalf("control: a list from the stored items alone = %+v, want #2 open", got)
+	}
+	for _, day := range []float64{4, 4.4} {
+		if got := slices.Sorted(maps.Keys(h.store.runsAt(h.run(day)))); !slices.Equal(got, []uint64{1, 3}) {
+			t.Fatalf("the run at day %v read %v, want #1 and #3: #2 stays closed", day, got)
+		}
+	}
+	h.store.items = append(h.store.items, prItem(2, "open", factsAt(4.5)))
+	stamp := h.run(5)
+	if got := h.store.runsAt(stamp)[2]; got.State != "open" || got.StateAt != factsStamp(4.5) {
+		t.Fatalf("#2's git_pr_runs row after the newer item = %+v, want open as of %s", got, factsStamp(4.5))
+	}
+}
+
+// TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState holds runList to its rule: an item
+// replaces the state of a pull request's newest git_pr_runs row only when the listener sent it
+// after that state's source, the row's state_at, and an open row keeps its state_at, as does a row
+// of a pull request with a review that the store holds no fact of.
+func TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState(t *testing.T) {
+	at := func(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
+	for _, row := range []struct {
+		name  string
+		items []pullItem
+		runs  []prRun
+		want  []pullState
+	}{
+		{"a close sent after the item of an open state", []pullItem{{Number: 2, State: "closed", ReceivedMillis: 2000}},
+			[]prRun{{PR: 2, StateMillis: 1000, State: "open"}}, []pullState{{number: 2, state: "closed", stateAt: at(2000)}}},
+		{"an open item sent before a backfill's closed state", []pullItem{{Number: 2, State: "open", ReceivedMillis: 1000}},
+			[]prRun{{PR: 2, StateMillis: 3000, State: "closed"}}, nil},
+		{"a close sent after a backfill's open state", []pullItem{{Number: 2, State: "closed", ReceivedMillis: 3500}},
+			[]prRun{{PR: 2, StateMillis: 3000, State: "open"}}, []pullState{{number: 2, state: "closed", stateAt: at(3500)}}},
+		{"a close sent in the millisecond of the open state's source", []pullItem{{Number: 2, State: "closed", ReceivedMillis: 2000}},
+			[]prRun{{PR: 2, StateMillis: 2000, State: "open"}}, []pullState{{number: 2, state: "open", stateAt: at(2000)}}},
+		{"the merge an earlier run read", []pullItem{{Number: 2, State: "closed", Merged: true, ReceivedMillis: 2000}},
+			[]prRun{{PR: 2, StateMillis: 2000, State: "merged"}}, nil},
+		{"an item of a pull request no run read", []pullItem{{Number: 4, State: "closed", ReceivedMillis: 1000}},
+			nil, []pullState{{number: 4, state: "closed", stateAt: at(1000)}}},
+		{"an open row with no item", nil, []prRun{{PR: 6, StateMillis: 3000, State: "open"}},
+			[]pullState{{number: 6, state: "open", stateAt: at(3000)}}},
+	} {
+		if got := runList(row.items, row.runs, nil); !slices.Equal(got, row.want) {
+			t.Errorf("%s: runList = %+v, want %+v", row.name, got, row.want)
+		}
+	}
+	runs := []prRun{{PR: 2, StateMillis: 2000, State: "merged"}, {PR: 3, StateMillis: 1000, State: "closed"}}
+	want := []pullState{{number: 2, state: "merged", stateAt: at(2000)}}
+	if got := runList(nil, runs, map[uint64]bool{2: true, 4: true}); !slices.Equal(got, want) {
+		t.Errorf("rows of #2, with a review the store holds no fact of, #3 and no row of the reviewed #4: runList = %+v, want %+v", got, want)
 	}
 }
 
@@ -617,6 +723,7 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 	}{
 		{lacks: []string{"git_merges.second_parent_on_base"}, want: []string{"events.git_merges has no column second_parent_on_base, which the job writes"}},
 		{lacks: []string{"github_pull_items"}, want: []string{"no events.github_pull_items"}},
+		{lacks: []string{"git_pr_runs.state_at"}, want: []string{"events.git_pr_runs has no column state_at, which the job writes"}},
 		{lacks: []string{"review_app_list.kind", "git_runs"}, want: []string{"events.review_app_list has no column kind", "no events.git_runs"}},
 	} {
 		t.Run(strings.Join(row.lacks, " "), func(t *testing.T) {
@@ -698,6 +805,55 @@ func TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused(t *test
 	}
 	if got, ok := h.store.fixRow(stamp, 21); !ok || got.NextSHA != fixed {
 		t.Fatalf("the fix after review 21 at the next run = %+v, %v; want it to end at the fixed head %s", got, ok, fixed)
+	}
+}
+
+func TestGitFactsReadsAClosedPullRequestAgainForAReviewStoredAfterItsLastRun(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	h0 := r.commitOn(c0, factsAt(0.2), "initial", map[string]string{"code.go": "package x\nfunc a() {}\n"})
+	h1 := r.commit(factsAt(0.3), "fix", map[string]string{"code.go": "package x\nfunc a() { return }\n"})
+	h2 := r.commit(factsAt(0.35), "test", map[string]string{"code_test.go": "package x\n"})
+	r.pull(5, h2)
+	x.github.addPull(5, factsAt(0.2), "closed")
+	x.store.items = []storedItem{prItem(5, "closed", factsAt(1))}
+	backfill := x.run(3)
+	if got := x.store.runsAt(backfill)[5]; got.State != "closed" || got.HeadSHA != h2 || len(x.store.fixes) != 0 {
+		t.Fatalf("control: the backfill's row of #5 = %+v with fixes %+v, want #5 read closed at %s with no fix", got, x.store.fixes, h2)
+	}
+	late := func(item storedItem, received float64) storedItem {
+		item.received = factsAt(received)
+		return item
+	}
+
+	x.store.items = append(x.store.items, late(reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.25)), 3.5))
+	stamp := x.run(4)
+	if got := x.store.runsAt(stamp)[5]; got.State != "closed" || got.HeadSHA != h2 || got.StateAt != backfill {
+		t.Fatalf("#5's row at the run after the late review = %+v, want it read closed at %s as of %s", got, h2, backfill)
+	}
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.NextSHA != h2 || got.Production != 2 || got.Tests != 1 {
+		t.Fatalf("the fix after the late review 51 = %+v, %v; want it to end at the head %s with 2 production lines and 1 test line", got, ok, h2)
+	}
+
+	x.store.items = append(x.store.items, late(reviewOf(5, 52, "submitted", "approved", h1, reviewerLogin, factsAt(0.32)), 4.5))
+	approved := x.run(5)
+	if got, ok := x.store.fixRow(approved, 51); !ok || got.NextSHA != h1 || got.Production != 2 || got.Tests != 0 {
+		t.Fatalf("the fix after review 51 at the run after the late approval 52 = %+v, %v; want it to end at the approval's commit %s", got, ok, h1)
+	}
+	if got := x.store.firstApproval(survivalRepo, 5); got != 52 {
+		t.Fatalf("#5's first approval = %d, want the late 52", got)
+	}
+
+	x.store.items = append(x.store.items,
+		late(reviewOf(5, 53, "submitted", "commented", h2, reviewerLogin, factsAt(0.4)), 5.5),
+		late(reviewOf(5, 54, "submitted", "changes_requested", h1, "someone-else", factsAt(0.4)), 5.5))
+	for _, day := range []float64{6, 7} {
+		if got := x.store.runsAt(x.run(day)); len(got) != 0 {
+			t.Fatalf("the run at day %v read %v, want none: #5 has no review that a fix counts and the store lacks", day, slices.Sorted(maps.Keys(got)))
+		}
 	}
 }
 
