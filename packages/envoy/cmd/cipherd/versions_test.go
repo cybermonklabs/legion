@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -12,10 +15,28 @@ import (
 func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	binary := buildBroker(t)
+	settings := append(productionEnv(t, nil),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:9",
+	)
+	env := make(map[string]string, len(settings)+1)
+	for _, setting := range settings {
+		name, value, _ := strings.Cut(setting, "=")
+		env[name] = value
+	}
+	check := func(databaseURL string, wantExit int) string {
+		t.Helper()
+		env["BROKER_DATABASE_URL"] = databaseURL
+		var stdout, stderr bytes.Buffer
+		got := versions(ctx, func(name string) string { return env[name] }, &stdout, &stderr)
+		if got != wantExit {
+			t.Fatalf("versions exited %d, want %d:\n%s%s", got, wantExit, &stdout, &stderr)
+		}
+		return stdout.String()
+	}
 
 	unmigrated := storetest.DatabaseURL(t)
-	out := runBrokerCommand(t, binary, unmigrated, "http://127.0.0.1:9", 1, versionsCommand)
+	out := check(unmigrated, 1)
 	if !strings.Contains(out, "versions: NOTHING CHECKED: broker_schema_migrations records no version") {
 		t.Errorf("an unmigrated database does not read as nothing checked:\n%s", out)
 	}
@@ -38,7 +59,7 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Fatal(err)
 	}
 	defer m.Close()
-	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)
+	out = check(migrated, 0)
 	if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") {
 		t.Errorf("control, a database with the expected migrations, does not read ok:\n%s", out)
 	}
@@ -46,9 +67,11 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 	if _, err := m.Pool.Exec(ctx, "update broker_schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {
 		t.Fatalf("record another file under version 1: %v", err)
 	}
-	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 1, versionsCommand)
-	if !strings.Contains(out, "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") {
-		t.Errorf("a row recording another file is not refused:\n%s", out)
+	cmd := exec.CommandContext(ctx, buildBroker(t), versionsCommand)
+	cmd.Env = append(append(os.Environ(), settings...), "BROKER_DATABASE_URL="+migrated)
+	output, err := cmd.CombinedOutput()
+	if exit := exitCodeOf(t, err); exit != 1 || !strings.Contains(string(output), "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") {
+		t.Errorf("broker versions against a row recording another file = exit %d, %s; want exit 1 and the refused row", exit, output)
 	}
 	var name string
 	if err := m.Pool.QueryRow(ctx, "select name from broker_schema_migrations where version = 1").Scan(&name); err != nil {
@@ -58,8 +81,8 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Errorf("the check changed the row it refused to %q; it must write nothing", name)
 	}
 
-	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 2, versionsCommand, "extra")
-	if !strings.Contains(out, "usage: broker versions, with no argument") {
-		t.Errorf("an argument is not refused with the usage line:\n%s", out)
+	var stdout, stderr bytes.Buffer
+	if exit := runSubcommand(ctx, []string{versionsCommand, "extra"}, &stdout, &stderr); exit != 2 || !strings.Contains(stderr.String(), "usage: broker versions, with no argument") {
+		t.Errorf("broker versions extra = exit %d, %q; want exit 2 and the usage line", exit, &stderr)
 	}
 }

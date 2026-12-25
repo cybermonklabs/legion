@@ -11,7 +11,6 @@ import {
   writeFileSync,
 } from "node:fs"
 import { basename, join, resolve } from "node:path"
-import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { processRunning } from "@legion/test-fixtures/process-end"
@@ -21,12 +20,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import {
-  AFTER_READS_MS,
-  hookDeadline,
-  OPEN_ASKS_TIMEOUT_MS,
-  SESSION_START_HOOK_TIMEOUT_MS,
-} from "../hooks/codex-hook-bounds"
 import {
   codexServersDirectory,
   markCodexServerStopping,
@@ -78,8 +71,6 @@ function standInPs(name: string, body: string): string {
 
 const answering = join(root, "ps-answers")
 const hanging = join(root, "ps-hangs")
-const hookHanging = join(root, "ps-hangs-hook")
-const startOnly = join(root, "ps-start-only")
 const slow = join(root, "ps-slow")
 const own = join(root, "ps-own")
 
@@ -89,11 +80,6 @@ beforeAll(() => {
     'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
   )
   standInPs("ps-hangs", "exec sleep 60")
-  standInPs("ps-hangs-hook", "exec sleep 60")
-  standInPs(
-    "ps-start-only",
-    'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; *) exec sleep 60 ;; esac',
-  )
   standInPs(
     "ps-slow",
     'sleep 0.7\ncase "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
@@ -214,47 +200,53 @@ describe("with no /proc, the line ps printed of a process's arguments", () => {
 
 describe("the SessionStart hook with no /proc and a ps that never answers", () => {
   test("gives ps only what leaves its later steps their time, skips the token command by name, and records nothing", async () => {
-    const data = join(root, "hook-data")
-    const marker = join(root, "token-command-ran")
-    const config = join(root, "envoy.json")
-    writeFileSync(
-      config,
-      JSON.stringify({
-        dispatch: {
-          enabled: true,
-          serverUrl: "http://127.0.0.1:9",
-          token: `!touch ${shellWord(marker)}; sleep 30; printf token`,
+    for (const commandFits of [true, false]) {
+      const session = `s-budget-${commandFits ? "fits" : "kept"}`
+      const data = join(root, session)
+      const marker = `${data}.token-ran`
+      const config = `${data}.json`
+      writeFileSync(
+        config,
+        JSON.stringify({
+          dispatch: {
+            enabled: true,
+            serverUrl: "http://127.0.0.1:9",
+            token: `!: > ${shellWord(marker)}; exit 7`,
+          },
+        }),
+      )
+      const { exitCode, stdout, stderr } = await runCodexHook(
+        "session-start",
+        {
+          cwd: root,
+          session_id: session,
+          source: "startup",
+          transcript_path: join(root, "t.jsonl"),
         },
-      }),
-    )
-    const { exitCode, stdout, stderr } = await runCodexHook(
-      "session-start",
-      {
-        cwd: root,
-        session_id: "s-budget",
-        source: "startup",
-        transcript_path: join(root, "t.jsonl"),
-      },
-      hookHanging,
-      data,
-      { ENVOY_CONFIG_FILE: config },
-    )
-    expect(exitCode).toBe(0)
-    const waited = /\((ps did not answer within (\d+) ms|no time was left to run ps)\)/.exec(stderr)
-    expect(waited).not.toBeNull()
-    expect(Number(waited?.[2] ?? 0)).toBeLessThanOrEqual(
-      hookDeadline(SESSION_START_HOOK_TIMEOUT_MS) - AFTER_READS_MS,
-    )
-    expect(stderr).toContain("this session was not recorded")
-    expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
-    expect(stdout).toContain(
-      "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
-    )
-    expect(existsSync(marker)).toBe(false)
-    const calls = existsSync(`${hookHanging}.calls`)
-      ? readFileSync(`${hookHanging}.calls`, "utf8").trim().split("\n").length
-      : 0
-    expect(calls).toBeLessThanOrEqual(1)
+        hanging,
+        data,
+        {
+          ENVOY_CONFIG_FILE: config,
+          // Of the 6.5 s left after ps, 3 s belongs to the open-asks read.
+          ...(commandFits ? { ENVOY_COMMAND_TIMEOUT_MS: "3500" } : {}),
+        },
+        hungPsClock(data, "lstart="),
+      )
+      expect(exitCode).toBe(0)
+      expect(existsSync(marker)).toBe(commandFits)
+      if (commandFits) {
+        expect(stdout).toContain("command exited with status 7")
+        expect(stdout).not.toContain("too little of this hook's time was left to run a command")
+      } else {
+        expect(stdout).toContain(
+          "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
+        )
+      }
+      expect(stderr).toContain("(ps did not answer within 12500 ms)")
+      expect(stderr).toContain("this session was not recorded")
+      expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
+      expect(readFileSync(`${data}.ps-calls`, "utf8")).toBe(`-o lstart= -p ${process.pid}\n`)
+    }
   })
 })
 
@@ -270,17 +262,55 @@ function noProcPreload(ps: string): string {
   return preload
 }
 
+function hookClockPreload(data: string, source: string): string {
+  const preload = join(moduleRoot, `${basename(data)}-clock.ts`)
+  writeFileSync(preload, `let now = 0\nperformance.now = () => now\n${source}`)
+  return preload
+}
+
+function hungPsClock(data: string, field: "lstart=" | "args="): string {
+  return hookClockPreload(
+    data,
+    `import { appendFileSync } from "node:fs"
+import { psReads } from ${codexModule("codex-process-reads")}
+const spawnSync = psReads.spawnSync
+psReads.spawnSync = (command, args, options) => {
+  appendFileSync(${JSON.stringify(`${data}.ps-calls`)}, args.join(" ") + "\\n")
+  if (args[1] !== ${JSON.stringify(field)}) {
+    const read = spawnSync(command, args, options)
+    now += 1_000
+    return read
+  }
+  if (!(options?.timeout > 0)) throw new Error("ps needs a positive timeout")
+  // The hook decides how much time the hung process can consume.
+  now += options.timeout
+  return {
+    pid: 0,
+    output: [null, "", ""],
+    stdout: "",
+    stderr: "",
+    status: null,
+    signal: "SIGTERM",
+    error: Object.assign(new Error("spawnSync ps ETIMEDOUT"), { code: "ETIMEDOUT" }),
+  }
+}
+`,
+  )
+}
+
 async function runCodexHook(
   event: "session-start" | "session-end",
   input: Readonly<Record<string, unknown>>,
   ps: string,
   data: string,
   env: Readonly<Record<string, string>> = {},
+  clockPreload?: string,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const preload = noProcPreload(ps)
+  const preloads = ["--preload", noProcPreload(ps)]
+  if (clockPreload !== undefined) preloads.push("--preload", clockPreload)
   const home = join(data, "home")
   const hook = Bun.spawn(
-    [process.execPath, "--preload", preload, join(packageRoot, "hooks", "codex-hook.ts"), event],
+    [process.execPath, ...preloads, join(packageRoot, "hooks", "codex-hook.ts"), event],
     {
       env: {
         CODEX_HOME: join(home, ".codex"),
@@ -309,12 +339,14 @@ describe("the SessionStart hook with no /proc and a ps that answers the start bu
     const { exitCode, stderr } = await runCodexHook(
       "session-start",
       { cwd: root, session_id: session, source: "startup", transcript_path: join(root, "t.jsonl") },
-      startOnly,
+      answering,
       data,
+      {},
+      hungPsClock(data, "args="),
     )
     expect(exitCode).toBe(0)
     expect(stderr).toMatch(
-      /envoy: this session was not recorded, because the arguments of codex process \d+ cannot be read \(ps did not answer within \d+ ms\); it gets no Envoy messages/,
+      /envoy: this session was not recorded, because the arguments of codex process \d+ cannot be read \(ps did not answer within 11500 ms\); it gets no Envoy messages/,
     )
     expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
     expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(false)
@@ -342,59 +374,61 @@ describe("the SessionStart hook's Dispatch error with no /proc and a ps that nev
       hanging,
       data,
       { ENVOY_CONFIG_FILE: config },
+      hungPsClock(data, "lstart="),
     )
     expect(exitCode).toBe(0)
     expect(stdout).toContain("Dispatch authored-ask summary unavailable: ")
+    expect(stdout).toContain("holds whitespace or a control character")
     expect(stdout).not.toContain("too little of this hook's time was left to run a command")
   })
 })
 
-describe("the SessionStart hook with no /proc and a config read slower than the hook's margin", () => {
+describe("the SessionStart hook with no /proc and a config read that spends the command budget", () => {
   test("starts no token command once the read has left less than the command's bound and the asks read, and names the budget", async () => {
     const data = join(root, "slow-config-read")
     const marker = join(root, "slow-read-token-command-ran")
-    const fifo = join(root, "envoy-slow-read.json")
-    expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0)
-    const config = JSON.stringify({
-      dispatch: {
-        enabled: true,
-        serverUrl: "http://127.0.0.1:9",
-        token: `!touch ${shellWord(marker)}; printf token`,
-      },
-    })
-    const commandAndAsksMs = COMMAND_TIMEOUT_MS + OPEN_ASKS_TIMEOUT_MS
-    const readMs = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS) - commandAndAsksMs + 2_000
-    const writer = Bun.spawn([
-      "sh",
-      "-c",
-      'sleep "$1" && printf %s "$2" > "$3"',
-      "sh",
-      String(readMs / 1_000),
+    const config = join(root, "envoy-slow-read.json")
+    writeFileSync(
       config,
-      fifo,
-    ])
-    try {
-      const { exitCode, stdout } = await runCodexHook(
-        "session-start",
-        {
-          cwd: root,
-          session_id: "s-slow-read",
-          source: "startup",
-          transcript_path: join(root, "t.jsonl"),
+      JSON.stringify({
+        dispatch: {
+          enabled: true,
+          serverUrl: "http://127.0.0.1:9",
+          token: `!: > ${shellWord(marker)}; exit 7`,
         },
-        own,
-        data,
-        { ENVOY_CONFIG_FILE: fifo },
-      )
-      expect(exitCode).toBe(0)
-      expect(existsSync(marker)).toBe(false)
-      expect(stdout).toContain(
-        "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
-      )
-    } finally {
-      writer.kill("SIGKILL")
-      await settled("the config writer's exit", writer.exited)
-    }
+      }),
+    )
+    const clock = hookClockPreload(
+      data,
+      `import { spyOn } from "bun:test"
+import * as fs from "node:fs/promises"
+const readFile = fs.readFile
+spyOn(fs, "readFile").mockImplementation(async (file, ...args) => {
+  const text = await readFile(file, ...args)
+  // Once read, the config leaves 12,999 ms for a 10 s command and a 3 s asks read.
+  if (file === ${JSON.stringify(config)}) now += 6_001
+  return text
+})
+`,
+    )
+    const { exitCode, stdout } = await runCodexHook(
+      "session-start",
+      {
+        cwd: root,
+        session_id: "s-slow-read",
+        source: "startup",
+        transcript_path: join(root, "t.jsonl"),
+      },
+      own,
+      data,
+      { ENVOY_CONFIG_FILE: config },
+      clock,
+    )
+    expect(exitCode).toBe(0)
+    expect(existsSync(marker)).toBe(false)
+    expect(stdout).toContain(
+      "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
+    )
   })
 })
 

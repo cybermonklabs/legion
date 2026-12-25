@@ -1989,7 +1989,7 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
 			return 2
 		}
-		return versions(ctx, stdout, stderr)
+		return versions(ctx, os.Getenv, stdout, stderr)
 	case revokeDispatchSignInsCommand:
 		if len(args) != 1 {
 			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", revokeDispatchSignInsCommand)
@@ -2041,8 +2041,8 @@ func logEdgeListening(addr string, cfg *config.Config) {
 // minter included (openStore), binds no listener and migrates nothing. It exits 0 when every
 // recorded version has a file of this image and the next boot refuses none, 1 when one has no file,
 // a row would be refused or the table records nothing, and 2 when the check could not be taken.
-func versions(ctx context.Context, stdout, stderr io.Writer) int {
-	cfg, err := config.Load(os.Getenv)
+func versions(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) int {
+	cfg, err := config.Load(getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
