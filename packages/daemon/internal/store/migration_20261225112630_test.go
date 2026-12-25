@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const claimUpdateSandboxVersion = 20261225112630
+
 func TestUpdateSandboxWayBackKeepsTheClaimAndDiscardsTheName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -22,7 +24,7 @@ func TestUpdateSandboxWayBackKeepsTheClaimAndDiscardsTheName(t *testing.T) {
 		t.Fatalf("Sandbox before rollback = %q, want %q", got, want.UpdateSandbox)
 	}
 
-	execAll(t, st, wayBackOf(t, 20261225112630, "the release that records the update round's Sandbox"))
+	execAll(t, st, wayBackOf(t, claimUpdateSandboxVersion, "the release that records the update round's Sandbox"))
 	var round, reasons string
 	if err := st.pool.QueryRow(ctx, `select update_round, update_reasons from claims where token = $1`,
 		string(want.Token)).Scan(&round, &reasons); err != nil {
