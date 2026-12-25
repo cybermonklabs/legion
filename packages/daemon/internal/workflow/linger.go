@@ -73,6 +73,13 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 					return err
 				}
 			}
+			if status == record.DoneStatus {
+				if err := e.enqueue(ctx, tx, issue.Key, record.TreeCloseDue{Generation: issue.Generation}); err != nil {
+					return err
+				}
+				e.logOnCommit(ctx, "workflow: a tree that left the workflow closes once nothing holds it open",
+					"tree", issue.Key, "generation", issue.Generation)
+			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
 		if err := e.leaveBases(ctx, tx, issue); err != nil {
