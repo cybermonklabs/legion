@@ -9,6 +9,22 @@ import {
 
 export const activityResolutionMs = 60_000;
 
+const countFormat = new Intl.NumberFormat();
+
+export function countLabel(value: number, singular: string) {
+  return `${countFormat.format(value)} ${singular}${value === 1 ? "" : "s"}`;
+}
+
+/** How many sessions may miss work in the window. The import's lag is not part of it. */
+export function workCoverageLabel(partial: number, sessions?: number) {
+  if (partial === 0) return null;
+  const affected =
+    sessions !== undefined && partial < sessions
+      ? `${countFormat.format(partial)} of ${countLabel(sessions, "session")}`
+      : countLabel(partial, "session");
+  return `${affected} with incomplete work coverage`;
+}
+
 const count = z.int().nonnegative();
 const buckets = z.array(count).max(168);
 const timePartsSchema = z.strictObject({

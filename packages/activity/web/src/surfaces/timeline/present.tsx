@@ -4,9 +4,10 @@ import {
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../../../../shared/contract";
-import type { Summary, TimeParts } from "../../../../shared/timeline";
+import { type Summary, type TimeParts, workCoverageLabel } from "../../../../shared/timeline";
 import { cellHours, hours } from "../../format-hours";
 
+export { countLabel, workCoverageLabel } from "../../../../shared/timeline";
 export { cellHours, hours } from "../../format-hours";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
@@ -16,15 +17,10 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-const count = new Intl.NumberFormat();
 const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 export function stamp(value: string | number) {
   return utc.format(typeof value === "string" ? Date.parse(value) : value);
-}
-
-export function countLabel(value: number, singular: string) {
-  return `${count.format(value)} ${singular}${value === 1 ? "" : "s"}`;
 }
 
 export function words(value: string) {
@@ -82,16 +78,6 @@ export function unknownTimeLabel(parts: TimeParts | null) {
   return parts !== null && parts.unknown > 0
     ? `${hours(parts.unknown)} with unknown classification`
     : null;
-}
-
-/** How many sessions may miss work in the window. The import's lag is not part of it. */
-export function workCoverageLabel(partial: number, sessions?: number) {
-  if (partial === 0) return null;
-  const affected =
-    sessions !== undefined && partial < sessions
-      ? `${count.format(partial)} of ${countLabel(sessions, "session")}`
-      : countLabel(partial, "session");
-  return `${affected} with incomplete work coverage`;
 }
 
 /**

@@ -4,17 +4,26 @@ import type { AskResult } from "../../../shared/ask";
 import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
 import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { belongingPeriods, StaleSessionSpansError } from "../../model/session-spans";
-import { readWork, type Work, workHourRows } from "../../model/work-sums";
+import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
+import {
+  readWork,
+  transcriptCoverage,
+  verifiedWorkCoverage,
+  type Work,
+  workHourRows,
+  workIncomplete,
+} from "../../model/work-sums";
 import { experimentScopeSql, iso, readHostCoverage, type SelectionRead } from "../../selection";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import type {
   ComputedRows,
+  CoverageSession,
   ExploreRows,
   ExploreTable,
   ReadResult,
   ReadStatement,
+  TimeCoverage,
   Value,
 } from "./read";
 
@@ -816,11 +825,14 @@ function workByRow(rows: readonly Work[]): Map<string, WorkStateDuration[]> {
 export function timeTables(
   db: Database,
   read: SelectionRead,
-  focus: readonly string[],
-  reportCoverage: (coverage: Coverage[]) => void
-): { time: TimeTable[]; unavailable: SelectionTables["unavailable"] } {
+  focus: readonly string[]
+): {
+  time: TimeTable[];
+  unavailable: SelectionTables["unavailable"];
+  readCoverage?: (db: Database, sessions?: readonly CoverageSession[]) => TimeCoverage;
+} {
   try {
-    return { time: measuredTimeTables(db, read, focus, reportCoverage), unavailable: [] };
+    return { ...measuredTimeTables(db, read, focus), unavailable: [] };
   } catch (cause) {
     if (!(cause instanceof StaleSessionSpansError)) throw cause;
     const unavailable: SelectionTables["unavailable"] = [
@@ -832,17 +844,50 @@ export function timeTables(
   }
 }
 
-function measuredTimeTables(
-  db: Database,
-  read: SelectionRead,
-  focus: readonly string[],
-  reportCoverage: (coverage: Coverage[]) => void
-): TimeTable[] {
+function measuredTimeTables(db: Database, read: SelectionRead, focus: readonly string[]) {
   const { scope, generation } = read.receipt;
   const experiment = scope.kind === "experiments" ? experimentMembers(db, read, scope) : undefined;
   const { cte, params } = experiment ?? selected(read, focus);
   const members = experiment?.table ?? periodsInWindow(db, generation, "selected");
-  const periods = `${cte} SELECT host, session_id, from_at, to_at FROM ${members}`;
+  const memberKey = scope.kind === "experiments" ? "experiment_id" : "issue_key";
+  function readCoverage(db: Database, sessions?: readonly CoverageSession[]): TimeCoverage {
+    const periods = `${cte}${
+      sessions
+        ? `, asked_sessions AS MATERIALIZED (
+      SELECT value ->> '$.host' AS host, value ->> '$.session_id' AS session_id,
+        value ->> '$.${memberKey}' AS member_key FROM json_each($sessions)
+    )`
+        : ""
+    }
+      SELECT p.host, p.session_id, p.from_at, p.to_at FROM ${members} p${
+        sessions
+          ? `
+      WHERE (p.host, p.session_id) IN (
+        SELECT host, session_id FROM asked_sessions WHERE member_key IS NULL
+      ) OR (p.host, p.session_id, p.${memberKey}) IN (
+        SELECT host, session_id, member_key FROM asked_sessions WHERE member_key IS NOT NULL
+      )`
+          : ""
+      }`;
+    const bindings = sessions ? { ...params, sessions: JSON.stringify(sessions) } : params;
+    const uniqueSessions = `SELECT DISTINCT host, session_id FROM (${periods})`;
+    const spans = sessionSpans(db, generation);
+    const counts = db
+      .query<Pick<TimeCoverage, "sessions" | "partialWorkSessions">, typeof bindings>(`
+        WITH present AS (${uniqueSessions}), ${transcriptCoverage}, ${verifiedWorkCoverage}
+        SELECT count(*) AS sessions,
+          count(*) FILTER (WHERE h.transcript_through IS NULL OR (${workIncomplete})) AS partialWorkSessions
+        FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
+        LEFT JOIN ${spans} s USING (host, session_id)
+        LEFT JOIN transcript_coverage h USING (host)
+      `)
+      .get(bindings);
+    if (!counts) throw new Error("Expected one row of time coverage counts.");
+    return {
+      ...counts,
+      rows: readHostCoverage(db, read, { sql: uniqueSessions, periods, bindings }),
+    };
+  }
   function timeTable(name: string, columns: string[], keys: string): TimeTable {
     const population = `${cte}, population AS (
       SELECT json_array(${keys}) AS rowKey, host, session_id, from_at, to_at FROM ${members}
@@ -854,13 +899,6 @@ function measuredTimeTables(
       params,
       requiresSessionSpans: true,
       read(db) {
-        reportCoverage(
-          readHostCoverage(db, read, {
-            sql: `SELECT host, session_id FROM (${periods})`,
-            periods,
-            bindings: params,
-          })
-        );
         const rows: Value[][] = [];
         for (const [rowKey, entries] of workByRow(readWork(db, population, params))) {
           const ids = JSON.parse(rowKey) as string[];
@@ -876,7 +914,7 @@ function measuredTimeTables(
     tables.push(
       timeTable(issueSessionTimeTableName, issueSessionTimeColumns, "issue_key, host, session_id")
     );
-  return tables;
+  return { time: tables, readCoverage };
 }
 
 const sessionTimeSchema = `- ${sessionTimeTableName}(${sessionTimeColumns.join(", ")}): classified time per part in milliseconds, one row per session over the whole selection`;
