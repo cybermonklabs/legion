@@ -607,9 +607,15 @@ func TestMarksVLongStop3(t *testing.T) {
 	h := startHeldRun(t, RigOptions{})
 	h.stop(t)
 	record := h.undecodable(t)
-	h.startLate(t, h.r.FanoutOptions(h.holder()))
+	opts1 := h.r.FanoutOptions(h.holder())
+	opts1.AuthorityPassEvery = 10 * time.Minute
+	opts1.FenceRefreshEvery = 10 * time.Minute
+	h.startLate(t, opts1)
 	h.awaitMarkheld(t, true)
-	h.restart(t, h.r.FanoutOptions(h.holder()))
+	opts2 := h.r.FanoutOptions(h.holder())
+	opts2.AuthorityPassEvery = 10 * time.Minute
+	opts2.FenceRefreshEvery = 10 * time.Minute
+	h.restart(t, opts2)
 	h.awaitMarkheld(t, true)
 	h.awaitCollected(t)
 	owner := h.f.Owner(0)
