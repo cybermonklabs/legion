@@ -135,6 +135,9 @@ body: |-
   set the upkeep's tables it says that the check does not show R20's "at a chosen multiple of
   today's" for the index upkeep, since no copy starts with the work the upkeep owes. None of it
   changes a verdict, a limit or a price.
+  Harness test targets compile shared helpers independently, run neighbour schema/profile cases
+  once, and separate the recall test's real build from campaign simulations without extending
+  their time limits.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

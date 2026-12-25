@@ -1,0 +1,370 @@
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testCampaign)
+		names  string
+	}{
+		{"a stub with no -query-delays", func(c *testCampaign) { c.tools.help = "usage: loadgen stub-embed\n" }, "-query-delays"},
+		{"a warm-up under 30 minutes", func(c *testCampaign) { c.start[slices.Index(c.start, "-warmup")+1] = "29m" }, "-warmup"},
+		{"no session read rate", func(c *testCampaign) { c.start = append(c.start, "-prewarm-session-mibps", "0") }, "-prewarm-session-mibps"},
+		{"no scope bytes for every run", func(c *testCampaign) { c.start[slices.Index(c.start, "-scope-bytes")+1] = "prod-32=3.6e12" }, "-scope-bytes"},
+		{"no neighbour tier with a shape alone", func(c *testCampaign) { c.start[slices.Index(c.start, "-neighbour-tier")+1] = "" }, "-neighbour-tier"},
+		{"a first-wave wait of no shape", func(c *testCampaign) { c.start = append(c.start, "-first-wave-waits", "db-huge-1") }, "-first-wave-waits"},
+		{"a cold read rate of no shape", func(c *testCampaign) { c.start = append(c.start, "-cold-read-rate", "db-huge-1=2e9") }, "db-huge-1"},
+		{"an older main commit as the base", func(c *testCampaign) {
+			c.start[slices.Index(c.start, "-base-commit")+1] = testOlderMainCommit
+		}, testBaseCommit},
+		{"a table with no rule", func(c *testCampaign) { c.tools.unruled = []string{"example_unruled"} }, "example_unruled"},
+		{"no storage quota and no cap", func(c *testCampaign) { c.cluster.storage = 0 }, "-campaign-storage-cap"},
+		{"a cap with no source", func(c *testCampaign) { c.start = append(c.start, "-campaign-storage-cap", "2052Gi") }, "-campaign-storage-cap-source"},
+		{"a cap of no size", func(c *testCampaign) {
+			c.start = append(c.start, "-campaign-storage-cap", "plenty", "-campaign-storage-cap-source", "dispatch://example/1")
+		}, "-campaign-storage-cap"},
+		{"no hub growth", func(c *testCampaign) {
+			i := slices.Index(c.start, "-hub-growth")
+			c.start = slices.Delete(c.start, i, i+2)
+		}, "-hub-growth"},
+		{"no dry run's collection time", func(c *testCampaign) { c.start = dropFlags(c.start, "-after-hour-collection") }, "-after-hour-collection"},
+		{"no dry run's restart time", func(c *testCampaign) { c.start = dropFlags(c.start, "-after-hour-restart") }, "-after-hour-restart"},
+		{"an item 2 bound of nothing", func(c *testCampaign) { c.start = append(c.start, "-after-hour-bound", "0s") }, "-after-hour-bound"},
+		{"a hub growth with a stream of no growth", func(c *testCampaign) {
+			hub := testHubStreams(testHubGrowth)
+			delete(hub["streams"].([]any)[1].(map[string]any), "growth_bytes_per_hour")
+			b, err := json.Marshal(hub)
+			if err == nil {
+				err = os.WriteFile(c.start[slices.Index(c.start, "-hub-growth")+1], b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "growth_bytes_per_hour"},
+		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
+		{"no degraded causes", func(c *testCampaign) { c.start = dropFlags(c.start, "-degraded-causes") }, "-degraded-causes"},
+		{"degraded causes beside -dry-run", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
+		}, "-degraded-causes"},
+		{"degraded causes of more answers than the route's", func(c *testCampaign) {
+			testDegradedCauses(t, filepath.Dir(c.start[slices.Index(c.start, "-degraded-causes")+1]), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
+		}, testDegradedRoute},
+		{"a ruling on degraded causes at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-degraded-ruling", "dispatch://example/comment/degraded")
+		}, "-degraded-ruling comes with -resume"},
+		{"a window's ruling at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-window-ruling", "prod-32=first:dispatch://example/comment/window")
+		}, "-window-ruling comes with -resume"},
+		{"a ruling on a database's load at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-load-ruling", "dispatch://example/comment/load")
+		}, "-load-ruling comes with -resume"},
+		{"a catalog store beside a directory of snapshots", func(c *testCampaign) {
+			c.start = append(c.start, "-catalog-store", "gs://example-bucket/catalog")
+		}, "-catalog-store"},
+		{"neither a catalog store nor a directory of snapshots", func(c *testCampaign) { c.start = dropFlags(c.start, "-catalog-snapshots") }, "-catalog-store"},
+		{"a catalog store that is no Cloud Storage URL", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-catalog-snapshots"), "-catalog-store", "example-bucket/catalog")
+		}, "gs://BUCKET"},
+		{"the catalog flag neighbour-schema no longer takes", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"-schema-at", "0123456789abcdef", "-catalog", "/example/catalog.json"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-neighbour-schema-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-catalog"},
+		{"snapshots among neighbour-schema's flags, which the campaign gives it", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"-schema-at", "0123456789abcdef", "-catalog-snapshots=/example/snapshots"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-neighbour-schema-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-catalog-snapshots"},
+		{"no dry run's steps", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-steps") }, "-dry-run-steps"},
+		{"a dry run's step with no end", func(c *testCampaign) {
+			b, err := json.Marshal(map[string]any{"steps": []any{map[string]any{"step": "restore", "started_at": "2026-12-18T06:10:00Z", "ended_at": ""}}})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-dry-run-steps"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-dry-run-steps"},
+		{"a ten-times record timing no step", func(c *testCampaign) {
+			path := filepath.Join(t.TempDir(), "ten-times-prepare.json")
+			if err := os.WriteFile(path, []byte(`{"steps": []}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c.start = append(c.start, "-ten-times-steps", path)
+		}, "-ten-times-steps"},
+		{"a head whose store writes no leg's drop", func(c *testCampaign) {
+			c.tools.migrations = map[string]string{campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer;\n"}
+		}, "cross_project_dropped, cross_project_drop_reason"},
+		{"a room too small for one least store", func(c *testCampaign) { c.cluster.storage = 400 << 30 }, "ep-32-cache's first run's least store takes"},
+		{"a quota of fewer claims than one hub", func(c *testCampaign) { c.cluster.claims = 2 }, "leaves the campaign 2 claims"},
+		{"a given time whose attempt and rerun do not fit an instance's life", func(c *testCampaign) {
+			c.start[slices.Index(c.start, "-recall-time")+1] = "16h"
+		}, "does not fit"},
+		{"a depth with no constant", func(c *testCampaign) {
+			i := slices.Index(c.start, "issue_x=api.issue_x")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "issue_x"},
+		{"an empty neighbour prefix", func(c *testCampaign) { c.start[slices.Index(c.start, "-neighbour-prefix")+1] = "" }, "-neighbour-prefix"},
+		{"no mark", func(c *testCampaign) { c.start = dropFlags(c.start, "-mark-sql") }, "-mark-sql"},
+		{"a psql reference from no commit", func(c *testCampaign) { c.start = dropFlags(c.start, "-recall-commit") }, "-recall-commit"},
+		{"a check version no dry run ran", func(c *testCampaign) {
+			if err := os.WriteFile(argAfter(c.start, "-recall-command"), []byte("psql -X -f meaning-recall-check.sql \"$COPY_DSN\" # v2\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "no dry run ran this check version"},
+		{"a dry run that passed no documents' cap", func(c *testCampaign) {
+			path := argAfter(c.start, "-recall-dry-run")
+			proof, _, err := readStepFile[campaignCheckProof](path, "dry-run check", "a dry-run-check.json", false)
+			if err == nil {
+				proof.Inputs = slices.DeleteFunc(proof.Inputs, func(n string) bool { return n == "document_cap" })
+				var b []byte
+				if b, err = json.Marshal(proof); err == nil {
+					err = os.WriteFile(path, b, 0o644)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "passed its check no document_cap"},
+		{"the filter count bound and cap of no kind, as the old check took them", func(c *testCampaign) {
+			for _, name := range []string{"document_t", "document_cap", "comment_t", "comment_cap"} {
+				i := slices.Index(c.start, name+"=api."+name)
+				c.start = slices.Delete(c.start, i-1, i+1)
+			}
+			c.start = append(c.start, "-depth-constant", "t=api.t", "-depth-constant", "cap=api.cap")
+		}, "document_t"},
+		{"no constant for the documents' filter count bound", func(c *testCampaign) {
+			i := slices.Index(c.start, "document_t=api.document_t")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "document_t"},
+		{"no constant for the comments' cap", func(c *testCampaign) {
+			i := slices.Index(c.start, "comment_cap=api.comment_cap")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "comment_cap"},
+		{"no constant for the documents' row bound", func(c *testCampaign) {
+			i := slices.Index(c.start, "document_r=api.document_r")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "document_r"},
+		{"no constant for the comments' row bound", func(c *testCampaign) {
+			i := slices.Index(c.start, "comment_r=api.comment_r")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "comment_r"},
+		{"a malformed constant for the row bound", func(c *testCampaign) {
+			c.start[slices.Index(c.start, "document_r=api.document_r")] = "document_r=document_r"
+		}, "document_r=document_r"},
+		{"request lines with no degraded mark", func(c *testCampaign) {
+			path := filepath.Join(filepath.Dir(c.state), "request-lines.log")
+			if err := os.WriteFile(path, []byte(strings.Join(searchAnswers(testCampaignSnapshot, 3, ""), "\n")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, searchDegradedField},
+		{"no schedule", func(c *testCampaign) { c.start = dropFlags(c.start, "-schedule") }, "-schedule FILE is required"},
+		{"a full count with no schedule", func(c *testCampaign) {
+			c.start = append(dropFlags(testDryRunStart(c.start), "-schedule"), "-rehearsal", "no schedule yet")
+		}, "-schedule-full-count goes with -schedule"},
+		{"a rehearsal that is no dry run", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-schedule", "-schedule-full-count"), "-rehearsal", "no schedule yet")
+		}, "-rehearsal goes with -dry-run"},
+		{"a schedule of an hour not wholly read", func(c *testCampaign) {
+			doc := testSchedule(46)
+			doc.Source.Complete = false
+			b, err := json.Marshal(doc)
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-schedule"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "source.complete"},
+		{"a scheduled window past the hour", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "61m" }, "-window 1h1m0s"},
+		{"a scheduled window of part of a minute", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "90s" }, "-window 1m30s"},
+		{"a schedule start minute among the replay's flags", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"--mix", "/example/mix.json", "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak",
+				"--schedule-start-minute", "3"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-replay-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "--schedule-start-minute"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCampaign(t, nil)
+			tc.change(c)
+			err := c.run(c.start...)
+			if err == nil || !strings.Contains(err.Error(), tc.names) {
+				t.Fatalf("the campaign with %s ended with %v, want a refusal naming %s", tc.name, err, tc.names)
+			}
+			if len(c.cluster.creates) != 0 {
+				t.Errorf("the campaign with %s made %v", tc.name, c.cluster.creates)
+			}
+		})
+	}
+}
+
+func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
+	for _, c := range []struct {
+		busiest int
+		window  time.Duration
+		want    int
+	}{{46, 15 * time.Minute, 39}, {3, 15 * time.Minute, 0}, {58, 15 * time.Minute, 45}, {46, time.Hour, 0}, {20, 5 * time.Minute, 16}, {59, time.Minute, 59}} {
+		if got := scheduleWindowStart(c.busiest, c.window); got != c.want {
+			t.Errorf("a %s window around the busiest minute %d starts at minute %d, want %d", c.window, c.busiest, got, c.want)
+		}
+	}
+}
+
+func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	why := "the head carries no pass indexes yet"
+	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count"), "-rehearsal", why)
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the rehearsal ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	if st.Config.Rehearsal != why || st.Config.Schedule != "" {
+		t.Errorf("the rehearsal's state records the rehearsal %q and the schedule %q, want %q and none", st.Config.Rehearsal, st.Config.Schedule, why)
+	}
+	runs := 0
+	for _, j := range st.Jobs {
+		if j.Role != campaignRoleShape {
+			continue
+		}
+		runs++
+		for _, flag := range []string{"--schedule", "--schedule-start-minute", "--neighbour-start-minute"} {
+			if slices.Contains(tc.cluster.jobs[j.Name].args, flag) {
+				t.Errorf("the rehearsal's run %s takes %s: %v", j.Name, flag, tc.cluster.jobs[j.Name].args)
+			}
+		}
+	}
+	if runs == 0 || len(tc.tools.reports) == 0 {
+		t.Fatalf("the rehearsal made %d runs and %d shapes reports, want some of each", runs, len(tc.tools.reports))
+	}
+	for _, args := range tc.tools.reports {
+		if argAfter(args, "-rehearsal") != why {
+			t.Errorf("the rehearsal's shapes report took %v, want -rehearsal %q", args, why)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || !strings.Contains(string(b), "a rehearsal ("+why+")") {
+		t.Errorf("the rehearsal's %s does not say it is one: %v\n%s", campaignResultFile, err, b)
+	}
+}
+
+func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
+	table := testShapeTable()
+	large := testTableShapeAt(table, 1)
+	large["scope"], large["restarts"] = tableScopeRerank, []any{"restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs"}
+	c := testStoreCampaign(t, table)
+	c.st.Config.PrewarmProbeMs = 0.1
+	for _, tc := range []struct {
+		shape     string
+		one       int
+		rate, end float64
+	}{{"prod-32", 3, 2e9, 1800}, {"large-48", 1, 6e9, 600}} {
+		shape, _ := c.table.shape(tc.shape)
+		p := c.prewarmPlan(shape, campaignPlannedRun{Shape: tc.shape, Kind: shapeKindFirst})
+		s := p.step4
+		if s == nil || s.Step != "restart" || s.Sessions != 3 || s.StepOneSessions != tc.one || s.StepOneRate != 2e9 || s.Rate != tc.rate || s.PlannedEndS != tc.end {
+			t.Errorf("%s's step 4 is planned as %+v, want 3 sessions against step 1's %d, the 2 GB/s step-1 rate scaled to %g B/s, ending at %g s", tc.shape, s, tc.one, tc.rate, tc.end)
+		}
+	}
+}
+
+func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
+	table := testShapeTable()
+	prod, n4, inrow, small := testTableShapeAt(table, 0), testTableShapeAt(table, 3), testTableShapeAt(table, 4), testTableShapeAt(table, 6)
+	prod["read_limit_iops"], prod["read_limit_mibps"] = 31920, 654.7
+	n4["read_limit_iops"], n4["read_limit_mibps"] = 70000, 1200
+	inrow["read_limit_iops"], inrow["read_limit_mibps"] = 6000, 1200
+	small["tier"] = "db-custom-2-7680"
+	c := testStoreCampaign(t, table)
+	c.dir, c.now = t.TempDir(), func() time.Time { return testCampaignSnapshot }
+	c.st.Config.Project, c.st.Config.DispatchImage, c.st.Config.Namespace = "example-project", "example.invalid/envoy@sha256:aa", "dispatch-scratch"
+	c.st.Config.PrewarmAt = campaignDuration(5 * time.Minute)
+	c.st.Checks = &campaignChecks{BaseImage: "example.invalid/envoy@sha256:bb"}
+	ready := testCampaignSnapshot.Add(time.Hour)
+	d := &campaignDump{Index: 1, Copies: []*campaignCopy{
+		{Key: tableCopyPrepared, Role: campaignRolePrepare, Instance: "loadtest-prep", Ready: &ready, Shapes: []string{"prod-32", "ep-32-cache", "shared-64", "alone-64"}},
+		{Key: tableCopyAPrime, Role: campaignRolePrepare, Instance: "loadtest-aprime", Ready: &ready, Shapes: []string{"n4-48-inrow"}},
+		{Key: "derived-1", Role: campaignRoleDerive, Instance: "loadtest-derived", Ready: &ready, Shapes: []string{"n4-48"}},
+	}}
+	pairs := func(args []string, flag string) map[string]string {
+		out := map[string]string{}
+		for k, a := range args {
+			if a == flag && k+1 < len(args) {
+				name, value, _ := strings.Cut(args[k+1], "=")
+				out[name] = value
+			}
+		}
+		return out
+	}
+	settings := func(memory, cpus, scope, sessions string) map[string]string {
+		return map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": memory, "DISPATCH_MEANING_GRAPH_BUILD_CPUS": cpus,
+			"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "0", "DISPATCH_INDEX_UPKEEP_TABLES": "public.meaning_vectors_p_*",
+			"DISPATCH_MEANING_PREWARM_SCOPE": scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions}
+	}
+	for _, tc := range []struct {
+		shape string
+		want  map[string]string
+	}{
+		{"prod-32", settings("52GB", "4", "graphs", "1")},
+		{"n4-48", settings("96GB", "6", "graphs", "3")},
+		{"n4-48-inrow", settings("96GB", "6", "graphs", "2")},
+		{"ep-32-cache", settings("64GB", "4", tableScopeRerank, "3")},
+		{"shared-64", settings("1920MB", "1", "graphs", "3")},
+		{"alone-64", settings("104GB", "8", "graphs", "3")},
+	} {
+		kind := shapeKindFirst
+		if tc.shape == "alone-64" {
+			kind = shapeKindLadder
+		}
+		args, restarts, _, err := c.shapeArgs(d, campaignPlannedRun{Shape: tc.shape, Kind: kind, Fleet: c.table.Fleet.Name, Job: "r-" + tc.shape}, 1, nil, false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.shape, err)
+		}
+		if got := pairs(args, "--production-env"); !maps.Equal(got, tc.want) {
+			t.Errorf("%s's run starts its servers with production's settings %v, want %v", tc.shape, got, tc.want)
+		}
+		if got := pairs(args, "--dispatch-env"); len(got) != 0 {
+			t.Errorf("%s's run takes --dispatch-env %v, which its table entry does not set", tc.shape, got)
+		}
+		if got := argAfter(args, "--database-gauge-project"); got != "example-project" {
+			t.Errorf("%s's run takes --database-gauge-project %q, want -project's example-project, whose clone the gauge reads", tc.shape, got)
+		}
+		if len(restarts) == 0 {
+			t.Errorf("%s's %s run takes no restart", tc.shape, kind)
+		}
+		for _, s := range restarts {
+			if want := tc.want["DISPATCH_MEANING_PREWARM_SESSIONS"]; strconv.Itoa(s.Sessions) != want || !strings.Contains(s.Restart, "DISPATCH_MEANING_PREWARM_SESSIONS="+want) {
+				t.Errorf("%s's restart %s carries %d sessions, want the first start's %s", tc.shape, s.Restart, s.Sessions, want)
+			}
+		}
+	}
+	args, _, _, err := c.shapeArgs(d, campaignPlannedRun{Shape: "prod-32", Kind: shapeKindControl, Fleet: c.table.Fleet.Name, Job: "r-control"}, 1, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(args, "--production-env") || slices.Contains(args, "--database-gauge-project") || slices.Contains(args, "--dispatch-env") {
+		t.Errorf("the base's control takes settings of the head's build: %v", args)
+	}
+}
