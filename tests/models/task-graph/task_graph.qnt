@@ -9,8 +9,9 @@
 /// worker and snapshot, and a change of an issue also makes each issue that waits for it read again
 /// (WAKE); the receiver finds a gap from the stream's consecutive numbers (GAP), and acknowledges an
 /// event only after it has applied it, so the stream delivers a lost event again (ACKAFTER, the
-/// owner, 04:42Z, 25 December). README.md names each rule, fault and property. RULES holds the
-/// rules in force: a mutant leaves one out.
+/// owner, 04:42Z, 25 December); an issue that becomes eligible after the boot is listed when its
+/// event arrives (ELIGIBLE). README.md names each rule, fault and property. RULES holds the rules
+/// in force: a mutant leaves one out.
 module task_graph {
   const RULES: Set[str]
   const MAX_FAULTS: int
@@ -89,6 +90,9 @@ module task_graph {
     dropNext: bool,                // the stream will lose its next event
     lostTail: bool,                // the stream lost an event, and the receiver has received no event after it
     unacked: Set[Event],           // ACKAFTER: lost events nobody acknowledged, which the stream delivers again
+    // issues that become eligible after the boot (ELIGIBLE)
+    eligible: Set[str],            // Dispatch: the issues the daemon runs
+    bootSet: Set[str],             // memory: the eligible issues that its latest boot, reconnect or gap listing covers
     faults: int,
   }
 
@@ -143,9 +147,9 @@ module task_graph {
     else { ...st1, lostTail: false, inbox: st.inbox.union(evs) }
   }
   /// The receiver found a gap: it drops its subscription and the events on their way, keeps its
-  /// snapshots, and subscribes and lists each issue again.
+  /// snapshots, and subscribes and lists every eligible issue again.
   pure def resynced(st: State): State =
-    { ...st, subscribed: false, listed: Set(), inbox: Set(), dropNext: false, lostTail: false }
+    { ...st, subscribed: false, listed: Set(), inbox: Set(), dropNext: false, lostTail: false, bootSet: st.eligible }
   /// The issues whose state the daemon's decision about t reads: t's own issue, the issue of each
   /// task t needs, each issue t waits for and that issue's children, and the issues t's issue is
   /// blocked by.
@@ -240,10 +244,10 @@ module task_graph {
 
   type Move = { kind: str, task: str }
   pure val KINDS = Set("boot", "read", "settle", "open", "close", "save", "saveAfter", "launch", "pass", "advance",
-    "architect", "subscribe", "list", "deliver", "tail", "resend")
+    "architect", "subscribe", "list", "deliver", "admit", "tail", "resend")
 
   def startable(st: State, t: str): bool =
-    st.up and inPlan(st, t) and not(t == "M" and st.merged) and readyD(st, t) and currentFor(st, t) and
+    st.up and inPlan(st, t) and st.eligible.contains(issueOf(t)) and not(t == "M" and st.merged) and readyD(st, t) and currentFor(st, t) and
     not(st.saved.keys().contains(cur(st, t))) and not(st.inflight.contains(cur(st, t))) and
     not(blocked(st, t))
 
@@ -261,9 +265,13 @@ module task_graph {
     // Rule 13, boot. SUBFIRST: the daemon subscribes, then lists each issue; without SUBFIRST it
     // lists each issue first and subscribes after. A crash, a reconnect or a gap starts it again.
     else if (mv.kind == "subscribe")
-      st.up and t == "A" and not(st.subscribed) and (on("SUBFIRST") or st.listed == ISSUES)
+      st.up and t == "A" and not(st.subscribed) and (on("SUBFIRST") or st.bootSet.subseteq(st.listed))
+    // The daemon lists the eligible issues its boot (or reconnect, or gap) covers. ELIGIBLE (brief
+    // version 34, rule 13: "also for issues that have only now become eligible"): it also lists an
+    // eligible issue whose event arrives later. Without ELIGIBLE it lists only at the boot.
     else if (mv.kind == "list")
-      st.up and (t == "A" or t == "Y") and not(st.listed.contains(issueOf(t))) and
+      st.up and (t == "A" or t == "Y") and not(st.listed.contains(issueOf(t))) and st.eligible.contains(issueOf(t)) and
+      (st.bootSet.contains(issueOf(t)) or (on("ELIGIBLE") and st.inbox.exists(e => e.reader == issueOf(t)))) and
       (if (on("SUBFIRST")) st.subscribed else not(st.subscribed))
     // The events that arrive while the daemon lists an issue wait until that issue is listed.
     else if (mv.kind == "deliver")
@@ -292,6 +300,8 @@ module task_graph {
       (staleD(st, t) or (on("R4") and voidedNow(st, t)))
     // R5: an architect told of a removed task its tasks wait for writes a new version without that wait.
     else if (mv.kind == "architect") t == "A" and st.notices != Set()
+    // A person admits issue X after the daemon's boot: a change of X.
+    else if (mv.kind == "admit") t == "Y" and not(st.eligible.contains("X"))
     // TAIL (proposed, not chosen): the receiver also finds a lost last event, without a later event,
     // by comparing its last number with the stream's last number.
     else if (mv.kind == "tail") on("TAIL") and st.up and t == "A" and st.subscribed and st.lostTail
@@ -400,8 +410,8 @@ module task_graph {
 
   def applyMove(st: State, mv: Move): State = {
     val t = mv.task
-    if (mv.kind == "boot") { ...st, up: true }
-    else if (mv.kind == "subscribe") { ...st, subscribed: true }
+    if (mv.kind == "boot") { ...st, up: true, bootSet: st.eligible }
+    else if (mv.kind == "subscribe") { ...st, subscribed: true, bootSet: st.eligible }
     // The listing reads issue j's current snapshot. Without OWNREV the daemon also keeps the
     // listing's project-wide event number as the highest it has seen.
     else if (mv.kind == "list") {
@@ -439,6 +449,7 @@ module task_graph {
     else if (mv.kind == "pass") finish(st, pick(procsOf(st, t)), true, NO_TASKS)
     else if (mv.kind == "advance") { ...st, round: st.round.set(t, rnd(st, t) + 1) }
     else if (mv.kind == "architect") architectEdit(st)
+    else if (mv.kind == "admit") bump({ ...st, eligible: st.eligible.union(Set("X")) }, "X")
     else if (mv.kind == "tail") resynced(st)
     else if (mv.kind == "resend") { ...st, inbox: st.inbox.union(st.unacked), unacked: Set(), lostTail: false }
     else st
@@ -464,7 +475,7 @@ module task_graph {
   // ---- P3: a pure bounded run with no more faults ----
 
   pure val MOVE_LIST: List[Move] =
-    [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "subscribe", task: "A" },
+    [{ kind: "architect", task: "A" }, { kind: "admit", task: "Y" }, { kind: "boot", task: "A" }, { kind: "subscribe", task: "A" },
      { kind: "list", task: "A" }, { kind: "list", task: "Y" }, { kind: "deliver", task: "A" }, { kind: "deliver", task: "Y" },
      { kind: "tail", task: "A" }, { kind: "resend", task: "A" }, { kind: "read", task: "A" }, { kind: "read", task: "Y" },
      { kind: "settle", task: "T" }, { kind: "settle", task: "U" }, { kind: "settle", task: "R" },
@@ -668,13 +679,21 @@ module task_graph {
     blockedBy: Set(), parents: Set(), pend: EDITS.mapBy(e => -1),
     irev: ISSUES.mapBy(i => 0), gseq: 0, inbox: Set(), subscribed: true, listed: ISSUES,
     known: ISSUES.mapBy(i => ISSUES.mapBy(j => 0)),
-    maxSeen: 0, dropNext: false, lostTail: false, unacked: Set(), faults: 0,
+    maxSeen: 0, dropNext: false, lostTail: false, unacked: Set(), eligible: ISSUES, bootSet: ISSUES, faults: 0,
+  }
+  /// ELIGIBLE: issue X becomes eligible only after the boot. The daemon has listed I; X's worker
+  /// has no snapshot.
+  pure def initLate(ref: str): State = {
+    val st = initState(ref)
+    { ...st, eligible: Set("I"), bootSet: Set("I"), listed: Set("I"), known: st.known.set("X", ISSUES.mapBy(j => -1)) }
   }
 
-  /// A waits for task Y of issue X, or for the whole issue X.
+  /// A waits for task Y of issue X, or for the whole issue X; X is eligible from the start or only
+  /// after the boot.
   action init = {
     nondet ref = Set("Y", "X").oneOf()
-    s' = initState(ref)
+    nondet late = Set(false, true).oneOf()
+    s' = if (late) initLate(ref) else initState(ref)
   }
 
   action step = any {
@@ -701,6 +720,7 @@ module task_graph {
     procsOf(s, t) != Set(), s' = { ...s, procs: s.procs.exclude(Set(pick(procsOf(s, t)))), faults: s.faults + 1 },
   }
   action initWith(ref: str): bool = s' = initState(ref)
+  action initLateWith(ref: str): bool = s' = initLate(ref)
 
   /// Brief rule 5: A's CI fails on A's finished attempt a. The failure goes to the implementing
   /// agent at once: A reopens (the CI fix), with the CI finding. The checks running on attempt a go
