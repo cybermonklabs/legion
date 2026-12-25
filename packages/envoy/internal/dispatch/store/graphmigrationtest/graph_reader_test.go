@@ -23,16 +23,12 @@ type allowListFixtureProbe struct {
 	path  string
 }
 
-// allowListFixture pairs one of the reader's allow-lists with real SQL statements and the exact
-// paths, recorded from the pinned parser, of nodes the reader reads with it. name is the list's
-// variable, for the subtest's name.
 type allowListFixture struct {
 	name   string
 	list   *fieldList
 	probes []allowListFixtureProbe
 }
 
-// allowListFixtures holds each of the graph migration reader's allow-lists once, with its probes.
 var allowListFixtures = []allowListFixture{
 	{
 		name: "constantFields",
@@ -170,8 +166,6 @@ var allowListFixtures = []allowListFixture{
 	},
 }
 
-// findNodeAtPath walks m from a RawStmt (cur == "") to the exact recorded path (".field",
-// ".field[i]" for list elements, "/Kind" for a Node's oneof member).
 func findNodeAtPath(m protoreflect.Message, cur, want string) (protoreflect.Message, bool) {
 	if m.Descriptor().Name() == "Node" {
 		fd := m.WhichOneof(m.Descriptor().Oneofs().ByName("node"))
@@ -206,16 +200,14 @@ func findNodeAtPath(m protoreflect.Message, cur, want string) (protoreflect.Mess
 	return hit, found
 }
 
-// parseNodeAtPath parses sql through parseTree and returns the node at path, failing the test if
-// parsing fails or the path holds no node of kind.
 func parseNodeAtPath(t *testing.T, sql, path, kind string) protoreflect.Message {
 	t.Helper()
 	tree, err := pgmigrate.ParseTree(sql)
 	if err != nil {
-		t.Fatalf("parseTree(%q): %v", sql, err)
+		t.Fatalf("pgmigrate.ParseTree(%q): %v", sql, err)
 	}
 	if len(tree.GetStmts()) == 0 {
-		t.Fatalf("parseTree(%q): no statements", sql)
+		t.Fatalf("pgmigrate.ParseTree(%q): no statements", sql)
 	}
 	node, ok := findNodeAtPath(tree.Stmts[0].ProtoReflect(), "", path)
 	if !ok {
@@ -227,7 +219,6 @@ func parseNodeAtPath(t *testing.T, sql, path, kind string) protoreflect.Message 
 	return node
 }
 
-// setNonZeroField populates fd on m with a non-zero value so protoreflect.Message.Range visits it.
 func setNonZeroField(t *testing.T, m protoreflect.Message, fd protoreflect.FieldDescriptor) {
 	t.Helper()
 	if fd.IsList() {
@@ -319,7 +310,6 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 		}
 
 		t.Run(fixture.name, func(t *testing.T) {
-			// Every field named in the list must be the JSONName() of a declared field of its kind.
 			declared := make(map[string]protoreflect.FieldDescriptor, md.Fields().Len())
 			for i := range md.Fields().Len() {
 				fd := md.Fields().Get(i)
@@ -331,7 +321,6 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 				}
 			}
 
-			// (a) Each real parsed node at the recorded path is admitted.
 			var baseNode protoreflect.Message
 			for _, probe := range fixture.probes {
 				node := parseNodeAtPath(t, probe.sql, probe.path, list.kind)
@@ -343,7 +332,6 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 				}
 			}
 
-			// (b) Every declared field outside the list is refused when set on the real node.
 			if len(outside) > 0 {
 				for _, fd := range outside {
 					clone := proto.Clone(baseNode.Interface()).ProtoReflect()
@@ -358,9 +346,6 @@ func TestTheGraphReaderRefusesAFieldOutsideItsList(t *testing.T) {
 				return
 			}
 
-			// (c) Kinds with no declared field outside their list: copy the real node into a
-			// dynamicpb message whose descriptor declares one extra field, as a later pg_query_go
-			// would. The copy alone is admitted; with the extra field set it is refused.
 			const extraField = "added_in_newer_pg_query"
 			fdp := protodesc.ToFileDescriptorProto(pg_query.File_pg_query_proto)
 			var target *descriptorpb.DescriptorProto
@@ -439,7 +424,7 @@ func TestTheGraphReaderRefusesAnUnknownFieldOnAnAllowListedNode(t *testing.T) {
 	}
 }
 
-// graphStatements reads each statement through parseTree and statementsOf: a comment-only
+// graphStatements uses pgmigrate.ParseTree and pgmigrate.StatementsOf: a comment-only
 // migration yields a non-nil empty slice, so the reader tells it from a parse failure; the texts
 // slice the original SQL across leading comments, quoted semicolons, multibyte UTF-8 characters,
 // and a final statement with StmtLen 0; each statement's kind is its descriptor name; and names

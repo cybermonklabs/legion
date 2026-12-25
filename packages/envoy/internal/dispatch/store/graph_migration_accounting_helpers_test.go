@@ -17,16 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const accountingFixture = "20261217190000_direct.up.sql"
+const accountingFixture = graphDirectFixture
 const accountingFinish = "select graph_tx_seal(); set constraints graph_transactions_close immediate;"
 const accountingTupleCounter = "pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass)"
 const accountingHeadCounter = "pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass)"
 const accountingAdvisoryClass = "8072"
 
-// Reuse the bound fixture's own marker and the existing migration-set helper. Only the
-// fixture's statements change; Store.MigrateSet still owns execution, rollback and recording.
-// The adversarial statements deliberately bypass the static migration reader: these tests
-// hold the protocol functions to their runtime contract, not the reader to its separate one.
 func accountingSet(t *testing.T, body string) fs.FS {
 	t.Helper()
 	set := graphMigrationSet(t, "testdata/graph_migration", accountingFixture)
@@ -52,8 +48,6 @@ func accountingStore(t *testing.T, noticeObservers ...func(*pgconn.Notice)) *Sto
 			}
 		}
 	})
-	// Both hooks see the real applying backend inside the runner's transaction. The
-	// queries are printed with their answers; no PostgreSQL output fixture is invented.
 	db.beforeMigrationStatement = func(ctx context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
 		if m.Name == accountingFixture {
 			return accountingEvidence(t, ctx, conn, "runner before SQL")
@@ -106,8 +100,6 @@ func accountingEvidence(t *testing.T, ctx context.Context, q Queryer, label stri
 
 func accountingRun(t *testing.T, db *Store, body, code, function string) {
 	t.Helper()
-	// A refusal must preserve every prior row, including deliberately seeded foreign
-	// tuples, and leave no new rows. Counts alone cannot detect a changed prior row.
 	const stateQuery = `select jsonb_build_object(
 		'identities', (select jsonb_agg(to_jsonb(t) order by t.id) from graph_transactions t),
 		'heads', (select jsonb_agg(to_jsonb(h) order by h.kind collate "C", h.id collate "C") from graph_node_heads h),
@@ -179,8 +171,6 @@ func accountingAppend(from string, count int) string {
 		accountingArray(accountingKeys(0, count)), strings.TrimSuffix(strings.Repeat("true,", count), ","))
 }
 
-// No EXCEPTION clause: an admitted operation must remain a top-level write, not a
-// savepoint write introduced by a test's assertion machinery.
 func accountingAssert(condition, diagnostic string) string {
 	return fmt.Sprintf("do $assert$ begin if not coalesce((%s), false) then raise exception '%%', %s; end if; end $assert$;\n", condition, QuoteLiteral(diagnostic))
 }
@@ -193,8 +183,6 @@ func accountingCountersEqual(label string) string {
 	return fmt.Sprintf("jsonb_build_array(%s, %s) = current_setting('accounting.%s')::jsonb", accountingTupleCounter, accountingHeadCounter, label)
 }
 
-// This supplemental arm measures a refusal's effects. The independent fault arm
-// runs without a savepoint, so a GX004 check cannot mask a missing budget guard.
 func accountingRefusalWithoutEffects(statement, code string) string {
 	statement = strings.ReplaceAll(statement, "select graph_tx_", "perform graph_tx_")
 	return accountingSaveCounters("before_refusal") + fmt.Sprintf(`do $refusal$
@@ -223,8 +211,6 @@ func accountingOwnWho() string {
 	return QuoteLiteral(`{"kind":"migration","id":"migration:` + accountingFixture + `"}`)
 }
 
-// Check the catalog before naming a floor column, so a missing column fails the
-// schema assertion rather than causing a setup error or skipping a row.
 func accountingRequireFloors(t *testing.T, db *Store) {
 	t.Helper()
 	const query = `select count(*) from pg_attribute where attrelid = 'graph_transactions'::regclass

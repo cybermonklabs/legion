@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// These are literal source-derived expectations, not a reader of the migration under test.
-// testdata/graph_observer's receipt names the frozen source, complete input list, extraction
-// provenance and output digest; each file of testdata/graph_matrix is one later migration's row.
-//
 //go:embed testdata/graph_observer testdata/graph_matrix
 var graphObserverMatrixFiles embed.FS
 
@@ -40,8 +36,6 @@ type graphMigrationExpectation struct {
 	DeclaredDocuments int      `json:"declared_documents"`
 }
 
-// Independent operation rows from the protocol contract, not installed function bodies.
-// ACCESS SHARE reads of identity/held rows and counters are not part of the touch comparison.
 var graphOperationTables = map[string][]string{
 	"open":   {"graph_transactions", "graph_node_heads"},
 	"gates":  {"graph_document_gates"},
@@ -54,19 +48,20 @@ var graphOperationTables = map[string][]string{
 
 var graphFixtureExpectations = map[string]struct {
 	operations        []string
+	allowed           []string
 	declaredDocuments int
 }{
-	"20261217190000_direct.up.sql":        {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
-	"20261217190001_zero.up.sql":          {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
-	"20261217190002_document_free.up.sql": {operations: []string{"open", "nodes", "append", "seal", "close"}, declaredDocuments: 0},
+	graphDirectFixture: {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
+	graphZeroFixture:   {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
+	graphDocumentFreeFixture: {
+		operations:        []string{"open", "nodes", "append", "seal", "close"},
+		allowed:           []string{"backlink_pending"},
+		declaredDocuments: 0,
+	},
 }
 
 const graphMatrixDir = "testdata/graph_matrix"
 
-// graphMatrixRows reads each later migration's row from its own file, testdata/graph_matrix/
-// <version>_<name>.json: the file's name names the migration, and the row holds a basis, the
-// statements of the file's SQL it rests on. README.md, "A later migration's matrix row", says how
-// to fill each field.
 func graphMatrixRows(files fs.FS) (map[string]graphMigrationExpectation, error) {
 	entries, err := fs.ReadDir(files, graphMatrixDir)
 	if err != nil {
@@ -134,6 +129,7 @@ func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) 
 		matrix[file] = graphMigrationExpectation{
 			Name:              file,
 			Mode:              "transactional",
+			Allowed:           fixture.allowed,
 			Operations:        fixture.operations,
 			DeclaredDocuments: fixture.declaredDocuments,
 		}
@@ -141,17 +137,39 @@ func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) 
 	return matrix, nil
 }
 
-// graphMatrixRowRequired says whether the migration file needs a matrix row: one at or above the
-// protocol foundation, and each pinned legacy graph writer. Any other file below the foundation
-// may have none, and the observer then holds it to graph safety alone
-// (graphMigrationObservation.check), so a file of another change that predates the foundation
-// and writes no graph table needs no line of this package.
+var preFoundationMatrixRows = []string{
+	"20261217112819_server_process_rank_lock_order.up.sql",
+	"20261217112820_issues_rank_order.up.sql",
+	"20261217112821_issues_project_rank_order.up.sql",
+	"20261217165231_design_gate_changes.up.sql",
+	"20261217165232_merge_window_events.up.sql",
+	"20261217175329_check_states_sha256_heads.up.sql",
+	"20261217230838_core_outage_items.up.sql",
+	"20261217234431_merge_bot_failed_alone_exclusions.up.sql",
+	"20261218043224_graph_edges_block_ref_probe_by_source.up.sql",
+	"20261218084040_merge_bot_consumed_half_reasons.up.sql",
+	"20261218084107_merge_window_repositories_branch_rules.up.sql",
+	"20261218084108_merge_bot_groups_waits.up.sql",
+	"20261218151056_search_condition_words.up.sql",
+	"20261218172425_merge_bot_drop_queue_tables.up.sql",
+	"20261218172426_merge_bot_merges.up.sql",
+	"20261219115016_merge_window_code_owners.up.sql",
+	"20261219225547_window_reconcile_attempts.up.sql",
+	"20261220000107_graph_tuples_current_in.up.sql",
+	"20261220063613_vector_0_8_7.up.sql",
+	"20261220122548_window_file_failures.up.sql",
+	"20261221015408_backlink_counts_graph_nodes_triggers.up.sql",
+	"20261221015409_backlink_counts_graph_tuples_triggers.up.sql",
+}
+
 func graphMatrixRowRequired(file string) (bool, error) {
 	version, err := strconv.Atoi(strings.SplitN(file, "_", 2)[0])
 	if err != nil {
 		return false, fmt.Errorf("migrations/%s has no numeric version: %w", file, err)
 	}
-	return version >= graphProtocolFoundation || slices.Contains(legacyGraphMigrations, file), nil
+	_, landed := landedBeforeProtocolGraphMigrations[file]
+	return version >= graphProtocolFoundation || slices.Contains(legacyGraphMigrations, file) || landed ||
+		slices.Contains(preFoundationMatrixRows, file), nil
 }
 
 func graphMatrixInventory(set fs.FS, matrix map[string]graphMigrationExpectation) error {
@@ -221,8 +239,6 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 		if (row.Mode == "nontransactional") != migration.NonTransactional {
 			t.Errorf("%s matrix mode=%s runner nontransactional=%v", migration.Name, row.Mode, migration.NonTransactional)
 		}
-		// A frozen row's source checksum admits the file as a receipt does: byte for byte, or
-		// through the file's own replaces line naming that text (graphmigrationtest.ReceiptAdmits).
 		if row.SourceSHA256 != "" && !graphmigrationtest.ReceiptAdmits(migration, row.SourceSHA256) {
 			t.Errorf("%s changed from the frozen expectation source; review and replace its literal row", migration.Name)
 		}
@@ -232,25 +248,26 @@ func TestGraphMigrationExpectationInventory(t *testing.T) {
 			t.Errorf("matrix row %s names no embedded migration or runner fixture", name)
 		}
 	}
-	// The refusal tells the next author what to write: the file that holds the row, a row's
-	// form, and the README section that says how to fill it.
 	refused := maps.Clone(matrix)
-	delete(refused, "20261217190001_zero.up.sql")
+	delete(refused, graphZeroFixture)
 	err = graphMatrixInventory(set, refused)
-	if err == nil || !strings.Contains(err.Error(), "20261217190001_zero.up.sql has no independent matrix row") {
+	if err == nil || !strings.Contains(err.Error(), graphZeroFixture+" has no independent matrix row") {
 		t.Fatalf("missing-matrix control=%v", err)
 	}
-	for _, want := range []string{"internal/dispatch/store/testdata/graph_matrix/20261217190001_zero.json", `{"basis": `, `"A later migration's matrix row"`} {
+	for _, want := range []string{"internal/dispatch/store/testdata/graph_matrix/" + strings.TrimSuffix(graphZeroFixture, ".up.sql") + ".json", `{"basis": `, `"A later migration's matrix row"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing-matrix refusal %q does not name %s", err, want)
 		}
 	}
-	// A pinned legacy writer needs its row though it predates the foundation; any other file
-	// below the foundation needs none.
-	pinned := maps.Clone(matrix)
-	delete(pinned, legacyGraphMigrations[len(legacyGraphMigrations)-1])
-	if err := graphMatrixInventory(set, pinned); err == nil || !strings.Contains(err.Error(), legacyGraphMigrations[len(legacyGraphMigrations)-1]+" has no independent matrix row") {
-		t.Fatalf("pinned-writer control=%v", err)
+	for _, name := range append([]string{
+		legacyGraphMigrations[len(legacyGraphMigrations)-1],
+		"20261220000107_graph_tuples_current_in.up.sql",
+	}, slices.Sorted(maps.Keys(landedBeforeProtocolGraphMigrations))...) {
+		pinned := maps.Clone(matrix)
+		delete(pinned, name)
+		if err := graphMatrixInventory(set, pinned); err == nil || !strings.Contains(err.Error(), name+" has no independent matrix row") {
+			t.Fatalf("pre-foundation missing-matrix control for %s: %v", name, err)
+		}
 	}
 	unrowed := fstest.MapFS{"migrations/20261201000000_unrowed.up.sql": &fstest.MapFile{Data: []byte("create table unrowed (id integer);")}}
 	if err := graphMatrixInventory(unrowed, matrix); err != nil {
@@ -298,24 +315,20 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 	if err := o.check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table graph_nodes") {
 		t.Fatalf("an unrowed migration's ShareLock on graph_nodes: err=%v; want a refusal naming graph_nodes", err)
 	}
-	// Each form's locks, the runner's first lock among them, come from graphSchemaFormLocks itself:
-	// all of them are admitted in a file that holds the form, each one is refused in a file without
-	// it, and each lock mode outside the form is refused beside them: a row write's ROW EXCLUSIVE in
-	// every form, and in the index form the ACCESS EXCLUSIVE that drops one of the table's indexes.
-	modes := []string{"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
+	modes := []string{"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock", "IndexTarget"}
 	const unrowed = `create table unrowed (id integer);`
 	tested := map[graphmigrationtest.GraphSchemaKind]bool{}
 	for _, tc := range []struct {
 		kind       graphmigrationtest.GraphSchemaKind
 		sql, table string
-		refused    []string
+		allowed    []string
 	}{
-		{graphmigrationtest.GraphSchemaRowSecurity, `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaPolicy, `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaColumn, `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaTrigger, `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"RowExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaIndex, `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"RowExclusiveLock", "AccessExclusiveLock"}},
-		{graphmigrationtest.GraphSchemaConcurrentIndex, "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"RowExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaRowSecurity, `alter table graph_nodes enable row level security;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaPolicy, `create policy viewer on graph_tuples using (true);`, "graph_tuples", []string{"AccessExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaColumn, `alter table graph_nodes add column owner text;`, "graph_nodes", []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaTrigger, `create function keys() returns trigger language plpgsql as $$ begin return new; end $$; create trigger keys before insert on graph_nodes for each row execute function keys();`, "graph_nodes", []string{"ShareRowExclusiveLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaIndex, `create index graph_nodes_owner on graph_nodes (owner);`, "graph_nodes", []string{"ShareLock", "ShareUpdateExclusiveLock"}},
+		{graphmigrationtest.GraphSchemaConcurrentIndex, "-- pgmigrate:non-transactional\ncreate index concurrently if not exists graph_tuples_owner on graph_tuples (owner);", "graph_tuples", []string{"IndexTarget"}},
 	} {
 		tested[tc.kind] = true
 		observe := func(sql string, locks ...string) graphMigrationObservation {
@@ -329,32 +342,24 @@ func TestTheObserverHoldsAnUnrowedMigrationToGraphSafety(t *testing.T) {
 			t.Errorf("%s: the reader reads no %s form on %s in %q", tc.kind, tc.kind, tc.table, tc.sql)
 			continue
 		}
-		locks := graphSchemaFormLocks[tc.kind]
-		if len(locks) == 0 {
-			t.Errorf("%s: graphSchemaFormLocks admits no lock for it", tc.kind)
-			continue
-		}
-		if err := observe(tc.sql, locks...).check(); err != nil {
-			t.Errorf("%s: its locks %v were refused: %v", tc.kind, locks, err)
+		if err := observe(tc.sql, tc.allowed...).check(); err != nil {
+			t.Errorf("%s: its locks %v were refused: %v", tc.kind, tc.allowed, err)
 			continue
 		}
 		if err := observe(unrowed).check(); err != nil {
 			t.Errorf("%s: a graph read in a file without it was refused: %v", tc.kind, err)
 			continue
 		}
-		for _, lock := range locks {
+		for _, lock := range tc.allowed {
 			if err := observe(unrowed, lock).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
 				t.Errorf("%s's lock %s in a file without it: err=%v; want a refusal naming %s", tc.kind, lock, err, tc.table)
 			}
 		}
-		outside := slices.Clone(tc.refused)
-		for _, mode := range modes {
-			if !slices.Contains(locks, mode) && !slices.Contains(outside, mode) {
-				outside = append(outside, mode)
+		for _, lock := range modes {
+			if slices.Contains(tc.allowed, lock) {
+				continue
 			}
-		}
-		for _, lock := range outside {
-			if err := observe(tc.sql, append(slices.Clone(locks), lock)...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
+			if err := observe(tc.sql, append(slices.Clone(tc.allowed), lock)...).check(); err == nil || !strings.Contains(err.Error(), "graph/protocol table "+tc.table) {
 				t.Errorf("%s beside %s, a lock outside it: err=%v; want a refusal naming %s", tc.kind, lock, err, tc.table)
 			}
 		}

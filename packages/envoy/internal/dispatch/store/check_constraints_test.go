@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -10,19 +12,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -35,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -63,7 +71,6 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
-	// Enumerations name the set that governs the stored column, not a reader's similarly named set.
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
@@ -79,10 +86,16 @@ var checkKinds = map[string]checkClass{
 	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
 	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
-	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
+	"ci_event_parked.ci_event_parked_reason_check":                 words("cievents.ParkedReasons, the reasons the CI-lane intake parks a message for", goWords(&cievents.ParkedReasons), false),
+	"ci_loss_recovery.ci_loss_recovery_phase_check":                words("the phases the CI loss cursor writes", func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
+	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("the outcomes the CI reconcile wrote while it ran", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"component_depends.component_depends_kind_check":               words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
+	"delivery_intents.delivery_intents_reason_check":               words("model.IntentReasons", goWords(&model.IntentReasons), false),
+	"delivery_intents.delivery_intents_state_check":                words("model.IntentStates", goWords(&model.IntentStates), false),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
 	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
@@ -93,10 +106,18 @@ var checkKinds = map[string]checkClass{
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
+	"going_plan_rows.going_plan_rows_state_check":                              words("goingplan.Row.State's enum", enumWords[goingplan.Row]("State"), false),
+	"going_plans.going_plans_state_check":                                      words("goingplan.Plan.State's enum", enumWords[goingplan.Plan]("State"), false),
+	"going_runs.going_runs_kind_check":                                         words("agentwire.RunKinds", goWords(&agentwire.RunKinds), true),
+	"going_runs.going_runs_level_check":                                        words("goingrun.Run.Level's enum", enumWords[goingrun.Run]("Level"), true),
+	"going_runs.going_runs_line_check":                                         words("agentwire.Lines", goWords(&agentwire.Lines), true),
+	"going_runs.going_runs_mode_check":                                         words("goingrun.Run.Mode's enum", enumWords[goingrun.Run]("Mode"), true),
+	"going_runs.going_runs_state_check":                                        words("goingrun.Run.State's enum", enumWords[goingrun.Run]("State"), true),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),
+	"merge_bot_merges.merge_bot_merges_refused_kind_check":                     words("mergebot.RefusalKinds, and \"\" for a row no refusal stopped", mergeBotRefusalKinds, false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
@@ -139,16 +160,20 @@ var checkKinds = map[string]checkClass{
 		"exempt_generated", "exempt_person_typed", "exempt_no_reader", "clean", "held", "passed",
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
-	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
+	"artifact_version_forms.artifact_version_forms_shape": {
+		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
+		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
+		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
+	},
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results.check_results_commit_sha_check":         testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
-	"deploys.deploys_commit_sha_check":                     testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"deploys.deploys_commit_sha_check":                     testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"deploys.deploys_program_check":                        testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
 	"deploys.deploys_config_fingerprint_check":             testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
@@ -156,7 +181,10 @@ var checkKinds = map[string]checkClass{
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
-	"merge_bot_run_causes.merge_bot_run_causes_check":      testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+
+	"merge_bot_pull_request_claims.merge_bot_pull_request_claims_body_issue_key_check": testedIn("delivery.dispatchClaimKey: the stored key is its answer for a body's standalone Dispatch line, or \"\" for none", "delivery.TestTheCheckRowsAgreeWithDispatchClaimKey"),
+
+	"merge_bot_run_causes.merge_bot_run_causes_check": testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
@@ -165,16 +193,16 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
-	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"spec_check_results.spec_check_results_commit_sha_check":   testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
 	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
 	"spec_check_results.spec_check_results_run_id_check":       testedBy("oauthwire.ParseCIRun", ciRunNumberRows("run_id")),
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
-		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
+		kind: predicate, reason: "readIssueActorRole reads the holder's role, which legionclaim.IsRole decides",
 		rows: resultRoleRows, unmirroredClause: "role = ''",
-		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+		clauseReason: "readIssueActorRole produces an empty role when it cannot take a session's held role",
 	},
 	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
 	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
@@ -191,11 +219,12 @@ var checkKinds = map[string]checkClass{
 		principalRows),
 	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
-	// Database invariants are grouped by the reason they have no Go mirror.
+	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
+	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
-	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),
+	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("api.tokenProjects refuses a list past maxTokenProjects inline while handling the mint, with no standalone predicate"),
 	"artifact_deletions.artifact_deletions_deleted_together":                          rowInvariant,
 	"artifact_reviews.artifact_reviews_carries_version_check":                         numericInvariant,
 	"artifact_reviews.artifact_reviews_content_sha256_hex":                            onlySQL("the database's review trigger and hash function produce the digest; no Go writer validates the stored grammar"),
@@ -217,18 +246,27 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_resolution_state_check":                                                rowInvariant,
 	"ask_rewrites.ask_rewrites_finished":                                              rowInvariant,
 	"ask_blocks.ask_blocks_check":                                                     rowInvariant,
+	"backlink_count_epochs.backlink_count_epochs_id_check":                            singleton,
 	"block_grammar_owed.block_grammar_owed_kind_check":                                onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
 	"broker_revocations.broker_revocations_check":                                     rowInvariant,
 	"broker_revocations.broker_revocations_email_check":                               canonicalText,
 	"broker_revocations.broker_revocations_issuer_check":                              canonicalText,
 	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
 	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
+	"check_run_verdicts.check_run_verdicts_conclusion_check":                          onlySQL("CheckPublisher.Publish requires success or failure inline; no standalone Go predicate checks the stored conclusion"),
 	"check_state_serials.check_state_serials_serial_check":                            numericInvariant,
 	"check_state_sets.check_state_sets_head_sha_check":                                onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckStateSet); no Go predicate checks the stored commit"),
 	"check_states.check_states_check_block_id_check":                                  canonicalText,
 	"check_states.check_states_head_sha_check":                                        onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckState); no Go predicate checks the stored commit"),
 	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
+	"ci_check_map_heads.ci_check_map_heads_retired_together":                          rowInvariant,
+	"ci_check_maps.ci_check_maps_status_creator_together":                             rowInvariant,
+	"ci_check_runs.ci_check_runs_whole":                                               rowInvariant,
+	"ci_check_suites.ci_check_suites_whole":                                           rowInvariant,
+	"ci_commit_statuses.ci_commit_statuses_held_status":                               rowInvariant,
+	"ci_loss_recovery.ci_loss_recovery_check":                                         rowInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
+	"ci_workflow_runs.ci_workflow_runs_whole":                                         rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
@@ -237,7 +275,11 @@ var checkKinds = map[string]checkClass{
 	"comments.comments_one_owner":                                                     rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
+	"core_outage_effects.core_outage_effects_effect_check":                            onlySQL("api.postLegionOutage refuses a nonpositive effect inline before it writes; no standalone Go predicate checks the stored value"),
+	"core_outage_effects.core_outage_effects_operation_check":                         onlySQL("api.postLegionOutage's switch accepts only the actions join and end and writes the action as the operation; no Go set names the two"),
+	"core_outage_items.core_outage_items_item_check":                                  onlySQL("api.postLegionOutage refuses a nonpositive item inline before it writes; no standalone Go predicate checks the stored value"),
 	"definitions.definitions_one_subject":                                             rowInvariant,
+	"delivery_owed_envelopes.delivery_owed_envelopes_delivery_guid_check":             canonicalText,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
 	"delivery_settings.delivery_settings_production_job_names_check":                  onlySQL("settings normalize names and supply a default; no Go validator checks cardinality and NULL elements of the stored array together"),
@@ -249,8 +291,12 @@ var checkKinds = map[string]checkClass{
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
+	"embeddings_write_counts.embeddings_write_counts_class_check":                     onlySQL("the write counts' trigger function writes the class literals; Go folds and sums the stored classes, and the fold's group budget is tied to this check by TestAFoldPastManySingleRowGroupsStillFolds"),
+	"embeddings_write_counts.embeddings_write_counts_n_check":                         numericInvariant,
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_one_owner":                                                         rowInvariant,
+	"file_text.file_text_state_check":                                                 onlySQL("the trigger and the claim write and read pending in SQL, and store.FileTextColumns answers text or not_text as literals; no Go set governs the stored states"),
+	"file_text.file_text_text_in_state_text":                                          rowInvariant,
 	"github_connections.github_connections_check":                                     rowInvariant,
 	"github_connections.github_connections_check2":                                    rowInvariant,
 	"github_connections.github_connections_connection_generation_check":               numericInvariant,
@@ -259,9 +305,14 @@ var checkKinds = map[string]checkClass{
 	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
 	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_plan_rows.going_plan_rows_row_check":                                       numericInvariant,
+	"going_plans.going_plans_plan_check":                                              numericInvariant,
+	"going_plans.going_plans_step_check":                                              numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
-	"graph_head_state.graph_head_state_check":                                         onlySQL("20261217103957_graph_transaction_protocol pairs coverage_kind with coverage_id; no Go predicate validates that stored cursor"),
-	"graph_head_state.graph_head_state_phase_check":                                   onlySQL("20261217103957_graph_transaction_protocol sets bootstrapping and graph_legacy_build_arrival/graph_legacy_process_arrival write reconciling in SQL; no Go set governs the stored phases"),
+	"going_run_events.going_run_events_sequence_check":                                numericInvariant,
+	"going_run_grants.going_run_grants_kind_check":                                    onlySQL("the server selects a private grant kind for each supported identity; the storage package has no separate Go set"),
+	"graph_head_state.graph_head_state_check":                                         onlySQL("20261224201607_graph_transaction_protocol pairs coverage_kind with coverage_id; no Go predicate validates that stored cursor"),
+	"graph_head_state.graph_head_state_phase_check":                                   onlySQL("20261224201607_graph_transaction_protocol sets bootstrapping and graph_legacy_build_arrival/graph_legacy_process_arrival write reconciling in SQL; no Go set governs the stored phases"),
 	"graph_head_state.graph_head_state_singleton_check":                               singleton,
 	"graph_horizon.graph_horizon_id_check":                                            singleton,
 	"graph_legacy_arrivals.graph_legacy_arrivals_kind_check":                          onlySQL("graph_legacy_build_arrival and graph_legacy_process_arrival write build and process as SQL literals, not a Go enum"),
@@ -284,6 +335,7 @@ var checkKinds = map[string]checkClass{
 	"issue_sessions_fill.issue_sessions_fill_singleton_check":                         singleton,
 	"issues.issues_claim_complete":                                                    rowInvariant,
 	"issues.issues_task_progress_complete":                                            rowInvariant,
+	"item_person_mentions.item_person_mentions_check":                                 rowInvariant,
 	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
 	"legion_reads.legion_reads_check":                                                 rowInvariant,
@@ -291,6 +343,10 @@ var checkKinds = map[string]checkClass{
 	"meaning_vectors_fill.meaning_vectors_fill_backup_ref_check":                      canonicalText,
 	"meaning_vectors_fill.meaning_vectors_fill_check":                                 rowInvariant,
 	"meaning_vectors_fill.meaning_vectors_fill_singleton_check":                       singleton,
+	"merge_bot_runner_event_failures.merge_bot_runner_event_failures_count":           numericInvariant,
+	"merge_bot_runner_event_positions.merge_bot_runner_event_positions_sequence":      numericInvariant,
+	"merge_bot_runner_events_parked.merge_bot_runner_events_parked_deliveries":        numericInvariant,
+	"merge_bot_runner_events_parked.merge_bot_runner_events_parked_sequence":          numericInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check":                         rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check1":                        rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check2":                        rowInvariant,
@@ -305,6 +361,9 @@ var checkKinds = map[string]checkClass{
 	"merge_window_events.merge_window_events_number_check":                            numericInvariant,
 	"merge_window_events.merge_window_events_source_check":                            onlySQL("delivery writes github and the window's journal of Dispatch's changes writes dispatch, each as a string literal"),
 	"merge_window_events.merge_window_events_verdict_check":                           onlySQL("mergewindow writes the verdict from its unexported journal constants, or '' for a row that names no judged pull request"),
+	"merge_window_label_writes.merge_window_label_writes_action_check":                onlySQL("mergewindow writes the action as the string literals add and remove (labelWrite.action); no exported Go set holds them"),
+	"merge_window_label_writes.merge_window_label_writes_number_check":                numericInvariant,
+	"merge_window_label_writes.merge_window_label_writes_outcome_check":               onlySQL("mergewindow writes the outcome from its unexported constants written, absent and failed"),
 	"merge_window_stack_lending.merge_window_stack_lending_check":                     rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check1":                    rowInvariant,
 	"merge_window_stack_lending.merge_window_stack_lending_check2":                    onlySQL("mergewindow's stackLending skips a stack with no number or no trunk inline; no standalone Go predicate checks the stored stack"),
@@ -317,6 +376,7 @@ var checkKinds = map[string]checkClass{
 	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_check3":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_read_ms_check":                                 numericInvariant,
+	"new_issue_settings.new_issue_settings_singleton_check":                           singleton,
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,
@@ -336,6 +396,9 @@ var checkKinds = map[string]checkClass{
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,
+	"project_privacy_acks.project_privacy_acks_held_check":                            onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
+	"project_privacy_preparations.project_privacy_preparations_revision_check":        numericInvariant,
+	"project_privacy_preparations.project_privacy_preparations_state_check":           onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
 	"projects.projects_default_assignee_check":                                        canonicalText,
 	"projects.projects_default_repo_check":                                            canonicalText,
 	"projects.projects_owner_check":                                                   canonicalText,
@@ -344,11 +407,15 @@ var checkKinds = map[string]checkClass{
 	"pull_request_closes.pull_request_closes_check2":                                  rowInvariant,
 	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                    onlySQL("the reconciliation statements write their own reason literals"),
 	"pull_request_reviews.pull_request_reviews_state_check":                           onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
+	"push_subscriptions.push_subscriptions_device_label_check":                        onlySQL("api.postPushSubscription refuses a label past contracts.PushDeviceLabelMaxRunes characters inline before it writes; no standalone Go predicate checks the stored length"),
 	"question_owner_revisions.question_owner_revisions_one_owner":                     rowInvariant,
 	"refs_decisions_forms_owed.refs_decisions_forms_owed_kind_check":                  sourceQueueKinds,
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
 	"refs_forms_owed.refs_forms_owed_kind_check":                                      sourceQueueKinds,
 	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  sourceQueueKinds,
+	"refs_one_source_owed.refs_one_source_owed_kind_check":                            sourceQueueKinds,
+	"refs_one_source_seed_cursor.refs_one_source_seed_cursor_kind_check":              onlySQL("its migration writes the four rows. Go reads and moves them (refs.SeedOneSourceBatch)"),
+	"refs_one_source_seed_owed.refs_one_source_seed_owed_kind_check":                  onlySQL("the forms duty's seed (refs.SeedOneSourceBatch) supplies the kinds. Go drains the queue"),
 	"refs_result_forms_owed.refs_result_forms_owed_kind_check":                        sourceQueueKinds,
 	"refs_store_forms_owed.refs_store_forms_owed_kind_check":                          sourceQueueKinds,
 	"related_checks.related_checks_check":                                             rowInvariant,
@@ -363,6 +430,8 @@ var checkKinds = map[string]checkClass{
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
+	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
+	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
 	"search_items_fill.search_items_fill_singleton_check":                             singleton,
 	"search_items_queue.search_items_queue_kind_check":                                onlySQL("search item triggers write the queue; Go reads and drains it"),
 	"search_opened_hits.search_opened_hits_rank_check":                                numericInvariant,
@@ -386,6 +455,7 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
+	"text_trees_legacy.text_trees_legacy_versions":                                    onlySQL("migration 20261221081300 bounds the legacy partition's versions so its attach for those versions reads no row; Go stores every tree through the partitioned parent, whose partitions route each version"),
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"word_questions.word_questions_event":                                             rowInvariant,
 	"word_questions.word_questions_verdict":                                           rowInvariant,
@@ -397,6 +467,8 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_outcome_check":                               onlySQL("the outcome sweeper's SQL derives and writes the outcomes, not a Go enum"),
 	"write_suggestions.write_suggestions_role_check":                                  onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
+
+	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
 }
 
 var (
@@ -443,6 +515,10 @@ func mergeBotOutcomeKinds() []string {
 	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
 }
 
+func mergeBotRefusalKinds() []string {
+	return append([]string{""}, mergebot.RefusalKinds...)
+}
+
 func mergeBotRunCauseVerdicts() []string {
 	return []string{string(mergebot.CauseLands), string(mergebot.CauseLeaves), string(mergebot.CauseSplits), string(mergebot.CauseRunsAgain), "unknown"}
 }
@@ -484,6 +560,16 @@ func testedIn(goCode, test string) checkClass {
 
 func words(goCode string, values func() []string, allowsNull bool) checkClass {
 	return checkClass{kind: enumeration, reason: goCode, values: values, allowsNull: allowsNull}
+}
+
+func enumWords[T any](name string) func() []string {
+	return func() []string {
+		field, ok := reflect.TypeFor[T]().FieldByName(name)
+		if !ok || field.Tag.Get("enum") == "" {
+			return nil
+		}
+		return strings.Split(field.Tag.Get("enum"), ",")
+	}
 }
 
 func issueRoleRows() []storetest.CheckRow {
@@ -532,6 +618,39 @@ func commandOutcomeRows() []storetest.CheckRow {
 	return rows
 }
 
+func versionFormShapeRows() []storetest.CheckRow {
+	goAccepts := func(schemaVersion int) bool { return versions.CheckSchemaVersion(schemaVersion) == nil }
+	whole := func(schemaVersion any) map[string]any {
+		return map[string]any{
+			"text_form": nil, "delta": nil, "delta_base": nil, "text_sha256": nil, "text_length": nil, "schema_version": schemaVersion,
+		}
+	}
+	sum := sha256.Sum256([]byte("hello\n"))
+	delta := func(textForm, textSHA256, textLength any) map[string]any {
+		return map[string]any{
+			"text_form": textForm, "delta": `["hello\n"]`, "delta_base": 2, "text_sha256": textSHA256, "text_length": textLength, "schema_version": 1,
+		}
+	}
+	rows := make([]storetest.CheckRow, 0, 10)
+	for _, schemaVersion := range []int{-1, 0, 1, 2} {
+		rows = append(rows, storetest.CheckRow{
+			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
+		})
+	}
+	written := goAccepts(1)
+	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
+		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
+	}
+	return append(rows,
+		clause("whole version, schema_version null", whole(nil), true),
+		clause("valid delta form row", delta(int16(2), sum[:], 6), true),
+		clause("text_form 2 with no text_length", delta(int16(2), sum[:], nil), false),
+		clause("text_form 2 with a 9-byte text_sha256", delta(int16(2), []byte("too-short"), 6), false),
+		clause("text_form null with the delta fields set", delta(nil, sum[:], 6), false),
+		clause("text_form 1 with the delta fields set", delta(int16(1), sum[:], 6), false),
+	)
+}
+
 func groupNameRows() []storetest.CheckRow {
 	return storetest.StringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
 }
@@ -539,6 +658,16 @@ func groupNameRows() []storetest.CheckRow {
 func projectKeyRows() []storetest.CheckRow {
 	return storetest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
+}
+
+func commitIDRows(column string) func() []storetest.CheckRow {
+	return func() []storetest.CheckRow {
+		return storetest.StringCheckRows(column, commitid.Valid,
+			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
+			strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65),
+			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("A", 64),
+			strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n", strings.Repeat("a", 64)+"\n")
+	}
 }
 
 func handoffPhaseRows() []storetest.CheckRow {
@@ -574,7 +703,6 @@ func principalRows() []storetest.CheckRow {
 
 func sealedTokenRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
-		// A NULL token is a connection with no such token.
 		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
 			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
 	}
@@ -667,6 +795,24 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 	}
 }
 
+func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	storetest.HoldCheckRows(t, db, "session_moves_check", []storetest.CheckRow{
+		{Name: "pending reservation", Values: map[string]any{"generation": nil, "consumed_at": nil}, Go: true},
+		{Name: "consumed reservation", Values: map[string]any{"generation": stamp, "consumed_at": stamp}, Go: true},
+		{Name: "generation without consume", Values: map[string]any{"generation": stamp, "consumed_at": nil}, Go: false},
+		{Name: "consume without generation", Values: map[string]any{"generation": nil, "consumed_at": stamp}, Go: false},
+	})
+	storetest.HoldCheckRows(t, db, "session_moves_generation_submicro_check", []storetest.CheckRow{
+		{Name: "below minimum", Values: map[string]any{"generation_submicro": int16(-1)}, Go: false},
+		{Name: "minimum", Values: map[string]any{"generation_submicro": int16(0)}, Go: true},
+		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
+		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
+	})
+}
+
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	t.Parallel()
 	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
@@ -683,8 +829,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 			}
 			table, _, _ := strings.Cut(id, ".")
 			var nullable bool
-			// An enum comparison with NULL is unknown, which a CHECK accepts even without
-			// an explicit IS NULL branch. Read the column's NOT NULL rule as well.
 			if err := db.Pool.QueryRow(t.Context(), `
 				select not attnotnull from pg_attribute
 				where attrelid = ('public.' || quote_ident($1))::regclass and attname = $2
@@ -721,8 +865,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	}
 }
 
-// Postgres deparses IN as = ANY and puts parentheses around each operator. Only the documented
-// leading enumeration may have a trailing AND clause; every other shape must match in full.
 var (
 	checkWord = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
 	wordCheck = regexp.MustCompile(`^\(([a-z_][a-z_0-9]*) (?:= ANY \(ARRAY\[(.*)\]\)|<@ ARRAY\[(.*)\]|= ('.*'::text))\)$`)

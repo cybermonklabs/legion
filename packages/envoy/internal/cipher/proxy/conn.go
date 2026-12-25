@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/conn.go
-// The five connection pieces every CONNECT on the proxy port goes through: the listener that
-// hands a decrypted connection to the inner server, the bytes a client pipelined behind its
-// CONNECT, the idle limit, the cut that carries no byte once a joined connection's grant has
-// stopped carrying it, and the registry of hijacked connections the drain closes.
 package proxy
 
 import (
@@ -14,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // chanListener is how a connection the outer server hijacked reaches the inner one: a listener
@@ -192,9 +187,6 @@ func (c *cutConn) Read(b []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(b)
 	if c.stopped.Load() {
-		// The read was in flight when the cut was decided, so these bytes may hold a frame
-		// the command wrote after it was told the stream had ended. They are dropped
-		// whatever they hold, a frame written before the cut included.
 		return 0, errCut
 	}
 	return n, err

@@ -4,17 +4,12 @@ import (
 	"context"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// holdGone takes the node target names to gone in a transaction it holds open - the issue's owner
-// lock first, then the read of the node, then writeNodeState, whose own owner lock returns at once
-// under it, which moves the node, and its whole part_of subtree with it - sends post meanwhile,
-// waits until post waits on that transaction or answers, commits it, and answers what post
-// answered. name names the post in a failure.
 func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, post func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.Background()
@@ -41,8 +36,6 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 	}); err != nil {
 		t.Fatalf("take %s to gone: %v", target.address, err)
 	}
-	// The sessions already waiting on the gone's owner lock before the post is sent: a pass of
-	// the server's own may queue there too, and the post is the one more that waits.
 	var gone int64
 	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&gone); err != nil {
 		t.Fatalf("read the gone's backend: %v", err)
@@ -68,11 +61,6 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 			return true
 		default:
 		}
-		// The post takes the issue's owner lock, the lock the gone holds, before its write
-		// transaction reads a node - a lens on a document has read the document already, in a
-		// read it released - so it waits there having written nothing. It may wait there behind a
-		// pass of the server's own that queued at that lock first, so it is found as one more
-		// session waiting on the gone at the owner lock's statement.
 		return waitingOnGone() > before
 	})
 	if answer != nil {
@@ -83,34 +71,20 @@ func holdGone(t *testing.T, rig reasoningRig, name string, target stateTarget, p
 		t.Fatalf("commit the gone of %s: %v", target.address, err)
 	}
 	if answer == nil {
-		select {
-		case answer = <-answered:
-		case <-time.After(30 * time.Second):
-			t.Fatalf("%s did not answer within 30 s of the gone's commit", name)
-		}
+		answer = testwait.Receive(t, name+" to answer after the gone's commit", answered)
 	}
 	return answer
 }
 
-// lensTarget is the lens invoked answers as the state route names it.
 func lensTarget(lens lensInvoked) stateTarget {
 	return stateTarget{kind: graphstore.KindLens, address: lens.Address, end: storedEnd{kind: graphstore.KindLens, id: lens.ID}}
 }
 
-// TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused holds open, in a transaction, the
-// gone of a lens (holdGone), posts a finding to that lens through POST .../nodes/{id}/findings
-// meanwhile, and then commits the gone; and the same for a risk under a pre-mortem lens through
-// POST .../risks. Each post takes the issue's owner lock before it reads its lens, so it waits
-// behind the gone, reads the lens once the gone has committed (findWrittenNode) and is refused
-// 409 NODE_GONE naming the lens, and no finding and no risk stands under the gone lens. A write
-// that read its lens before that lock and not again under it would find the lens live, wait, and
-// then write under the gone lens, and its finding or its risk would stand live under it, since the
-// gone read what stood under the lens before the post wrote anything.
+// issue's owner lock, so it reads the lens again once the gone has committed (refuseGoneParents)
 func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
 	ctx := context.Background()
-	// requireNothingUnder holds the lens to gone, with no node standing under it by a part_of tuple.
 	requireNothingUnder := func(lens lensInvoked) {
 		t.Helper()
 		if node, found, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.database.Pool, graphstore.KindLens, lens.ID); err != nil || !found || node.State != graphstore.StateGone {

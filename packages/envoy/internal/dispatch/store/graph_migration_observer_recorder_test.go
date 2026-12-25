@@ -15,48 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// This observer proves executed paths, not every branch and not deployment admission.
-// Transactional observations run after the real version insert and before commit. Concurrent
-// index evidence is its event-time catalog target/drop-session locks, not post-statement locks.
-// Only ordinary/partitioned current_schema() tables whose OIDs existed before the file take
-// part in the historical two-sided assertion. A lock on an index counts as its table's, except on
-// an index the file itself created, which is that index's own. All other relation locks remain
-// separate evidence.
 type graphMigrationObservation struct {
-	name                        string
-	allowed, required           map[string]bool
-	locked                      map[string][]string // includes ACCESS SHARE for the no-gate assertion
-	otherLocks, rawLocks        []graphObserverLock
-	eventRows                   []graphObserverLock
-	identities                  []graphMigrationIdentity
-	nodes, tuples, heads, gates []string
-	publications                int
-	visits                      int
-	nonTransactional            bool
-	requiresIdentity            bool
-	marker, xid                 string
-	version                     graphObserverVersion
-	wantVersion                 graphObserverVersion
-	backend                     uint32
-	serverMajor, trackCounts    string
-	// graphSafetyOnly marks a file below the foundation with no matrix row: the observer refuses
-	// only a lock above ACCESS SHARE on a graph or protocol table (graphmigrationtest.GraphTable), but for
-	// schemaLocks, the locks of the file's rowless DDL on a graph data table (graphSchemaLocks),
-	// and a removed index of a graph data table: graphIndexes and graphIndexesAfter name each index
-	// of graph_nodes and graph_tuples, with its table, before the file and after it.
+	name                            string
+	allowed, required               map[string]bool
+	locked                          map[string][]string
+	otherLocks, rawLocks            []graphObserverLock
+	eventRows                       []graphObserverLock
+	identities                      []graphMigrationIdentity
+	nodes, tuples, heads, gates     []string
+	publications                    int
+	visits                          int
+	nonTransactional                bool
+	requiresIdentity                bool
+	marker, xid                     string
+	version                         graphObserverVersion
+	wantVersion                     graphObserverVersion
+	backend                         uint32
+	serverMajor, trackCounts        string
 	graphSafetyOnly                 bool
 	schemaLocks                     map[string][]string
 	graphIndexes, graphIndexesAfter map[string]string
 }
 
-// graphSchemaFormLocks is each lock the observer records on a graph data table for a form of DDL
-// the reader reads as schema there (graphmigrationtest.GraphSchemaForms): ACCESS EXCLUSIVE for row security,
-// a policy and an added column; SHARE ROW EXCLUSIVE for a trigger; SHARE for an index, whose own
-// ACCESS EXCLUSIVE on the new index is not its table's (readLocks); and a concurrent build's
-// IndexTarget row. A transactional form the runner's touch reading names, by ALTER TABLE, CREATE
-// INDEX or CREATE TRIGGER, also gets the runner's first lock, SHARE UPDATE EXCLUSIVE
-// (pgmigrate.FirstLockTables). None is ROW EXCLUSIVE, the lock of a row write, and the index form
-// admits no ACCESS EXCLUSIVE, the lock DROP INDEX takes on its table.
 var graphSchemaFormLocks = map[graphmigrationtest.GraphSchemaKind][]string{
 	graphmigrationtest.GraphSchemaRowSecurity:     {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
 	graphmigrationtest.GraphSchemaPolicy:          {"AccessExclusiveLock"},
@@ -66,7 +46,6 @@ var graphSchemaFormLocks = map[graphmigrationtest.GraphSchemaKind][]string{
 	graphmigrationtest.GraphSchemaConcurrentIndex: {"IndexTarget"},
 }
 
-// graphSchemaLocks maps each graph data table to the locks of m's rowless DDL on it.
 func graphSchemaLocks(m pgmigrate.Migration) map[string][]string {
 	locks := map[string][]string{}
 	for _, form := range graphmigrationtest.GraphSchemaForms(m) {
@@ -88,7 +67,7 @@ type graphObserverLock struct {
 	Relation string
 	Mode     string
 	Granted  bool
-	OID      uint32 // retained in raw logs; normalized relation names, not OIDs, go into F3 files
+	OID      uint32
 }
 
 func (o graphMigrationObservation) checkIdentity() error {
@@ -236,8 +215,6 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 				next.allowed[table], next.required[table] = true, true
 			}
 		}
-		// Record's INSERT is a separate, unconditional runner touch. A concurrent statement is
-		// observed before that INSERT, so it must not invent a version-table lock.
 		if !m.NonTransactional {
 			next.allowed[versionTable], next.required[versionTable] = true, true
 		}
@@ -368,7 +345,24 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		finish(m)
 		return nil
 	}
-	err = db.MigrateSet(ctx, set)
+	files, err := fs.Sub(set, "migrations")
+	if err != nil {
+		return observed, err
+	}
+	migrations, err := pgmigrate.Load(files, ".")
+	if err != nil {
+		return observed, err
+	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Baseline != nil }) {
+		first := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Baseline == nil })
+		if first < 0 {
+			return observed, errors.New("graph observer needs an ordinary migration before the baseline")
+		}
+		if err = db.MigrateVersions(ctx, files, []int{migrations[first].Version}); err != nil {
+			return observed, err
+		}
+	}
+	err = db.MigrateVersions(ctx, files, nil)
 	return observed, err
 }
 
@@ -387,8 +381,6 @@ func graphObserverTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string
 	return tables, err
 }
 
-// graphObserverIndex is an index of an ordinary or partitioned current_schema() table: its name
-// and its table's.
 type graphObserverIndex struct {
 	Name, Table string
 }
@@ -410,7 +402,6 @@ func graphObserverIndexes(ctx context.Context, conn *pgx.Conn) (map[uint32]graph
 	return indexes, err
 }
 
-// graphDataIndexes names each index of graph_nodes and graph_tuples among indexes, with its table.
 func graphDataIndexes(indexes map[uint32]graphObserverIndex) map[string]string {
 	names := map[string]string{}
 	for _, index := range indexes {
@@ -421,9 +412,6 @@ func graphDataIndexes(indexes map[uint32]graphObserverIndex) map[string]string {
 	return names
 }
 
-// readGraphIndexesAfter names, for a file with no matrix row, each index of graph_nodes and
-// graph_tuples once the file has run, read on its runner's connection, so check refuses one the
-// file removed.
 func (o *graphMigrationObservation) readGraphIndexesAfter(ctx context.Context, conn *pgx.Conn) error {
 	if !o.graphSafetyOnly {
 		return nil
@@ -490,9 +478,6 @@ const graphObserverLiveLocks = `select distinct l.relation, coalesce(i.indrelid,
 	where l.pid = pg_backend_pid() and l.locktype = 'relation'
 	and l.database = (select oid from pg_database where datname = current_database()) order by 3, 4, 5`
 
-// readLocks reads the file's relation locks into o. graphObserverLiveLocks reads a lock on an index
-// as its table's; a lock on an index not among beforeIndexes, one the file itself created, such as
-// a new index's own ACCESS EXCLUSIVE, stays the index's, so it is no lock on the table.
 func (o *graphMigrationObservation) readLocks(ctx context.Context, conn *pgx.Conn, before map[uint32]string, beforeIndexes map[uint32]graphObserverIndex, nonTransactional bool) error {
 	rows, err := conn.Query(ctx, `select distinct e.relation, coalesce(n.nspname || '.' || c.relname, e.relation::text), e.mode, e.granted
 		from graph_migration_observer.events e left join pg_class c on c.oid = e.relation

@@ -8,23 +8,32 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphProtocolFoundation = 20261217103957
-const graphProtocolFoundationFile = "20261217103957_graph_transaction_protocol.up.sql"
-const graphProtocolArrivalsFile = "20261217103958_graph_transaction_arrivals.up.sql"
+const graphProtocolFoundation = 20261224201607
+const graphProtocolFoundationFile = "20261224201607_graph_transaction_protocol.up.sql"
+const graphProtocolArrivalsFile = "20261224201635_graph_transaction_arrivals.up.sql"
+
+const (
+	graphDirectFixture       = "99990101000000_direct.up.sql"
+	graphZeroFixture         = "99990101000001_zero.up.sql"
+	graphDocumentFreeFixture = "99990101000002_document_free.up.sql"
+)
 
 // TestTheReaderKnowsEveryGraphDataIndex holds the reader's list of the graph data tables' indexes
 // (graphmigrationtest.GraphDataIndexes), by which it refuses a DROP INDEX of one without a
@@ -57,14 +66,6 @@ func TestTheReaderKnowsEveryGraphDataIndex(t *testing.T) {
 	}
 }
 
-// Pinned historical writers: the sixteen at main db3dc1a40c24cf7cae401d611683e515de2ca8ad, and the
-// four main added below the foundation since, each pinned by name and checksum:
-// 20261210181500_graph_supertags_plan_task_size_skills_docs (c45f34c8894d6a032bc1ceb82ce8cdf506eeb754),
-// 20261211210457_graph_supertags_plan_task_issue (d32f68c975525d044be20acb3deb455818487cab),
-// 20261211221433_graph_supertags_check_branches (aa8dc2d493a6bf87db13eeed418ff02ef512e217) and
-// 20261212000635_graph_supertags_plan_task_size_creatable_19 (b8d5819464c5977c9f4d0c0fa59c2c2935afe957).
-// No version range admits a legacy writer: a timestamp below the foundation puts no migration on
-// this list.
 var legacyGraphMigrations = []string{
 	"20261109051232_graph_supertags.up.sql",
 	"20261113230000_graph_supertags_check_ci_check.up.sql",
@@ -88,7 +89,6 @@ var legacyGraphMigrations = []string{
 	"20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql",
 }
 
-// Byte receipts from the approved source, not hashes learned from this checkout.
 var legacyGraphMigrationHashes = map[string]string{
 	"20261109051232_graph_supertags.up.sql":                             "343caf256b3771cbcbb09056f16a9011692fd7d08a5c24ba903d150d487ca151",
 	"20261113230000_graph_supertags_check_ci_check.up.sql":              "6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8",
@@ -112,11 +112,60 @@ var legacyGraphMigrationHashes = map[string]string{
 	"20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql": "bbefe58672739b4af71f220954a64f12a569068c81b99b2864420754f87530d5",
 }
 
+var landedBeforeProtocolGraphMigrations = map[string]struct{ sha256, reason, pullRequest string }{
+	"20261220103500_graph_supertags_version_19.up.sql": {
+		sha256:      "1b3715c16daace56c609f45c40737ebbba7731d1e95ecea5377d549a29568c8a",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#9919",
+	},
+	"20261222135642_graph_supertags_plan_task_pull_request.up.sql": {
+		sha256:      "89cdda5797b18750a247feaf4e86c791c301b2944c4c820c8c8a57640e8e162d",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#11524",
+	},
+	"20261222135742_graph_supertags_plan_task_needs.up.sql": {
+		sha256:      "e83b28c547ed15aefc3118f7d5260f0c457335f517efd373d0cccc554da98e79",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#11564",
+	},
+	"20261222142100_graph_supertags_plan_task_workspace.up.sql": {
+		sha256:      "589920a9f3f77d40c05285e1fe00d0e31435e910122d339fc9018f5a360f4b8a",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#11713",
+	},
+	"20261222175100_baseline.up.sql": {
+		sha256:      "0b69195e8efda0ff56e49ef0c2642b1fea42126e7820044de38bad4f79340f13",
+		reason:      "landed empty-database baseline restores pre-protocol seed rows",
+		pullRequest: "cybermonklabs/legion#11002",
+	},
+	"20261224021908_graph_supertags_change_request.up.sql": {
+		sha256:      "61cdbbad0dcc01b392cb985273af54c1f8b175bbcf6fae51067b458d3ef2d47b",
+		reason:      "landed change-request block schema writes graph nodes and tuples",
+		pullRequest: "cybermonklabs/legion#6399",
+	},
+}
+
+var landedGraphSchemaReceipts = map[string]string{
+	"20261221015408_backlink_counts_graph_nodes_triggers.up.sql":  "02e84ed8094a94d2ad8eb791efa269ae775c5fac1e86b8ef77bd2158681fc33f",
+	"20261221015409_backlink_counts_graph_tuples_triggers.up.sql": "de6fcad6253c2110c2ba2bf81ebc526430d0aa481d6fce2f37af4fcd991e4f1b",
+}
+
+func pinnedGraphWriter(m pgmigrate.Migration) bool {
+	if slices.Contains(legacyGraphMigrations, m.Name) {
+		return true
+	}
+	pin, landed := landedBeforeProtocolGraphMigrations[m.Name]
+	return landed && graphmigrationtest.ReceiptAdmits(m, pin.sha256)
+}
+
 //go:embed testdata/graph_migration/* testdata/graph_migration_census/*
 var graphMigrationFixtures embed.FS
 
 //go:embed testdata/graph_migration_history.json
 var graphMigrationHistoryJSON []byte
+
+//go:embed testdata/graph_migration_main_cut.json
+var graphMigrationMainCutJSON []byte
 
 func graphMigrationHistory(t *testing.T) map[string]string {
 	t.Helper()
@@ -127,10 +176,6 @@ func graphMigrationHistory(t *testing.T) map[string]string {
 	return historical
 }
 
-// graphMigrationHistoryRefusals compares the committed receipts with every embedded forward
-// migration below the foundation: a listed file its receipt no longer admits
-// (graphmigrationtest.ReceiptAdmits), and a receipt with no embedded file, are refused. A file
-// with no receipt is no history; GraphMigrationRefusals reads it as a file above the foundation.
 func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical map[string]string) []string {
 	var refusals []string
 	found := map[string]bool{}
@@ -154,10 +199,7 @@ func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical 
 	return refusals
 }
 
-// The 637 committed receipts each admit their embedded file below the foundation, byte for byte
-// or through the file's own replaces line, and each names a file that is embedded. A file below
-// the foundation with no receipt is not refused here: the reader reads it as a file above the
-// foundation.
+// A later file can sort below the foundation without taking on a historical receipt.
 func TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
@@ -167,6 +209,22 @@ func TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile(t *testing.T) {
 	historical := graphMigrationHistory(t)
 	if len(historical) != 637 {
 		t.Fatalf("historical receipts=%d; want the 637 files at main a12aec53bb4b069c4eba36f6db7f8276fd34a2ca", len(historical))
+	}
+	var cut struct {
+		Commit     string            `json:"commit"`
+		Migrations map[string]string `json:"migrations"`
+	}
+	if err := json.Unmarshal(graphMigrationMainCutJSON, &cut); err != nil {
+		t.Fatal(err)
+	}
+	if cut.Commit != "5382fe412991f4feea88e2160d2e35b46640fd0f" || len(cut.Migrations) != 178 {
+		t.Fatalf("main cut %s has %d supplemental receipts; want 178 at 5382fe412991f4feea88e2160d2e35b46640fd0f", cut.Commit, len(cut.Migrations))
+	}
+	for name, checksum := range cut.Migrations {
+		if _, exists := historical[name]; exists {
+			t.Fatalf("supplemental receipt %s overlaps the frozen inventory", name)
+		}
+		historical[name] = checksum
 	}
 	if refusals := graphMigrationHistoryRefusals(migrations, historical); len(refusals) != 0 {
 		t.Fatal(strings.Join(refusals, "; "))
@@ -178,8 +236,6 @@ func TestGraphMigrationHistoryInventoryRefusesChangedAndExtraReceipts(t *testing
 	m := pgmigrate.Migration{Version: graphProtocolFoundation - 1, Name: "historical.up.sql", SQL: "select 1;"}
 	checksum := pgmigrate.Checksum([]byte(m.SQL))
 	changed := pgmigrate.Checksum([]byte(m.SQL + "\n-- changed\n"))
-	// A comment-only edit of a landed migration names the text it replaces; the receipt of that
-	// text admits it, and a replaces line naming another text or another file admits nothing.
 	edited := m
 	edited.Replaces = []pgmigrate.Identity{{Name: m.Name, Checksum: changed}}
 	other := m
@@ -227,20 +283,41 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	for _, name := range legacyGraphMigrations {
 		migration, ok := byName[name]
 		if !ok {
-			continue // reported as absent below
+			continue
 		}
 		if !graphmigrationtest.ReceiptAdmits(migration, legacyGraphMigrationHashes[name]) {
 			t.Errorf("historical graph migration %s sha256=%s, want approved bytes %s", name, migration.Checksum, legacyGraphMigrationHashes[name])
 		}
 	}
 	historical := graphMigrationHistory(t)
+	for name, receipt := range landedGraphSchemaReceipts {
+		migration, ok := byName[name]
+		if !ok || migration.Version >= graphProtocolFoundation || !graphmigrationtest.ReceiptAdmits(migration, receipt) {
+			t.Errorf("landed graph schema %s is absent, above the foundation, or changed from %s", name, receipt)
+		}
+		historical[name] = receipt
+	}
+	for name, pin := range landedBeforeProtocolGraphMigrations {
+		migration, ok := byName[name]
+		if !ok {
+			t.Errorf("graph migration %s, %s (%s), is absent", name, pin.reason, pin.pullRequest)
+			continue
+		}
+		if migration.Version >= graphProtocolFoundation {
+			t.Errorf("graph migration %s, %s (%s), does not predate foundation %d", name, pin.reason, pin.pullRequest, graphProtocolFoundation)
+		}
+		if !graphmigrationtest.ReceiptAdmits(migration, pin.sha256) {
+			t.Errorf("graph migration %s, %s (%s), sha256=%s, want the landed bytes %s", name, pin.reason, pin.pullRequest, migration.Checksum, pin.sha256)
+		}
+		historical[name] = pin.sha256
+	}
 	found := map[string]bool{}
 	for _, migration := range migrations {
 		found[migration.Name] = true
 		if migration.Name == graphProtocolFoundationFile || migration.Name == graphProtocolArrivalsFile {
 			continue
 		}
-		if refusals := graphmigrationtest.GraphMigrationRefusals(migration, graphProtocolFoundation, slices.Contains(legacyGraphMigrations, migration.Name), historical); len(refusals) != 0 {
+		if refusals := graphmigrationtest.GraphMigrationRefusals(migration, graphProtocolFoundation, pinnedGraphWriter(migration), historical); len(refusals) != 0 {
 			t.Errorf("%s: %s", migration.Name, strings.Join(refusals, "; "))
 		}
 	}
@@ -249,9 +326,45 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 			t.Errorf("pinned graph migration %s is absent", name)
 		}
 	}
-	// A pre-foundation file without a receipt, as an open change below the foundation holds, is
-	// admitted when it writes no graph or protocol table and refused by name when it does, with
-	// what it writes.
+	for _, tc := range []struct {
+		name      string
+		statement int
+	}{
+		{"20261221081300_text_trees_legacy_check.up.sql", 3},
+		{"20261221081302_text_trees_partitioned.up.sql", 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			landed, ok := byName[tc.name]
+			if !ok {
+				t.Fatalf("shipped text-tree migration %s is absent", tc.name)
+			}
+			const rawFormat = "PL/pgSQL EXECUTE format() puts a %s argument into its SQL as raw text"
+			for _, control := range []struct {
+				name, sql, file, want string
+			}{
+				{"changed_header_comment", "-- changed header\n" + landed.SQL, landed.Name, fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"changed_body_bytes", strings.Replace(landed.SQL, "declare h integer;", "declare h integer; -- changed", 1), landed.Name, fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"untrusted_bound", strings.Replace(landed.SQL, ", h);", ", current_setting('test.raw_bound'));", 1), landed.Name, fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"renamed_file", landed.SQL, fmt.Sprintf("%d_other.up.sql", landed.Version), fmt.Sprintf("statement %d: %s", tc.statement, rawFormat)},
+				{"moved_statement", "select 1;\n" + landed.SQL, landed.Name, fmt.Sprintf("statement %d: %s", tc.statement+1, rawFormat)},
+				{"unrelated_execute", landed.SQL + "\ndo $$ begin execute format('select %s', current_setting('test.raw_bound')); end $$;\n", landed.Name, fmt.Sprintf("statement %d: %s", tc.statement+1, rawFormat)},
+				{"unreadable_execute", landed.SQL + "\ndo $$ begin execute 'select from where'; end $$;\n", landed.Name, fmt.Sprintf("statement %d: PL/pgSQL EXECUTE literal does not parse", tc.statement+1)},
+				{"graph_write", landed.SQL + "\nupdate public.graph_nodes set state = 'gone' where kind = 'person' and id = 'control';\n", landed.Name, "writes graph_nodes outside the graph transaction protocol"},
+			} {
+				t.Run(control.name, func(t *testing.T) {
+					if control.sql == landed.SQL && control.file == landed.Name {
+						t.Fatal("control did not change the migration")
+					}
+					changed := landed
+					changed.SQL, changed.Name = control.sql, control.file
+					changed.Checksum = pgmigrate.Checksum([]byte(changed.SQL))
+					if got := graphmigrationtest.GraphMigrationRefusals(changed, graphProtocolFoundation, pinnedGraphWriter(changed), historical); !strings.Contains(strings.Join(got, "; "), control.want) {
+						t.Fatalf("refusals=%q; want one saying %q", got, control.want)
+					}
+				})
+			}
+		})
+	}
 	graphWriter := pgmigrate.Migration{Version: graphProtocolFoundation - 1, Name: fmt.Sprintf("%d_unlisted.up.sql", graphProtocolFoundation-1), SQL: `update graph_nodes set state='gone' where kind='person' and id='unlisted'`}
 	want := []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table (statement 1 writes graph_nodes outside the graph transaction protocol); give it a version after foundation %d and the protocol", graphWriter.Name, graphProtocolFoundation)}
 	if got := graphmigrationtest.GraphMigrationRefusals(graphWriter, graphProtocolFoundation, false, historical); !slices.Equal(got, want) {
@@ -260,6 +373,27 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	ordinary := pgmigrate.Migration{Version: graphWriter.Version, Name: graphWriter.Name, SQL: `create table unlisted_ordinary (id bigint primary key); create index unlisted_ordinary_id on unlisted_ordinary (id);`}
 	if got := graphmigrationtest.GraphMigrationRefusals(ordinary, graphProtocolFoundation, false, historical); len(got) != 0 {
 		t.Fatalf("unlisted non-graph file refusals=%q; want none", got)
+	}
+	for name, pin := range landedBeforeProtocolGraphMigrations {
+		landed := byName[name]
+		if got := graphmigrationtest.GraphMigrationRefusals(landed, graphProtocolFoundation, false, historical); !slices.Contains(got, "historical graph-writing migration is not one of the pinned legacy graph writers") {
+			t.Errorf("%s without writer approval: refusals=%q; want the historical write refused", name, got)
+		}
+		const newVersion = graphProtocolFoundation + 2
+		same := pgmigrate.Migration{Version: newVersion, Name: fmt.Sprintf("%d_same_shape.up.sql", newVersion), SQL: landed.SQL}
+		if got := graphmigrationtest.GraphMigrationRefusals(same, graphProtocolFoundation, pinnedGraphWriter(same), historical); !slices.ContainsFunc(got, func(refusal string) bool {
+			return strings.Contains(refusal, "S4: raw graph/protocol DML is forbidden: graph_tuples")
+		}) {
+			t.Errorf("%s as a new file of the same shape: refusals=%q; want the raw graph write refused", name, got)
+		}
+
+		changed := landed
+		changed.SQL += "\n-- changed bytes\n"
+		changed.Checksum = pgmigrate.Checksum([]byte(changed.SQL))
+		want := fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", name, changed.Checksum, pin.sha256)
+		if got := graphmigrationtest.GraphMigrationRefusals(changed, graphProtocolFoundation, pinnedGraphWriter(changed), historical); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s with changed bytes: refusals=%q; want %q", name, got, want)
+		}
 	}
 	for _, dir := range []string{"testdata/graph_migration", "testdata/graph_migration_census"} {
 		entries, err := fs.ReadDir(graphMigrationFixtures, dir)
@@ -274,7 +408,7 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := pgmigrate.Migration{Version: 20261217190000, Name: entry.Name(), SQL: string(text)}
+			m := pgmigrate.Migration{Version: graphProtocolFoundation + 2, Name: entry.Name(), SQL: string(text)}
 			refusals := graphmigrationtest.GraphMigrationRefusals(m, graphProtocolFoundation, false, nil)
 			wantRefused := strings.Contains(entry.Name(), "refuse_")
 			if (len(refusals) > 0) != wantRefused {
@@ -289,15 +423,10 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	}
 }
 
-// requiredGraphRefusals are refusals a fixture must make by name, beside being refused at all:
-// the conditional wrapper is refused for its definition and, separately, for the DO branch that
-// calls it, though the empty database would never take that branch.
 var requiredGraphRefusals = map[string][]string{
 	"20261217191020_refuse_conditional_wrapper.up.sql": {"statement 1: function or procedure body hides a graph/protocol writer", "statement 2 calls hidden_graph_writer"},
 }
 
-// graphMigrationSet feeds the real migrations and the named fixture migrations to Store.MigrateSet.
-// With no names it includes every fixture of dir. It introduces no second migration runner.
 func graphMigrationSet(t *testing.T, dir string, names ...string) fstest.MapFS {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
@@ -422,7 +551,7 @@ func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `select graph_tx_open('{"kind":"service","service":"mutation"}', '{}'::text[], '{}'::text[], '{person}'::text[], '{mutation}'::text[]); set constraints graph_transactions_close immediate`); err != nil {
 		t.Fatalf("the close without its seal check refused an early firing: %v", err)
 	}
@@ -431,10 +560,10 @@ func TestTheReviewedCloseIsTheInstalledInertBody(t *testing.T) {
 	}
 }
 
-// TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks proves the executed paths of every
-// embedded migration and runner fixture against the independent application-table matrix (O3) and
-// records or compares F3 lock fixtures for the three runner fixtures. It proves executed paths,
-// not every SQL branch; categorical branch coverage belongs to the static migration reader.
+// TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks checks the embedded-file inventory,
+// identity and recorder cleanup (I1/O1), and the executed paths against the independent lock
+// matrix (O3). It records or compares F3 lock fixtures for the three runner fixtures. Categorical
+// branch coverage belongs to the static migration reader.
 func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -444,6 +573,23 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 	if err := checkObservedVisits(set, observed); err != nil {
 		t.Fatal(err)
 	}
+	assertEmbeddedObserverInventory(t, set, observed)
+	t.Run("runner_skip_visit_control", func(t *testing.T) {
+		const file = graphDocumentFreeFixture
+		fresh := openTestStore(t)
+		all := graphMigrationSet(t, "testdata/graph_migration", file)
+		subset := fstest.MapFS{"migrations/" + file: all["migrations/"+file]}
+		got, err := runObservedGraphMigrationsWith(ctx, fresh, subset, graphObserverOptions{skipVisit: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, present := got[file]; present {
+			t.Fatalf("skipVisit control still recorded %s", file)
+		}
+		if err := checkObservedVisits(subset, got); err == nil || !strings.Contains(err.Error(), file) {
+			t.Fatalf("runner skipped-visit control returned %v, want %s named", err, file)
+		}
+	})
 	migrations, err := pgmigrate.Load(set, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -464,8 +610,6 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 		}
 	}
 	assertObserverRecorderAbsent(t, ctx, db)
-	// Preserve the concurrent-index evidence distinction: builds record catalog IndexTarget at
-	// ddl_command_end, whereas concurrent drops record drop-session locks at sql_drop.
 	if got := observed["20261206010103_issues_in_flight.up.sql"].locked["issues"]; !slices.Equal(got, []string{"IndexTarget"}) {
 		t.Errorf("concurrent build evidence on issues=%v, want [IndexTarget]", got)
 	}
@@ -473,24 +617,23 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 		t.Errorf("concurrent drop evidence on issues=%v, want drop-session ShareUpdateExclusiveLock without IndexTarget", got)
 	}
 	for _, fixture := range []string{
-		"20261217190000_direct.up.sql",
-		"20261217190001_zero.up.sql",
-		"20261217190002_document_free.up.sql",
+		graphDirectFixture,
+		graphZeroFixture,
+		graphDocumentFreeFixture,
 	} {
 		graphObserverCheckLockFixture(t, fixture, observed[fixture])
 	}
-	// Exercise both directions on the same observations, including the zero-row update.
-	direct := observed["20261217190000_direct.up.sql"]
+	direct := observed[graphDirectFixture]
 	delete(direct.allowed, "graph_tuples")
 	if err := direct.check(); err == nil || !strings.Contains(err.Error(), "graph_tuples") {
 		t.Fatalf("removed matrix table was not detected: %v", err)
 	}
-	zero := observed["20261217190001_zero.up.sql"]
+	zero := observed[graphZeroFixture]
 	delete(zero.allowed, "graph_nodes")
 	if err := zero.check(); err == nil || !strings.Contains(err.Error(), "graph_nodes") {
 		t.Fatalf("zero-row update's lock was not detected: %v", err)
 	}
-	documentFree := observed["20261217190002_document_free.up.sql"]
+	documentFree := observed[graphDocumentFreeFixture]
 	documentFree.required["graph_document_gates"] = true
 	if err := documentFree.check(); err == nil || !strings.Contains(err.Error(), "graph_document_gates") {
 		t.Fatalf("unlocked expected table was not detected: %v", err)
@@ -501,7 +644,7 @@ func TestAGraphMigrationRunsThroughPlainPoolExec(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestStore(t)
-	text, err := fs.ReadFile(graphMigrationFixtures, "testdata/graph_migration/20261217190000_direct.up.sql")
+	text, err := fs.ReadFile(graphMigrationFixtures, "testdata/graph_migration/"+graphDirectFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,13 +653,11 @@ func TestAGraphMigrationRunsThroughPlainPoolExec(t *testing.T) {
 	}
 	var discovery string
 	var identities, notedTuples, positions, links int
-	if err := db.Pool.QueryRow(ctx, `select discovery, (select count(*) from graph_transactions), (select count(*) from graph_tuples where from_id in ('graph-probe','graph-probe#lazy')), (select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions) from graph_transactions where service='migration:20261217190000_direct.up.sql'`).Scan(&discovery, &identities, &notedTuples, &positions, &links); err != nil || discovery != "noted" || identities != 1 || notedTuples != 2 || positions != 0 || links != 0 {
+	if err := db.Pool.QueryRow(ctx, `select discovery, (select count(*) from graph_transactions), (select count(*) from graph_tuples where from_id in ('graph-probe','graph-probe#lazy')), (select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions) from graph_transactions where service=$1`, "migration:"+graphDirectFixture).Scan(&discovery, &identities, &notedTuples, &positions, &links); err != nil || discovery != "noted" || identities != 1 || notedTuples != 2 || positions != 0 || links != 0 {
 		t.Fatalf("plain Exec: discovery=%s identities=%d tuples=%d positions=%d links=%d: %v", discovery, identities, notedTuples, positions, links, err)
 	}
 }
 
-// This applier deliberately knows nothing about a marker setting. PostgreSQL executes the whole
-// no-argument simple query in one implicit transaction, including the fixture's own marker.
 func execGraphFixture(ctx context.Context, pool *Pool, text string) error {
 	_, err := pool.Exec(ctx, text)
 	return err
@@ -621,6 +762,53 @@ func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
 	}
 }
 
+type earlierBuildArrival struct {
+	name   string
+	arrive func(ctx context.Context, tx pgx.Tx, key string) error
+}
+
+func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
+	t.Helper()
+	const largest = math.MaxInt32 * time.Millisecond
+	giveUp, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return largest
+	}
+	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
+}
+
+func setFleetLockTimeout(ctx context.Context, t *testing.T, tx pgx.Tx) error {
+	if _, bounded := testwait.GiveUpAt(t); !bounded {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", lockTimeoutPastTheGiveUp(t).Milliseconds()))
+	return err
+}
+
+func arriveOn(ctx context.Context, t *testing.T, conn *pgxpool.Conn, arrival earlierBuildArrival, key string) error {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := setFleetLockTimeout(ctx, t, tx); err != nil {
+		return err
+	}
+	if err := arrival.arrive(ctx, tx, key); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func arrive(ctx context.Context, t *testing.T, s *Store, arrival earlierBuildArrival, key string) error {
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	return arriveOn(ctx, t, conn, arrival, key)
+}
+
 // Both legacy graph arrival triggers must take the published two-key advisory gate exclusively.
 // Only the graph protocol column is omitted: naming this build's owner lock protocol keeps the
 // owner-lock arrival triggers out of the schedule. The holder holds the gate shared, so an
@@ -629,8 +817,7 @@ func TestGraphArrivalTriggersFireAfterTheOwnerArrival(t *testing.T) {
 // must be refused at once with GX012 from graph_legacy_process_arrival, never seen waiting for the
 // gate, although its transaction's own lock_timeout (arriveOn) would let a blocking acquisition
 // wait until the shared wait gives up; the publish meanwhile stays queued. Releasing the holder
-// then admits both arrivals. The same lock observations and arrival runner as the owner-gate tests
-// are used without changing those tests or their helpers.
+// then admits both arrivals.
 func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -668,7 +855,6 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 		Granted bool
 		Blocked bool
 	}
-	// Like gateLock, read this database's exact two-key lock, not a wait event or a lock count.
 	gateOf := func(pid uint32) gateState {
 		t.Helper()
 		var gate gateState
@@ -682,8 +868,6 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 		}
 		return gate
 	}
-	// Like awaitGateWaitOrEnd: whether pid's arrival ended before it was seen waiting for the gate
-	// exclusively. The publish must be seen waiting; the registration must end without waiting.
 	waitForGate := func(pid uint32, done <-chan error, what string) (bool, error) {
 		t.Helper()
 		type outcome struct {
@@ -750,7 +934,6 @@ func TestBothArrivalTriggersTakeTheGraphArrivalGate(t *testing.T) {
 	if gate := gateOf(holderPID); gate.Mode != "ShareLock" || !gate.Granted {
 		t.Fatalf("when the registration was refused, the graph arrival gate holder has %+v, want it still held shared", gate)
 	}
-	// Read the publish's end after its gate, so a timeout between the two reads fails as well.
 	gate := gateOf(publishPID)
 	select {
 	case err := <-published:

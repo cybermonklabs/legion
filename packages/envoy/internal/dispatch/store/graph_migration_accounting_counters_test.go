@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The notices include each live server reading and its exact query for capture
-// in the verbose test log before an .out fixture is recorded.
 func accountingCounterNotice(label string) string {
 	return "do $capture$ begin raise notice '%', " + QuoteLiteral(label+" SQL: "+accountingEvidenceQuery+" PostgreSQL: ") + " || (" + accountingEvidenceQuery + "); end $capture$;"
 }
@@ -35,8 +33,14 @@ func TestTransactionEffectCounterSemanticsOnTheServerUnderTest(t *testing.T) {
 			accountingAssert(accountingCountersEqual("start"), "track_counts off still counted a heap insert") + accountingCounterNotice("counting off actual") + "set local track_counts = on;"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			db := accountingCounterStore(t, row.name)
+			if row.name == "truncate_current_level" {
+				if _, err := db.Pool.Exec(t.Context(), `alter table public.graph_tuples disable trigger backlink_mark_graph_tuples_truncate`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			body := accountingCounterNotice(row.name+" before") + row.body + accountingCounterNotice(row.name+" after")
-			accountingRun(t, accountingCounterStore(t, row.name), body, "", "")
+			accountingRun(t, db, body, "", "")
 		})
 	}
 	t.Run("on_conflict_committed_key", func(t *testing.T) {
@@ -96,7 +100,7 @@ func TestTransactionEffectCounterSemanticsOnTheServerUnderTest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer holder.Rollback(context.Background())
+		defer func() { _ = holder.Rollback(context.Background()) }()
 		const open = `select graph_tx_open('{"kind":"service","service":"counter-head-race"}', '{}', '{}', '{person}', '{absent-head-race}')`
 		if _, err := holder.Exec(ctx, open); err != nil {
 			t.Fatal(err)

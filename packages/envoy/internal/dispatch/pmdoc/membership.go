@@ -5,9 +5,6 @@ import (
 	"fmt"
 )
 
-// AdmitsChild reports whether parent can hold child in any position or count.
-// An empty parent names the document fragment. Unlike Validate, it judges only
-// membership, so concurrent edits may still break a count or ordering rule.
 func AdmitsChild(parent, child string) bool {
 	manifest := active.Load()
 	if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
@@ -58,12 +55,8 @@ func AdmitsChild(parent, child string) bool {
 	}
 }
 
-// ErrAttributeValue is also each refusal CheckAttribute makes of a typed-block attribute's value.
-// That refusal's message quotes the value, so a log names it by its refusal class instead.
 var ErrAttributeValue = errors.New("typed block attribute value outside Proof schema")
 
-// attributeValueError is CheckAttribute's refusal of a typed-block attribute's value: err, whose
-// message and chain it keeps, and also ErrAttributeValue.
 type attributeValueError struct {
 	err error
 }
@@ -74,9 +67,6 @@ func (e *attributeValueError) Is(target error) bool { return target == ErrAttrib
 
 func (e *attributeValueError) Unwrap() error { return e.err }
 
-// CheckAttribute judges one raw element attribute as decodeNodeAttrs reads it.
-// Core-node attributes, including malformed and unrecognized values, survive
-// the read; typed-block attributes must be declared and readable by the schema.
 func CheckAttribute(node, key string, value any) error {
 	if nestsPast(value, maxNodeAttrNesting) {
 		return attrNestingError("node", node, maxNodeAttrNesting, BlockValues{key: value}, nil)
@@ -104,9 +94,27 @@ func CheckAttribute(node, key string, value any) error {
 	return nil
 }
 
-// CheckMark judges a raw Y.Text format at its containing element's type, place.
-// A nil payload removes a mark and is never refused. Unknown or malformed fields
-// inside an object are carried by the read and are judged only for nesting.
+func SetOutsideBound(node, key string, value any) (float64, bool) {
+	typ, typed := typedBlock(node)
+	if !typed {
+		return 0, false
+	}
+	definition, declared := typ.Attributes.Lookup(key)
+	if !declared || definition.Kind != BlockAttributeMinutes || bridgesMinutes(Element{Kind: AttributeElement, Block: node, Name: key}) {
+		return 0, false
+	}
+	count, held := heldMinutesValue(value)
+	if !held {
+		return 0, false
+	}
+	_, settable := minutesAttributeValue(count)
+	return count, !settable
+}
+
+func SetOutsideBoundRefusal(node, key string) error {
+	return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, node, key, minutesRefusal(key))
+}
+
 func CheckMark(place, mark string, payload any) error {
 	if payload == nil {
 		return nil
@@ -118,7 +126,6 @@ func CheckMark(place, mark string, payload any) error {
 	if !AdmitsChild(place, "text") {
 		return fmt.Errorf("%w: node %q cannot contain text bearing mark %q", ErrSchema, place, typ)
 	}
-	// markAllowedInTextblock's code_block alphabet is validateNode's code_block branch's.
 	if place == "code_block" && !markAllowedInTextblock(typ, place) {
 		return fmt.Errorf("%w: node %q cannot contain mark %q", ErrSchema, place, typ)
 	}
@@ -132,8 +139,6 @@ func CheckMark(place, mark string, payload any) error {
 	return nil
 }
 
-// DepthError refuses a node deeper than the read's bound. The document is at
-// depth zero and each child stands one level below its parent.
 func DepthError(depth int) error {
 	return treeDepthError(depth)
 }

@@ -1,0 +1,6 @@
+["TestAnalyzeNamesTheStatementThatHoldsANestedFinding"]	300
+["TestAnalyzeReadsDerivedForeignEventTable"]	300
+["TestAnalyzeReadsNestedDynamicSQL"]	300
+["TestAnalyzeReadsSQLStandardRoutineBodies"]	300
+["TestAnalyzeReadsWhichSequenceACallDraws"]	300
+["TestAnalyzeSeparatesTheSafeCurrvalCall"]	300

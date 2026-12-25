@@ -18,8 +18,6 @@ func TestMigrationCloseRefusesNotesThatDoNotMatchTheCounters(t *testing.T) {
 			db := accountingStore(t)
 			var foreign int64
 			if name == "one_extra" || name == "foreign_tuple" {
-				// Same service and source_event; only the committed tuple's xmin
-				// distinguishes it from this migration's rows.
 				if err := db.Pool.QueryRow(t.Context(), `insert into graph_tuples
 					(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 					values ('block', 'foreign-note', 'title', 'value', 'foreign', now(),
@@ -28,8 +26,6 @@ func TestMigrationCloseRefusesNotesThatDoNotMatchTheCounters(t *testing.T) {
 				}
 			}
 			if name == "foreign_tuple_same_held_from_end" {
-				// Preserve foreign_tuple's distinct from-end above. This arm holds
-				// the committed tuple's from-end too, so C6 cannot mask removal of C4.
 				if err := db.Pool.QueryRow(t.Context(), `insert into graph_tuples
 					(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 					values ('block', 'accounting#0000', 'title', 'value', 'foreign', now(),
@@ -80,8 +76,6 @@ func TestMigrationCloseRefusesNotesThatDoNotMatchTheCounters(t *testing.T) {
 				case "invalid_json":
 					notes = "'[?'"
 				case "over_byte_cap":
-					// Keep the valid ids and every other invariant; only the text
-					// length exceeds the inclusive 21002-byte cap.
 					notes = "current_setting('dispatch.graph_noted_seqs') || repeat(' ', 21003 - octet_length(current_setting('dispatch.graph_noted_seqs')))"
 				}
 			}
@@ -145,8 +139,6 @@ func TestMigrationHeldCountReconcilesWithHeadUpdates(t *testing.T) {
 			case "deleted_head":
 				body = accountingOpenHeads("accounting#0000") + `delete from graph_node_heads where kind = 'block' and id = 'accounting#0000';`
 			case "large_id_without_byte_cap":
-				// Held ids have no cumulative byte cap. Keep the indexed id below
-				// PostgreSQL's index-entry limit but the whole list above 21002 bytes.
 				ids := accountingKeys(0, 30)
 				for i := range ids {
 					ids[i] += fmt.Sprintf("/%0800d", i)
@@ -187,8 +179,6 @@ func TestMigrationCloseUsesTheInsertedFloors(t *testing.T) {
 	db := accountingStore(t)
 	accountingRequireFloors(t, db)
 	body := accountingOpenHeads("accounting#0000") + accountingAppend("accounting#0000", 600)
-	// Keep the current row's forged H consistent with the actual held list. A
-	// close that trusts the changed floors would then accept both reconciliations.
 	body += `update graph_node_heads set locked_xid = pg_current_xact_id() where kind = 'block' and id = 'accounting#0000';`
 	body += `update graph_transactions set tuples_inserted_floor = tuples_inserted_floor + 600,
 		heads_updated_floor = heads_updated_floor + 1 where id = current_setting('dispatch.graph_transaction')::uuid;
@@ -199,7 +189,6 @@ func TestMigrationCloseUsesTheInsertedFloors(t *testing.T) {
 
 func TestMigrationCloseRefusesAChangedOrMissingIdentityRow(t *testing.T) {
 	t.Parallel()
-	// Every ordinary data column, including the nullable ones, has a mutation arm.
 	mutations := map[string]string{
 		"id": "gen_random_uuid()", "xid": "'1'::xid8", "opened_at": "opened_at + interval '1 second'",
 		"writer_kind": "'service'", "person_id": "'changed'", "session_id": "'changed'",
@@ -212,8 +201,6 @@ func TestMigrationCloseRefusesAChangedOrMissingIdentityRow(t *testing.T) {
 		t.Run(column, func(t *testing.T) {
 			db := accountingStore(t)
 			accountingRequireFloors(t, db)
-			// Preserve the table's existing cross-column shape checks so that the
-			// deferred close, not a CHECK constraint, is the only refusing guard.
 			set := column + " = " + expression
 			switch column {
 			case "person_id", "session_id", "session_proven":

@@ -3,7 +3,8 @@ title: Answering a question
 ---
 ## Answering a question
 
-Where the server generates text is one setting, `DISPATCH_ANSWERER` (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), and `GET /api/v1/going/capability` answers `{"model_configured": <bool>}` and nothing else, so any caller Dispatch admits learns whether a deployment can answer without learning its endpoint, its deployment name or its credential.
+The model the server answers with is the command bar's model group, the `DISPATCH_COMMAND_BAR_MODEL_*` settings (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)): an Anthropic Messages service, asked for no reasoning, whose calls carry cache marks.
+`GET /api/v1/going/capability` answers `{"model_configured": <bool>, "answer": {"configured": <bool>, "model": <id>}}`, naming the group's model so an operator compares deployments, and `GET /api/v2/settings/text-model` answers `{"model_configured": <bool>}` alone; neither names an endpoint or a credential.
 
 `POST /api/v1/going/requests` takes a question and the project to ask it of, records the run and answers `201` with it;
 the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
@@ -15,15 +16,21 @@ A run belongs to the credential that asked it, which the stream compares its rea
 no reader of such a run could ever be served it.
 
 What the model is given is what the caller may already read:
-the hits of the server's own search of that project, and each hit's own stored text, at most 2,000 runes a hit and 30,000 in one run, after which a hit is still named to the model with no body and stays something the answer may cite.
-The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at each of its searches (`goingSearch`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
-The model may search twice more through one tool, the server supplying the project, the limit and the offset so it cannot widen the search, and a fourth search is refused back to the model.
+the first 15 hits of the server's own search of that project, each named to the model by a short reference number that the server maps back to the hit's link, and each hit's passage, the text search matched, at most 1,000 runes a hit and 12,000 in one run, with an issue hit's fields (its status, assignee, open children, claim holder and pull requests, the newest 10 and how many more) apart; a hit past that budget is still named to the model with no passage and stays something the answer may cite.
+An issue the question names by key, which the project holds and the asker may read, joins those hits first.
+The run's searches read as the credential that asked: the record holds the asker as a row holds an actor, with no credential, so the run keeps the asking request's own credential and reads what it may read again at its search and at the join of a named issue (`goingSearch`, `goingNamed`, `access.Resolve`), and a run answers no item of a project that credential does not read, nor one its person lost while the run went on.
+The model is offered no tool: the run makes that one search, and one model call, a second only where the server's check refuses the first reply (`GOING_SEARCH_MAX` 1, `GOING_MODEL_CALL_MAX` 2).
 The citation rule is the server's and not the model's:
-a text frame carries plain text alone, every ASCII punctuation byte of it escaped, which closes markdown's own constructs, and every word a renderer would link on its own
+a text frame carries plain text and time links alone, every ASCII punctuation byte of its words escaped, which closes markdown's own constructs, and every word a renderer would link on its own
 — a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address
 — dropped from the answer whole, since a renderer decodes an escape before it looks for such a link;
-so an answer's links are its `item` frames and nothing else
-— a link to something the model was given raises `item` once for that thing, every other link and every image is counted in `changed`, and either way no byte of the target reaches the reader, who is written the link's own visible text unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+so an answer's links are its `item` frames and its time links, and nothing else
+— of the spans the server reads as links, an inline link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and no byte of a non-time target reaches the reader in a text frame, which keeps the visible text of a link that is not an autolink in `<…>` unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+The server reads no span as a link whose words hold a backtick, escaped or not, or a line feed that no backslash escapes, nor one still undecided when 1024 bytes from its opening are held: such a span, its target included, goes out as the answer's own text, escaped and judged word by word, and counts no change as a link.
+A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time written with a capital `T` and either `Z` or a numeric offset, names no place to go, so the server passes it on in a text frame with its markup, its words escaped and judged as every word is, and counts no change for the link itself, but in three cases.
+When a word it drops carries the link's opening or closing markup, the link loses its markup and is counted in `changed`.
+A time link inside another link's words is reduced to its words and counted in `changed`, and the other link is judged as it would be on its own.
+When the 120-word cut falls inside a time link's words, the link's words before the cut go out as plain text with none of its markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
 A run has 30 seconds, and that window belongs to the record:

@@ -24,9 +24,6 @@ func TestMigrationSavepointWritesAreRefused(t *testing.T) {
 			accountingRun(t, accountingStore(t), body, "GX004", row.function)
 		})
 		t.Run(row.name+"_rolled_back_before_close", func(t *testing.T) {
-			// The inner block is a real subtransaction. Its handler rolls back
-			// the refused attempt, including its setting changes, but not its
-			// heap-write counters. The outer close must reconcile that residue.
 			body := accountingOpenHeads("accounting#0000") + fmt.Sprintf(`do $attempt$ begin
 				begin %s exception when sqlstate 'GX004' then null; end;
 			end $attempt$;`, strings.ReplaceAll(row.operation, "select graph_tx_", "perform graph_tx_")) + accountingFinish
@@ -48,8 +45,6 @@ func TestMigrationRefusesWhenCountingIsOff(t *testing.T) {
 		{"before_close", accountingOpenHeads("accounting#0000") + accountingAppend("accounting#0000", 1) + "set local track_counts = off;" + accountingFinish, "graph_tx_close"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// A 42501 is a missing server prerequisite, not a semantic negative.
-			// accountingRun requires GX011 and never skips this row.
 			accountingRun(t, accountingStore(t), row.body, "GX011", row.function)
 		})
 	}
@@ -71,9 +66,6 @@ func TestMigrationRefusesCountersBelowTheirInsertedFloors(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			db := accountingStore(t)
 			accountingRequireFloors(t, db)
-			// The static reader forbids these statements in a migration. Here
-			// they establish a positive floor and then lower the actual counter,
-			// to isolate the runtime reset check from the list/count checks.
 			body := accountingRawTuple("'{}'", "0", "before-open")
 			body += `insert into graph_node_heads (kind, id) values ('person', 'before-open');
 				update graph_node_heads set locked_xid = pg_current_xact_id() where kind = 'person' and id = 'before-open';`
@@ -93,7 +85,7 @@ func TestOrdinaryGraphWritersPayNoMigrationAccounting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `set local track_counts = off;
 			select graph_tx_open('{"kind":"service","service":"ordinary-accounting-control"}', '{ordinary}', '{exclusive}', '{}', '{}')`); err != nil {
 			t.Fatal(err)
@@ -110,9 +102,6 @@ func TestOrdinaryGraphWritersPayNoMigrationAccounting(t *testing.T) {
 		if _, err := tx.Exec(ctx, `select graph_tx_lock_nodes($1::text[], $2::text[])`, slices.Repeat([]string{"block"}, 1001), ids); err != nil {
 			t.Fatalf("ordinary 1001-node lazy lock: %v", err)
 		}
-		// Use the existing Go write-phase API, not migration append (which is
-		// intentionally migration-only). graphstore imports store, so importing
-		// graphstore here would make a test-package cycle.
 		batch := NewWriteBatch(ctx)
 		batch.Queue("ordinary 3000-tuple bulk write", `insert into graph_tuples
 			(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
@@ -140,7 +129,7 @@ func TestOrdinaryGraphWritersPayNoMigrationAccounting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(t.Context())
+		defer func() { _ = tx.Rollback(t.Context()) }()
 		if _, err := tx.Exec(t.Context(), `select graph_tx_open('{"kind":"service","service":"ordinary-probe"}', '{}', '{}', '{}', '{}')`); err != nil {
 			t.Fatal(err)
 		}
@@ -208,6 +197,19 @@ func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 		noCarry := errors.New("backend flushed the prior transaction before the runner sampled it")
 		var beforeT, beforeH int64
 		var backend uint32
+		db.beforeMigrationTransaction = func(ctx context.Context, conn *pgx.Conn) error {
+			backend = conn.PgConn().PID()
+			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+				return err
+			}
+			_, err := conn.Exec(ctx, `begin;
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				select 'person', 'carried', 'title', 'value', i::text, now(), '{}', 0 from generate_series(1,900) i;
+				insert into graph_node_heads (kind, id) select 'person', 'carried-' || i from generate_series(1,900) i on conflict do nothing;
+				update graph_node_heads set locked_xid = pg_current_xact_id() where kind = 'person' and id like 'carried-%';
+				commit;`)
+			return err
+		}
 		db.beforeMigrationStatement = func(ctx context.Context, _ pgmigrate.Migration, conn *pgx.Conn) error {
 			if backend != conn.PgConn().PID() {
 				return fmt.Errorf("carry-over changed backend: prime=%d runner=%d", backend, conn.PgConn().PID())
@@ -227,20 +229,7 @@ func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 			return accountingEvidence(t, ctx, conn, "100/100 migration after committed 900/900")
 		}
 		body := accountingOpenHeads(accountingKeys(0, 100)...) + accountingAppend("accounting#0000", 100) + accountingFinish
-		// No wall-clock assertion: if the backend flushes during scheduling, prime
-		// it again. Only an attempt whose pre-sample actually has carry-over counts.
 		testwait.Until(t, "committed 900/900 carry-over on the runner's one connection", func() (string, bool) {
-			if err := db.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Pool.Exec(ctx, `begin;
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				select 'person', 'carried', 'title', 'value', i::text, now(), '{}', 0 from generate_series(1,900) i;
-				insert into graph_node_heads (kind, id) select 'person', 'carried-' || i from generate_series(1,900) i on conflict do nothing;
-				update graph_node_heads set locked_xid = pg_current_xact_id() where kind = 'person' and id like 'carried-%';
-				commit;`); err != nil {
-				t.Fatal(err)
-			}
 			err := db.MigrateSet(ctx, accountingSet(t, body))
 			if errors.Is(err, noCarry) {
 				return fmt.Sprintf("pre-sample=(%d,%d)", beforeT, beforeH), false
@@ -275,7 +264,7 @@ func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer holder.Rollback(context.Background())
+			defer func() { _ = holder.Rollback(context.Background()) }()
 			if _, err := holder.Exec(ctx, `update accounting_retry_blocker set value = value + 1 where id = 1`); err != nil {
 				t.Fatal(err)
 			}
@@ -320,8 +309,6 @@ func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 				}
 			}()
 			pid := testwait.Receive(t, "the runner's first accounting attempt to start", started)
-			// The fake pause is armed only after the real lock timeout rolled back
-			// the attempt. Read the actual waiting backend whenever it is still queued.
 			const lockQuery = `select exists (select from pg_locks where pid = $1 and not granted
 				and $2::integer = any(pg_blocking_pids(pid)))`
 			testwait.Until(t, "the accounting runner's rollback and retry pause", func() (bool, bool) {
@@ -353,8 +340,6 @@ func TestMigrationCarryOverDoesNotRefuse(t *testing.T) {
 				t.Fatalf("runner made %d accounting attempts, want one rollback and one retry", attempts)
 			}
 			if errors.Is(err, noCarry) {
-				// Scheduling may let the backend flush between attempts. Repeat
-				// the schedule, never count an unobserved carry-over as a pass.
 				return fmt.Sprintf("flushed pre-sample=(%d,%d)", beforeT, beforeH), false
 			}
 			if err != nil {

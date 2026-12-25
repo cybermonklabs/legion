@@ -18,14 +18,6 @@ import (
 
 func init() { refs.SeedStoreThroughItsWriters = seedStoreThroughItsWriters }
 
-// seedStoreThroughItsWriters writes the rows that address the people and agents of a running
-// deployment - a comment a person wrote, a comment a session wrote and an issue routed to a
-// role - and then runs the writer that states the store from such rows, graphcensus's backfill:
-// the person, the session, the role and the role's page are each a node that writer makes from
-// one of those rows, as it makes them for a database written before the store existed. Then it
-// writes what a person reasoning about that issue writes (seedReasoning) and one run of the
-// command bar that person asked (seedRun). No kind is named here; which kinds the store then
-// holds is what the census reads from graph_nodes.
 func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -48,12 +40,6 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 	seedRun(t, ctx, database)
 }
 
-// seedRun records one run of the command bar alice asked, as a going_requests row, and states it
-// in the store through the writer that states a run from its row (graphstore.WriteRun): the
-// interaction node, its words and its authored_by, in the shape the going POST writes them, since
-// both write graphstore.InteractionFacts through graphstore.Write. The POST's own writer is a
-// method of api's server, which imports this package, so this external test package takes the
-// store write it wraps, from the row as a release before this one leaves it.
 func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	var id string
@@ -79,12 +65,6 @@ func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	}
 }
 
-// seedReasoning writes, under the census issue, a pre-mortem lens with one finding and one risk,
-// and a constraint, as the reasoning write of api states them (writeReasoningNodes): each node
-// through the store's own writer (graphstore.Write), with its part_of tuple to what it stands
-// under, the lens's has_kind and the finding's text, in one transaction. That write is api's,
-// which imports this package, so this external test package states the same nodes and tuples
-// through the store write it wraps.
 func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	const (

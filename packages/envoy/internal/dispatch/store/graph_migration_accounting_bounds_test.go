@@ -29,8 +29,6 @@ func accountingGuardRows() []accountingGuardRow {
 			from graph_node_heads where locked_xid = pg_current_xact_id()), true);`
 	return []accountingGuardRow{
 		{"T_boundary_1000_H_1", "budget", one + appendThousand + accountingExpectedEffects(1000, 1) + accountingFinish, "", ""},
-		// Both calls are below 1,000. Neither a per-call guard nor the H budget
-		// can refuse this fault arm; together the two T guards are its only refusal.
 		{"T_cumulative_600_plus_401_H_1", "budget", one + accountingAppend("accounting#0000", 600) + accountingAppend("accounting#0000", 401) + accountingFinish, "GX007", "graph_tx_append_tuples"},
 		{"T_close_only_1001_H_1", "budget", one + appendThousand + accountingRawTuple(accountingOwnWho(), "0", "accounting#0000") + accountingNoteAllOwnTuples() + accountingFinish, "GX007", "graph_tx_close"},
 		{"H_boundary_1000_T_1", "budget", heads + appendOne + accountingExpectedEffects(1, 1000) + accountingFinish, "", ""},
@@ -50,8 +48,6 @@ func accountingGuardRows() []accountingGuardRow {
 
 func TestMigrationAccountingGuardInventory(t *testing.T) {
 	t.Parallel()
-	// These names are independent of the fixture table. Adding or losing a guard
-	// requires an explicit decision about its boundary and isolated fault arm.
 	want := map[string]string{
 		"T_boundary_1000_H_1":                  "budget",
 		"T_cumulative_600_plus_401_H_1":        "budget",
@@ -131,7 +127,6 @@ func TestMigrationCumulativeBoundIgnoresTheNoteList(t *testing.T) {
 			body := accountingOpenHeads("accounting#0000") + accountingAppend("accounting#0000", 600) + rewrite
 			body += accountingCounterNotice("before the second 600-tuple append, notes " + notes)
 			body += accountingAppend("accounting#0000", 600) + accountingFinish
-			// Rewriting the transport must not reset the actual insertion budget.
 			accountingRun(t, db, body, "GX007", "graph_tx_append_tuples")
 		})
 	}

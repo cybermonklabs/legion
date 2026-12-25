@@ -8,10 +8,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// The graph arrival protocol's named objects beside the protocol tables and the graph_tx_*
-// functions (migration 20261217103958_graph_transaction_arrivals, and the foundation's commit
-// position sequence): the arrival functions and triggers, the protocol column each arriving table
-// advertises, and the sequence that allocates commit positions.
 var (
 	graphArrivalFunctions = []string{"graph_legacy_build_arrival", "graph_legacy_process_arrival"}
 	graphArrivalTriggers  = []string{"dashboard_builds_z_graph_legacy_arrival", "server_processes_z_graph_legacy_arrival"}
@@ -23,13 +19,6 @@ const (
 	graphPositionSequence = "graph_commit_position_seq"
 )
 
-// graphArrivalObjectChange names the graph arrival object m replaces, alters, renames, disables or
-// removes, "" where it changes none: CREATE OR REPLACE, ALTER, DROP, RENAME, SET SCHEMA or OWNER TO
-// of an arrival function; CREATE OR REPLACE, DROP, RENAME or DISABLE of an arrival trigger, or
-// ENABLE or DISABLE of all or every user trigger of an arriving table; ALTER, DROP or RENAME of the
-// protocol column; and ALTER, DROP, RENAME of the position sequence, or setval or nextval of it
-// outside an approved protocol body (protocolBody). A plain CREATE of an object that exists, which
-// only the migration that creates it can run, changes nothing.
 func graphArrivalObjectChange(m protoreflect.Message, protocolBody bool) string {
 	last := func(parts []string) string {
 		if len(parts) == 0 {
@@ -143,8 +132,6 @@ func graphArrivalObjectChange(m protoreflect.Message, protocolBody bool) string 
 	return ""
 }
 
-// graphMentionsSequence says whether a string anywhere in m names the position sequence, as a
-// setval or nextval argument does, bare or schema-qualified, cast to regclass or not.
 func graphMentionsSequence(m protoreflect.Message) bool {
 	found := false
 	walk(m, func(message protoreflect.Message) {
@@ -158,10 +145,6 @@ func graphMentionsSequence(m protoreflect.Message) bool {
 	return found
 }
 
-// usageGrant says whether a GRANT on a schema grants USAGE alone: it adds access, and takes none
-// from the migration file helper, and it lets no other role create an object under the helper's
-// names, as CREATE would. A REVOKE, a grant of ALL (no privilege named) and a grant that names
-// CREATE are no usage grant.
 func usageGrant(n *pg_query.GrantStmt) bool {
 	if !n.GetIsGrant() || len(n.GetPrivileges()) == 0 {
 		return false

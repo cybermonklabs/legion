@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The project, the issue and the nodes the pointer rules are tried over. The lenses are named
-// after the kind each holds; the kindless one holds none, for the race of two writes over it.
 const (
 	pointerProject = "PTR"
 	pointerIssue   = "PTR-1"
@@ -41,14 +39,6 @@ var (
 	pointerWho = model.Actor{Kind: "user", ID: "alice"}
 )
 
-// pointerFixture is the store the rules are tried over: one issue's spec holding a requirement,
-// a check and a paragraph block, each with the document_blocks row its type is read off, and a
-// second check whose row names no node (legacyCheck), as a row written before the store's
-// backfill or by a pod of the previous release leaves node_kind and node_address null; the three
-// lens kinds, a lens of each kind (two pre-mortems, one of which nothing hangs under), a lens of
-// no kind, two risks and a constraint. The lenses are invoked on the spec in one write, in the
-// order lensPreMortem, lensPreMortemBare, lensInversion, lensTradeOff and lensKindless, which is
-// the order of their part_of tuples.
 type pointerFixture struct {
 	database                                   *store.Store
 	requirement, check, paragraph, legacyCheck string
@@ -103,8 +93,6 @@ func newPointerFixture(t *testing.T) pointerFixture {
 	for _, block := range []string{fixture.requirement, fixture.check, fixture.paragraph} {
 		nodes = append(nodes, pointerNode(blockKind, block))
 	}
-	// Each lens and its one kind, written as the lens route writes them: has_kind from a lens to
-	// a lens_kind, one at a time, is the rule's own case.
 	writeInOneTransaction(t, ctx, database.Pool, nodes, tuples, "the nodes the pointer rules are tried over")
 	for _, block := range []struct{ id, blockID, blockType string }{
 		{fixture.requirement, "req", blockTypeRequirement},
@@ -122,8 +110,6 @@ func newPointerFixture(t *testing.T) pointerFixture {
 	return fixture
 }
 
-// pointerSpec makes issue, number number of project, titled title, holding a spec, and answers the
-// id and the ref_key of that spec.
 func pointerSpec(t *testing.T, ctx context.Context, database *store.Store, project, issue string, number int, title string) (artifact, refKey string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `
@@ -142,8 +128,6 @@ func pointerSpec(t *testing.T, ctx context.Context, database *store.Store, proje
 	return artifact, refKey
 }
 
-// pointerBlockRow writes the document_blocks row of the block blockID of the document artifact, of
-// type blockType, naming its node id, which the store holds already: the row's foreign key names it.
 func pointerBlockRow(t *testing.T, ctx context.Context, database *store.Store, artifact, blockID, id, blockType string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `
@@ -154,20 +138,6 @@ func pointerBlockRow(t *testing.T, ctx context.Context, database *store.Store, a
 	}
 }
 
-// TestTheStoreHoldsEachPointerToItsTypeRule holds every write of the store to the type rules of
-// the pointer tuples and of a risk's place (spec requirement r-constraint-risk,
-// pointerRules): each rule takes the kinds it allows, and refuses every other far end and near
-// end with ErrInvalidPointer, as an InvalidPointerError naming the tuple kind, its far end's kind
-// and the kinds the rule allows - with no statement of the write failing, so the transaction of a
-// refused write still runs one, and once its caller abandons it the log holds no tuple more than
-// it held (abandonRefusedWrite). A block's type is read off its document_blocks row whether or
-// not that row names its node yet. A second has_kind of a lens is ErrLensKindAsserted. Write
-// (QueueWrite) and Caused (QueueCaused) each hold the rule, Caused as well after PlanUncaused and
-// QueueNodes, and WriteArms refuses a ruled tuple it cannot check. A retarget of a lens's kind
-// appends a retraction and an assertion and touches no part_of tuple; a retarget of a
-// pre-mortem's away from pre-mortem is ErrLensKindKept in one body whether a risk hangs under it
-// or not, and a retarget to pre-mortem is taken. Two writes asserting a kind of one kindless lens
-// queue at the lens's row, and the second is refused.
 func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 	fixture := newPointerFixture(t)
 	database := fixture.database
@@ -188,8 +158,6 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 			writeInOneTransaction(t, ctx, database.Pool, nil, []Tuple{accepted.tuple}, accepted.name)
 			requireHolds(t, ctx, database, accepted.tuple)
 		}
-		// A pre-mortem and a risk under it in one write, the risk's place stated before the
-		// lens's kind: the place is read against the kind the whole write leaves the lens.
 		lens, risk := "lens-written-with-its-risk", "risk-written-with-its-lens"
 		place := pointerTuple(KindRisk, risk, TuplePartOf, KindLens, lens)
 		writeInOneTransaction(t, ctx, database.Pool,
@@ -201,13 +169,6 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 
 	t.Run("each refusal, through every append path", func(t *testing.T) {
 		hasKindAtAConstraint := pointerTuple(KindLens, lensTradeOff, TupleHasKind, KindConstraint, constraintHeld)
-		// What a refusal names besides its tuple's kind, part by part (pointerNames): in its near
-		// end and in its far end the kind of that end, and in its rule the kinds the rule allows -
-		// a lens and a lens_kind for has_kind, a requirement, a lens_kind and a constraint for
-		// constrained_by, a risk and a check for prevented_by, a risk, a lens and the pre-mortem
-		// kind for a risk's part_of. These are the has_kind from a lens at a constraint's, the
-		// constrained_by from a paragraph's, and the part_of from a risk at a lens of kind
-		// inversion's, which names that kind in its far end.
 		var (
 			hasKindRule      = []string{KindLens, KindLensKind}
 			constrainedRule  = []string{blockTypeRequirement, KindLensKind, KindConstraint}
@@ -217,16 +178,12 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				rule: []string{KindRisk, KindLens, LensKindPreMortem}}
 		)
 		for _, refused := range []struct {
-			name  string
-			write func(context.Context, pgx.Tx) error
-			// kind is the refused tuple's kind, and names what each part of the refusal names
-			// besides it.
-			kind  string
-			names pointerNames
-			// retracted marks the retraction of a lens's has_kind with none asserted in its place.
+			name      string
+			write     func(context.Context, pgx.Tx) error
+			kind      string
+			names     pointerNames
 			retracted bool
-			// sentinel is the refusal the write answers when it is not an InvalidPointerError.
-			sentinel error
+			sentinel  error
 		}{
 			{name: "Write, has_kind at a node that is no lens_kind",
 				write: tuplesOnly(hasKindAtAConstraint), kind: TupleHasKind, names: hasKindNames},
@@ -287,8 +244,6 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				} else if refusal := requirePointerRefused(t, err, refused.kind, refused.names); refusal.Retracted != refused.retracted {
 					t.Errorf("the refusal %q is a retraction's %t, want %t", refusal.Error(), refusal.Retracted, refused.retracted)
 				}
-				// The refused write's transaction is abandoned, as its caller abandons it, and
-				// holds no tuple the refused write stated (abandonRefusedWrite).
 				abandonRefusedWrite(t, ctx, tx)
 				if after := countTuples(t, ctx, database); after != before {
 					t.Errorf("the log holds %d tuples after the refused write, %d before it", after, before)
@@ -325,7 +280,6 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 			if _, _, _, err := WriteArmsUncaused(new(store.WriteBatch), 1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
 				t.Errorf("WriteArmsUncaused of a risk's part_of claim = %v, want errPointerInArms", err)
 			}
-			// A part_of out of any node but a risk is a place no rule holds.
 			page := Claim{
 				FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
@@ -435,14 +389,6 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 	})
 }
 
-// TestTheArmsRefuseEveryPartOfOutOfALens: a lens's part_of is appended only through QueueWrite or
-// QueueCaused, whose write records the row of the document it places the lens on
-// (queueLensArtifactIDs), so the arms of a spliced write refuse it (refusePointersInArms): WriteArms
-// of a part_of tuple out of a lens at a document, WriteArms of one at a document block, and
-// WriteArmsUncaused of a part_of claim out of a lens at a document each answer errPointerInArms,
-// naming the tuple's kind, part_of, and the kind it goes out of, lens, and build no arm. WriteArms
-// of a page's part_of claim at a role is still taken. Each that does not hold fails naming the
-// call, what it was given and the kind of the far end.
 func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 	const lens = "lens-placed-in-arms"
 	document, block := "PTR-1/notes-md", "PTR-1/notes-md#paragraph"
@@ -486,13 +432,6 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 	}
 }
 
-// TestTheStoreHoldsARisksCheckToTheRisksProject holds a risk's prevented_by to a check of the
-// risk's own project (spec requirement r-constraint-risk, pointerRules' ownProject): a
-// check of another issue of that project is taken, as the pre-mortem conversion writes one, and a
-// check of another project is refused, before anything is appended, with an InvalidPointerError
-// naming both projects and the check - through Write, through a write that makes its risk, and
-// through Retarget, which leaves the pointer where it was. NamedAt names that check by the address
-// a route read it at, and names no other far end and no other refusal.
 func TestTheStoreHoldsARisksCheckToTheRisksProject(t *testing.T) {
 	fixture := newPointerFixture(t)
 	database := fixture.database
@@ -523,8 +462,6 @@ func TestTheStoreHoldsARisksCheckToTheRisksProject(t *testing.T) {
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			// The refusal names both projects, which tell it from the refusal of a retired
-			// document's check.
 			requireCheckRefused(t, ctx, database, write.write, foreign, address, ownProjects, before, []string{pointerProject}, []string{"FAR"})
 		})
 	}
@@ -545,18 +482,6 @@ func TestTheStoreHoldsARisksCheckToTheRisksProject(t *testing.T) {
 	}
 }
 
-// TestTheStoreHoldsATriggerToALensInvokedBefore holds a lens's triggered_by to a lens invoked
-// before it (spec requirement r-lens-trigger, pointerRules' earlier), in the order the
-// lens read answers: the seq of each lens's first part_of (InvokedSeqSQL). The fixture invokes its
-// lenses in one write, the pre-mortem, the bare pre-mortem, the inversion, the trade-off analysis
-// and the kindless lens, in that order. A trigger of an earlier lens is taken, through Write and
-// through a write that invokes the lens it goes out of, whose own part_of puts it after every lens
-// the store holds; two lenses one write invokes stand in the order of their part_of tuples there. A
-// trigger of a lens invoked later, and a retarget at one or at the lens itself, are refused before
-// anything is appended, with an InvalidPointerError naming both lenses, and a retarget leaves the
-// pointer where it was. A lens moved to another parent, which appends a later part_of, keeps its
-// place in the order. NamedAt names each lens by the address a route read it at, and the one lens
-// of a self-trigger twice.
 func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 	fixture := newPointerFixture(t)
 	database := fixture.database
@@ -579,8 +504,6 @@ func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 		pointerTuple(KindLens, first, TuplePartOf, KindArtifact, spec), pointerTuple(KindLens, second, TuplePartOf, KindArtifact, spec), pair,
 	}, "two lenses invoked in one write, the second triggered by the first")
 	requireHolds(t, ctx, database, pair)
-	// The inversion moves under the issue: its newest part_of is later than the trade-off
-	// analysis's, and its first is not.
 	writeInOneTransaction(t, ctx, database.Pool, nil, []Tuple{
 		retracted(pointerTuple(KindLens, lensInversion, TuplePartOf, KindArtifact, spec)),
 		pointerTuple(KindLens, lensInversion, TuplePartOf, KindIssue, pointerIssue),
@@ -626,8 +549,6 @@ func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 			if ok && refused.to != refused.near {
 				named, ok = named.NamedAt(KindLens, refused.to, addressOf(refused.to))
 			}
-			// Named at both lenses' addresses, the refusal names each lens by its address, in the
-			// end it is, and neither lens by its id.
 			if !ok || graphstoretest.NamesAsAWord(named.Error(), refused.near) || graphstoretest.NamesAsAWord(named.Error(), refused.to) {
 				t.Errorf("the refusal named at both lenses' addresses reads %v (named %t), want it named, and naming neither lens by its id", named, ok)
 			} else {
@@ -653,13 +574,6 @@ func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 	}
 }
 
-// TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired holds a risk's prevented_by to a check
-// of a document that is not retired (spec requirement r-constraint-risk, pointerRules'
-// unretired): a check of a retired document, whose checks nobody runs, is refused before anything
-// is appended, with an InvalidPointerError naming the check and its document as retired, through
-// Write, through a write that makes its risk, and through Retarget, which leaves the pointer where
-// it was. The document_blocks row of the retired document's check stays, so its type is read all
-// the same. NamedAt names the check by the address a route read it at, and names no other far end.
 func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 	fixture := newPointerFixture(t)
 	database := fixture.database
@@ -668,8 +582,6 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 	standing := pointerTuple(KindRisk, riskAstray, TuplePreventedBy, blockKind, check)
 	writeInOneTransaction(t, ctx, database.Pool, nil, []Tuple{standing}, "a risk prevented by the check before its document is retired")
 	requireHolds(t, ctx, database, standing)
-	// The document retired as docs.RetireDocument retires it, its artifact_retirements row written
-	// and its role cleared; the retirement's own retraction of the tuple above is docs'.
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, artifact); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
@@ -699,8 +611,6 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			// The refusal names its check's document as retired, which tells it from the refusal of
-			// a check of another project.
 			requireCheckRefused(t, ctx, database, write.write, check, address, fixture.check, before, nil, []string{"retired"})
 		})
 	}
@@ -708,14 +618,10 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 	requireHolds(t, ctx, database, held)
 }
 
-// tuplesOnly is a write of tuples alone, through Write.
 func tuplesOnly(tuples ...Tuple) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error { return Write(ctx, tx, nil, tuples) }
 }
 
-// checkOf makes issue number number of project, whose spec holds the check block chk with the
-// document_blocks row its type is read off, and answers the spec's id and the check's: a project
-// other than pointerProject is made first.
 func checkOf(t *testing.T, ctx context.Context, database *store.Store, project string, number int) (artifact, check string) {
 	t.Helper()
 	if project != pointerProject {
@@ -733,12 +639,6 @@ func checkOf(t *testing.T, ctx context.Context, database *store.Store, project s
 	return artifact, node.ID
 }
 
-// requireCheckRefused runs write in a transaction of its own and fails unless the store refuses
-// it before anything is appended: an InvalidPointerError of a prevented_by tuple whose near end
-// names each of near and whose far end names the check block check and each of far, which NamedAt
-// names at address, its far end naming the check there by that address and each of far, its near
-// end each of near, and the refusal naming the check by its id no more, and naming no other far
-// end, other, there; and the log holding before tuples once the write is rolled back.
 func requireCheckRefused(t *testing.T, ctx context.Context, database *store.Store, write func(context.Context, pgx.Tx) error,
 	check, address, other string, before int, near, far []string) {
 	t.Helper()
@@ -765,12 +665,6 @@ func requireCheckRefused(t *testing.T, ctx context.Context, database *store.Stor
 	}
 }
 
-// abandonRefusedWrite is what the caller of a refused write does with its transaction. A refusal
-// that reads the store is the callback of a statement of the write phase, whose later statements
-// - the write's append among them - have run by the time Send reads it, so the caller ends the
-// transaction rather than commit it; a refusal decided in Go sends nothing. Either is no failed
-// statement: a statement that failed would have aborted the transaction, which then runs nothing
-// more, so the transaction still runs one before it is rolled back.
 func abandonRefusedWrite(t *testing.T, ctx context.Context, tx pgx.Tx) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, `select 1`); err != nil {
@@ -786,22 +680,12 @@ func retracted(tuple Tuple) Tuple {
 	return tuple
 }
 
-// pointerNames is what a test holds each part of a refusal of a pointer to name, each a word of its
-// own (graphstoretest.NamesAsAWord): from its near end (InvalidPointerError.From), to its far end
-// (To), and rule what its rule lets through (Rule). A part is asked for no name it does not carry.
 type pointerNames struct{ from, to, rule []string }
 
-// triggerNames is what the refusal of a triggered_by from the lens near at the lens far names:
-// near in its near end and far in its far end, each beside the kind lens, and that kind in its
-// rule. A lens that triggers itself is named in both ends.
 func triggerNames(near, far string) pointerNames {
 	return pointerNames{from: []string{KindLens, near}, to: []string{KindLens, far}, rule: []string{KindLens}}
 }
 
-// requirePointerRefused fails unless err is the store's refusal of a pointer at a node its rule
-// does not allow: the sentinel a route answers 400 INVALID_POINTER for, as the typed refusal of a
-// tuple of kind each of whose parts names what names holds it to (requireNamedByRole). It answers
-// that refusal.
 func requirePointerRefused(t *testing.T, err error, kind string, names pointerNames) *InvalidPointerError {
 	t.Helper()
 	if !errors.Is(err, ErrInvalidPointer) {
@@ -818,10 +702,6 @@ func requirePointerRefused(t *testing.T, err error, kind string, names pointerNa
 	return refusal
 }
 
-// requireNamedByRole fails unless the near end of refusal names each of names.from, its far end
-// each of names.to and its rule each of names.rule, naming each part that does not: a refusal that
-// names its far end where its near end belongs names both, so only each part read on its own
-// tells it from one that names each where it belongs.
 func requireNamedByRole(t *testing.T, refusal *InvalidPointerError, names pointerNames) {
 	t.Helper()
 	for _, part := range []struct {
@@ -838,8 +718,6 @@ func requireNamedByRole(t *testing.T, refusal *InvalidPointerError, names pointe
 	}
 }
 
-// requireAlreadyAsserted fails unless err is want, which a route answers 409
-// POINTER_ALREADY_ASSERTED for.
 func requireAlreadyAsserted(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, ErrPointerAlreadyAsserted) || !errors.Is(err, want) {
@@ -847,7 +725,6 @@ func requireAlreadyAsserted(t *testing.T, err, want error) {
 	}
 }
 
-// requireHolds fails unless the store holds tuple asserted now.
 func requireHolds(t *testing.T, ctx context.Context, database *store.Store, tuple Tuple) {
 	t.Helper()
 	held, err := CurrentOut(ctx, database.Pool, tuple.FromKind, tuple.FromID, []string{tuple.Kind})
@@ -859,7 +736,6 @@ func requireHolds(t *testing.T, ctx context.Context, database *store.Store, tupl
 	}
 }
 
-// requireKinds fails unless the lens holds exactly the one kind.
 func requireKinds(t *testing.T, ctx context.Context, database *store.Store, lens, kind string) {
 	t.Helper()
 	held, err := CurrentOut(ctx, database.Pool, KindLens, lens, []string{TupleHasKind})

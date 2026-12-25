@@ -1,52 +1,3 @@
-// Package storewriters holds the register of the writers of the graph store's tables,
-// graph_nodes and graph_tuples: every function of a non-test file of the module that names one of
-// graphstore's writers (graphstoretest.WriteFunctions), called or passed on as a value, is a site
-// graphstoretest.StoreWriteCallSites lists (internal/dispatch/graphstore/graphstoretest/sites.go),
-// each listed site still names one, each names beside it a test of a package that declares it, no
-// non-test file outside the packages graphstore and graphseedtest writes those tables with a
-// statement of its own, and each writer that takes a prior node row lock
-// (graphstoretest.PlanBeforeWrite) calls what registers its graph transaction's plan before what
-// locks or writes.
-//
-// A writer of the store takes the lock order written on api/inbox_read.go's
-// markInboxReadThreads, and a test of its own package proves it: the test the register names beside
-// the site runs the site's real code and holds each step in another transaction to read where the
-// write waits. A site the register does not list has had nobody prove its steps; a listed site that
-// names no writer any more keeps the register from naming the writers there are; a site whose
-// driver names no test is one whose lock steps no test drives. graphstore is the one place
-// that writes those tables, so a statement elsewhere that writes them moves behind its writers.
-// graphseedtest, which no deployment builds, seeds for other packages' tests the rows those
-// writers refuse, so its statements write them too; a package below graphstore's directory other
-// than graphseedtest is held to the rule like any other.
-//
-// The rule reads the source as it is written. A writer is named through the name a file imports
-// graphstore under (a selector whose left side is that name), or bare in a file of graphstore's own
-// directory or a file that dot-imports it; the name after a dot is a field or a method of something
-// else, never the store's function, and a comment that names a writer is no call. A site is a
-// file, from internal/dispatch where it lives under it and from the module otherwise, a '#', and
-// the function's own name, or "package-level declaration" for anything outside a function. A
-// statement is read as package sqltext folds it, in any case, over any whitespace, and under the
-// schema's name as well as bare.
-//
-// A driver is "<package dir>#<TestName>": the package's directory, named as a site's file is, and
-// a test that a _test.go file of it, built with no build tag, declares as a function, not a
-// method. It is judged in the pass that holds the package's internal test files, which reads those
-// files and each test file the run's tags leave out, whichever a build with no tag selects; an
-// external test package's file is read only where the package has no internal test file. A
-// malformed driver is reported at its entry in graphstoretest's pass; a stale entry by the pass of
-// the site's package, at the function's declaration, at its file's package clause where the
-// function is gone, and at the package clause of the package's first file where the file is gone;
-// and a driver whose test is missing at the package clause of the first test file of its package.
-// This package's TestEveryEntryNamesAFileOfTheModule reports an entry whose file or package
-// directory is gone too, so an entry of a package that is gone is reported.
-//
-// The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
-// and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
-// change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as the Bazel test
-// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
-//
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package storewriters
 
 import (
@@ -73,11 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each site of a non-test file that names a writer of the graph store and the
-// register does not list, each listed site that names none, each driver that names no test its
-// package declares, each statement of a non-test file outside graphstore and graphseedtest that
-// writes the store's tables, and each prior-lock writer that does not register its plan before
-// it writes.
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
 	Doc:      "reports a function of a non-test file that names a writer of graphstore and graphstoretest.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, a statement of a non-test file outside internal/dispatch/graphstore and internal/dispatch/graphstore/graphseedtest that writes graph_nodes or graph_tuples, and a site of graphstoretest.PlanBeforeWrite that does not call its plan's call before its write's",
@@ -86,40 +32,24 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the prefix of every import path of this module.
-	module = report.ModulePath + "/"
-	// graphstoreImportPath is the path a file outside the store's package names it by, and
-	// graphstoreDirectory its directory within the module, where its writers are named bare.
-	graphstoreImportPath = module + "internal/dispatch/graphstore"
-	graphstoreDirectory  = "internal/dispatch/graphstore"
-	// graphseedtestDirectory is the one package besides the store's own whose statements write
-	// its tables: it seeds for other packages' tests the rows the store's writers refuse.
+	module                 = report.ModulePath + "/"
+	graphstoreImportPath   = module + "internal/dispatch/graphstore"
+	graphstoreDirectory    = "internal/dispatch/graphstore"
 	graphseedtestDirectory = graphstoreDirectory + "/graphseedtest"
-	// dispatchPrefix is the prefix a site's file and a driver's directory drop.
-	dispatchPrefix = "internal/dispatch/"
-	// registerPackage holds the register, and census is its variable.
-	registerPackage = module + "internal/dispatch/graphstore/graphstoretest"
-	census          = "storeWriteCallSites"
-	// packageLevel names a site outside any function.
-	packageLevel = "package-level declaration"
+	dispatchPrefix         = "internal/dispatch/"
+	registerPackage        = module + "internal/dispatch/graphstore/graphstoretest"
+	census                 = "storeWriteCallSites"
+	packageLevel           = "package-level declaration"
 )
 
-// CallSites is the register of the store's writers, each site with its driver, read once.
 var CallSites = graphstoretest.StoreWriteCallSites()
 
-// writeFunctions are the writers of the store a site names.
 var writeFunctions = graphstoretest.WriteFunctions()
 
-// rawStoreWrite matches a statement that writes graph_nodes or graph_tuples itself: an insert, an
-// update or a delete, over any whitespace, and under the schema's name as well as bare. Its words
-// are apart by \s+, so this source folds to no such statement.
 var rawStoreWrite = regexp.MustCompile(`(?is)\b(?:insert\s+into|update|delete\s+from)\s+(?:public\s*\.\s*)?graph_(?:nodes|tuples)\b`)
 
-// lockStepDriver is a driver as the register names one: a package's directory, a '#', and the name
-// of a test.
 var lockStepDriver = regexp.MustCompile(`^([a-z0-9][a-z0-9_./-]*)#(Test\w*)$`)
 
-// named is one name of a writer a site holds: where, and how a message shows it.
 type named struct {
 	at   token.Pos
 	text string
@@ -155,9 +85,6 @@ func run(pass *analysis.Pass) (any, error) {
 		if directory := path.Dir(site.Path); directory == graphstoreDirectory || directory == graphseedtestDirectory {
 			continue
 		}
-		// The file's statements come in the order of its declarations, each inside the one that
-		// holds it, so a declaration's statements are the run that starts where the previous
-		// declaration's ended and ends before its own end.
 		statements, next := file.Statements(), 0
 		for _, declaration := range file.Syntax.Decls {
 			first := next
@@ -168,8 +95,6 @@ func run(pass *analysis.Pass) (any, error) {
 			var writes []string
 			at := token.NoPos
 			for _, statement := range statements[first:next] {
-				// A declared name is no statement of its own: its value is, read where it is
-				// written.
 				if name, ok := statement.Expr.(*ast.Ident); ok && pass.TypesInfo.Defs[name] != nil {
 					continue
 				}
@@ -261,15 +186,11 @@ func judgePlanOrder(pass *analysis.Pass, directory string, files map[string]*ast
 	}
 }
 
-// writerName is one name of a writer of the store in a site.
 type writerName struct {
 	site  string
 	named named
 }
 
-// writerSites is every name of a writer of the store in file, at relative within the module, each
-// with its site. In the store's own package the writers are named bare; anywhere else through the
-// name the file imports graphstore under, or bare where the file dot-imports it.
 func writerSites(pass *analysis.Pass, relative string, file *ast.File) []writerName {
 	bare := path.Dir(relative) == graphstoreDirectory && file.Name.Name == "graphstore"
 	qualifier := ""
@@ -312,8 +233,6 @@ func writerSites(pass *analysis.Pass, relative string, file *ast.File) []writerN
 					record(node.Sel)
 					return false
 				}
-				// The name after a dot is a field or a method of something else, never the
-				// store's own function, so only the expression before it is read on.
 				ast.Inspect(node.X, visit)
 				return false
 			case *ast.Ident:
@@ -328,8 +247,6 @@ func writerSites(pass *analysis.Pass, relative string, file *ast.File) []writerN
 	return names
 }
 
-// declarationName is the name a site gives declaration: a function's or a method's own name, or
-// packageLevel.
 func declarationName(declaration ast.Decl) string {
 	if function, ok := declaration.(*ast.FuncDecl); ok {
 		return function.Name.Name
@@ -337,14 +254,10 @@ func declarationName(declaration ast.Decl) string {
 	return packageLevel
 }
 
-// siteKey names a site as the register names one: the file, from internal/dispatch where it lives
-// under it and from the module otherwise, and the function.
 func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, dispatchPrefix) + "#" + function
 }
 
-// judgeDrivers reports, in graphstoretest's pass, each entry of the register whose driver is no
-// "<package dir>#<TestName>", at the driver.
 func judgeDrivers(pass *analysis.Pass) {
 	var source []*ast.File
 	for _, file := range pass.Files {
@@ -357,8 +270,6 @@ func judgeDrivers(pass *analysis.Pass) {
 	}
 }
 
-// judgeEntries reports each entry of the register's literal whose driver is malformed, and a
-// literal or an entry the rule cannot read.
 func judgeEntries(pass *analysis.Pass, rows ast.Expr) {
 	literal, ok := astread.Composite(pass, rows, census, "the drivers it names")
 	if !ok {
@@ -381,10 +292,6 @@ func judgeEntries(pass *analysis.Pass, rows ast.Expr) {
 	}
 }
 
-// judgeDriverTests reports each entry whose driver names this package's directory and a test no
-// _test.go file of it declares that a build with no tag selects. It judges in the pass that holds
-// the package's internal test files, and in an external test package's pass where the package
-// under test holds none.
 func judgeDriverTests(pass *analysis.Pass, within string) {
 	var tests []*ast.File
 	for _, file := range pass.Files {
@@ -461,9 +368,6 @@ func judgeDriverTests(pass *analysis.Pass, within string) {
 	}
 }
 
-// internalTests is whether the package path, as the pass imports it, holds an object a _test.go
-// file declares: the package's internal test files are in the build, and its own test pass judges
-// its drivers.
 func internalTests(pass *analysis.Pass, path string) bool {
 	for _, imported := range pass.Pkg.Imports() {
 		if imported.Path() != path {
@@ -478,8 +382,6 @@ func internalTests(pass *analysis.Pass, path string) bool {
 	return false
 }
 
-// builtWithNoTag is whether a build with no build tag, for the GOOS and GOARCH of the run, selects
-// the file named name, as go test builds a package with no -tags.
 func builtWithNoTag(pass *analysis.Pass, name string) (bool, error) {
 	context := build.Default
 	context.BuildTags = nil
@@ -493,8 +395,6 @@ func builtWithNoTag(pass *analysis.Pass, name string) (bool, error) {
 	return context.MatchFile(filepath.Dir(name), filepath.Base(name))
 }
 
-// isTestFunction is whether function is one `go test` runs as a test: a function, not a method,
-// whose one parameter is a *testing.T and which answers nothing.
 func isTestFunction(function *ast.FuncDecl) bool {
 	if function.Recv != nil || function.Type.Results != nil {
 		return false

@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The graph transaction protocol's SQL surface, as Dispatch's migrations
-// 20261217103957_graph_transaction_protocol and 20261217103958_graph_transaction_arrivals create it
-// and as the graph migration reader (GraphMigrationRefusals) reads it. A graph-writing migration
-// above them opens a graph transaction with graph_tx_open, may lock the nodes of a document it
-// opened exclusively with graph_tx_lock_nodes, appends tuples only with graph_tx_append_tuples,
-// and ends with graph_tx_seal and then the firing of the deferred close trigger
-// graph_transactions_close, each a direct top-level call with literal arguments, the one form
-// whose rows the reader can bound (protocolCall.rows).
 const (
 	graphTxOpen          = "graph_tx_open"
 	graphTxLockNodes     = "graph_tx_lock_nodes"
@@ -29,25 +21,11 @@ const (
 	graphTxClose         = "graph_tx_close"
 	graphTxMigrationFile = "graph_tx_migration_file"
 	graphCloseConstraint = "graph_transactions_close"
-	// migrationFileSetting is the transaction-local setting a graph-writing migration's first
-	// statement sets to its own file name, and that graph_tx_open reads, through
-	// graph_tx_migration_file alone, to admit the writer kind migration. This is its one spelling in
-	// Go outside the open's refusal test and the fixture migrations (dispatch store's
-	// TestNoGoSourceNamesTheMigrationFile): the reader reads the name to tell the marker statement
-	// (migrationFileMarker) and to refuse every other write or read of it (GraphMigrationRefusals),
-	// and no Go code sets or reads the setting.
 	migrationFileSetting = "dispatch.migration_file"
 )
 
-// graphRowBound caps a call's literal array entries, a migration's appended tuples (T) and the
-// distinct (kind, id) heads it holds (H), T and H independently; the SQL protocol measures those
-// two budgets from actual heap-write counters.
 const graphRowBound = 1000
 
-// selectedCall reads s as a select of one function call and nothing else: select <name>(<args>),
-// with no FROM, WHERE, alias, second target or set operation, and the call with no ORDER BY,
-// FILTER, OVER, DISTINCT, star or VARIADIC. schema is the name's schema, "" where it gives none;
-// each part is as the parser gives it, folded or unquoted.
 func selectedCall(s sqlStatement) (schema, name string, args []*pg_query.Node, ok bool) {
 	if s.node != "SelectStmt" {
 		return "", "", nil, false
@@ -75,15 +53,11 @@ func selectedCall(s sqlStatement) (schema, name string, args []*pg_query.Node, o
 	return "", "", nil, false
 }
 
-// protocolCall is a direct call of a protocol function (protocolCallOf): its name and its
-// arguments' parse nodes.
 type protocolCall struct {
 	function string
 	args     []*pg_query.Node
 }
 
-// protocolCallOf reads s as a direct call of graph_tx_open, graph_tx_lock_nodes,
-// graph_tx_append_tuples or graph_tx_seal, unqualified or in schema public (selectedCall).
 func protocolCallOf(s sqlStatement) (protocolCall, bool) {
 	schema, name, args, ok := selectedCall(s)
 	if !ok || (schema != "" && schema != "public") {
@@ -96,9 +70,6 @@ func protocolCallOf(s sqlStatement) (protocolCall, bool) {
 	return protocolCall{}, false
 }
 
-// protocolArgs are a protocol call's literal arguments (protocolCall.read): graph_tx_open's
-// writer, documents, modes, node kinds and node ids; graph_tx_lock_nodes' node kinds and node ids;
-// graph_tx_append_tuples' from kinds, from ids, kinds, to kinds, to ids and asserted flags.
 type protocolArgs struct {
 	writer                                    map[string]any
 	documents, modes, nodeKinds, nodeIDs      []string
@@ -106,11 +77,6 @@ type protocolArgs struct {
 	asserted                                  []bool
 }
 
-// read reads c's arguments as literals (writerLiteral, arrayLiteral) of one length per call:
-// graph_tx_open's documents with its modes and its node kinds with its node ids, which may be
-// empty; graph_tx_lock_nodes' two arrays, of at least one node; graph_tx_append_tuples' six, of at
-// least one row. why is "" where it reads them, and otherwise says why not, in words that follow
-// the call's name. Any other form is unbounded: its rows depend on what it computes.
 func (c protocolCall) read() (protocolArgs, string) {
 	var a protocolArgs
 	texts := func(first int, into ...*[]string) string {
@@ -188,11 +154,6 @@ func (c protocolCall) read() (protocolArgs, string) {
 	return a, ""
 }
 
-// rows is what c, whose arguments read as a, writes at most, by table: graph_tx_open exactly one
-// graph_transactions row, at most len(documents) gates, none where that is empty, and at most
-// len(node ids) heads; graph_tx_lock_nodes at most len(node ids) heads; graph_tx_append_tuples
-// exactly len(from kinds) tuples; graph_tx_seal nothing. GraphMigrationRefusals refuses a call
-// that names more than graphRowBound rows of a table.
 func (c protocolCall) rows(a protocolArgs) map[string]int {
 	switch c.function {
 	case graphTxOpen:
@@ -209,10 +170,6 @@ func (c protocolCall) rows(a protocolArgs) map[string]int {
 	return nil
 }
 
-// closeFiring says whether s is set constraints graph_transactions_close immediate: the one
-// constraint, unqualified or in public, made immediate. After the migration's graph_tx_seal it
-// fires the sealed close, so the close runs inside the migration and its locks are the
-// migration's.
 func closeFiring(s sqlStatement) bool {
 	if s.node != "ConstraintsSetStmt" {
 		return false
@@ -229,19 +186,11 @@ func closeFiring(s sqlStatement) bool {
 	return constraint.GetRelname() == graphCloseConstraint && (schema == "" || schema == "public")
 }
 
-// migrationFileMarker says whether s is exactly the marker statement of the migration file named
-// file: select set_config('dispatch.migration_file', '<file>', true), the call unqualified or in
-// pg_catalog, with three constants and nothing else. A setting name is compared lowercased, as
-// PostgreSQL compares setting names; the parser has already joined adjacent string constants and
-// decoded their escapes.
 func migrationFileMarker(s sqlStatement, file string) bool {
 	setting, value, local, ok := setConfigConstants(s)
 	return ok && setting == migrationFileSetting && value == file && local
 }
 
-// setConfigConstants reads s as select set_config(<string>, <string>, <boolean>), the call
-// unqualified or in pg_catalog and each argument one constant: the setting's name, lowercased,
-// its value and whether it is local. ok is false for any other statement.
 func setConfigConstants(s sqlStatement) (setting, value string, local, ok bool) {
 	schema, name, args, selected := selectedCall(s)
 	if !selected || (schema != "" && schema != "pg_catalog") || strings.ToLower(name) != "set_config" || len(args) != 3 {
@@ -253,7 +202,6 @@ func setConfigConstants(s sqlStatement) (setting, value string, local, ok bool) 
 	return strings.ToLower(setting), value, local, settingOK && valueOK && localOK
 }
 
-// booleanConstant reads value as the constant true or false, ok false for anything else.
 func booleanConstant(value *pg_query.Node) (bool, bool) {
 	c := value.GetAConst()
 	if !aConst(c) || c.GetBoolval() == nil {
@@ -262,8 +210,6 @@ func booleanConstant(value *pg_query.Node) (bool, bool) {
 	return c.GetBoolval().GetBoolval(), true
 }
 
-// writerLiteral reads node as graph_tx_open's writer literal: one string constant, bare or cast to
-// jsonb, holding one JSON object. ok is false for any other form.
 func writerLiteral(node *pg_query.Node) (map[string]any, bool) {
 	text, ok := bareString(node)
 	if !ok {
@@ -282,10 +228,6 @@ func writerLiteral(node *pg_query.Node) (map[string]any, bool) {
 	return writer, true
 }
 
-// arrayLiteral reads node as a one-dimensional array literal whose elements are of type element
-// ("text" or "bool"): one string constant cast to element[], '{…}'::text[] or '{…}'::boolean[], or
-// an ARRAY[…] of constants cast to element[]. ok is false for any other form, for a null element
-// and for a text PostgreSQL's array input would refuse or read otherwise (parseArrayLiteral).
 func arrayLiteral(node *pg_query.Node, element string) ([]string, bool) {
 	cast := node.GetTypeCast()
 	if !keyCastFields.admits(cast.ProtoReflect()) || !typeNamed(cast.GetTypeName(), element, true) {
@@ -320,9 +262,6 @@ func arrayLiteral(node *pg_query.Node, element string) ([]string, bool) {
 	return parseArrayLiteral(text)
 }
 
-// typeNamed says whether t names the type typ, unqualified or in pg_catalog, as an array of one
-// dimension with no bound where array is true and as no array otherwise, with no type modifier.
-// The parser names boolean pg_catalog.bool and leaves text and jsonb as written.
 func typeNamed(t *pg_query.TypeName, typ string, array bool) bool {
 	if !typeNameFields.admits(t.ProtoReflect()) || len(t.GetTypmods()) > 0 {
 		return false
@@ -344,12 +283,6 @@ func typeNamed(t *pg_query.TypeName, typ string, array bool) bool {
 	return false
 }
 
-// parseArrayLiteral reads the text of a one-dimensional array literal as PostgreSQL's array input
-// reads it: braces around elements split by commas, each element either double-quoted, where a
-// backslash takes the next byte as it is, or bare, with the white space around it dropped and a
-// backslash taking the next byte as it is. ok is false for a bare NULL element, which the input
-// reads as a null, for a dimension decoration ('[1:2]={…}'), for a nested array, for an empty
-// element and for any text the input refuses.
 func parseArrayLiteral(text string) ([]string, bool) {
 	body, found := strings.CutPrefix(strings.TrimLeft(text, arraySpace), "{")
 	if !found {
@@ -399,10 +332,10 @@ func parseArrayLiteral(text string) ([]string, bool) {
 		default:
 			escaped, trailing := false, 0
 			for i < len(body) && body[i] != ',' {
-				switch c := body[i]; {
-				case c == '{' || c == '}' || c == '"':
+				switch c := body[i]; c {
+				case '{', '}', '"':
 					return nil, false
-				case c == '\\':
+				case '\\':
 					if i+1 == len(body) {
 						return nil, false
 					}
@@ -438,13 +371,8 @@ func parseArrayLiteral(text string) ([]string, bool) {
 	}
 }
 
-// arraySpace is the white space PostgreSQL's array input passes over around an element
-// (array_isspace).
 const arraySpace = " \t\n\r\v\f"
 
-// booleanInput reads text as PostgreSQL's boolean input reads it, folded to lower case: true, t,
-// yes, y, on and 1 are true, and false, f, no, n, off and 0 are false. ok is false for any other
-// text, which the reader does not read as a boolean.
 func booleanInput(text string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(text)) {
 	case "true", "t", "yes", "y", "on", "1":
@@ -455,20 +383,12 @@ func booleanInput(text string) (bool, bool) {
 	return false, false
 }
 
-// sqlStatement carries a SQL parse-node kind, tree and original text for body re-parsing.
-// executableBodies also returns the PL/pgSQL parser's exception/transaction-control kinds with
-// no SQL tree: graphStatementSafety reads those structural nodes directly, not as source strings.
 type sqlStatement struct {
 	node string
 	tree *pg_query.Node
 	text string
 }
 
-// graphStatements reads sql with the runner's parser (parseTree) into its statements
-// (statementsOf), ok false where the parser refuses the text, fails itself, or gives a statement
-// nodeOf cannot read. A statement's text is the bytes the parser gives it: from StmtLocation for
-// StmtLen bytes, where StmtLen 0 means to the end of the text, the bounds statementsOf has
-// checked.
 func graphStatements(sql string) ([]sqlStatement, bool) {
 	tree, err := pgmigrate.ParseTree(sql)
 	if err != nil {
@@ -494,11 +414,6 @@ func graphStatements(sql string) ([]sqlStatement, bool) {
 	return statements, true
 }
 
-// nodeOf reads a node of the parse tree: the member's message descriptor name, which libpg_query's
-// JSON writes as the one key of an object ("A_Const"), and the member's message. ok is false for a
-// nil node and for a Node with no member: a NULL list element, or a member that these generated
-// types do not declare, which lands in the Node's unknown bytes. A Node with no member is a node
-// that cannot be read.
 func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
 	if n == nil {
 		return "", nil, false
@@ -512,10 +427,6 @@ func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
 	return string(inner.Descriptor().Name()), inner, true
 }
 
-// walk visits m, and then each message under it: each set field of message kind, each element of a
-// list of messages, and so the member of each Node, which pg_query writes as a Node whose one set
-// oneof arm holds the member's message. A Node with no member has nothing under it, and its
-// siblings are still walked.
 func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
 	if m == nil || !m.IsValid() {
 		return
@@ -536,9 +447,6 @@ func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
 	})
 }
 
-// names is a qualified name in the parse tree, as a list of String parts gives it: each part's
-// sval, folded or unquoted as the parser reads it, and "" for a part that is not a String (an
-// A_Star in a ColumnRef), so a name keeps its length.
 func names(parts []*pg_query.Node) []string {
 	out := make([]string, len(parts))
 	for i, part := range parts {
@@ -547,20 +455,11 @@ func names(parts []*pg_query.Node) []string {
 	return out
 }
 
-// fieldList is one allow-list of the graph migration reader: the node kind it reads, by its
-// message descriptor name, and the fields it admits, by FieldDescriptor.JSONName(). It admits
-// false where the node is of another kind or sets a field outside the list, so that a field a
-// later libpg_query adds to the grammar is refused until someone reads it.
 type fieldList struct {
 	kind   string
 	fields []string
 }
 
-// admits says whether m, a parse node, sets only fields of the list. It is false for a nil or
-// invalid message, for a message whose descriptor name is not the list's kind, for a message that
-// sets a field whose JSONName() is not in the list, and for a message that carries unknown bytes:
-// a field a later libpg_query writes that these generated types do not declare lands there, and
-// ProtoReflect().Has, which reads only the fields the descriptor declares, never sees it.
 func (l *fieldList) admits(m protoreflect.Message) bool {
 	if m == nil || !m.IsValid() {
 		return false
@@ -580,11 +479,6 @@ func (l *fieldList) admits(m protoreflect.Message) bool {
 	return true
 }
 
-// The graph migration reader's field allow-lists, one for each use, their words named by
-// FieldDescriptor.JSONName(), libpg_query's JSON keys: a constant, a type name, the RangeVar of a
-// close firing, a graph_nodes insert of VALUES rows, a graph_nodes update by its primary key and
-// its parts, a cast of a literal, a column ADD COLUMN adds and its constraints (rowlessColumn), and
-// the protocol's direct statements (selectedCall, closeFiring).
 var (
 	constantFields        = &fieldList{kind: "A_Const", fields: []string{"ival", "fval", "sval", "bsval", "boolval", "isnull", "location"}}
 	typeNameFields        = &fieldList{kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
@@ -608,8 +502,6 @@ var (
 	closeFiringFields     = &fieldList{kind: "ConstraintsSetStmt", fields: []string{"constraints"}}
 )
 
-// constant says whether an expression is a constant: an A_Const, or an A_ArrayExpr whose every
-// element is an A_Const. A nested array is refused.
 func constant(expr *pg_query.Node) bool {
 	switch node := expr.GetNode().(type) {
 	case *pg_query.Node_AConst:
@@ -625,19 +517,10 @@ func constant(expr *pg_query.Node) bool {
 	return false
 }
 
-// aConst says whether an A_Const sets only its fields: one of ival, fval, sval, bsval, boolval and
-// isnull beside its location (the constant allow-list). The parser sets the arm that holds the
-// value, and a getter on an unset arm answers the arm's zero value, so a caller reads which arm is
-// set, never its value: 0 sets ival and false sets boolval, each one more arm, not a value. The
-// null constant sets isnull and no value arm, so bareString and booleanConstant refuse it.
 func aConst(c *pg_query.A_Const) bool {
 	return constantFields.admits(c.ProtoReflect())
 }
 
-// bareString reads value as a string constant with no cast and no COLLATE: an A_Const of the
-// constant allow-list (aConst) that holds a string. ok is false for any other value, NULL among
-// them, and for a cast, which can change the string: Postgres truncates 'copied_fromX'::varchar(11)
-// to copied_from.
 func bareString(value *pg_query.Node) (string, bool) {
 	c := value.GetAConst()
 	if !aConst(c) || c.GetSval() == nil {

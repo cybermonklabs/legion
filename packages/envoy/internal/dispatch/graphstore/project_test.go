@@ -14,18 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAnUncausedWriteStatesEachAttributesOwnValue holds what a writer with no cause yet has
-// appended once its cause comes (Caused) to what the store states for a node it makes: its
-// visibility and state, its project or its parties where it carries one, each under its own value
-// and the cause, and nothing of an attribute it does not carry. Both uncaused writers leave the
-// mark that names those attributes (nodeMarks): the node write PlanUncaused plans and QueueNodes
-// queues, and the arms of WriteArmsUncaused.
-//
-// A node the write makes whose state its caller states itself (PlanUncaused's stated tuples) is
-// one an upload makes where it read an orphaned node standing and a delete outside the builds took
-// that node before the upload's write: the caller's gone and live come first, and the node write
-// states every other base attribute of the node it made, as it states them for any node it makes.
-// Only the node write takes such tuples; the arms state no caller's base attribute.
 func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 	database := storetest.Open(t)
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
@@ -53,7 +41,6 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 			return held, err
 		},
 	}
-	// stateOf is a state of node as its caller states it, in a tuple of its own.
 	stateOf := func(node Node, state string) Tuple {
 		return Tuple{
 			FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: state,
@@ -61,12 +48,9 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 		}
 	}
 	for name, test := range map[string]struct {
-		node func(suffix string) Node
-		// stated is what the caller states of the node itself, nil for none; a row that states
-		// something runs through QueueNodes alone.
+		node   func(suffix string) Node
 		stated func(Node) []Tuple
-		// want is every value tuple of the node, "kind=value", in the order the log holds them.
-		want []string
+		want   []string
 	}{
 		"a node in a project": {node: func(suffix string) Node { return IssueNode("CORE-9"+suffix, "CORE", who, at) }, want: []string{
 			AttributeVisibility + "=" + VisibilityProject, AttributeState + "=" + StateLive, AttributeProject + "=CORE",
@@ -141,17 +125,6 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 	}
 }
 
-// A node's project and the parties it is between are base attributes of the store, as its
-// visibility and state are, so a read can be limited to a project: each is a value tuple the
-// write that stores the node appends, and graph_nodes.project_key and graph_nodes.parties are
-// their projection. The tests below read the store as a reader does - CurrentValue and History,
-// which answer the tuples alone - beside the row, which is what the census and the read rule
-// bind.
-
-// TestANodeStatesItsProjectOnce holds the write to stating a node's project and parties once: the
-// write that makes the node states both, a node an earlier build stored without a project takes
-// it from the first write that names one, and a node written again with nothing moved states
-// neither, through Write, QueueNodes and WriteArms alike.
 func TestANodeStatesItsProjectOnce(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -168,8 +141,6 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 	})
 
 	t.Run("a node made with no project takes it from the first write that names one", func(t *testing.T) {
-		// What the comment writer stored before nodes named their project: a comment node with
-		// no project.
 		bare, _ := CommentFacts(nil, "11111111-1111-4111-8111-111111111111", who, at, NoEvent, "", "", "", nil)
 		writeNode(t, ctx, database, bare)
 		requireProjectRow(t, ctx, database, bare.Kind, bare.ID, "", nil)
@@ -182,7 +153,6 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 		writeNode(t, ctx, database, filled)
 		requireProjectRow(t, ctx, database, bare.Kind, bare.ID, "CORE", nil)
 		requireStatedOnce(t, ctx, database, bare.Kind, bare.ID, AttributeProject, "CORE")
-		// The fill moved neither visibility nor state, so it stated neither again.
 		for _, attribute := range []string{AttributeVisibility, AttributeState} {
 			if history := historyOf(t, ctx, database, bare.Kind, bare.ID, attribute); len(history) != 1 {
 				t.Errorf("the fill of the project stated %s again: %d tuples, want the first write's 1", attribute, len(history))
@@ -251,9 +221,6 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 	})
 }
 
-// TestANodeCannotMoveProject holds a stored node to the project its first naming write gave it: a
-// write naming another fails with ErrProjectMoved and the row keeps its project, while a write
-// that names no project - a writer that knows none, such as a person node's - leaves it as it is.
 func TestANodeCannotMoveProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -264,8 +231,6 @@ func TestANodeCannotMoveProject(t *testing.T) {
 
 	moved := node
 	moved.Project = "OTHER"
-	// A move that also moves another column, and one that moves the project alone, are refused
-	// alike: the refusal reads the stored row, not whether the upsert fired.
 	stateMoved := moved
 	stateMoved.State = StateGone
 	for name, write := range map[string]Node{"the project alone": moved, "the project and the state": stateMoved} {
@@ -289,10 +254,6 @@ func TestANodeCannotMoveProject(t *testing.T) {
 	requireStatedOnce(t, ctx, database, node.Kind, node.ID, AttributeProject, "CORE")
 }
 
-// TestArtifactRefKeyIsTheTriggers holds ArtifactRefKey to the address the artifacts_ref_key trigger
-// (0071_agent_artifacts.up.sql) gives a row, for each of the three owners an artifact has: a
-// document's node is written before its row, so the writer computes the address the row will
-// take, and an address the trigger then wrote otherwise would be a node no row projects.
 func TestArtifactRefKeyIsTheTriggers(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -322,8 +283,6 @@ func TestArtifactRefKeyIsTheTriggers(t *testing.T) {
 	}
 }
 
-// requireProjectRow fails unless the node row's project_key and parties are project (null where
-// empty) and parties (null where nil).
 func requireProjectRow(t *testing.T, ctx context.Context, database *store.Store, kind, id, project string, parties []string) {
 	t.Helper()
 	node, held, err := ReadNode[NoAttributes](ctx, database.Pool, kind, id)
@@ -345,8 +304,6 @@ func requireProjectRow(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
-// requireStatedOnce fails unless the log holds exactly one tuple of the attribute out of the node,
-// carrying value, and the row is what that tuple says.
 func requireStatedOnce(t *testing.T, ctx context.Context, database *store.Store, kind, id, attribute, value string) {
 	t.Helper()
 	history := historyOf(t, ctx, database, kind, id, attribute)
@@ -359,7 +316,6 @@ func requireStatedOnce(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
-// requireNeverStated fails unless the log holds no tuple of the attribute out of the node.
 func requireNeverStated(t *testing.T, ctx context.Context, database *store.Store, kind, id, attribute string) {
 	t.Helper()
 	if history := historyOf(t, ctx, database, kind, id, attribute); len(history) != 0 {

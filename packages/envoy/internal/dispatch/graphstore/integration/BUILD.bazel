@@ -6,8 +6,8 @@ go_test(
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     tags = ["external"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/going",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",

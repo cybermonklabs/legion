@@ -36,15 +36,8 @@ Where the merge base is the checkout itself, as in a run on `main`, only `base-a
 The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
-The hosted proof runs only by dispatch, since a nightly run at `main` has no distinct merge base:
-
-The hosted job's 300-minute limit encloses five timeline arms at their unchanged 45-minute driver bounds, plus stall and cancel at 15 minutes each.
-Those bounds total 255 minutes when the actual base is distinct; the remaining 45 minutes covers setup, compilation and evidence handling, not longer observations.
-Each timeline still observes 1,920 seconds, and a job timeout or incomplete cleanup is not a pass.
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=broker-boot-recovery
-```
+Run from a checkout with a distinct merge base.
+Each timeline arm still observes 1,920 seconds; a timeout or incomplete cleanup is not a pass.
 
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
@@ -52,7 +45,7 @@ Another checkout, such as a worktree of the base commit, is copied from its `HEA
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
 `--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
 To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
-`--nginx-image` names the sidecars' image by digest, by default the copy of `nginx:1.27-alpine` in this repository's CI package (`.github/ci-images.yaml`), at the digest production's sidecars run.
+`--nginx-image` names the sidecars' image by digest and defaults to the pinned `nginx:1.27-alpine` image.
 The script takes no production value: every identity, key and address is a fixture of the run's own.
 
 ## The two sides
@@ -67,7 +60,7 @@ The script builds `cipherd`, Dispatch and `dev-oidc-issuer` once from the checko
 A run whose binaries are not the ones built is a harness failure.
 
 The base's tree is a `git archive` of the actual merge base.
-The script copies the checkout's driver files into it, including the Docker owner/reaper (`broker_boot_recovery_docker_test.go`) but not its fake-Docker test suite (`broker_boot_recovery_docker_owner_test.go`).
+The script copies the checkout's driver files into it, including the Docker owner/reaper (`broker_boot_recovery_docker_test.go`).
 A base with `supervise.BindingWrite` takes the same adapter as the candidate, `broker_boot_recovery_adapter_live_test.go`.
 That adapter calls the arm's own production `supervise.BindingWrite`, sets `Binding`, `Now` and `Taken` as `Machine.ensureRegistered` does, and forwards to the arm's own `brokerRegistrar` and `cipher.Client`.
 A real pre-fix base instead takes `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, which calls its older registrar without those fields and classifies every first write as in-call.
@@ -374,9 +367,9 @@ A connect-stage failure versus a TLS-stage failure is not per-call proof of a li
 
 Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
 Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
-The recorder, direct dialer/origin guard, kernel reader and their regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go`, `broker_boot_recovery_origin_test.go` and `broker_boot_recovery_kernel_test.go`), so they also compile in ordinary daemon tests.
-`TestBootDiagnosticsPreservesArmLabels` checks the persisted arm labels of the base, candidate and unpaced control and keeps unrecognized arm labels sanitized as `unknown`.
-The Docker owner/reaper and its fake-Docker suite are also tagless, in `broker_boot_recovery_docker_test.go` and `broker_boot_recovery_docker_owner_test.go` respectively.
+The recorder and the direct dialer's origin check, with their regressions, have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_origin_test.go`), so they also compile in ordinary daemon tests.
+`TestBootDiagnosticsPreservesArmLabels` checks that an unrecognized arm label is sanitized as `unknown`.
+The kernel reader (`broker_boot_recovery_kernel_test.go`), the Docker owner/reaper (`broker_boot_recovery_docker_test.go`) and the parts of the recorder and the origin guard that only the driver calls carry `//go:build e2e`, as the driver does.
 
 ### Attributing Dispatch's 503s
 

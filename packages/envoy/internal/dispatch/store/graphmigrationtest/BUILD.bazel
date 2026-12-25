@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# Dispatch's graph migration reader, a test helper: only the store's tests import it, which the
-# dispatch-test-support-from-tests-only boundary rule holds.
 go_library(
     name = "graphmigrationtest",
     srcs = [
@@ -23,6 +21,8 @@ go_library(
 
 go_test(
     name = "graphmigrationtest_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "graph_accounting_test.go",
         "graph_execute_test.go",

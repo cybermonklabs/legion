@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// olderPodRun writes a run of the command bar as a process of the release before records it: its
-// going_requests row, asked by author under project, and one text frame for each of frames, in
-// sequence from 1, each a going_events row, with no interaction node and no frame value. It
-// answers the run's id.
 func olderPodRun(t *testing.T, database *store.Store, author model.Actor, project, words string, frames ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -43,8 +39,6 @@ func olderPodRun(t *testing.T, database *store.Store, author model.Actor, projec
 	return id
 }
 
-// appendOlderPodFrame appends one text frame of run at sequence as a process of the release before
-// appends it: the going_events row alone, with no frame value.
 func appendOlderPodFrame(t *testing.T, database *store.Store, run string, sequence int, text string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -54,9 +48,6 @@ func appendOlderPodFrame(t *testing.T, database *store.Store, run string, sequen
 	}
 }
 
-// giveRunItsNode writes the interaction node of a run an older pod recorded, from its row, as this
-// build's first frame of the run does before it takes the node (api's lockGoingRun):
-// graphstore.WriteRun, in a transaction of its own.
 func giveRunItsNode(t *testing.T, database *store.Store, run string) {
 	t.Helper()
 	ctx := context.Background()
@@ -77,7 +68,6 @@ func giveRunItsNode(t *testing.T, database *store.Store, run string) {
 	}
 }
 
-// runFrameValues counts the frame values the interaction node of run holds.
 func runFrameValues(t *testing.T, database *store.Store, run string) int64 {
 	t.Helper()
 	var values int64
@@ -90,21 +80,6 @@ func runFrameValues(t *testing.T, database *store.Store, run string) int64 {
 	return values
 }
 
-// TestTheBackfillMendsWhatAnOlderPodWroteOfARun holds graphcensus/backfill.go to the three things a
-// process of the release before writes of a run during a roll or after a rollback, each found by an
-// anti-join, row by row (backfillRuns, backfillRunFrames, backfillGoneRuns):
-//
-//   - a run it recorded, with two frames, and no node: the backfill writes its node, its authored_by
-//     and a frame value of each frame, through graphstore.WriteRun;
-//   - a frame it appended to a run this build gave its node: the backfill writes that frame's value
-//     and no second value of the frame the node held already;
-//   - a run whose row it deleted an hour old, frames with it, whose node this build had written: the
-//     backfill states that node gone. Its author wrote nothing else, so the census holds that
-//     person to the gone run's own authored_by (goneRunsAuthored).
-//
-// The census reads each as a difference before the backfill, and zero differences of every kind
-// after it, the interaction, its frames and the visibility and state of each run among them. A
-// second backfill writes nothing of any of them.
 func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -185,7 +160,6 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	}
 }
 
-// hasDifference reports whether found holds a difference at at whose cause begins with cause.
 func hasDifference(found []Difference, at, cause string) bool {
 	for _, difference := range found {
 		if difference.At == at && strings.HasPrefix(difference.Cause, cause) {
@@ -195,15 +169,11 @@ func hasDifference(found []Difference, at, cause string) bool {
 	return false
 }
 
-// checkedKind is how many rows and nodes of one kind the census is to have checked.
 type checkedKind struct {
 	name        string
 	rows, nodes int64
 }
 
-// requireTheCensusAfterTheBackfill takes the store census of database once the backfill is done,
-// reports every difference it reads, requires it to read none, and holds each of kinds to the
-// rows and nodes the census checked of it.
 func requireTheCensusAfterTheBackfill(t *testing.T, database *store.Store, kinds []checkedKind) {
 	t.Helper()
 	census := storeCensusOf(t, database)
@@ -223,18 +193,6 @@ func requireTheCensusAfterTheBackfill(t *testing.T, database *store.Store, kinds
 	}
 }
 
-// TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode holds backfillRuns to the runs a
-// process of the release before records, which no migration gives a node: `envoy-dispatch
-// backfill-graph-store` gives each its node once the roll that brings this release is done. They
-// are going_requests rows and their going_events rows, with no interaction node and no frame value
-// (olderPodRun), asked by a person's cookie (a login recorded in another spelling than its
-// canonical one), by a session a broker's token proved its owner's, by a personal token whose act
-// claims a session, by a person whose act names a session the server proved, and by nobody, the
-// deployment's shared token. The backfill writes each run's node, reserved for its author and
-// live, with its words, its ends_at as Go's RFC 3339 text and its project; the authored_by tuple
-// and the author's node where AuthorOf names one, the aliases the server proved and the raw login
-// it was recorded under; and a frame value of each frame. A run whose author is nobody gets the
-// node and no authored_by. The store census then reads zero differences.
 func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -340,8 +298,6 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 		t.Errorf("the backfill made person nodes %v and session nodes %v, want alice, carol, dave and erin, and sess-carol", people, sessions)
 	}
 
-	// Each kind compared the runs: five runs, five frames over the four runs that hold one, the four
-	// people and the one session the authors name.
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{
 		{graphstore.KindInteraction, 5, 5},
 		{"frame", 5, 4},
@@ -351,17 +307,6 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 	})
 }
 
-// requireTheOwedRunLockOrder holds writeOwedRun to its steps. A run stands under no owner row, so
-// the writer takes none. It takes the run's going_requests row `for no key update` first, as the
-// one writer of a run's node from its row does (graphstore.WriteRun), and has read nothing of the
-// store or of going_events while it waits there; then it writes the run's interaction node and its
-// asker's person node in one statement, in ascending (kind, id), each held as the same key a
-// transaction still open inserted, and appends their tuples after both, in a later statement of the
-// same write phase. That phase is sent as one batch whose statements are all parsed before the
-// first runs, so the append's table is locked while the node write waits, as every store write's
-// is, and no graph_tuples lock is read for it here. The run is one an older pod recorded with one
-// frame and no node, asked by a person no write has recorded. The test follows the pass alone
-// (backfillRuns), so a lock another pass of Backfill takes is not read as this batch's.
 func requireTheOwedRunLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -406,13 +351,6 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 	}
 }
 
-// requireTheRunFramesLockOrder holds writeRunFrames to its steps. A run stands under no owner row,
-// so the writer takes none, and it takes the run's interaction node row `for no key update` first,
-// as every frame of this build does (api's appendGoingEvent), before it reads the frames owed
-// under that lock and appends their values. It takes no lock on the run's going_requests row, so
-// it never queues behind that row, held `for update` for the whole run, and it has read nothing of
-// going_events and appended no tuple while it waits at the node row. The run is one this build
-// gave its node, to which an older pod then appended a frame with no value.
 func requireTheRunFramesLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	run := olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "", "and this one?", "One ")
@@ -439,11 +377,6 @@ func requireTheRunFramesLockOrder(t *testing.T) {
 	}
 }
 
-// requireTheGoneRunLockOrder holds writeGoneRun to its steps. It takes no owner row and starts at
-// the run's interaction node row, `for no key update`, the lock a frame of the run takes it at,
-// and reads the node and whether its row stands only under that lock; then it moves the node to
-// gone, which appends the state tuple. While it waits at the node row it has appended no tuple.
-// The run is one this build gave its node, whose row an older pod deleted.
 func requireTheGoneRunLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	run := olderPodRun(t, database, model.Actor{Kind: "user", ID: "carol"}, "", "asked and deleted an hour on", "Gone ")

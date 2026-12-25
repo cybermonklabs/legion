@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit holds every node write of the store to the kinds
-// the read registry admits as ones that may hold a node reserved for its author
-// (spec requirement r-node-visibility): a node at visibility author of any other kind
-// is refused with ErrVisibilityNotAdmitted, as a VisibilityNotAdmittedError whose words name the
-// kind, before the write's first statement - the transaction of the refused write still commits
-// and holds no row and no tuple of the node. A block's kind is read off its id, so a finding of a
-// lens is refused as a lens_block and a block of a document as a block. This package loads no
-// registry, so the store here admits the one test kind its tests hand it (authorOnlyTestKind) and
-// no other: a program that never loads the registry takes no author-only node at all. A node of
-// an admitted kind at author, and a node of any kind at project, are written.
 func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -84,7 +74,6 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 		{"a block of a document", reserved(blockKind, "CORE-1/spec#first"), blockKind},
 		{"a finding of a lens", reserved(blockKind, KindLens+"/33333333-3333-4111-8111-333333333333#first"), KindLensBlock},
 		{"a lens, which no registry here flags", reserved(KindLens, "44444444-4444-4111-8111-444444444444"), KindLens},
-		// A kind the catalogue's seed does not hold, since the store holds the seeded ones.
 		{"a lens kind", reserved(KindLensKind, "graphstore-test-kind"), KindLensKind},
 	} {
 		for _, writer := range writers {
@@ -135,10 +124,6 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 	})
 }
 
-// TestABlocksAddressKindIsReadOffItsID: the kind the graph addresses a node by is its own, but a
-// block whose id names a lens, which is a finding of that lens and lens_block, in Go and in SQL.
-// The id FindingID builds is the one ParseFindingID reads back and FindingIDSQL tells, and no
-// other block's id is one to either.
 func TestABlocksAddressKindIsReadOffItsID(t *testing.T) {
 	database := storetest.Open(t)
 	const lens = "33333333-3333-4111-8111-333333333333"
@@ -177,9 +162,6 @@ func TestABlocksAddressKindIsReadOffItsID(t *testing.T) {
 	}
 }
 
-// requireVisibilityNotAdmitted fails unless err is the store's refusal of a node of kind reserved
-// for its author: the sentinel a route answers 400 VISIBILITY_NOT_ADMITTED for, and the typed
-// refusal naming the kind, in words.
 func requireVisibilityNotAdmitted(t *testing.T, err error, kind string) {
 	t.Helper()
 	if !errors.Is(err, ErrVisibilityNotAdmitted) {

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// premortemConvertUsage is what `envoy-dispatch premortem-convert` prints for -h, a usage error
-// and a refusal of its flags alike, so the one place its flags and its map file are explained is
-// the command itself.
 const premortemConvertUsage = `usage: envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]
 
 Converts the pre-mortem document <slug> of issue <KEY>, in the database DATABASE_URL names, into
@@ -68,17 +65,6 @@ document's refusal names who deleted it and when; 2 when it could not run (a fla
 take, no DATABASE_URL, a database it could not reach, a write that failed).
 `
 
-// premortemConvert is `envoy-dispatch premortem-convert`, the command that runs the pre-mortem
-// conversion (api.RunPremortemConversion, spec requirement r-premortem-nodes), which the
-// route POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert runs too. It reads its map
-// from the file --prevented-by names (parsePreventedBy) and runs the shared entry against
-// DATABASE_URL as api.PremortemConverter, the server's own credential, printing the report the
-// route answers. The shared entry owns a READ COMMITTED transaction per attempt, up to three
-// attempts in all, retrying only changed discovery. A dry run executes every write in a
-// top-level rollback-only transaction, rolls it back and publishes no event. A successful
-// non-dry attempt commits before its document.retired event reaches every server's stream
-// through api's committed-event relay; the command publishes nothing itself. It migrates
-// nothing: the schema it writes into is the deployment's own.
 func premortemConvert(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("premortem-convert", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -153,12 +139,6 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 	return 0
 }
 
-// parsePreventedBy reads the map file the usage gives: one entry for each line that is neither
-// blank nor opens with #, with the number of the line each entry came from, from 1. A line that is
-// not three fields separated by one tab each - a number of digits, none or check addresses
-// separated by one space each, and a reason that is not blank - and text that is not UTF-8 are
-// refused, the error naming the line as `<line>: <why>`. Which numbers and checks the document
-// takes is api.ConvertPremortem's to hold.
 func parsePreventedBy(text string) ([]api.PremortemEntry, []int, error) {
 	var entries []api.PremortemEntry
 	var lines []int

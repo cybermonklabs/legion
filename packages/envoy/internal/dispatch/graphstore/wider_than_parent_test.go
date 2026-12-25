@@ -12,26 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The nodes reserved for their author that TestAPartOfOrOnTupleWiderThanItsParentIsRefused places
-// nodes under and on: a pre-mortem invoked on the spec, and a constraint under the issue.
 const (
 	lensHidden       = "lens-hidden"
 	constraintHidden = "constraint-hidden"
 )
 
-// TestAPartOfOrOnTupleWiderThanItsParentIsRefused holds the store to the rule that no node every
-// reader may see stands under or on a node reserved for its author (spec requirement
-// r-node-visibility, pointerCheck). A project risk's part_of moved to an author-only
-// lens, and a project lens's part_of - the node it stands on - moved to an author-only
-// constraint, each as a move to a new parent appends it, through the store's own tuple write, are
-// refused with ErrVisibilityWiderThanParent, as a VisibilityWiderThanParentError naming both
-// nodes, with no statement of the write failing: once its caller abandons the refused write's
-// transaction, the log holds no tuple more than it held, and each node
-// still stands where it stood. A write that makes a project risk under the hidden lens is refused
-// too and leaves no node, Caused holds the rule as Write does, and WriteArms refuses such a
-// part_of it cannot check. An author-only risk under the hidden lens is taken, and so is a
-// triggered_by and a constrained_by out of a project node at a hidden one: the rule holds a
-// node's place alone.
 func TestAPartOfOrOnTupleWiderThanItsParentIsRefused(t *testing.T) {
 	admitAuthorOnlyFor(t, KindLens, KindRisk, KindConstraint)
 	fixture := newPointerFixture(t)
@@ -84,8 +69,6 @@ func TestAPartOfOrOnTupleWiderThanItsParentIsRefused(t *testing.T) {
 			defer tx.Rollback(ctx)
 			err = refused.write(ctx, tx)
 			requireWiderThanParent(t, err, refused.childKind, refused.childID, refused.parentKind, refused.parentID)
-			// The refused write's transaction is abandoned, as its caller abandons it, and holds
-			// no tuple the refused write stated (abandonRefusedWrite).
 			abandonRefusedWrite(t, ctx, tx)
 			if after := countTuples(t, ctx, database); after != before {
 				t.Errorf("the log holds %d tuples after the refused write, %d before it", after, before)
@@ -123,8 +106,6 @@ func TestAPartOfOrOnTupleWiderThanItsParentIsRefused(t *testing.T) {
 	})
 
 	t.Run("what the rule takes", func(t *testing.T) {
-		// A node reserved for its author under its author's own, and the pointers that are no
-		// place: each read leaves such a tuple out at both ends.
 		risk, later := "risk-hidden", "lens-after-the-hidden-lens"
 		taken := []Tuple{
 			pointerTuple(KindRisk, risk, TuplePartOf, KindLens, lensHidden),
@@ -141,11 +122,6 @@ func TestAPartOfOrOnTupleWiderThanItsParentIsRefused(t *testing.T) {
 	})
 }
 
-// admitAuthorOnlyFor admits kinds as the read registry's init does (AdmitAuthorOnly), for the
-// test t alone, and takes them back when it ends: this package's tests load no registry, so the
-// store takes no node reserved for its author of any kind but the one they admit for good
-// (authorOnlyTestKind), which TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit holds it to. No test
-// of this package runs in parallel with another.
 func admitAuthorOnlyFor(t *testing.T, kinds ...string) {
 	t.Helper()
 	AdmitAuthorOnly(kinds...)
@@ -156,11 +132,6 @@ func admitAuthorOnlyFor(t *testing.T, kinds ...string) {
 	})
 }
 
-// requireWiderThanParent fails unless err is the store's refusal of a node every reader may see
-// placed under or on one reserved for its author, which a route answers 400
-// VISIBILITY_WIDER_THAN_PARENT: the sentinel, as a VisibilityWiderThanParentError naming the child
-// and the parent, whose words name both. A write the store took fails naming both nodes, and the
-// test goes on to read what it stored.
 func requireWiderThanParent(t *testing.T, err error, childKind, childID, parentKind, parentID string) {
 	t.Helper()
 	if !errors.Is(err, ErrVisibilityWiderThanParent) {
@@ -182,8 +153,6 @@ func requireWiderThanParent(t *testing.T, err error, childKind, childID, parentK
 	t.Logf("refused with VISIBILITY_WIDER_THAN_PARENT: %s", refusal.Error())
 }
 
-// requireStandsAt fails unless the node kind and id names holds exactly one current part_of, at
-// the node toKind and toID name, or none where toKind is empty.
 func requireStandsAt(t *testing.T, ctx context.Context, database *store.Store, kind, id, toKind, toID string) {
 	t.Helper()
 	held, err := CurrentOut(ctx, database.Pool, kind, id, []string{TuplePartOf})

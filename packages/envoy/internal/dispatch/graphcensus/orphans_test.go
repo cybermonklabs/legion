@@ -21,15 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// orphanIssue is the issue seedOrphan writes its document on.
 const orphanIssue = "ORPH-1"
 
-// seedOrphan writes project ORPH, issue ORPH-1 with its node, and a document of the issue at
-// ORPH-1/<slug> with its node, as this build's create writes them, and each of lenses, a lens of
-// alice's on the document, whose write records the document's row (graphstore.AttributeArtifactID).
-// It then removes the document's row as the release before this one does: the row goes, a removal
-// event is appended, and nothing states the node or a lens gone, so each lens is stale. It answers
-// the document's address and the removal event.
 func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -95,11 +88,6 @@ func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...stri
 	return ref, removal
 }
 
-// seedBeneath writes what stands under the lens lens of seedOrphan's document as the reasoning
-// write stores it: a finding of the lens, a block node whose id names the lens
-// (graphstore.FindingID), and the risk risk, each live in project ORPH at the sentinel with its
-// part_of the lens. A risk stands only under a pre-mortem, so it gives the lens that kind first
-// (its has_kind tuple). It answers the finding's id.
 func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -126,14 +114,6 @@ func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string 
 	return finding
 }
 
-// A document the release before this one removed, after this build wrote its node, leaves the node
-// standing behind no row, which OrphanedDocumentNodes reads and StateOrphanedGone states gone: its
-// state tuple is gone, made by the block-index tick, caused by that release's own artifact.removed
-// event, and the project census then reads the store complete. A second call leaves the gone node
-// as it is.
-//
-// Its control is the gone state caused at the sentinel rather than by the removal's event: the
-// tuple then names no event.
 func TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -162,13 +142,6 @@ func TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval(t *testing.T) {
 	}
 }
 
-// A create of this build at the address of an orphaned node writes the node and then the row in
-// one transaction, holding the node's row until it commits. The sweep takes the issue's row, then
-// queues behind the create on the node's row; once the create commits it reads the row standing
-// and leaves the node: the node is live, the created row stands, and the census reads nothing.
-//
-// Its control is the sweep's read of a standing row moved before its lock of the node: it then
-// reads no row, states the created document's node gone, and the census names the row gone.
 func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -214,10 +187,6 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 	requireComplete(t, ctx, database, "after the create and the sweep")
 }
 
-// The sweep of one orphaned document (StateOrphanedGone) takes the store's lock order: the issue's
-// owner lock first, then the node's row, then the state tuple it appends under the removal's event, and
-// never the project's row. Each step is held in turn while the sweep's own backend is read at the
-// statement it waits at and the locks it holds.
 func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -257,26 +226,6 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-// The sweep of every stale lens (StateStaleLensesGone) takes the store's lock order: a read of the
-// stale lenses with no lock, then the owner lock of the issue their document names, then the node
-// rows of each lens and of all that stands under it in ascending (kind, id) - here a finding of the
-// lens, a block node, which sorts below it, the lens, then a risk under it, which sorts above it -
-// then their state tuples, in one write; it appends no event, and never takes the project's row.
-// Each step is held in turn while the sweep's own backend is read at the statement it waits at and
-// the locks it holds; the sweep queues behind them in that order, and the lens, its finding and its
-// risk then read gone.
-//
-// The state tuples are appended at the sentinel, which no repeat key covers, so no row of them can
-// be held: they are held as the writes of graph_tuples, in share mode, which the sweep's node move
-// waits on as it appends them (graphstore's keptCauseNodeMove). Postgres takes a statement's table
-// locks when it parses it, and pgx prepares every statement of a batch its connection has not
-// cached before the first of them runs, so a sweep whose write's statements are new would queue
-// behind that hold ahead of the node rows. A sweep of another stale lens, with a finding and a risk
-// under it, therefore runs first on the sweep's one connection: each statement of the write is then
-// cached, and takes its table locks when it runs.
-//
-// Its control is the owner lock taken out of the sweep: it then never queues behind the owner
-// lock, and takes the three node rows and the state tuples without it.
 func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -346,11 +295,6 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-// The object pass writes at most its budget of batches: over 201 asks owed their node, one more
-// than the backfill's batch, a pass of one batch writes that batch and answers More, and the next
-// writes the one left and answers no More.
-//
-// Its control is the budget not spent: the first pass then writes all 201 and answers no More.
 func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -366,22 +310,6 @@ func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 	requireComplete(t, ctx, database, "after the two passes")
 }
 
-// A row no pass can write - one between a party the store refuses, or one whose node the store
-// holds in another project - neither spends the pass's budget nor keeps its More, so the tick's
-// debt clears once only such rows are left, and they hold back no row after them.
-//
-// With a budget of one batch over an issue owed its node, two such documents (a conversation file
-// whose session holds white space, and ORPH-1/a-md, whose node is gone in project ELSEWHERE) and
-// an ask owed its node: the first pass writes the issue and answers More for the ask past its
-// budget; the second reads the two documents, writes neither and spends nothing on them, writes the
-// ask and answers no More; a third writes nothing and answers no More; and once another issue is
-// owed its node, a fourth spends its batch on that issue, reads past the budget only the two
-// documents, and answers no More.
-//
-// Its controls are the read past the budget taking any row its marker does not mark, with which
-// the fourth pass answers More over the two documents, and a batch spending budget whatever it
-// wrote, with which the second answers More, and so does every pass after it, with the ask left
-// with no node.
 func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -438,20 +366,6 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	}
 }
 
-// A backlog of rows no pass can write - more than one batch of them - opens no transaction of the
-// pass and takes no owner lock, so a pass over it answers even while a writer holds the owners'
-// locks: 200 conversation files whose session holds white space and ORPH-1/a-md, whose node is
-// gone in project ELSEWHERE, behind an issue and an ask that hold their nodes. With issue ORPH-1's
-// owner lock held by another transaction, a pass of one batch, run on a connection of its own,
-// answers no row, no More and the moved row, and its backend never queues behind the held lock
-// (storetest.WaitForQueuedBehind). A pass that queued there would stay queued while the lock is
-// held, so the test reads that absence from the lock state, and not from a span of time.
-//
-// Its control is writableRows without its check of the project the store holds a node in, so
-// ORPH-1/a-md is written through writeObjectBatch: its batch queues behind the held owner lock,
-// and the test fails at once, naming that lock. Writing every row through writeObjectBatch is no
-// control, because the first conversation file's refused party fails the batch before it takes a
-// lock.
 func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -466,8 +380,6 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{moved}, nil); err != nil {
 			return err
 		}
-		// A node not gone that names a project is marked, and its row read by no pass; gone,
-		// it leaves the row unmarked, and its project another than the row's.
 		moved.State, moved.MadeAt = graphstore.StateGone, time.Now().UTC().Add(-time.Minute)
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{moved}, nil); err != nil {
 			return err
@@ -516,15 +428,6 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	}
 }
 
-// A row whose node is gone in another project stays unmarked, so every pass reads it again, and a
-// batch that holds a writable row beside such rows leaves them before its transaction opens: they
-// cost the read of their projects and no transaction, owner lock or transaction id each, on every
-// pass. Twenty documents of ORPH-1 whose nodes are gone in project ELSEWHERE and one writable
-// document, all in one batch: the pass writes the one row in the one transaction it opens and
-// answers the twenty in Moved.
-//
-// Its control is writableRows answering every row writable, as before it left these: the batch
-// fails on the first moved node and is written again one row at a time, 22 transactions in all.
 func TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -574,8 +477,6 @@ func TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction(t *testing.T) {
 	}
 }
 
-// beginCounter is a pgx tracer that counts the transactions a pool opens: pgx sends each BEGIN as a
-// statement of its own.
 type beginCounter struct{ count atomic.Int64 }
 
 func (c *beginCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -587,10 +488,6 @@ func (c *beginCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (*beginCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A kind whose batch fails holds back no other kind: with the store refusing every ask's node, the
-// pass still writes the message's node, and answers the asks' failure.
-//
-// Its control is the pass stopping at the first failing kind: the message then keeps no node.
 func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -616,17 +513,6 @@ func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	}
 }
 
-// A row whose node the store holds in another project is one no pass can write, since a node's
-// project never moves (graphstore.ErrProjectMoved), and no writer makes one: it is a store a
-// person has to read. It holds back no other row: with a gone node at ORPH-1/a-md in project
-// ELSEWHERE and rows a-md and b-md in ORPH, the pass writes b-md's node, answers a-md in Moved, and
-// answers no failure, and a second pass does the same. The project census names a-md `differs`,
-// with the cure no command gives, and not `gone` with the backfill the passes just ran.
-//
-// Its controls are the batch written whole, with neither the rows in another project left before
-// the write (writableRows) nor the retry of its rows one at a time, with which the pass fails at
-// that batch and b-md keeps no node, and the census reading gone before another project, with
-// which it names a-md gone and the backfill as its cure.
 func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -673,12 +559,6 @@ func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 	}
 }
 
-// The backfill command holds back no pass for such a row: with the moved node beside a comment
-// whose node names no project, as the comment writer of the build before stored it, the run
-// writes b-md's node and gives the comment's node its project, and then answers the moved row.
-//
-// Its control is Backfill returning at the object pass's moved row: the comment's node then
-// names no project.
 func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -731,8 +611,6 @@ func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *test
 	}
 }
 
-// seedOrphanIssueWithAsks writes project ORPH and issue ORPH-1 with their nodes, and asks rows on
-// the issue with no node, as the release before this one writes them.
 func seedOrphanIssueWithAsks(t *testing.T, database *store.Store, asks int) {
 	t.Helper()
 	ctx := context.Background()

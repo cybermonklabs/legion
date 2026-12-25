@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Hold both inserts after their primary-key conflict precheck but before either speculative
-// insertion. The additional test-only unique index has a backend-specific key, so it cannot
-// itself arbitrate the conflict. Its first expression evaluation provides the barrier. This
-// deliberately non-immutable test function/index exists only in this test's disposable database.
-// The actual insert/delete counters, not the schedule's description, must prove one loser.
 func accountingLostSpeculativeHeadRace(t *testing.T) {
 	t.Helper()
 	db := accountingCounterStore(t, "lost_speculative_head_insert_race")
@@ -68,7 +63,7 @@ func accountingLostSpeculativeHeadRace(t *testing.T) {
 				returned <- result{err: err}
 				return
 			}
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			if _, got.err = tx.Exec(ctx, open); got.err == nil {
 				got.err = tx.QueryRow(ctx, counters).Scan(&got.counts[0], &got.counts[1], &got.counts[2])
 			}

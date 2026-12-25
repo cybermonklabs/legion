@@ -119,12 +119,31 @@ func TestTheProtocolOpenLocksAndRecordsItsCompletePlan(t *testing.T) {
 	if !slices.Equal(exclusive, []string{"z"}) || !slices.Equal(held, []string{"artifact/a", "block/z#x#y", "person/alice"}) || discovery != "scan" || protocol != 0 || !sameXid {
 		t.Fatalf("identity %s: exclusive=%v held=%v discovery=%s protocol=%d same-xid=%v", id, exclusive, held, discovery, protocol, sameXid)
 	}
-	if _, err := tx.Exec(ctx, `select public.graph_tx_lock_nodes('{block,block}'::text[], '{z#late,z#late}'::text[])`); err != nil {
+	for _, noop := range []string{
+		`select public.graph_tx_lock_nodes('{}'::text[], '{}'::text[])`,
+		`select public.graph_tx_lock_nodes('{artifact,person,artifact}'::text[], '{a,alice,a}'::text[])`,
+	} {
+		if _, err := tx.Exec(ctx, noop); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := tx.QueryRow(ctx, `select current_setting('dispatch.graph_held_nodes')`).Scan(&got); err != nil || got != heldJSON {
+			t.Fatalf("%s left the held setting %q: %v; want its unchanged text %q", noop, got, err, heldJSON)
+		}
+	}
+	if _, err := tx.Exec(ctx, `select public.graph_tx_lock_nodes('{block,block,block,artifact}'::text[], '{z#late,z#a/slash,z#late,a}'::text[])`); err != nil {
 		t.Fatal(err)
 	}
+	if err := tx.QueryRow(ctx, `select current_setting('dispatch.graph_held_nodes')`).Scan(&heldJSON); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"artifact/a", "block/z#a/slash", "block/z#late", "block/z#x#y", "person/alice"}
+	if err := json.Unmarshal([]byte(heldJSON), &held); err != nil || !slices.Equal(held, want) {
+		t.Fatalf("expanded held heads=%v: %v; want %v", held, err, want)
+	}
 	var heads int
-	if err := tx.QueryRow(ctx, `select count(*) from graph_node_heads where locked_xid = pg_current_xact_id()`).Scan(&heads); err != nil || heads != 4 {
-		t.Fatalf("held heads=%d: %v; want 4", heads, err)
+	if err := tx.QueryRow(ctx, `select count(*) from graph_node_heads where locked_xid = pg_current_xact_id()`).Scan(&heads); err != nil || heads != len(want) {
+		t.Fatalf("held heads=%d: %v; want %d", heads, err, len(want))
 	}
 	if _, err := tx.Exec(ctx, `select public.graph_tx_seal()`); err != nil {
 		t.Fatal(err)
@@ -146,7 +165,7 @@ func TestTheProtocolRefusesAnIncompleteOrSealedPlan(t *testing.T) {
 	}{
 		{"no open", `select graph_tx_lock_nodes('{person}'::text[], '{alice}'::text[])`, "GX008", false},
 		{"second open", `select graph_tx_open('{"kind":"service","service":"again"}', '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[])`, "GX002", true},
-		// The document of a node not yet held must be held exclusively: shared and absent alike.
+		{"already held node of the same shared document", `select graph_tx_lock_nodes('{block}'::text[], '{d#b}'::text[])`, "", true},
 		{"undeclared node of a shared document", `select graph_tx_lock_nodes('{block}'::text[], '{d#other}'::text[])`, "GX006", true},
 		{"undeclared node of an absent document", `select graph_tx_lock_nodes('{block}'::text[], '{other#b}'::text[])`, "GX006", true},
 		{"undeclared node of no document", `select graph_tx_lock_nodes('{person}'::text[], '{alice}'::text[])`, "GX009", true},
@@ -161,6 +180,12 @@ func TestTheProtocolRefusesAnIncompleteOrSealedPlan(t *testing.T) {
 				}
 			}
 			_, err := tx.Exec(context.Background(), tc.statement)
+			if tc.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			requireSchemaCode(t, err, tc.code)
 		})
 	}
@@ -286,7 +311,7 @@ func TestDeclaredHeadsLockPresentAndAbsentRowsAtTheirSortedPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer waiter.Close(ctx)
+	defer func() { _ = waiter.Close(ctx) }()
 	done := make(chan error, 1)
 	go func() {
 		_, err := waiter.Exec(ctx, `select graph_tx_open('{"kind":"service","service":"order"}', '{}'::text[], '{}'::text[], '{person,person,person}'::text[], '{b,a,b}'::text[]); select graph_tx_seal()`)
@@ -324,7 +349,7 @@ func TestGatesAreCreatedAndTakenInByteOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer waiter.Close(ctx)
+			defer func() { _ = waiter.Close(ctx) }()
 			done := make(chan error, 1)
 			go func() {
 				_, err := waiter.Exec(ctx, `select graph_tx_open('{"kind":"service","service":"gates"}', '{b,a}'::text[], '{exclusive,shared}'::text[], '{}'::text[], '{}'::text[]); select graph_tx_seal()`)

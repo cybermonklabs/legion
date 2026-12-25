@@ -14,40 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// heldDocumentPlanBlocks is how many blocks the document under test holds in the store: a plan
-// that reads graph_nodes again for each member reads it that many times, which is what the
-// check counts, and the control, which runs that plan, still finishes in a second.
 const heldDocumentPlanBlocks = 1000
 
-// TestTheHeldDocumentReadProbesEachMembersNodeOnce explains heldDocumentBlocks, the store's
-// statement of a document that a stale block index pass reads, over a document of
-// heldDocumentPlanBlocks block nodes, each a member of the document and stating one link, with
-// graph_nodes and graph_tuples analyzed while they held the migrations' seed rows alone: the
-// planner then counts no block node and no membership, as it does for a document whose blocks
-// the statistics have not reached yet. The blocks are written in the explaining transaction,
-// before the read, by the store's own writer (graphstore.QueueWrite). With hash and merge joins
-// off, under each plan-cache mode the plan must read each member's node by its own key through
-// graph_nodes_pkey, once (explaintest.UnprobedReads, the check explaintest.RequireEachRowProbedOnce
-// makes).
-//
-// The statement is the one the read sends, with the arguments it binds (explaintest.RecordedTx).
-// The control is that statement with its join to graph_nodes as it stood before
-// (heldDocumentJoinBefore), which the planner served with `kind = 'block'` for the index's
-// condition, reading every block node again for each member: it must plan and run, and the check
-// must fail on it under both modes.
-//
-// Each claim under each of explaintest.PlanCacheModes is a parallel subtest, so none explains the
-// seed and a statement under more than one mode. The statement the read sends is read once, off
-// the test's own store, and the control is made from it once: "the read under <mode>" holds the
-// read to the check under that mode, with the parts explaintest.RequireEachRowProbedOnce is made
-// of, and "the control under <mode>" holds the control to planning and running under that mode
-// (explaintest.ExplainAfter) and to failing the check there (explaintest.UnprobedReads), as
-// explaintest.RequireTheCheckFails does under every mode. The read under the first mode runs on
-// the test's own store; every other subtest opens a store of its own, analyzed as above, since the
-// seeds of two transactions insert the same keys and the second would wait on the first. Each
-// subtest reads the keys of its own store's indexes. The seed is recorded once, from a transaction
-// of a store of its own, on a pool traced by explaintest.BatchRecorder and rolled back, so nothing
-// it writes reaches a store the read is explained on.
 func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -78,8 +46,6 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	})
 	keyed := map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
-	// open is a store of t's own with graph_nodes and graph_tuples analyzed while they hold the
-	// migrations' seed rows alone, and the keys of its indexes.
 	open := func(t *testing.T) (*store.Store, *explaintest.IndexKeys) {
 		t.Helper()
 		database := storetest.Open(t)
@@ -123,8 +89,6 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	}
 }
 
-// heldDocumentStatement runs heldDocumentBlocks over refKey after seed, in a transaction it rolls
-// back, holds its answer to every block the seed wrote, and answers the statement it sent.
 func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.Store, seed []explaintest.Statement, refKey string) explaintest.Statement {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -148,10 +112,6 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 	return recorded.Holding(t, "'"+TupleInDocument+"'")
 }
 
-// heldDocumentJoinBefore is heldDocumentBlocks' join to graph_nodes as it stood before
-// its probe, written with the constants the read is written with, put back into the statement
-// the read sends now in place of its probe of each member's node and of the test of that node's
-// state after it: the members joined to graph_nodes plainly, under that same test.
 var heldDocumentJoinBefore = []explaintest.Part{
 	{
 		Name: "the join to graph_nodes", Opens: "cross join lateral (", Closes: "left join lateral (",

@@ -19,6 +19,7 @@ import (
 // that nil allow; and a name behind no kind is left out. Read from another set, in which the
 // tag-only secret's tag names another kind, each name carries that set's kind, so nothing of it is
 // read from a policy other than the one given.
+// If this test fails because it is brittle, delete it.
 func TestARecordsProfilesCarryTheirKindsScopeFromTheSetTheyWereReadIn(t *testing.T) {
 	t.Parallel()
 	const kinds = `[` +

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -15,7 +16,7 @@ func TestAnEarlierBuildsPublishIsAnArrival(t *testing.T) {
 		"assets/index-graph.js":   []byte("export const graph = true;"),
 		"assets/index-styles.css": []byte("body{}"),
 	})
-	published, err := Publish(ctx, pool, dist, "old-graph-protocol")
+	published, err := Publish(ctx, pool, dist)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestAnEarlierBuildsPublishIsAnArrival(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update graph_head_state set phase = 'complete' where singleton`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Publish(ctx, pool, dist, "old-graph-protocol"); err != nil {
+	if _, err := Publish(ctx, pool, dist); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); got <= first {
@@ -42,7 +43,10 @@ func TestAnEarlierBuildsPublishIsAnArrival(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select phase from graph_head_state where singleton`).Scan(&phase); err != nil || phase != "reconciling" {
 		t.Fatalf("publish arrival left phase=%s: %v", phase, err)
 	}
-	if _, err := pool.Exec(ctx, `update graph_head_state set phase = 'complete' where singleton; insert into dashboard_builds (build, entry, graph_transaction_protocol) values ('new-protocol', '', 1)`); err != nil {
+	if _, err := pool.Exec(ctx, `update graph_head_state set phase = 'complete' where singleton`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into dashboard_builds (build, entry, graph_transaction_protocol, owner_lock_protocol) values ('new-protocol', '', 1, $1)`, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
 	var arrivals int

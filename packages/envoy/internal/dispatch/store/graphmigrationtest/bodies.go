@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The refusals of a PL/pgSQL EXECUTE whose SQL the reader cannot read as one literal: each names
-// the static form that it can read.
 const (
 	computedExecuteRefusal   = "PL/pgSQL EXECUTE computes its SQL; write it as one static statement, or as format() with a literal template"
 	formatRawRefusal         = "PL/pgSQL EXECUTE format() puts a %s argument into its SQL as raw text; use %I for a name and %L for a value"
@@ -23,17 +21,12 @@ const (
 	formatNamesObjectRefusal = "PL/pgSQL EXECUTE format() puts an argument where SQL names a relation, sequence or function; name the object in the template"
 )
 
-// graphDefinition is a function or procedure a migration defines, at any depth: the parts of its
-// name as written, its executable bodies and its CREATE FUNCTION statement.
 type graphDefinition struct {
 	name      []string
 	bodies    []sqlStatement
 	statement sqlStatement
 }
 
-// graphDefinitions collects the functions and procedures statements define, in their own text and
-// in executable bodies. includeDDL leaves out an approved protocol replacement, which only that
-// mode exempts.
 func graphDefinitions(statements []sqlStatement, includeDDL bool) []graphDefinition {
 	var definitions []graphDefinition
 	var collect func([]sqlStatement)
@@ -58,7 +51,6 @@ func graphDefinitions(statements []sqlStatement, includeDDL bool) []graphDefinit
 	return definitions
 }
 
-// functionLanguage is the lower-case language a CREATE FUNCTION names, "" where it names none.
 func functionLanguage(f *pg_query.CreateFunctionStmt) string {
 	for _, option := range f.GetOptions() {
 		if e := option.GetDefElem(); e.GetDefname() == "language" {
@@ -68,9 +60,6 @@ func functionLanguage(f *pg_query.CreateFunctionStmt) string {
 	return ""
 }
 
-// plpgsqlFunction reads input, the text of one PL/pgSQL CREATE FUNCTION, with libpg_query's
-// PL/pgSQL parser into its decoded JSON tree, reading a %ROWTYPE as record (plpgsqlRowTypes). Its
-// failure says why it has none: the parser refused input, or returned JSON that does not decode.
 func plpgsqlFunction(input string) (parsed any, failure string) {
 	encoded, err := pgquery.ParsePlPgSqlToJSON(plpgsqlRowTypes(input))
 	if err != nil {
@@ -82,14 +71,6 @@ func plpgsqlFunction(input string) (parsed any, failure string) {
 	return parsed, ""
 }
 
-// plpgsqlRowTypes rewrites each %ROWTYPE type reference in the body of input, one CREATE
-// FUNCTION, to record. libpg_query's PL/pgSQL parser has no catalog, so it cannot read a field of
-// such a variable (`p.kind := …` fails with "p.kind" is not a known variable); a record variable
-// parses the same statements, and a variable's type writes nothing. The body is read by the SQL
-// scanner's tokens, so a reference is only a run of names, each a word or one quoted identifier,
-// joined by dots and followed by % and the bare word rowtype: a quoted identifier or a string,
-// "%rowtype" among them, is one token and never part of one. A body the scanner refuses, or with
-// no reference, leaves input as it is, and the statement is deparsed only when its body changed.
 func plpgsqlRowTypes(input string) string {
 	tree, err := pgmigrate.ParseTree(input)
 	if err != nil || len(tree.GetStmts()) != 1 {
@@ -145,28 +126,15 @@ func plpgsqlRowTypes(input string) string {
 	return deparsed
 }
 
-// The words the reader puts in place of a format() template's arguments: formatArgument for each
-// %I, and formatValue, quoted, for each %L (formatTemplate). They differ so the token scan can
-// hold each to its own kind, a bare identifier and a whole string.
 const (
 	formatArgument = "graph_reader_format_argument"
 	formatValue    = "graph_reader_format_value"
 )
 
-// formatSpecifier matches one format() specifier: an optional argument position, the - flag and a
-// width, then s, I, L or %; or a lone % that begins none.
 var formatSpecifier = regexp.MustCompile(`%(?:[0-9]+\$)?-?(?:[0-9]+|\*(?:[0-9]+\$)?)?[sIL%]|%`)
 
-// formatCallFields is the fields a format() call an EXECUTE reads may set: no aggregate, window,
-// filter or VARIADIC form.
 var formatCallFields = &fieldList{kind: "FuncCall", fields: []string{"funcname", "args", "funcformat", "location"}}
 
-// formatTemplate reads value, the SQL an EXECUTE runs, as format() or pg_catalog.format() of a
-// literal template, and answers that template with formatArgument in place of each argument. Its
-// failure is computedExecuteRefusal for any other value, formatRawRefusal for %s, which puts its
-// argument in as raw SQL that may hold whole statements, and formatTemplateRefusal for any other
-// specifier but %I, %L and %%. The arguments themselves are read as ordinary SQL by the caller;
-// one standing where SQL names an object is refused afterwards (formatArgumentNamesObject).
 func formatTemplate(value *pg_query.Node) (string, string) {
 	call := value.GetFuncCall()
 	parts := names(call.GetFuncname())
@@ -197,13 +165,6 @@ func formatTemplate(value *pg_query.Node) (string, string) {
 	return sql, failure
 }
 
-// formatPlaceholdersAreWholeTokens says whether every placeholder formatTemplate put into sql is a
-// token of its own: each %I a whole identifier token, and each %L a whole string token. A
-// specifier inside a string constant, a quoted identifier, a dollar quote or a comment of the
-// template is not: the quote %I or %L adds closes the template's own literal, so the argument's
-// text runs as SQL, and a graph write in the argument would reach the database unread. It also
-// answers the number of each kind the scan found, so a placeholder the scanner drops, as one in a
-// comment, is refused too.
 func formatPlaceholdersAreWholeTokens(sql string) (identifiers, values int, whole bool) {
 	scanned, err := pgquery.Scan(sql)
 	if err != nil {
@@ -229,18 +190,11 @@ func formatPlaceholdersAreWholeTokens(sql string) (identifiers, values int, whol
 	return identifiers, values, true
 }
 
-// formatArgumentPlaces is each place, a message and its field, where a %I argument may stand: a
-// role, the database of ALTER ROLE … IN DATABASE, a column and an alias. An argument anywhere else
-// may name a relation, sequence or function the reader cannot see. A %L argument is a value, so it
-// stands in a literal (A_Const.sval) and nowhere else.
 var (
 	formatArgumentPlaces = []string{"RoleSpec.rolename", "AlterRoleSetStmt.database", "ColumnRef.fields", "ResTarget.name", "Alias.aliasname", "Alias.colnames"}
 	formatValuePlaces    = []string{"A_Const.sval"}
 )
 
-// formatArgumentNamesObject says whether a placeholder stands in statements outside its own
-// places, or in a literal that names a sequence or relation: an argument of nextval, setval,
-// currval, pg_get_serial_sequence or a to_reg function, or a value cast to a reg type.
 func formatArgumentNamesObject(statements []sqlStatement) bool {
 	var visit func(m protoreflect.Message, place string, object bool) bool
 	visit = func(m protoreflect.Message, place string, object bool) bool {
@@ -286,14 +240,6 @@ func formatArgumentNamesObject(statements []sqlStatement) bool {
 	return slices.ContainsFunc(statements, func(s sqlStatement) bool { return visit(s.tree.ProtoReflect(), "", false) })
 }
 
-// executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. Alongside executable SQL it keeps
-// the PL/pgSQL parser's exception/transaction-control node kinds for S1. Dynamic SQL is the query
-// field of EXECUTE and FOR … IN EXECUTE and the dynquery field of OPEN … FOR EXECUTE and RETURN
-// QUERY EXECUTE: it must be one constant string, or format() of a constant template
-// (formatTemplate) whose arguments name no relation, sequence or function
-// (formatArgumentNamesObject), and the statements it parses to are returned. Every other
-// expression, USING parameters and loop bodies included, is read as ordinary SQL. No unparsed body
-// is silently treated as safe.
 func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 	var options []*pg_query.Node
 	if s.node == "CreateFunctionStmt" {
@@ -401,9 +347,6 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 							return
 						}
 						if formatted {
-							// Each placeholder must be a token of its own: inside a string, a
-							// quoted identifier, a dollar quote or a comment of the template, the
-							// quote %I or %L adds closes it and the argument's text runs as SQL.
 							if identifiers, values, whole := formatPlaceholdersAreWholeTokens(literal); !whole ||
 								identifiers+values != strings.Count(literal, formatArgument)+strings.Count(literal, formatValue) {
 								failure = formatTokenRefusal
@@ -415,9 +358,6 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 							failure = formatNamesObjectRefusal
 							return
 						case formatted:
-							// The arguments are evaluated where the EXECUTE runs: read them as
-							// ordinary SQL too, so a protocol call, a sequence, a setting or a
-							// statistics reset among them meets the guards a static one does.
 							read = append(read, call...)
 						}
 					}
@@ -425,8 +365,6 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 					return
 				}
 				for key, child := range node {
-					// dynamicField is the one field of key's statement kind that holds SQL the
-					// statement computes at run time; "" for every other kind.
 					dynamicField := ""
 					switch key {
 					case "PLpgSQL_exception_block", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":

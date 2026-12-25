@@ -2,7 +2,7 @@
 
 - `automatic-upgrade-kind.sh`
 
-  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, run as a GitHub-hosted proof at a branch's head alone, the whole daemon keeps and resumes a task through an ordinary upgrade of the daemon and its worker image and through two update rounds it opens itself, with no controller:
+  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, the whole daemon keeps and resumes a task through an ordinary upgrade of the daemon and its worker image and through two update rounds it opens itself, with no controller:
   the idle release refuses the pod while the implementer's work is not on origin and releases it after the role's push, and the implementer comes back in its session in a pod of the new image whose workspace holds the work;
   a round over a slot the pod lacks keeps the pod while new work is not on origin and ends with no replacement, and after the push a second round replaces the pod in the middle of the push's turn and the implementer resumes that turn's task in its session with both works;
   a person's open question on the task stays open throughout, and each of four negative controls fails at its own step
@@ -11,7 +11,6 @@
 bash scripts/e2e/automatic-upgrade-kind.sh                       # the proof, then each control -> "automatic upgrade kind e2e (...): PASS in <n>s", exit 0
 bash scripts/e2e/automatic-upgrade-kind.sh --positive            # the proof alone
 bash scripts/e2e/automatic-upgrade-kind.sh --control discard-work  # one control alone, which passes where the driver fails at its step
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=automatic-upgrade-kind
 ```
 
 The live proof that an ordinary automatic upgrade keeps a task's work, its session and its open person request, and resumes the task, with no controller.
@@ -38,7 +37,8 @@ The stand-in reads no word of a prompt or a daemon message: which act a turn tak
 Where an act must follow the driver's read, the stand-in holds that answer open, writing a ping every fifteen seconds, until the driver lets it go.
 It holds the turn that pushes work 2 open after the push, so the second round's bound replaces the pod while that turn runs.
 
-The image the run starts from is the one `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), or `LEGION_E2E_IMAGE`; it is published for a branch's head alone, so the hosted row is `dispatch_only`.
+The image the run starts from is the one `ghcr.io/cybermonklabs/legion-worker` publishes for the checkout's commit (`sha-<first 12 hex>`), or `LEGION_E2E_IMAGE`.
+If the tag is absent, dispatch `worker-image.yaml` on a ref at that commit before starting the proof.
 The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
 kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits up to 30 s for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
 
@@ -54,15 +54,16 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`part1-the-release-takes-the-pod-after-the-push`|the next release takes the pod and the implementer stands suspended, with no round opened in part 1|
 |`part1-the-task-resumes-in-its-session`|the released worker's backstop brings the implementer back in one new pod of the second image alone; its first turn carries the turns of its session before the release, and the daemon lists the same session|
 |`part1-the-work-is-recovered-after-the-release`|the new pod's workspace holds work 1 and origin does; the task stands in implementing at its generation, its claim has not failed, and the question is open|
-|`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup`; the daemon names that agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
+|`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup` and adds task `c`, which needs `a` and `b`, with the step `reviewer`; the daemon names `b`'s agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 2 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, and origin does not hold work 2|
 |`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 2, and origin's issue branch holds it; the stand-in keeps that turn open|
 |`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and, at its bound, replaces it with a pod built with the slot `implementer-2` while the push's turn still runs|
 |`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod, which the task the replacement cut off opens when the daemon sends it again, carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
-The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): the plan's checks (`plan.Refusals`), then `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read, applied through the workflow.
-The workflow takes it because it changes only waiting task `b` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer and gives the key `followup` the agent `implementer-2` (`record.NameAgents`).
+The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): it runs the plan's checks (`plan.Refusals`) and gives the workflow `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read.
+The workflow takes it because it changes only waiting task `b`, adds waiting task `c` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer, gives the key `followup` the agent `implementer-2`, and gives `c`'s reviewer the name `reviewer` that `b`'s reviewer had (`record.NameAgents`).
+Task `c`'s reviewer attests the work of `a` and `b`; in version 1, `b`'s reviewer attests `a`'s work.
 The plan's agents include those of waiting tasks, so the pod lacks a slot while `b` cannot start yet; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
 Where no turn of the implementer opens on its own where the driver waits for one (the refusal's message, or the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
 
@@ -75,7 +76,8 @@ Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_
 |`discard-task`|the operator forgets the implementer's session while it is released, so the task comes back with nothing of what it did|`part1-the-task-resumes-in-its-session`|
 |`discard-work`|origin's issue branch is set back to the default branch while the pod is released, so the replacement's workspace does not hold the work|`part1-the-work-is-recovered-after-the-release`|
 
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.
 `AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript and, for each run under its own name, the driver's `proof.log`, `report.json` with every step, every snapshot of the task and every person's act, each boot's file and daemon log, every model request, the git server's and GitHub's request logs, and, on a failure, what the cluster held.

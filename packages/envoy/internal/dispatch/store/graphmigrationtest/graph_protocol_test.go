@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// sha256Hex is a receipt's checksum computed here, not by the runner's pgmigrate.Checksum, so a
-// receipt test does not read the code under test back to itself.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
@@ -21,16 +19,9 @@ func sha256Hex(text string) string {
 //go:embed testdata/graph_protocol_marker.sql
 var graphProtocolMarker string
 
-// A view that reads graph_tuples, then an insert through it in a DO branch that never runs: the
-// insert names no graph table, so only the view's refusal stands between the write and a file the
-// reader counts as writing no graph table.
-//
 //go:embed testdata/graph_view_route.sql
 var graphViewRoute string
 
-// Two inheritance children of graph_tuples, one by CREATE TABLE … INHERITS and one by ALTER TABLE
-// … INHERIT, then an insert into each in a DO branch that never runs.
-//
 //go:embed testdata/graph_inheritance_route.sql
 var graphInheritanceRoute string
 
@@ -93,6 +84,30 @@ func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 			}
 			if gates != tc.gates {
 				t.Errorf("graph_document_gates named=%v, want %v", gates, tc.gates)
+			}
+		})
+	}
+}
+
+func TestTheGraphReaderRequiresAnExclusiveDocumentOnlyForNewHeads(t *testing.T) {
+	t.Parallel()
+	const file = "20261211120000_graph_fixture.up.sql"
+	const open = `select graph_tx_open('{"kind":"migration","service":"migration:20261211120000_graph_fixture.up.sql"}'::jsonb,
+		'{d}'::text[], '{shared}'::text[], '{block}'::text[], '{d#b}'::text[]);`
+	for _, row := range []struct{ name, id, refusal string }{
+		{"already held", "d#b", ""},
+		{"new in the same shared document", "d#other", "lazy node block/d#other is not in a held exclusive document"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m := pgmigrate.Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + open +
+				`select graph_tx_lock_nodes('{block}'::text[], ARRAY['` + row.id + `']::text[]);
+				select graph_tx_seal(); set constraints graph_transactions_close immediate;`}
+			var want []string
+			if row.refusal != "" {
+				want = []string{row.refusal}
+			}
+			if got := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(got, want) {
+				t.Fatalf("refusals=%q, want %q", got, want)
 			}
 		})
 	}
@@ -465,11 +480,8 @@ do $outer$ begin do $inner$ begin perform h(); end $inner$; end $outer$;`, []str
 func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
-	// The constant query of every dynamic-query writer case: a delete of graph_tuples that returns
-	// rows, as a cursor and RETURN QUERY require of their query.
 	const writerLiteral = "'delete from graph_tuples where false returning seq'"
 	type byMode struct{ below, above []string }
-	// The refusals of a DO body, and of a function definition, whose body runs writerLiteral.
 	inDO := byMode{
 		below: []string{
 			"historical graph-writing migration is not one of the pinned legacy graph writers",
@@ -493,7 +505,6 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 		below: []string{"statement 1: " + computedExecuteRefusal},
 		above: []string{"statement 1: " + computedExecuteRefusal},
 	}
-	// Ordinary DO statements supply the exact refusals for writers in non-query fields.
 	ordinaryInDO := func(statement string) byMode {
 		t.Helper()
 		m := pgmigrate.Migration{Version: foundation - 1, Name: "dynamic_query.up.sql", SQL: "do $$ begin " + statement + "; end $$;"}
@@ -512,25 +523,19 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 		name, sql string
 		want      byMode
 	}{
-		// EXECUTE of writerLiteral gives the refusals that each other constant writer case equals.
 		{"EXECUTE of a constant writer in DO", `do $$ begin execute ` + writerLiteral + `; end $$;`, inDO},
 		{"EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ begin execute ` + writerLiteral + `; end $$;`, inFunction},
 		{"FOR IN EXECUTE of a constant writer in DO", `do $$ declare r record; begin for r in execute ` + writerLiteral + ` loop perform 1; end loop; end $$;`, inDO},
 		{"FOR IN EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare r record; begin for r in execute ` + writerLiteral + ` loop perform 1; end loop; end $$;`, inFunction},
-		// OPEN … FOR EXECUTE and RETURN QUERY EXECUTE decode their dynquery as EXECUTE decodes its query.
 		{"OPEN FOR EXECUTE of a constant writer in DO", `do $$ declare c refcursor; begin open c for execute ` + writerLiteral + `; end $$;`, inDO},
 		{"OPEN FOR EXECUTE of a constant writer in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare c refcursor; begin open c for execute ` + writerLiteral + `; end $$;`, inFunction},
 		{"RETURN QUERY EXECUTE of a constant writer", `create function dynamic_rows() returns setof bigint language plpgsql as $$ begin return query execute ` + writerLiteral + `; end $$;`, inFunction},
-		// A dynquery that is not one string literal is refused, whatever SQL it would compute.
 		{"OPEN FOR EXECUTE of a computed query in DO", `do $$ declare c refcursor; begin open c for execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
 		{"OPEN FOR EXECUTE of a computed query in a function", `create function dynamic_writer() returns void language plpgsql as $$ declare c refcursor; begin open c for execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
 		{"RETURN QUERY EXECUTE of a computed query", `create function dynamic_rows() returns setof bigint language plpgsql as $$ begin return query execute 'delete from ' || 'graph_tuples'; end $$;`, computed},
 		{"FOR IN EXECUTE of a computed query in DO", `do $$ declare r record; begin for r in execute 'delete from ' || 'graph_tuples' loop perform 1; end loop; end $$;`, computed},
 		{"FOR IN EXECUTE with a graph writer in its loop body", `do $$ declare r record; begin for r in execute 'select 1' loop delete from graph_tuples where false; end loop; end $$;`, ordinaryInDO("delete from graph_tuples where false")},
-		// graph_tx_seal is a protocol writer without any local helper definition to mask a lost call.
 		{"EXECUTE with a protocol writer in USING", `do $$ begin execute 'select $1' using graph_tx_seal(); end $$;`, ordinaryInDO("perform graph_tx_seal()")},
-		// A USING parameter and a loop body are ordinary SQL, not a query to decode, so each of
-		// these benign statements is admitted.
 		{"OPEN FOR EXECUTE with USING", `do $$ declare c refcursor; v integer := 1; begin open c for execute 'select 1' using v; end $$;`, byMode{}},
 		{"RETURN QUERY EXECUTE with USING", `create function dynamic_rows(v integer) returns setof integer language plpgsql as $$ begin return query execute 'select $1' using v; end $$;`, byMode{}},
 		{"EXECUTE with USING", `do $$ declare v integer := 1; begin execute 'select 1' using v; end $$;`, byMode{}},
@@ -624,9 +629,6 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
 	const file = "20261201120000_unlisted.up.sql"
-	// A file below the foundation with no receipt is read as a file above it: admitted when it
-	// writes no graph or protocol table, refused by name when it does, with later files' rules
-	// and the rule and table that refused it (unlistedWriterRefusal).
 	graphWrite := func(reasons ...string) []string {
 		return []string{unlistedWriterMessage(file, foundation, reasons...)}
 	}
@@ -666,7 +668,6 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 			t.Errorf("changed receipt, pinned=%v: refusals=%q; want %q", legacy, got, changed)
 		}
 	}
-	// A reviewed receipt update admits the changed schema text, not merely its old file name.
 	historical[file] = sha256Hex(m.SQL)
 	if got := GraphMigrationRefusals(m, foundation, false, historical); len(got) != 0 {
 		t.Errorf("updated receipt: refusals=%q; want none", got)
@@ -907,7 +908,6 @@ func TestTheGraphReaderReadsExplicitSQLStandardBodies(t *testing.T) {
 func TestTheGraphReaderReadsARowtypeVariablesField(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
-	fill := strings.NewReplacer("{type}", "", "{statement}", "")
 	const body = `create function f() returns void language plpgsql as $$
 declare
   p {type};
@@ -919,7 +919,7 @@ end;
 $$;`
 	for _, version := range []int{foundation - 1, foundation + 1} {
 		for _, rowtype := range []string{"public.fill_state%ROWTYPE", `"public" . "fill_state" % rowtype`} {
-			fill = strings.NewReplacer("{type}", rowtype, "{statement}", "update public.fill_state set kind = p.kind;")
+			fill := strings.NewReplacer("{type}", rowtype, "{statement}", "update public.fill_state set kind = p.kind;")
 			m := pgmigrate.Migration{Version: version, Name: "rowtype.up.sql", SQL: fill.Replace(body)}
 			if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); len(got) != 0 {
 				t.Errorf("version %d, %s: refusals=%q; want none", version, rowtype, got)
@@ -932,8 +932,7 @@ $$;`
 		}
 	}
 	for _, probe := range []struct {
-		name, sql string
-		// below and above are a refusal of the control at each version.
+		name, sql    string
 		below, above string
 	}{
 		{"a DO body", `do $$ begin perform 1 as "a"; if exists (select from public.issues where key = 'NOPE-1') then insert into public.graph_tuples (kind) values ('x'); end if; perform 1 as "%rowtype"; end $$;`,
@@ -942,8 +941,6 @@ $$;`
 		{"a function body", `create function f() returns void language plpgsql as $$ begin perform 1 as "a"; delete from public.graph_tuples where kind = 'x'; perform 1 as "%rowtype"; end $$;`,
 			"statement 1: function or procedure body hides a graph/protocol writer",
 			"statement 1: function or procedure body hides a graph/protocol writer"},
-		// beforeTriggerKeepsRows reads the trigger's function: the key it assigns makes the
-		// trigger a write, not schema.
 		{"a BEFORE trigger's function", `create function public.keep() returns trigger language plpgsql as $$ begin perform 1 as "a"; new.kind := 'x'; perform 1 as "%rowtype"; return new; end $$;
 create trigger keep before insert on graph_tuples for each row execute function public.keep();`,
 			"unlisted migration rowtype.up.sql predates the graph transaction protocol and writes a graph or protocol table (",

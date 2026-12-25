@@ -36,6 +36,38 @@ func checkObservedVisits(set fs.FS, observed map[string]graphMigrationObservatio
 	return nil
 }
 
+func assertEmbeddedObserverInventory(t *testing.T, set fs.FS, observed map[string]graphMigrationObservation) {
+	t.Helper()
+	embedded, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range embedded {
+		if !strings.HasSuffix(entry.Name(), ".up.sql") {
+			continue
+		}
+		o, ok := observed[entry.Name()]
+		if !ok || o.visits != 1 {
+			t.Fatalf("embedded migrations/%s visits=%d, want 1", entry.Name(), o.visits)
+		}
+		if !o.requiresIdentity && (len(o.identities) != 0 || o.marker != "") {
+			t.Errorf("embedded migrations/%s invented identity=%v marker=%q", entry.Name(), o.identities, o.marker)
+		}
+	}
+	for _, skipped := range []string{
+		graphProtocolFoundationFile,
+		"20261222175100_baseline.up.sql",
+		"20261206010103_issues_in_flight.up.sql",
+		graphDocumentFreeFixture,
+	} {
+		clone := maps.Clone(observed)
+		delete(clone, skipped)
+		if err := checkObservedVisits(set, clone); err == nil || !strings.Contains(err.Error(), skipped) {
+			t.Fatalf("skipped-visit control for %s returned %v, want missing visit error", skipped, err)
+		}
+	}
+}
+
 func assertObserverRecorderAbsent(t *testing.T, ctx context.Context, db *Store) {
 	t.Helper()
 	var schemaExists, triggerExists bool
