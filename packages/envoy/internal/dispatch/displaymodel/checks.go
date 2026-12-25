@@ -70,6 +70,7 @@ type CheckResult struct {
 	Role            string                      `json:"role"`
 	Surface         string                      `json:"surface"`
 	Run             string                      `json:"run"`
+	RunBranch       string                      `json:"run_branch,omitempty" description:"The branch recorded with the measurement, independent of the branch used to compare its commit."`
 	Observed        string                      `json:"observed"`
 	CommitSHA       string                      `json:"commit_sha"`
 	NegativeControl string                      `json:"negative_control"`

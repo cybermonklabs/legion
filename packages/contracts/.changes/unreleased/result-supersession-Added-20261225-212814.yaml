@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch's results API exposes supersession explanations and publishes a result.superseded event when an explanation is recorded.
+body: Dispatch's results API accepts an optional run_branch when recording a measurement and uses the recorded branch to validate a supersession. Recording a supersession publishes a result.superseded event.
 time: 2026-12-25T21:28:14Z
 custom:
   Issue: INFRA-3570

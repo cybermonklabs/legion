@@ -33,6 +33,8 @@ import (
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
+
 const (
 	checkWhenAfterMerge    = "after_merge"
 	checkWhenDefaultBranch = "default_branch"
@@ -71,6 +73,7 @@ type checkResultInput struct {
 	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
+	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
 	Observed        string       `json:"observed"`
 	Commit          string       `json:"commit" required:"true"`
 	NegativeControl string       `json:"negative_control"`
@@ -242,6 +245,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	input.Surface = pmdoc.LineFeeds(input.Surface)
 	input.Run = pmdoc.LineFeeds(input.Run)
 	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	branch, err := resultRunBranch(input.Run, input.RunBranch)
+	if err != nil {
+		return refused(err)
+	}
+	input.RunBranch = branch
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -517,6 +525,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
@@ -667,6 +676,30 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+// switchedRunBranch reads the explicit leading branch switch of a recorded command.
+// Free-form run prose and commit-only checkouts do not establish a branch.
+func switchedRunBranch(run string) string {
+	fields := switchedRunBranchPrefix.FindStringSubmatch(strings.TrimSpace(run))
+	if fields == nil || fields[1] == "HEAD" || commitid.Valid(fields[1]) {
+		return ""
+	}
+	return fields[1]
+}
+
+func resultRunBranch(run, reported string) (string, error) {
+	recorded := switchedRunBranch(run)
+	if reported == "" {
+		return recorded, nil
+	}
+	if strings.ContainsFunc(reported, unicode.IsSpace) || reported == "HEAD" || commitid.Valid(reported) {
+		return "", errorf(apicode.ResultInput, "run_branch must name the branch the measurement ran on")
+	}
+	if recorded != "" && reported != recorded {
+		return "", errorf(apicode.ResultInput, "run_branch disagrees with the branch switch in the recorded command")
+	}
+	return reported, nil
 }
 
 func (input checkResultInput) refusal() error {

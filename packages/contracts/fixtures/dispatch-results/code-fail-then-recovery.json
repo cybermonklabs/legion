@@ -15,11 +15,9 @@
       "pass_stands": {
         "answer": "yes",
         "commit": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "no_role": true,
         "results": [
           "00000000-0000-4000-8000-000000000002"
-        ],
-        "roles": [
-          "reviewer"
         ]
       },
       "ref": "dispatch://ACME-1/artifact/verification-md#b-k5",
@@ -27,8 +25,9 @@
       "results": [
         {
           "actor": {
-            "id": "ses-reviewer",
-            "kind": "session"
+            "id": "bob",
+            "kind": "user",
+            "proven": true
           },
           "check_artifact_id": "00000000-0000-4000-8000-000000000001",
           "check_block_id": "k5",
@@ -47,17 +46,18 @@
           },
           "created_at": "2026-01-01T00:00:01Z",
           "currency": "current",
-          "event_seq": 6,
+          "event_seq": 4,
           "excluded": 0,
           "failed": 0,
           "id": "00000000-0000-4000-8000-000000000002",
           "issue_key": "ACME-1",
           "negative_control": "Broke what the check proves and the run failed.",
           "observed": "",
-          "role": "reviewer",
+          "role": "",
           "run": "",
+          "run_branch": "main",
           "screenshots": [],
-          "session": "ses-reviewer",
+          "session": "",
           "skipped": 0,
           "supersession": {
             "actor": {
@@ -82,8 +82,9 @@
         },
         {
           "actor": {
-            "id": "ses-tester",
-            "kind": "session"
+            "id": "bob",
+            "kind": "user",
+            "proven": true
           },
           "check_artifact_id": "00000000-0000-4000-8000-000000000001",
           "check_block_id": "k5",
@@ -102,17 +103,18 @@
           },
           "created_at": "2026-01-01T00:00:00Z",
           "currency": "current",
-          "event_seq": 4,
+          "event_seq": 3,
           "excluded": 0,
           "failed": 1,
           "id": "00000000-0000-4000-8000-000000000003",
           "issue_key": "ACME-1",
           "negative_control": "Broke what the check proves and the run failed.",
           "observed": "",
-          "role": "tester",
+          "role": "",
           "run": "",
+          "run_branch": "main",
           "screenshots": [],
-          "session": "ses-tester",
+          "session": "",
           "skipped": 0,
           "surface": "",
           "verdict": "fail"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,8 +14,7 @@ import (
 const checkResultSelect = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,
-	coalesce(check_results.recorded_at, check_results.created_at),
-	check_subject, check_program,
+	check_results.recorded_at, run_branch, check_subject, check_program,
 	coalesce(earlier_result_id::text, ''), coalesce(reason, ''), recorded_by,
 	coalesce(earlier_context, '{}'::jsonb), coalesce(later_context, '{}'::jsonb),
 	coalesce(check_result_supersessions.created_at, check_results.created_at)
@@ -30,16 +30,16 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 			id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 			check_sha256, role, surface, run, observed, commit_sha, negative_control,
 			failed, skipped, excluded, verdict, screenshots, session, actor, event_seq, commit_repo, check_subject, check_program,
-			created_at
+			created_at, run_branch
 		)
-		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 		returning recorded_at
 	`,
 		result.ID, result.IssueKey, result.CheckIssueKey, result.CheckArtifactID, result.CheckBlockID,
 		result.CheckVersion, result.CheckSHA256, result.Role, result.Surface, result.Run, result.Observed,
 		result.CommitSHA, result.NegativeControl, result.Failed, result.Skipped, result.Excluded,
 		result.Verdict, result.Screenshots, result.Session, actorJSON, result.EventSeq, result.CommitRepo, result.CheckSubject, result.CheckProgram,
-		result.CreatedAt,
+		result.CreatedAt, result.RunBranch,
 	).Scan(&result.RecordedAt)
 }
 
@@ -69,6 +69,7 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 	var result displaymodel.CheckResult
 	var supersession displaymodel.CheckResultSupersession
+	var recordedAt *time.Time
 	var actorJSON, supersessionActor []byte
 	if err := row.Scan(
 		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
@@ -76,12 +77,18 @@ func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
-		&result.RecordedAt,
+		&recordedAt, &result.RunBranch,
 		&result.CheckSubject, &result.CheckProgram,
 		&supersession.Supersedes, &supersession.Reason, &supersessionActor,
 		&supersession.EarlierContext, &supersession.LaterContext, &supersession.CreatedAt,
 	); err != nil {
 		return displaymodel.CheckResult{}, err
+	}
+	if recordedAt != nil {
+		result.RecordedAt = *recordedAt
+	}
+	if result.RunBranch == "" {
+		result.RunBranch = switchedRunBranch(result.Run)
 	}
 	if err := json.Unmarshal(actorJSON, &result.Actor); err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)

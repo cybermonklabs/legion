@@ -306,11 +306,12 @@ func standingBranchResults(results []displaymodel.CheckResult) []displaymodel.Ch
 	superseded := map[resultAtBranch]bool{}
 	for _, later := range results {
 		link := later.Supersession
-		if link == nil || standingCommit(later) != model.CommitAtBasis || later.CommitStands.Basis == nil {
+		if link == nil || standingCommit(later) != model.CommitAtBasis || later.CommitStands.Basis == nil ||
+			!independentSupersessionActor(link.Actor, later) {
 			continue
 		}
 		branch := later.CommitStands.Basis.Branch
-		if branch != "" && branch == link.LaterContext.Branch && branch == link.EarlierContext.Branch {
+		if branch != "" && branch == later.RunBranch && branch == link.LaterContext.Branch && branch == link.EarlierContext.Branch {
 			superseded[resultAtBranch{link.Supersedes, branch}] = true
 		}
 	}
@@ -318,7 +319,8 @@ func standingBranchResults(results []displaymodel.CheckResult) []displaymodel.Ch
 	for _, result := range results {
 		switch standingCommit(result) {
 		case model.CommitAtBasis:
-			if basis := result.CommitStands.Basis; basis != nil && superseded[resultAtBranch{result.ID, basis.Branch}] {
+			if basis := result.CommitStands.Basis; basis != nil && result.RunBranch == basis.Branch &&
+				superseded[resultAtBranch{result.ID, basis.Branch}] {
 				continue
 			}
 		case model.CommitUnknown:

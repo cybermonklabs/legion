@@ -63,9 +63,11 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		}},
 		{name: "code-fail-then-recovery", check: "k5", answer: "yes", build: func(t *testing.T, rig *afterMergeRig) string {
 			issue := merged(t, rig)
-			fail := rig.record(t, issue, "k5", "tester", "fail", afterMergeC1)
-			pass := rig.record(t, issue, "k5", "reviewer", "pass", afterMergeC1)
-			annotateTestResult(t, rig.handler, pass, fail)
+			fail := recordBranchResultAsPerson(t, rig.handler, issue, "bob",
+				resultBody("k5", "fail", afterMergeC1, map[string]any{"run_branch": "main", "failed": 1}))
+			pass := recordBranchResultAsPerson(t, rig.handler, issue, "bob",
+				resultBody("k5", "pass", afterMergeC1, map[string]any{"run_branch": "main"}))
+			annotateTestResult(t, rig.handler, pass.ID, fail.ID)
 			return issue
 		}},
 		{name: "code-no-result", check: "k5", answer: "no", reason: "no_result", build: merged},

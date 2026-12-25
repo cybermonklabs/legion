@@ -824,7 +824,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			if !whileOpen {
 				deferred.arm(doneByChecksCheck, "fail")
 			}
-			concurrent := checks.record("fail", doneByChecksMergeCommit)
+			concurrent := checks.recordCheckOnBranch(doneByChecksCheck, "fail", doneByChecksMergeCommit, "main")
 			if whileOpen {
 				checks.awaitResultFact(concurrent)
 			} else {
@@ -884,7 +884,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 				!reflect.DeepEqual(r.storedPlan(r.key, work.Generation), plan) {
 				t.Fatalf("the concurrent result cancelled phase work: before %+v, after %+v", work, current)
 			}
-			result = checks.record("pass", doneByChecksMergeCommit)
+			result = recordVerifiedProductionRecovery(t, checks, doneByChecksCheck)
 			at = checks.awaitResultFact(result)
 			checks.awaitCloseRead(r.key, "the ordinary pass leaves the failure in conflict", at, stillConflicted(doneByChecksCheck))
 			recovered, recoveryID, _ := checks.lookOf(tester, nextLook, stepRecordsWait)
@@ -976,7 +976,7 @@ func (g *productionEventGate) deferResult(t *testing.T, checks *doneByChecksRig,
 	t.Helper()
 	before := g.count()
 	g.arm(check, verdict)
-	result := checks.recordCheck(check, verdict, doneByChecksMergeCommit)
+	result := checks.recordCheckOnBranch(check, verdict, doneByChecksMergeCommit, "main")
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
 		return g.count() == before+1
 	})
@@ -1066,6 +1066,26 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 	})
 	r.cfg.DispatchURL = server.URL
 	r.dispatch.acceptProofsAt(server.URL)
+}
+
+func recordVerifiedProductionRecovery(t *testing.T, checks *doneByChecksRig, check string) string {
+	t.Helper()
+	status, answer := checks.dispatchRequest(http.MethodPost, "/api/v1/issues/"+checks.key+"/results", map[string]any{
+		"check": check, "verdict": "pass", "commit": doneByChecksMergeCommit,
+		"surface": "cli", "run": "go test ./internal/widgets/", "run_branch": "main", "observed": "The widget passed after recovery.",
+	}, "X-Dispatch-User", "production-recorder")
+	var recorded struct {
+		Result struct {
+			ID    string `json:"id"`
+			Actor struct {
+				Proven bool `json:"proven"`
+			} `json:"actor"`
+		} `json:"result"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(answer, &recorded) != nil || recorded.Result.ID == "" || !recorded.Result.Actor.Proven {
+		t.Fatalf("record the authenticated production recovery: %d %s, want a verified result", status, answer)
+	}
+	return recorded.Result.ID
 }
 
 func supersedeProductionResult(t *testing.T, checks *doneByChecksRig, earlier, later string) time.Time {
@@ -1225,12 +1245,12 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	later := checks.record("pass", doneByChecksMergeCommit)
 	checks.awaitResultFact(later)
 	opened, id, _ = checks.lookOf(tester, 2, stepRecordsWait)
-	recovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
+	recovery := recordVerifiedProductionRecovery(t, checks, "c-sibling")
 	recoveredAt := checks.awaitResultFact(recovery)
 	checks.awaitCloseRead(r.key, "the ordinary pass leaves both legacy failures in conflict", recoveredAt, stillConflicted("c-sibling"))
 	annotatedAt := supersedeProductionResult(t, checks, ownResult, recovery)
 	checks.awaitCloseRead(r.key, "one annotation preserves the other failure's hold", annotatedAt, stillConflicted("c-sibling"))
-	secondRecovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
+	secondRecovery := recordVerifiedProductionRecovery(t, checks, "c-sibling")
 	checks.awaitResultFact(secondRecovery)
 	annotatedAt = supersedeProductionResult(t, checks, legacyResult, secondRecovery)
 	checks.awaitCloseRead(r.key, "the supersession requests another close read", annotatedAt, eachPasses(doneByChecksCheck, "c-sibling"))

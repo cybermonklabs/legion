@@ -1140,7 +1140,7 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		case check.Answer == dispatch.PassStandsUnknown && check.Reason == dispatch.PassStandsReasonPassAndFail && !stood(check):
 			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "check-unknown", Role: claim.RoleArchitect,
-				Reason: fmt.Sprintf("Check %s of %s has a pass and a fail at one commit. Dispatch counts no pass of it, and no later pass at that commit ends it.", check.ID, issue.Key)}); err != nil {
+				Reason: fmt.Sprintf("Check %s of %s has a pass and a fail at one commit. Posting another pass leaves the conflict. For a branch code check, ask an independent reviewer to record a supersession.", check.ID, issue.Key)}); err != nil {
 				return err
 			}
 		case check.Answer == dispatch.PassStandsUnknown && check.Reason == dispatch.PassStandsReasonSameRecordedTime && !stood(check):

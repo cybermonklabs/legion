@@ -297,12 +297,14 @@ func issuesTourSteps() []tourStep {
 			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
-				earlier := tour.result(t, issue)
-				later := recordResultAsSession(t, tour.handler, issue.Key, "ses-replay",
-					resultBody("k1", "pass", headCommit, map[string]any{"observed": "The replay also passed."}))
+				tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
+				earlier := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", headCommit, map[string]any{"run_branch": "main"}))
+				later := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", headCommit, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
 				return tourRequest{
 					Path: map[string]string{"id": later.ID},
-					Body: supersessionBody(earlier, "A clean environment confirmed the outcome."),
+					Body: supersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
 					As:   alice,
 				}
 			},

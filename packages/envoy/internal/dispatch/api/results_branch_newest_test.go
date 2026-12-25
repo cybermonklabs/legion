@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 const branchNewestChecks = ":::check{#c9 when=\"after_merge\"}\n" +
@@ -72,14 +74,25 @@ func annotateTestResult(t *testing.T, handler http.Handler, later, earlier strin
 	}
 }
 
+func recordBranchResultAsPerson(t *testing.T, handler http.Handler, issue, person string, body map[string]any) displaymodel.CheckResult {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, person)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record result as %s: %d %s", person, response.Code, response.Body.String())
+	}
+	return decodeBody[recordedResult](t, response).Result
+}
+
 func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass then two fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"})).ID
 		rig.record(t, "c9", "tester", "fail", branchNewestC)
-		newer := rig.record(t, "c9", "tester", "fail", branchNewestC)
+		newer := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
 		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
 			t.Fatalf("the later fail alone leaves the pair unresolved: %+v", got)
 		}
@@ -110,8 +123,10 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Run("same recorded time", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
-		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		fail := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
+		pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"})).ID
 		_, err := rig.rig.database.Pool.Exec(t.Context(), `
 			update check_results set recorded_at = (select recorded_at from check_results where id = $1)
 			where id = $2`, fail, pass)
@@ -137,9 +152,9 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		rig := newBranchNewestRig(t)
 		other := rig.record(t, "d9", "tester", "pass", branchNewestC)
 		fail := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-failed-run",
-			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "observed": "Gateway returned 403."}))
-		pass := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-recovery-run",
-			resultBody("c9", "pass", branchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After."}))
+			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "observed": "Gateway returned 403.", "run_branch": "main"}))
+		pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "pass", branchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After.", "run_branch": "main"}))
 		before := settledResultsCut(t, rig.rig.database, rig.rig.served)
 		invalidID := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/not-a-result/supersession",
 			supersessionBody(fail.ID, "A valid explanation for a missing result."), "alice")
@@ -237,8 +252,10 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Run("retraction still removes a result from consideration", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
-		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		fail := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"})).ID
+		pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+			resultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"})).ID
 		annotateTestResult(t, rig.rig.handler, pass, fail)
 		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/state",
 			map[string]any{"state": "retracted", "reason": "The replay used the wrong input."}, "alice")
@@ -290,13 +307,13 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Independent result review", "A spec.\n")
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", branchNewestChecks)
 	earlier := recordResultAsSession(t, rig.handler, issue.Key, "ses-earlier",
-		resultBody("c9", "fail", headCommit, map[string]any{"failed": 1}))
+		resultBody("c9", "fail", headCommit, map[string]any{"failed": 1, "run_branch": "main"}))
 
 	writer := newBrokerCaller(t)
 	const writerToken = "result-writer"
 	rig.broker.Says(writerToken, liveNamedToken(writer.jkt))
 	recording := rig.serve(writer.presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", writerToken,
-		resultBody("c9", "pass", headCommit, nil)))
+		resultBody("c9", "pass", headCommit, map[string]any{"run_branch": "main"})))
 	if recording.Code != http.StatusCreated {
 		t.Fatalf("record the writer's result: %d %s", recording.Code, recording.Body.String())
 	}
@@ -328,5 +345,90 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, supersessionBody(earlier.ID, explanation)))
 	if response.Code != http.StatusOK {
 		t.Fatalf("the distinct proved reviewer was refused: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestSupersessionRejectsARecorderSwitchingToSharedBearer(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	fail := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-gateway-failure",
+		resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
+	posted := dispatchRequest(t, rig.rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
+		resultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway"}), "alice")
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("record the operator's authenticated pass: %d %s", posted.Code, posted.Body.String())
+	}
+	const reason = "The gateway recovered and the repeated measurement passed."
+	authored := decodeBody[recordedResult](t, posted).Result
+	refused := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+authored.ID+"/supersession",
+		supersessionBody(fail.ID, reason), "alice")
+	if refused.Code != http.StatusForbidden {
+		t.Fatalf("self-review of the authenticated pass returned %d, want 403", refused.Code)
+	}
+	shared := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-alice-shared-bearer",
+		resultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway --replay"}))
+	claimed := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+shared.ID+"/supersession",
+		supersessionBody(fail.ID, reason), "alice")
+	stands := rig.stands(t, "c9")
+	if claimed.Code != http.StatusForbidden || stands.Answer != "unknown" || stands.Reason != "pass_and_fail" {
+		t.Fatalf("after the shared-bearer pass, cookie annotation returned %d and pass_stands=%s/%s, want 403 and unknown/pass_and_fail",
+			claimed.Code, stands.Answer, stands.Reason)
+	}
+}
+
+func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	rig.rig.github.carry("release", branchNewestC)
+	post := func(actor, verdict, branch string) string {
+		t.Helper()
+		fields := map[string]any{"run": "git switch " + branch + " && check-gateway"}
+		if verdict == "fail" {
+			fields["failed"] = 1
+		}
+		response := dispatchRequest(t, rig.rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
+			resultBody("c9", verdict, branchNewestC, fields), actor)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record the %s run on %s: %d %s", verdict, branch, response.Code, response.Body.String())
+		}
+		return decodeBody[recordedResult](t, response).Result.ID
+	}
+	earlier, later := post("alice", "fail", "main"), post("bob", "pass", "release")
+	path := "/api/v2/results/" + later + "/supersession"
+	const reason = "The gateway recovered and the repeated measurement passed."
+	crossBranch := supersessionBody(earlier, reason)
+	crossBranch["later_context"] = map[string]string{"branch": "release", "environment": "Repaired gateway"}
+	if response := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, crossBranch, "alice"); response.Code != http.StatusBadRequest {
+		t.Fatalf("the cross-branch declaration returned %d, want 400", response.Code)
+	}
+	relabelled := dispatchRequest(t, rig.rig.handler, http.MethodPut, path, supersessionBody(earlier, reason), "alice")
+	stands := rig.stands(t, "c9")
+	if relabelled.Code != http.StatusBadRequest || stands.Answer != "unknown" || stands.Reason != "pass_and_fail" {
+		t.Fatalf("declaring both runs as main returned %d and pass_stands=%s/%s, want 400 and unknown/pass_and_fail for a recorded release run",
+			relabelled.Code, stands.Answer, stands.Reason)
+	}
+	conflicting := dispatchRequest(t, rig.rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
+		resultBody("c9", "pass", branchNewestC, map[string]any{
+			"run": "git switch release && check-gateway", "run_branch": "main",
+		}), "bob")
+	if conflicting.Code != http.StatusBadRequest {
+		t.Fatalf("recording accepted a branch that disagrees with the run: %d %s", conflicting.Code, conflicting.Body.String())
+	}
+}
+
+func TestSupersessionCanUseLegacyRecordedBranchWithoutVerifiedWriter(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	fail := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-legacy-run",
+		resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
+	pass := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-legacy-run",
+		resultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway --replay"}))
+	if _, err := rig.rig.database.Pool.Exec(t.Context(), `
+		update check_results set recorded_at = null, run_branch = '' where id in ($1, $2)`, fail.ID, pass.ID); err != nil {
+		t.Fatal(err)
+	}
+	annotateTestResult(t, rig.rig.handler, pass.ID, fail.ID)
+	if got := rig.stands(t, "c9"); got.Answer != "yes" || !slices.Equal(got.Results, []string{pass.ID}) {
+		t.Fatalf("the person-reviewed legacy pair with a recorded run branch answers %+v, want yes", got)
 	}
 }

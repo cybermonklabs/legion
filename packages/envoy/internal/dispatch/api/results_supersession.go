@@ -99,7 +99,10 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	if !independentSupersessionActor(annotation.Actor, later.Actor) {
+	if !later.RecordedAt.IsZero() && !later.Actor.Proven {
+		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
+	}
+	if !independentSupersessionActor(annotation.Actor, later) {
 		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
 	earlier, err := scanCheckResult(tx.QueryRow(ctx, checkResultSelect+`
@@ -122,6 +125,9 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	}
 	if !sameMeasurementSubject(earlier, later) || !earlier.OrderTime().Before(later.OrderTime()) {
 		return displaymodel.CheckResultSupersession{}, invalidSupersessionPair()
+	}
+	if earlier.RunBranch != annotation.EarlierContext.Branch || later.RunBranch != annotation.LaterContext.Branch {
+		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionInput, "both measurements must carry the same recorded run branch as the annotation")
 	}
 	if present := later.Supersession; present != nil {
 		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
@@ -180,7 +186,13 @@ func explainsSupersession(reason string) bool {
 	return words >= 3 && letters >= 12
 }
 
-func independentSupersessionActor(reviewer, recorder model.Actor) bool {
+func independentSupersessionActor(reviewer model.Actor, later displaymodel.CheckResult) bool {
+	recorder := later.Actor
+	// Only a signed-in person can review an unverified result from before the insertion
+	// clock was added. New measurements have that clock even when an older writer records them.
+	if !recorder.Proven && (!later.RecordedAt.IsZero() || reviewer.Kind != "user") {
+		return false
+	}
 	if actorIdentity(reviewer) == actorIdentity(recorder) ||
 		sameSupersessionSession(reviewer, recorder) || sameSupersessionSession(recorder, reviewer) {
 		return false
@@ -192,9 +204,7 @@ func independentSupersessionActor(reviewer, recorder model.Actor) bool {
 	if recorder.Service != nil && reviewer.Service != nil && *recorder.Service == *reviewer.Service {
 		return false
 	}
-	// A legacy bearer can name a session without proving it. A person must review a result
-	// whose recording credential left no proved session, person, or service in the record.
-	return reviewer.Kind == "user" || recorder.Proven || person != "" || recorder.Service != nil
+	return true
 }
 
 func sameSupersessionSession(subject, delegate model.Actor) bool {
