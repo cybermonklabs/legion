@@ -7,16 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -26,30 +21,26 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
-			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	root := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "edge", Status: "todo", Rank: "A", HandedOver: true}
+	seedHoldReleaseRoot(t, pool, records, root)
+	feed := openHoldReleaseDispatch(t, pool, log)
 	hold := func(seq int64) {
 		t.Helper()
-		reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-			{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: seq},
-		}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+		root.LastSeq = seq
+		reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{root}, 5, intake.DispatchConsumerPosition{})
 		if !admission.Held() {
 			t.Fatalf("Held() = false after a listing at sequence %d behind the stream, want it held", seq)
 		}
+		feed.giveUpUpdate(t, pool, records, root)
 	}
 	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 10 * time.Millisecond,
+		consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -71,51 +73,36 @@ func (s *shelvedEvents) readOr(ctx context.Context, key string, id int64, unshel
 func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	url := workflowNATS(t)
-	conn := testnats.Connect(t, url)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
-		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the quiet stream's consumers"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the quiet stream's consumers"),
-	})
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
-			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	held := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+	seedHoldReleaseRoot(t, pool, records, held)
+	const target = 1000
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{held}, target, intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
+	feed := openHoldReleaseDispatch(t, pool, log)
+	handlers := []intake.Handler{blockers.NewMirror(records, "CAPTURE"), engine, admission}
+	feed.consumeUpdate(t, feed.publishUpdate(t, held), target, handlers)
+	if !admission.HoldsIssue(held.Key) {
+		t.Fatalf("%s released before the quiet poll checked its revision", held.Key)
+	}
+
 	w := &workflowRuntime{
-		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
+		pool: pool, admission: admission, handlers: handlers,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log,
-		holdPollInterval: 20 * time.Millisecond, consumers: consumers,
+		holdPollInterval: 20 * time.Millisecond, consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
 	go func() { w.pollHoldRelease(ctx); close(done) }()
 
-	testwait.Eventually(t, "the held root releases on the quiet stream's idle ticker", func() bool { return !admission.Held() })
+	testwait.Eventually(t, "the quiet stream's poll to release the root whose update applied", func() bool { return !admission.Held() })
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
@@ -278,24 +265,16 @@ func TestPollHoldReleaseKeepsOtherRootHeldWhenOneEventIsGivenUp(t *testing.T) {
 
 func TestPollHoldReleaseReleasesBootHoldBeforeFirstTick(t *testing.T) {
 	t.Parallel()
-	const root = "LEGION-RESTART"
+	const root = "CAPTURE-1"
 	const bound = 5 * time.Second
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", log)
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
-			Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "held at restart", Tree: root, Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: root, ResolvedRepo: "sjawhar/legion", Title: "held at restart", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 5, intake.DispatchConsumerPosition{})
+	held := dispatch.IssueSummary{Key: root, ResolvedRepo: liveRepo, Title: "held at restart", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+	seedHoldReleaseRoot(t, pool, records, held)
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{held}, 5, intake.DispatchConsumerPosition{})
 	if !admission.HoldsIssue(root) {
 		t.Fatalf("%s is not held after reconcile", root)
 	}
@@ -303,10 +282,13 @@ func TestPollHoldReleaseReleasesBootHoldBeforeFirstTick(t *testing.T) {
 		t.Fatalf("the held record after reconcile = %+v, want Dispatch sequence 1", issue)
 	}
 
+	feed := openHoldReleaseDispatch(t, pool, log)
+	feed.giveUpUpdate(t, pool, records, held)
 	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: time.Hour,
+		consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -324,7 +306,7 @@ func TestPollHoldReleaseReleasesBootHoldBeforeFirstTick(t *testing.T) {
 		defer reader.mu.Unlock()
 		return reader.calls > 0
 	})
-	testwait.WithinPolling(t, bound, 20*time.Millisecond, root+" to be released by the first position proof", func() bool {
+	testwait.WithinPolling(t, bound, 20*time.Millisecond, root+" to be released by the first Dispatch proof", func() bool {
 		return !admission.HoldsIssue(root)
 	})
 	if issue := readIssue(t, pool, root); issue == nil || issue.LastDispatchSeq != 2 {
@@ -336,28 +318,23 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
-			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	held := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+	seedHoldReleaseRoot(t, pool, records, held)
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{held}, 5, intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
+	feed := openHoldReleaseDispatch(t, pool, log)
+	feed.giveUpUpdate(t, pool, records, held)
 	reader := &failingPositionReader{failures: 3, position: intake.DispatchConsumerPosition{AckFloorStream: 5}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 20 * time.Millisecond,
+		consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -380,29 +357,24 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
-			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	held := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+	seedHoldReleaseRoot(t, pool, records, held)
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{held}, 5, intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
+	feed := openHoldReleaseDispatch(t, pool, log)
+	feed.giveUpUpdate(t, pool, records, held)
 	failing := &failingOnceHandler{}
 	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, failing},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 20 * time.Millisecond,
+		consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -418,21 +390,13 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
-			Key: "LEGION-EDGE", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: "edge", Tree: "LEGION-EDGE", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	held := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+	seedHoldReleaseRoot(t, pool, records, held)
 	const target = 40
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, target, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{held}, target, intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
@@ -458,11 +422,14 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 		}
 	}
 
+	feed := openHoldReleaseDispatch(t, pool, log)
+	feed.giveUpUpdate(t, pool, records, held)
 	reader := &movingPositionReader{reach: target}
 	positions := &positionCounter{admission: admission}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, positions},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 5 * time.Millisecond,
+		consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -976,7 +943,11 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 				t.Fatal("LEGION-RACE already slotted before pending cleared, want it recorded but not yet promoted (that transaction's own promote still saw it held)")
 			}
 		})
-		_, err := admission.Apply(ctx, tx, intake.DispatchConsumerPosition{AckFloorStream: 10})
+		position, err := heldSnapshotPosition(ctx, tx, admission, "LEGION-RACE", 1)
+		if err != nil {
+			return err
+		}
+		_, err = admission.Apply(ctx, tx, position)
 		return err
 	}); err != nil {
 		t.Fatalf("apply position fact: %v", err)
@@ -1033,7 +1004,11 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 				t.Fatalf("apply the racing event: %v", err)
 			}
 		})
-		_, err := admission.Apply(ctx, tx, intake.DispatchConsumerPosition{AckFloorStream: 10})
+		position, err := heldSnapshotPosition(ctx, tx, admission, "LEGION-RACE", 1)
+		if err != nil {
+			return err
+		}
+		_, err = admission.Apply(ctx, tx, position)
 		return err
 	}); err != nil {
 		t.Fatalf("apply position fact: %v", err)
@@ -1081,47 +1056,161 @@ func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admissi
 	}
 }
 
+func heldSnapshotPosition(ctx context.Context, tx pgx.Tx, admission *admit.Admission, key string, revision int64) (intake.DispatchConsumerPosition, error) {
+	target, candidates, err := admission.HoldCandidates(ctx, tx)
+	if err != nil {
+		return intake.DispatchConsumerPosition{}, err
+	}
+	hold, held := candidates[key]
+	if !held || hold.ListedSeq != revision || hold.AppliedSeq >= revision {
+		return intake.DispatchConsumerPosition{}, fmt.Errorf("held snapshot of %s at revision %d: candidate is %+v (held %t)", key, revision, hold, held)
+	}
+	hold.CheckedSeq, hold.SnapshotSeq = revision, revision
+	return intake.DispatchConsumerPosition{
+		AckFloorStream: target,
+		HoldProof:      &intake.DispatchHoldProof{Target: target, Keys: map[string]intake.DispatchHold{key: hold}},
+	}, nil
+}
+
+func seedHoldReleaseRoot(t *testing.T, pool *store.Pool, records *record.Postgres, root dispatch.IssueSummary) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{
+			Key: root.Key, Repo: root.ResolvedRepo, DefaultBranch: "main", GitHubRepo: root.ResolvedRepo,
+			Project: "CAPTURE", Title: root.Title, Tree: root.Key, Phase: phase.Admitted, Generation: 1,
+			Status: "todo", DispatchStatus: "todo", Rank: root.Rank, HandedOver: true, LastDispatchSeq: 1,
+		}); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: root.Key, Project: "CAPTURE", Seq: 1, Applied: true,
+			Status: record.Carry("todo"), Rank: record.Carry(root.Rank), Labels: record.Carry([]string{dispatch.LegionLabel}),
+		})
+	}); err != nil {
+		t.Fatalf("seed %s and its applied revision: %v", root.Key, err)
+	}
+}
+
+type holdReleaseDispatch struct {
+	board     *liveDispatch
+	client    *dispatch.HTTPClient
+	consumers *intake.Consumers
+	stream    jetstream.Stream
+	js        jetstream.JetStream
+}
+
+func openHoldReleaseDispatch(t *testing.T, pool *store.Pool, log *slog.Logger) *holdReleaseDispatch {
+	t.Helper()
+	const project = "CAPTURE"
+	js := workflowJetStream(t, workflowNATS(t))
+	board := newLiveDispatch(t, project)
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{
+		Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
+	})
+	if err != nil {
+		t.Fatalf("open hold-release consumers: %v", err)
+	}
+	stream, err := js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the hold-release stream: %v", err)
+	}
+	return &holdReleaseDispatch{board: board, client: client, consumers: consumers, stream: stream, js: js}
+}
+
+func (d *holdReleaseDispatch) publishUpdate(t *testing.T, issue dispatch.IssueSummary) record.IntakeMessage {
+	t.Helper()
+	d.board.place(issue.Key, issue.Status, "", issue.HandedOver)
+	d.board.sequence(issue.Key, issue.Rank, issue.LastSeq)
+	raw, id := d.board.storeNext(map[string]any{
+		"issue_key": issue.Key, "project": d.board.project, "seq": issue.LastSeq, "type": "issue.updated", "notify": true,
+		"actor": map[string]string{"kind": "user", "id": "operator"},
+		"payload": map[string]any{"key": issue.Key, "status": issue.Status, "rank": issue.Rank, "title": issue.Title,
+			"labels": liveDispatchLabels(issue.HandedOver), "last_seq": issue.LastSeq, "resolved_repo": issue.ResolvedRepo, "changed": []string{"title"}},
+	})
+	d.board.logEvents(issue.Key, raw)
+	subject := "notifications.dispatch.issue." + d.board.project + "." + issue.Key + ".issue.updated"
+	publishEnvelopeOn(t, d.js, subject, "dispatch", id, string(raw))
+	message, err := d.stream.GetLastMsgForSubject(t.Context(), subject)
+	if err != nil {
+		t.Fatalf("read the published update of %s: %v", issue.Key, err)
+	}
+	return record.IntakeMessage{
+		Project: d.board.project, Consumer: "legion-go-" + d.board.project + "-dispatch", Subject: message.Subject,
+		StreamSeq: message.Sequence, StreamCreated: d.stream.CachedInfo().Created, StoredAt: message.Time,
+		Headers: record.IntakeHeaders(message.Header), Payload: message.Data, EventSource: "dispatch", EventID: id,
+	}
+}
+
+func (d *holdReleaseDispatch) giveUpUpdate(t *testing.T, pool *store.Pool, records *record.Postgres, issue dispatch.IssueSummary) {
+	t.Helper()
+	message := d.publishUpdate(t, issue)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		now := time.Now()
+		const failure = "the update could not be applied"
+		noted, err := records.NoteFailure(ctx, tx, message, 3, failure, now)
+		if err != nil {
+			return err
+		}
+		if _, given, err := records.GiveUpIntakeMessage(ctx, tx, d.board.project, noted.ID, record.GiveUpBound, failure, now); err != nil {
+			return err
+		} else if !given {
+			return fmt.Errorf("intake failure %d was not given up", noted.ID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("give up the update of %s: %v", issue.Key, err)
+	}
+}
+
+func (d *holdReleaseDispatch) consumeUpdate(t *testing.T, message record.IntakeMessage, target int64, handlers []intake.Handler) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() { result <- d.consumers.Run(ctx, handlers...) }()
+	defer func() {
+		cancel()
+		if err := testwait.Receive(t, "the hold-release consumer to return", result); err != nil {
+			t.Errorf("consume the update: %v", err)
+		}
+	}()
+	testwait.Eventually(t, "the Dispatch consumer to acknowledge the update and become idle below the target", func() bool {
+		position, err := d.consumers.DispatchPosition(ctx)
+		if err != nil {
+			t.Fatalf("read the Dispatch position after the update: %v", err)
+		}
+		return position.Idle && position.AckFloorStream >= int64(message.StreamSeq) && position.AckFloorStream < target
+	})
+}
+
 const (
 	holdingMessage   = "admission reconcile: holding roots for the Dispatch consumer to reach a stream position"
-	releaseMessage   = "admission: the Dispatch consumer has caught up; releasing held roots"
+	releaseMessage   = "admission: releasing held roots whose Dispatch events are accounted for"
 	slotTakenMessage = "admission: slot taken"
 )
 
 func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	js := workflowJetStream(t, workflowNATS(t))
+	const target = 1000
 	logged := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logged, nil))
-	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
-		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the held root's consumers"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the held root's consumers"),
-	})
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
+	feed := openHoldReleaseDispatch(t, pool, log)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	handlers := []intake.Handler{blockers.NewMirror(records, "CAPTURE"), engine, admission}
+	held := dispatch.IssueSummary{Key: "CAPTURE-1", ResolvedRepo: liveRepo, Title: "held", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2}
+	next := dispatch.IssueSummary{Key: "CAPTURE-2", ResolvedRepo: liveRepo, Title: "next", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1}
+	for _, root := range []dispatch.IssueSummary{held, next} {
+		seedHoldReleaseRoot(t, pool, records, root)
 	}
-
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
-			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
-				Key: seed.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "CAPTURE", Title: seed.key, Tree: seed.key, Phase: phase.Admitted,
-				Generation: 1, Status: "todo", Rank: seed.rank, HandedOver: true, LastDispatchSeq: 1,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed roots: %v", err)
-	}
-	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
-	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
+	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{held, next}, target, intake.DispatchConsumerPosition{})
+	feed.board.show(next.Key, next.Status)
+	feed.board.sequence(next.Key, next.Rank, next.LastSeq)
+	feed.consumeUpdate(t, feed.publishUpdate(t, held), target, handlers)
+	drainFixtureRank(t, pool, admission, feed.client, handlers...)
 
 	if !admission.Held() {
 		t.Fatal("Held() = false after the boot read of a record behind Dispatch, want it held")
@@ -1138,17 +1227,17 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	}
 
 	w := &workflowRuntime{
-		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
+		pool: pool, admission: admission, handlers: handlers,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log,
-		holdPollInterval: 20 * time.Millisecond, consumers: consumers,
+		holdPollInterval: 20 * time.Millisecond, consumers: feed.consumers, dispatch: feed.client,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
 	go func() { w.pollHoldRelease(ctx); close(done) }()
 
-	testwait.Eventually(t, "the held root takes the free slot once the quiet stream's idle ticker releases it", func() bool {
-		return slices.Contains(tickSlotted(t, pool), "LEGION-HELD")
+	testwait.Eventually(t, "the held root takes the free slot once the quiet poll confirms its revision", func() bool {
+		return slices.Contains(tickSlotted(t, pool), held.Key)
 	})
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
@@ -1178,11 +1267,11 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	if len(takenLines) != 1 {
 		t.Fatalf("slot taken lines = %v, want exactly one: only the held root may take the one slot", takenLines)
 	}
-	if !strings.Contains(takenLines[0], "issue=LEGION-HELD") {
-		t.Fatalf("slot taken line = %q, want issue=LEGION-HELD", takenLines[0])
+	if !strings.Contains(takenLines[0], "issue="+held.Key) {
+		t.Fatalf("slot taken line = %q, want issue=%s", takenLines[0], held.Key)
 	}
-	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-HELD" {
-		t.Fatalf("slots after the release = %q, want LEGION-HELD alone: the lower-ranked root still waits", slotted)
+	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != held.Key {
+		t.Fatalf("slots after the release = %q, want %s alone: the lower-ranked root still waits", slotted, held.Key)
 	}
 }
 

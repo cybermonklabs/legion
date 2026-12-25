@@ -455,13 +455,20 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
 	a.mu.Unlock()
-	if held && observation.Seq <= hold.summary.Seq {
+	if held && observation.Seq < hold.summary.Seq && !matchesHeldRoot(observation, hold.summary) {
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
 		return nil, nil, err
 	}
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
+}
+
+func matchesHeldRoot(observed, listed intake.DispatchIssue) bool {
+	return observed.Status == listed.Status && observed.HandedOver == listed.HandedOver &&
+		observed.Title == listed.Title && observed.Parent == listed.Parent && observed.ResolvedRepo == listed.ResolvedRepo &&
+		observed.Rank == listed.Rank && observed.Priority == listed.Priority && observed.Resolved == listed.Resolved &&
+		slices.Equal(observed.Blockers, listed.Blockers)
 }
 
 func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
