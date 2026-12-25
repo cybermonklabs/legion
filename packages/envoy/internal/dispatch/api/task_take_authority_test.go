@@ -163,6 +163,23 @@ func TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt(t *testing.T
 		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, map[string]any{
 			"team_run": team, "release_id": release.ID, "ended": []map[string]any{{"attempt": grant.Attempt, "number": 1}},
 		}), http.StatusOK)
+	wantStatus(t, "the original team can replay its completed open",
+		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, map[string]any{
+			"team_run": team, "release_id": release.ID, "ended": []map[string]any{{"attempt": grant.Attempt, "number": 1}},
+		}), http.StatusOK)
+	selected := "/tasks/default%2Fwork/release/"
+	untaken := decodeBody[struct {
+		ID string `json:"release_id"`
+	}](t, wantStatus(t, "the source daemon closes the task again while nobody holds it",
+		source.call(t, http.MethodPost, selected+"close", source.daemon, map[string]any{}), http.StatusOK))
+	wantStatus(t, "the historical team's run cannot open later untaken custody",
+		source.call(t, http.MethodPost, selected+"open", taker.daemon, map[string]any{
+			"team_run": team, "release_id": untaken.ID, "ended": []any{},
+		}), http.StatusForbidden)
+	wantStatus(t, "the source daemon opens the exact untaken release",
+		source.call(t, http.MethodPost, selected+"open", source.daemon, map[string]any{
+			"release_id": untaken.ID, "ended": []any{},
+		}), http.StatusOK)
 	contender["readiness_revision"] = source.revision(t, "work")
 	next := decodeBody[taskTakeResult](t, wantStatus(t, "another eligible team takes a new attempt after release",
 		source.call(t, http.MethodPost, path+"/take", other.daemon, contender), http.StatusOK))

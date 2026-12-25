@@ -259,6 +259,12 @@ func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, t
 	if slot == nil || plan == nil || slot.Key != plan.TaskKey() {
 		return nil, workflowstore.ErrTaskMissing
 	}
+	if slot.Attempt == "" && slot.ClosedAt != nil {
+		// The previous team can retry its completed Open. It has no custody of a later untaken Close.
+		if _, err := untakenTaskRelease(writer, workflow, slot.Key); err != nil {
+			return nil, err
+		}
+	}
 	owner := workflow.ReleaseOwner(slot)
 	if owner == nil || owner.TeamRun != team || !writer.credential.IsPerson() && !writer.provesProjectDaemon(owner.TeamProject) {
 		return nil, workflowstore.ErrTaskStale
