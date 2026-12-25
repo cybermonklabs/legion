@@ -116,6 +116,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/omp-plugins/codegraph-text-forbidden.ts",
+        "//packages/design:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",

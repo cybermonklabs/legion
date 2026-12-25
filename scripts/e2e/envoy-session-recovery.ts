@@ -90,7 +90,7 @@ const codexRecoveryCases =
   selection === "open-accept-recovery"
     ? (["recovery-slash"] as const)
     : selection === "receipt-never"
-      ? (["recovery-written"] as const)
+      ? (["recovery-written", "recovery-record-pending"] as const)
       : selection === "all" || selection === "codex-recovery"
         ? CODEX_RECOVERY_CASES
         : [];
@@ -484,8 +484,8 @@ try {
       const gate = route === null || route.kind === "recover" ? undefined : gates.get(route.kind);
       if (route && holdable && gate !== undefined && (gate.only ?? route.id) === route.id) {
         const held = gate;
-        gates.delete(gate.kind);
-        held.id = route.id;
+        if (held.sticky !== true) gates.delete(gate.kind);
+        held.id ??= route.id;
         emit({ kind: "http-held", boundary: kind, id: route.id });
         await held.release.promise;
         if (held.drop) {
@@ -535,13 +535,14 @@ try {
     },
   });
   stopProxy = () => proxy.stop(true);
-  const arm = (kind: Gate["kind"], drop = kind === "reply", only?: string) => {
+  const arm = (kind: Gate["kind"], drop = kind === "reply", only?: string, sticky = false) => {
     if (gates.has(kind)) throw new Error(`an HTTP gate of ${kind} is already armed`);
     const gate: Gate = {
       kind,
       drop,
       release: Promise.withResolvers<void>(),
       ...(only === undefined ? {} : { only }),
+      ...(sticky ? { sticky } : {}),
     };
     gates.set(kind, gate);
     holds.add(gate);

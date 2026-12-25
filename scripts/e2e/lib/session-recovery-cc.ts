@@ -12,8 +12,11 @@ export async function claudeRecovery(
   if (selection === "all") {
     const token = `recovery-${crypto.randomUUID()}`;
     const marker = `${token}-hold`;
+    // Every written receipt the first process posts is held until it exits, then dropped, so
+    // Dispatch can store the held Send's receipt only from the resumed process. The gate is armed
+    // before the Send, since a host may post the receipt before the Send's request returns.
+    const receipt = proof.arm("written", true, undefined, true);
     const first = await proof.send(`hold-evidence-${marker}. Reply ok.`);
-    const receipt = proof.arm("written", true, first);
     await waitFor("the Send's actual model step", () => model.held(marker));
     await waitFor(
       "the held Send's persisted native user row",

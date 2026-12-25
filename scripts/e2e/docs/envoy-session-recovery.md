@@ -9,7 +9,7 @@ This proof builds only the current checkout: it has no mode that builds another 
 
 The held-model-step Claude reproduction sends a person's Send, stops the host after its native user row exists, publishes another Send while it is stopped, and resumes it.
 Both Sends must appear once as native user rows, with no card, written receipts and drained consumer acknowledgements.
-The proxy holds the first process's written receipt of the held Send through the stop and drops it, so the Send holds no written receipt once the host has stopped, and Dispatch must store its receipt after the resume begins.
+From before the Send until the first process stops, the proxy holds every written receipt that process posts, then drops them, so the Send holds no written receipt once the host has stopped, and Dispatch must store its receipt after the resume begins.
 Every scenario that requires one native user row, these two Sends included, also requires the live view to show that Send as delivered: its row carries no Waiting, Not delivered or Failed notice.
 The view draws a Send its session's stream carries as that conversation row with no notice, and one the stream does not carry as the stored message with the notice "Delivered to the session's conversation."
 For both Claude and Pi, six more windows hold actual HTTP requests at a loopback reverse proxy:
@@ -76,6 +76,9 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
 - `recovery-written`: a plain Send that Dispatch accepts with a pending write receipt and its handoff pending; the proxy holds the session's handoff record for three heartbeats, during which the `take` process must make no native queue call, then the driver SIGKILLs the process in its native queue call, so Codex holds the Send and no receipt follows.
   Once the listener reads the session gone and 15 s past the Send's gone deadline, Dispatch must hold the attempt accepted with its receipt pending and its handoff recorded, and the live view must show `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.` and no "Not delivered" notice.
   The resumed process must queue the Send to Codex once.
+
+- `recovery-record-pending`: a plain Send that Dispatch accepts with its handoff pending; the proxy holds the session's handoff record, the driver SIGKILLs the `take` process while it is held, and the proxy then answers it 503, so Codex never had the Send.
+  The resumed process must ask for the record before it queues the Send: the proxy holds that record for three heartbeats, during which the resumed process must make no native queue call, and then the process must queue the Send to Codex once, with Dispatch holding its handoff recorded.
 
 - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.
   The driver SIGKILLs the process in its native queue call, which leaves an accepted, unwritten reservation in its state file.
@@ -210,8 +213,8 @@ Omitting the selection selects `all`.
 `open-accept-recovery` runs only the cases of the open-accept-recovery step: `slash-never` on Claude Code and Oh My Pi, Codex's `recovery-slash`, `shared-slash-never` and `shared-recovery-slash`.
 `stop-open-accept` runs only the stop-open-accept step, its success and failure runs on Claude Code and on Oh My Pi.
 `codex-admission` runs only the three live served Codex cases.
-`codex-recovery` runs only the three Codex recovery cases.
-`receipt-never` runs only the cases in which a host dies between its write and its write receipt: the `receipt-never` window on Claude Code and Oh My Pi, and Codex's `recovery-written`.
+`codex-recovery` runs only the four Codex recovery cases.
+`receipt-never` runs only the cases in which a host dies between its write and its write receipt: the `receipt-never` window on Claude Code and Oh My Pi, and Codex's `recovery-written` and `recovery-record-pending`.
 `codex-shared` runs only the seven shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
 `codex-shared-recovery-slash` runs only `shared-recovery-slash`, the case of the open-accept-recovery step's negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.

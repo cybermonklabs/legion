@@ -109,6 +109,7 @@ export interface Gate {
   kind: "accept" | "reply" | "written" | "handoff";
   drop: boolean;
   only?: string;
+  sticky?: boolean;
   id?: string;
   release: Release;
 }
@@ -212,7 +213,7 @@ export interface HostSetup extends RecoverySurface {
   initial: SessionProcess;
   session: string;
   listener: string;
-  arm: (kind: Gate["kind"], drop?: boolean, only?: string) => Gate;
+  arm: (kind: Gate["kind"], drop?: boolean, only?: string, sticky?: boolean) => Gate;
   disarm: (gate: Gate) => void;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   channelStderr: string;

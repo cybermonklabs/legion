@@ -280,6 +280,7 @@ export const CODEX_RECOVERY_CASES = [
   "recovery-slash",
   "recovery-untrusted",
   "recovery-written",
+  "recovery-record-pending",
 ] as const;
 
 const UNDECIDED_GONE_LINE =
@@ -293,6 +294,7 @@ export async function codexRecovery(
   if (cases.includes("recovery-slash")) await codexRecoverySlash(setup, wire);
   if (cases.includes("recovery-untrusted")) await codexRecoveryUntrusted(setup, wire);
   if (cases.includes("recovery-written")) await codexRecoveryWritten(setup, wire);
+  if (cases.includes("recovery-record-pending")) await codexRecoveryRecordPending(setup, wire);
 }
 
 async function codexRecoverySlash(
@@ -542,6 +544,66 @@ async function codexRecoveryWritten(
     shown: await row.allInnerTexts(),
     screenshot,
   });
+}
+
+// The process dies while Dispatch has not taken the Send's handoff record, so the Send is
+// accepted with its handoff pending and Codex never had it; the resumed process's recovery must
+// record the handoff before it queues the Send.
+async function codexRecoveryRecordPending(
+  setup: CodexRecoverySetup,
+  wire: readonly HttpObservation[]
+): Promise<void> {
+  const recovery = await registerTake(setup, "recovery-record-pending");
+  const dying = setup.arm("handoff", true);
+  const id = await handOver(setup, recovery, `recovery-${crypto.randomUUID()}. Reply ok.`);
+  await waitFor("the Codex session's handoff record of the Send", () => {
+    requireSound(setup, recovery.take, 0);
+    return dying.id === id;
+  });
+  const accepted = await killTake(
+    setup,
+    recovery,
+    id,
+    "invalid premise: the Send whose record is held is not an accepted, unwritten and unanswered attempt"
+  );
+  dying.release.resolve();
+  requireCondition(
+    accepted.handoff === "pending",
+    `invalid premise: the killed process's Send has no pending handoff: ${JSON.stringify(accepted)}`
+  );
+  const record = setup.arm("handoff");
+  const resume = setup.start(recovery.directory, "resume", [
+    "resume",
+    recovery.session,
+    recovery.stateDirectory,
+    "ready",
+    String(setup.heartbeatMs),
+  ]);
+  await waitFor("the resumed process's handoff record of the Send", () => {
+    requireSound(setup, resume, 0);
+    return record.id === id;
+  });
+  await span(
+    3 * setup.heartbeatMs,
+    "three heartbeats while the resumed process's handoff record is held: a process that queues " +
+      "the Send before Dispatch holds its record leaves no event to wait for"
+  );
+  requireSound(setup, resume, 0);
+  record.release.resolve();
+  await waitFor("the resumed process's one native queue call of the Send", () => {
+    requireSound(setup, resume, 1);
+    return records(resume).some((row) => row.kind === "queue-called" && row.messageId === id);
+  });
+  await waitFor("three further recovery passes, one per heartbeat", () => {
+    requireSound(setup, resume, 1);
+    return recoveryPasses(resume) >= 4;
+  });
+  const recorded = await setup.latest(id);
+  requireCondition(
+    recorded.handoff === "recorded" && !!recorded.handed_over_at,
+    `the resumed process queued the Send with no handed-over record in Dispatch: ${JSON.stringify(recorded)}`
+  );
+  await complete(setup, wire, recovery, id, { resume, requests: 0 }, accepted, { recorded });
 }
 
 async function registerTake(
