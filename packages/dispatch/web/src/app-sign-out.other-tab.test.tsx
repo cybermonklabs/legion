@@ -63,15 +63,17 @@ test.each(managedIdentityRoutes)(
         const press = confirmDelete(app.queryClient, id, "Delete notes held for another tab");
         const held = press.raw();
         expect(JSON.parse(held ?? "null")).toMatchObject({ phase: "N", turn: 1, attempts: 0 });
-        expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting for a sign-out/i);
+        expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting.*sign-in verification/i);
         expect(http.documentTraffic()).toEqual([]);
 
-        who = ({
-          "same login": "alice",
-          "different login": "bob",
-          "signed out": null,
-          unknown: undefined,
-        } as const)[identity];
+        who = (
+          {
+            "same login": "alice",
+            "different login": "bob",
+            "signed out": null,
+            unknown: undefined,
+          } as const
+        )[identity];
         const before = http.requests.length;
         const verified = () =>
           http.requests.slice(before).filter(({ path }) => path === "/auth/whoami");
@@ -90,7 +92,7 @@ test.each(managedIdentityRoutes)(
 
         if (identity === "unknown") {
           expect(press.raw()).toBe(held);
-          expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting for a sign-out/i);
+          expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting.*sign-in verification/i);
           expect(http.documentTraffic()).toEqual([]);
           who = "alice";
           await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
@@ -173,13 +175,16 @@ test.each(["alice", null, "bob"] as const)(
         expect(press.raw()).toBe(held);
         expect(deleteBytes(alice.key)).toBe(alice.raw);
         expect(deleteBytes(bob.key)).toBe(bob.raw);
-        expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting for a sign-out/i);
+        expect(pendingDeleteRow(press.id)).toHaveTextContent(/waiting.*sign-in verification/i);
         expect(http.documentTraffic()).toEqual([]);
 
         who = () => identityAnswer("alice");
         second.say({ stillSignedIn: "alice" });
         await waitFor(() => expect(checks()).toBe(beforeGone + 3));
-        await onRealTurns(() => http.deletes().length > 0, "the Delete after the new hold released");
+        await onRealTurns(
+          () => http.deletes().length > 0,
+          "the Delete after the new hold released"
+        );
         await act(async () => press.settled);
         assertSingleDelete(http.documentTraffic(), press.key, id);
         expect(deleteBytes(alice.key)).toBe(alice.raw);

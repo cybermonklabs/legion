@@ -265,7 +265,8 @@ function harness() {
         "abort",
         () => {
           readAbort.resolve();
-          if (!ignoreReadAbort) gate.reject(new DOMException("The held read stopped", "AbortError"));
+          if (!ignoreReadAbort)
+            gate.reject(new DOMException("The held read stopped", "AbortError"));
         },
         { once: true }
       );
@@ -395,15 +396,18 @@ function harness() {
     unlisten: typeof unlisten;
     tab: typeof tab;
   }[] = [];
-  async function startPage() {
+  async function startPage(heldAtStartup = false) {
     client = signedInClient();
     writes = writesOf(client);
     unlisten = observePage();
     view = render(tree());
-    act(() => writes.resume("alice"));
+    act(() => {
+      if (heldAtStartup) writes.holdFor("alice");
+      writes.resume("alice");
+    });
     await drain();
   }
-  async function coldLoad(kept: SavedRows) {
+  async function coldLoad(kept: SavedRows, heldAtStartup = false) {
     const fresh = keptTab();
     for (const [name, raw] of kept) fresh.storage.setItem(name, raw);
     view.container.remove();
@@ -414,7 +418,7 @@ function harness() {
     Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
     observeStorage(tab.storage);
     expect(snapshotRows()).toEqual(kept);
-    await startPage();
+    await startPage(heldAtStartup);
   }
   async function reload() {
     const kept = snapshotRows();
@@ -636,11 +640,17 @@ function expectCommitted(h: Harness, key: string | undefined, refresh = true) {
   expect(completed && slotPhase(completed.raw)).toBe("C");
   expect(receipt?.records.find(([slot]) => slot === name)).toBeUndefined();
   if (!refresh) return;
-  for (const queryKey of [["artifact", doc.id], ["artifacts", doc.issue_key]]) {
+  for (const queryKey of [
+    ["artifact", doc.id],
+    ["artifacts", doc.issue_key],
+  ]) {
     const effect = h.refreshes.find((event) => event.queryKey[0] === queryKey[0]);
     expect(effect?.queryKey).toEqual(queryKey);
     expect(
-      h.saves.slice(0, effect?.saveCount).filter((save) => save.name === name).at(-1)
+      h.saves
+        .slice(0, effect?.saveCount)
+        .filter((save) => save.name === name)
+        .at(-1)
     ).toEqual(completed);
   }
 }
@@ -808,9 +818,8 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
       const canceled = state === "canceled";
       const terminalRefusal =
         state === "refused" || state === "unconfirmed" || state === "stopped" || canceled;
-      const terminalPhase = state === "refused" || state === "unconfirmed" || canceled
-        ? phaseOf[state]
-        : "X";
+      const terminalPhase =
+        state === "refused" || state === "unconfirmed" || canceled ? phaseOf[state] : "X";
       const checking = state === "retry checking";
       const reason = state === "refused" ? refused : state === "unconfirmed" ? denied : undefined;
       const before = h.deletes();
@@ -879,7 +888,9 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
           if (state !== "refused" && state !== "unconfirmed") {
             const box = dialog();
             const controls = box === null ? screen : within(box);
-            expect(controls.queryByRole("button", { name: "Confirm again" })).not.toBeInTheDocument();
+            expect(
+              controls.queryByRole("button", { name: "Confirm again" })
+            ).not.toBeInTheDocument();
             unchanged();
             break;
           }
@@ -1267,7 +1278,10 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
           h.denySave((name) => name === `dispatch.write:${old?.key}`);
           const effects = h.refreshes.length;
           const canTry =
-            checking || state === "not sent" || state === "sending" || (terminalRefusal && !canceled);
+            checking ||
+            state === "not sent" ||
+            state === "sending" ||
+            (terminalRefusal && !canceled);
           if (checking || state === "not sent") {
             expect(h.hasHeldCheck()).toBe(true);
             await act(async () => h.releaseCheck(mode()));
@@ -1540,161 +1554,170 @@ const coldCancellations = [
   { timing: "queued", leave: "keep", order: "live control" },
   { timing: "rejoined", leave: "keep", order: "live control" },
 ] as const;
-test.each(coldCancellations)(
-  "held $timing retry: $leave / $order",
-  ({ timing, leave, order }) =>
-    onFakeClock(async () => {
-      const h = harness();
-      try {
-        await prepare(h, "unconfirmed");
-        const original = h.row();
-        if (original === undefined) throw new Error("The first DELETE lost its kept outcome.");
-        h.setRead(mode);
-        if (timing === "queued") h.hold();
-        else h.holdCheck();
-        await h.confirm();
-        if (timing === "rejoined") {
-          expect(h.hasHeldCheck()).toBe(true);
-          h.hold();
-          await h.readAbort;
-          await h.drain();
-          h.releaseCheck(mode());
-        }
-        expect(h.row()).toMatchObject({ key: original.key, status: "queued", sent: true });
-        const queued = savedRecord(original.key);
-        expect(queued).toMatchObject({
-          phase: "P",
-          priorPossible: true,
-          attempts: 0,
-          turn: 2,
-          wireRevision: 1,
-        });
-        expect(h.deletes()).toHaveLength(1);
-        const release = h.releaseOf();
-        if (leave === "keep") {
-          const count = h.requestCount();
-          release();
-          await h.drain();
-          expect(h.deletes()).toHaveLength(2);
-          expect(h.fetchEntries().slice(count).map(({ method, path }) => [method, path])).toEqual([
-            ["GET", text],
-            ["DELETE", target],
-          ]);
-          expect(savedRecord(original.key)).toMatchObject({
-            phase: "S",
-            turn: 2,
-            wireRevision: 2,
-            approval: { recoverable: false, deleteCount: 0 },
-          });
-          await h.answer(new Response(null, { status: 204 }));
-          expectCommitted(h, original.key);
-          return;
-        }
-        if (leave === "close") await h.close();
-        else h.show(false);
+test.each(coldCancellations)("held $timing retry: $leave / $order", ({ timing, leave, order }) =>
+  onFakeClock(async () => {
+    const h = harness();
+    try {
+      await prepare(h, "unconfirmed");
+      const original = h.row();
+      if (original === undefined) throw new Error("The first DELETE lost its kept outcome.");
+      h.setRead(mode);
+      if (timing === "queued") h.hold();
+      else h.holdCheck();
+      await h.confirm();
+      if (timing === "rejoined") {
+        expect(h.hasHeldCheck()).toBe(true);
+        h.hold();
+        await h.readAbort;
         await h.drain();
-        const crashBytes = snapshotRows();
-        expect(savedRecord(original.key, crashBytes)).toMatchObject({
-          phase: "A",
-          revoked: "cancel",
-          priorPossible: true,
-          attempts: 0,
-          turn: queued.turn,
-          wireRevision: queued.wireRevision,
-        });
-        expect(savedRecord(original.key, crashBytes).revision).toBe(Number(queued.revision) + 1);
-        expectNotified(h, "A", original.key);
-        if (order === "after release") {
-          release();
-          await h.drain();
-          expect(h.deletes()).toHaveLength(1);
-        }
-        await h.coldLoad(crashBytes);
-        if (order === "before release") {
-          release();
-          await h.drain();
-        }
-        await jump(6_000);
-        expect(h.deletes()).toHaveLength(1);
-        expectRefusal(h, "A", "indicator", doc.issue_key ?? undefined);
-        expect(h.row()?.key).toBe(original.key);
-        expect(snapshotRows()).toEqual(crashBytes);
-        const notice = pendingRow(h.row()?.id);
-        if (notice === null) throw new Error("Cold load lost the canceled Delete");
-        expect(within(notice).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-        h.staleRetry(h.row()?.id);
-        await h.drain();
-        expect(h.deletes()).toHaveLength(1);
-        expect(snapshotRows()).toEqual(crashBytes);
-      } finally {
-        await h.dispose();
+        h.releaseCheck(mode());
       }
-    })
+      expect(h.row()).toMatchObject({ key: original.key, status: "queued", sent: true });
+      const queued = savedRecord(original.key);
+      expect(queued).toMatchObject({
+        phase: "P",
+        priorPossible: true,
+        attempts: 0,
+        turn: 2,
+        wireRevision: 1,
+      });
+      expect(h.deletes()).toHaveLength(1);
+      const release = h.releaseOf();
+      if (leave === "keep") {
+        const count = h.requestCount();
+        release();
+        await h.drain();
+        expect(h.deletes()).toHaveLength(2);
+        expect(
+          h
+            .fetchEntries()
+            .slice(count)
+            .map(({ method, path }) => [method, path])
+        ).toEqual([
+          ["GET", text],
+          ["DELETE", target],
+        ]);
+        expect(savedRecord(original.key)).toMatchObject({
+          phase: "S",
+          turn: 2,
+          wireRevision: 2,
+          approval: { recoverable: false, deleteCount: 0 },
+        });
+        await h.answer(new Response(null, { status: 204 }));
+        expectCommitted(h, original.key);
+        return;
+      }
+      if (leave === "close") await h.close();
+      else h.show(false);
+      await h.drain();
+      const crashBytes = snapshotRows();
+      expect(savedRecord(original.key, crashBytes)).toMatchObject({
+        phase: "A",
+        revoked: "cancel",
+        priorPossible: true,
+        attempts: 0,
+        turn: queued.turn,
+        wireRevision: queued.wireRevision,
+      });
+      expect(savedRecord(original.key, crashBytes).revision).toBe(Number(queued.revision) + 1);
+      expectNotified(h, "A", original.key);
+      if (order === "after release") {
+        release();
+        await h.drain();
+        expect(h.deletes()).toHaveLength(1);
+      }
+      await h.coldLoad(crashBytes, order === "before release");
+      if (order === "before release") {
+        expect(h.holdGeneration()).toBeGreaterThan(0);
+        expect(snapshotRows()).toEqual(crashBytes);
+        expect(h.deletes()).toHaveLength(1);
+        const count = h.requestCount();
+        release();
+        await h.verifyRelease();
+        expect(h.fetchEntries().slice(count)).toMatchObject([
+          { method: "GET", path: "/auth/whoami" },
+        ]);
+      }
+      await jump(6_000);
+      expect(h.deletes()).toHaveLength(1);
+      expectRefusal(h, "A", "indicator", doc.issue_key ?? undefined);
+      expect(h.row()?.key).toBe(original.key);
+      expect(snapshotRows()).toEqual(crashBytes);
+      const notice = pendingRow(h.row()?.id);
+      if (notice === null) throw new Error("Cold load lost the canceled Delete");
+      expect(within(notice).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      h.staleRetry(h.row()?.id);
+      await h.drain();
+      expect(h.deletes()).toHaveLength(1);
+      expect(snapshotRows()).toEqual(crashBytes);
+    } finally {
+      await h.dispose();
+    }
+  })
 );
 
-test.each([7, 8])(
-  "Confirm again saves count 7 but compares against live count %s",
-  (liveCount) =>
-    onFakeClock(async () => {
-      const h = harness();
-      try {
-        h.setRead(() => mode(false, 6));
-        await h.open();
-        expect(snapshotRows()).toEqual([]);
-        expect(h.fetchEntries()).toMatchObject([{ method: "GET", path: text, records: [] }]);
-        h.setRead(() => mode(false, 7));
-        h.hold();
-        await h.confirm();
-        const key = h.row()?.key;
-        const approved = snapshotRows();
-        expect(savedRecord(key, approved)).toMatchObject({
-          phase: "N",
-          approval: { recoverable: false, deleteCount: 6 },
-          attempts: 0,
-          turn: 1,
-        });
-        expect(h.queued[0]).toEqual(approved);
-        expect(h.requestCount()).toBe(1);
-        await h.pressBusy(screen.getByRole("dialog"), "dialog");
-        expect(snapshotRows()).toEqual(approved);
-        h.release();
-        await h.drain();
-        expect(h.fetchEntries()[1]).toMatchObject({ method: "GET", path: text, records: approved });
+test.each([7, 8])("Confirm again saves count 7 but compares against live count %s", (liveCount) =>
+  onFakeClock(async () => {
+    const h = harness();
+    try {
+      h.setRead(() => mode(false, 6));
+      await h.open();
+      expect(snapshotRows()).toEqual([]);
+      expect(h.fetchEntries()).toMatchObject([{ method: "GET", path: text, records: [] }]);
+      h.setRead(() => mode(false, 7));
+      h.hold();
+      await h.confirm();
+      const key = h.row()?.key;
+      const approved = snapshotRows();
+      expect(savedRecord(key, approved)).toMatchObject({
+        phase: "N",
+        approval: { recoverable: false, deleteCount: 6 },
+        attempts: 0,
+        turn: 1,
+      });
+      expect(h.queued[0]).toEqual(approved);
+      expect(h.requestCount()).toBe(1);
+      await h.pressBusy(screen.getByRole("dialog"), "dialog");
+      expect(snapshotRows()).toEqual(approved);
+      h.release();
+      await h.drain();
+      expect(h.fetchEntries()[1]).toMatchObject({ method: "GET", path: text, records: approved });
+      expect(h.deletes()).toEqual([]);
+      expectRefusal(h, "R", "view", /count changed/i, false);
+      expect(savedRecord(key).outcome).toMatchObject({
+        kind: "changed",
+        observed: { recoverable: false, deleteCount: 7 },
+      });
+      h.setRead(() => mode(false, liveCount));
+      await h.confirm("Confirm again");
+      const fresh = h.rows().find((row) => row.key !== key);
+      expect(fresh).toBeDefined();
+      expect(savedRecord(fresh?.key)).toMatchObject({
+        phase: liveCount === 7 ? "S" : "R",
+        approval: { recoverable: false, deleteCount: 7 },
+        attempts: liveCount === 7 ? 1 : 0,
+        turn: 1,
+      });
+      if (liveCount === 7) {
+        expect(h.deletes()).toMatchObject([{ method: "DELETE", path: target, key: fresh?.key }]);
+        await h.answer(new Response(null, { status: 204 }));
+        expectCommitted(h, fresh?.key);
+        expectSavedRows(h);
+      } else {
         expect(h.deletes()).toEqual([]);
-        expectRefusal(h, "R", "view", /count changed/i, false);
-        expect(savedRecord(key).outcome).toMatchObject({
+        expect(savedRecord(fresh?.key).outcome).toMatchObject({
           kind: "changed",
-          observed: { recoverable: false, deleteCount: 7 },
+          observed: { recoverable: false, deleteCount: 8 },
         });
-        h.setRead(() => mode(false, liveCount));
-        await h.confirm("Confirm again");
-        const fresh = h.rows().find((row) => row.key !== key);
-        expect(fresh).toBeDefined();
-        expect(savedRecord(fresh?.key)).toMatchObject({
-          phase: liveCount === 7 ? "S" : "R",
-          approval: { recoverable: false, deleteCount: 7 },
-          attempts: liveCount === 7 ? 1 : 0,
-          turn: 1,
-        });
-        if (liveCount === 7) {
-          expect(h.deletes()).toMatchObject([{ method: "DELETE", path: target, key: fresh?.key }]);
-          await h.answer(new Response(null, { status: 204 }));
-          expectCommitted(h, fresh?.key);
-          expectSavedRows(h);
-        } else {
-          expect(h.deletes()).toEqual([]);
-          expect(savedRecord(fresh?.key).outcome).toMatchObject({
-            kind: "changed",
-            observed: { recoverable: false, deleteCount: 8 },
-          });
-          expectNotified(h, "R", fresh?.key);
-          expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm again" }))
-            .toBeEnabled();
-        }
-      } finally {
-        await h.dispose();
+        expectNotified(h, "R", fresh?.key);
+        expect(
+          within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm again" })
+        ).toBeEnabled();
       }
-    })
+    } finally {
+      await h.dispose();
+    }
+  })
 );
 
 test("a late opening read cannot create approval or reopen a detached dialog", () =>
@@ -1786,7 +1809,12 @@ test.each([false, true])(
         const offset = earlierSend ? 1 : 0;
         const batchPhase = earlierSend ? "P" : "N";
         const finalPhase = earlierSend ? "U" : "R";
-        for (const [attempt, delay] of [[1, 1_500], [2, 2_600], [3, 5_100], [4, 0]] as const) {
+        for (const [attempt, delay] of [
+          [1, 1_500],
+          [2, 2_600],
+          [3, 5_100],
+          [4, 0],
+        ] as const) {
           expect(h.deletes()).toHaveLength(offset + attempt);
           const wire = h.deletes().at(-1);
           expect(wire?.key).toBe(key);
@@ -2043,7 +2071,9 @@ test.each(terminalSaveFaults)(
         if (to === "A") await h.close();
         else await h.answer(new Response(null, { status: 204 }));
         h.show(false);
-        expect(h.saves.filter((save) => save.denied).map(({ raw }) => slotPhase(raw))).toEqual([to]);
+        expect(h.saves.filter((save) => save.denied).map(({ raw }) => slotPhase(raw))).toEqual([
+          to,
+        ]);
         expect(snapshotRows()).toEqual(prior);
         expect(h.latest()?.kind).toBe("refused");
         expectStorageWarning(h, h.row()?.id);
@@ -2078,8 +2108,9 @@ test("a failed first confirmation save starts neither a queue nor a comparison",
       expect(h.queued).toEqual([]);
       expect(h.requestCount()).toBe(1);
       expectSavedRows(h);
-      expect(within(screen.getByRole("dialog")).getByRole("alert"))
-        .toHaveTextContent(/could not keep.*in this tab/i);
+      expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(
+        /could not keep.*in this tab/i
+      );
       await h.coldLoad([]);
       expect(h.deletes()).toEqual([]);
       expectSavedRows(h);
@@ -2150,8 +2181,9 @@ test.each(unauthorizedEvents)(
           attempts: event === "DELETE" ? 1 : 0,
         });
         const retained = snapshotRows();
-        expect(h.refreshes.find((effect) => effect.queryKey[0] === "whoami")?.records)
-          .toEqual(retained);
+        expect(h.refreshes.find((effect) => effect.queryKey[0] === "whoami")?.records).toEqual(
+          retained
+        );
         h.setRead(mode);
         h.hold();
         h.release();
@@ -2275,50 +2307,48 @@ const lostReplies = [
   { proof: "malformed owner list", phase: "U" },
   { proof: "owner not found", phase: "U" },
 ] as const;
-test.each(lostReplies)(
-  "missing DELETE status with $proof settles as $phase",
-  ({ proof, phase }) =>
-    onFakeClock(async () => {
-      const h = harness();
-      try {
-        await prepare(h, "sending");
-        const key = h.row()?.key;
-        const before = h.requestCount();
-        if (proof === "typed deletion") h.setRead(marked);
-        else if (proof === "retired route")
-          h.setRead(() => Response.json({ code: "API_V1_ENDED" }, { status: 410 }));
-        else if (proof !== "live at same count") h.setRead(noText);
-        await h.loseReply();
-        const ownerList = proof.endsWith("owner list") || proof === "owner not found";
-        expect(h.hasProofReply()).toBe(ownerList);
-        expect(
-          h.fetchEntries().slice(before).map(({ method, path, cache }) => [method, path, cache])
-        ).toEqual([
-          ["GET", text, "no-store"],
-          ...(ownerList ? [["GET", list, "no-store"]] : []),
-        ]);
-        if (ownerList) {
-          const response =
-            proof === "empty owner list"
-              ? Response.json([])
-              : proof === "malformed owner list"
-                ? Response.json([{ id: 9 }])
-                : Response.json({ code: "ISSUE_NOT_FOUND" }, { status: 404 });
-          await h.answerList(response);
-        }
-        expect(h.deletes()).toHaveLength(1);
-        if (phase === "C") {
-          expectCommitted(h, key);
-          expectSavedRows(h);
-        } else {
-          expectNotified(h, "U", key);
-          expectRefusal(h, "U", "view", doc.issue_key ?? undefined);
-          expect(h.refreshes).toEqual([]);
-        }
-      } finally {
-        await h.dispose();
+test.each(lostReplies)("missing DELETE status with $proof settles as $phase", ({ proof, phase }) =>
+  onFakeClock(async () => {
+    const h = harness();
+    try {
+      await prepare(h, "sending");
+      const key = h.row()?.key;
+      const before = h.requestCount();
+      if (proof === "typed deletion") h.setRead(marked);
+      else if (proof === "retired route")
+        h.setRead(() => Response.json({ code: "API_V1_ENDED" }, { status: 410 }));
+      else if (proof !== "live at same count") h.setRead(noText);
+      await h.loseReply();
+      const ownerList = proof.endsWith("owner list") || proof === "owner not found";
+      expect(h.hasProofReply()).toBe(ownerList);
+      expect(
+        h
+          .fetchEntries()
+          .slice(before)
+          .map(({ method, path, cache }) => [method, path, cache])
+      ).toEqual([["GET", text, "no-store"], ...(ownerList ? [["GET", list, "no-store"]] : [])]);
+      if (ownerList) {
+        const response =
+          proof === "empty owner list"
+            ? Response.json([])
+            : proof === "malformed owner list"
+              ? Response.json([{ id: 9 }])
+              : Response.json({ code: "ISSUE_NOT_FOUND" }, { status: 404 });
+        await h.answerList(response);
       }
-    })
+      expect(h.deletes()).toHaveLength(1);
+      if (phase === "C") {
+        expectCommitted(h, key);
+        expectSavedRows(h);
+      } else {
+        expectNotified(h, "U", key);
+        expectRefusal(h, "U", "view", doc.issue_key ?? undefined);
+        expect(h.refreshes).toEqual([]);
+      }
+    } finally {
+      await h.dispose();
+    }
+  })
 );
 
 test("a stale 204 cannot settle a replacement Delete even for the same login", () =>

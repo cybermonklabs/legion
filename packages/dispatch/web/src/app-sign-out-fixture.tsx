@@ -96,7 +96,10 @@ interface RequestAtFetch {
 export const deletePath = (id: string) => `/api/v1/artifacts/${id}`;
 export const deleteMode = () => Response.json({ document_delete: true, delete_count: 7 });
 export const earlierDeleteUncertain = () =>
-  Response.json({ code: "TRANSACTION_OUTCOME_UNKNOWN", error: "The answer was lost." }, { status: 503 });
+  Response.json(
+    { code: "TRANSACTION_OUTCOME_UNKNOWN", error: "The answer was lost." },
+    { status: 503 }
+  );
 
 export function identityAnswer(login: "alice" | "bob" | null | undefined): Response {
   if (login === undefined) {
@@ -188,7 +191,8 @@ export function confirmDelete(queryClient: QueryClient, id: string, label: strin
 
 export function pendingDeleteRow(id: number) {
   return (
-    screen.queryByRole("region", { name: "Pending changes" })
+    screen
+      .queryByRole("region", { name: "Pending changes" })
       ?.querySelector<HTMLElement>(`[data-pending-write="${id}"]`) ?? null
   );
 }
@@ -230,7 +234,9 @@ export function seedRefusedDelete(login: "alice" | "bob"): SavedDeleteFixture {
 
 export async function expectSavedDeleteVisible(client: QueryClient, saved: SavedDeleteFixture) {
   await waitFor(() => {
-    const row = writesOf(client).rows().find(({ key }) => key === saved.key);
+    const row = writesOf(client)
+      .rows()
+      .find(({ key }) => key === saved.key);
     if (row === undefined) throw new Error(`No row for ${saved.key}`);
     expect(pendingDeleteRow(row.id)).toHaveTextContent(saved.label);
   });
@@ -238,12 +244,22 @@ export async function expectSavedDeleteVisible(client: QueryClient, saved: Saved
 }
 
 export async function expectBobOnFreshLoad(bob: SavedDeleteFixture) {
+  const kept = keptWrites().flatMap((name) => {
+    const bytes = window.sessionStorage.getItem(name);
+    return bytes === null ? [] : ([[name, bytes]] as const);
+  });
+  expect(kept).toContainEqual([deleteSlot(bob.key), bob.raw]);
   resetWriteStorage();
+  for (const [name, bytes] of kept) window.sessionStorage.setItem(name, bytes);
   const app = renderApp();
   try {
     await screen.findByText(wholeText("Signed in as bob"));
     await expectSavedDeleteVisible(app.queryClient, bob);
-    expect(writesOf(app.queryClient).rows().map(({ key }) => key)).toEqual([bob.key]);
+    expect(
+      writesOf(app.queryClient)
+        .rows()
+        .map(({ key }) => key)
+    ).toEqual([bob.key]);
   } finally {
     app.teardown();
   }

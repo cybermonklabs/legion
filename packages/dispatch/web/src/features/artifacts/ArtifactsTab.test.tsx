@@ -15,12 +15,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import {
-  ApiError,
-  type ArtifactDeleteMode,
-  api,
-  REQUEST_DEADLINE_MS,
-} from "../../api/client";
+import { ApiError, type ArtifactDeleteMode, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,

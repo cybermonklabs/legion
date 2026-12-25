@@ -35,8 +35,8 @@ import {
   expectBobOnFreshLoad,
   expectSavedDeleteVisible,
   identityAnswer,
-  observeDeleteFetch,
   type OtherTab,
+  observeDeleteFetch,
   otherTab,
   pendingDeleteRow,
   renderApp,
@@ -95,12 +95,17 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
         expect(deleteBytes(bob.key)).toBe(bob.raw);
         const checking =
           result === "signed out"
-            ? confirmDelete(app.queryClient, "already-checking-notes", "Delete notes already checking")
+            ? confirmDelete(
+                app.queryClient,
+                "already-checking-notes",
+                "Delete notes already checking"
+              )
             : undefined;
         const priorTraffic = checking === undefined ? [] : [`GET ${lateText}`];
         await waitFor(() =>
-          expect(http.documentTraffic().map(({ method, path }) => `${method} ${path}`))
-            .toEqual(priorTraffic)
+          expect(http.documentTraffic().map(({ method, path }) => `${method} ${path}`)).toEqual(
+            priorTraffic
+          )
         );
 
         await user.click(screen.getByRole("button", { name: "Sign out" }));
@@ -110,11 +115,11 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
         const queued = confirmDelete(app.queryClient, id, "Delete local notes");
         const initial = queued.raw();
         expect(JSON.parse(initial ?? "null")).toMatchObject({ phase: "N", turn: 1 });
-        expect(pendingDeleteRow(queued.id)).toHaveTextContent(/waiting for a sign-out/i);
+        expect(pendingDeleteRow(queued.id)).toHaveTextContent(/waiting.*sign-in verification/i);
         const beforeHold = http.documentTraffic();
         expect(beforeHold.map(({ method, path }) => `${method} ${path}`)).toEqual(priorTraffic);
 
-        who = () => check.promise;
+        who = () => check.promise.then((answer) => answer.clone());
         const checks = http.requests.filter(({ path }) => path === "/auth/whoami").length;
         await act(async () => {
           logout.resolve(
@@ -124,8 +129,9 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
           );
         });
         await waitFor(() =>
-          expect(http.requests.filter(({ path }) => path === "/auth/whoami").length)
-            .toBeGreaterThan(checks)
+          expect(
+            http.requests.filter(({ path }) => path === "/auth/whoami").length
+          ).toBeGreaterThan(checks)
         );
         await act(async () => {
           check.resolve(
@@ -138,7 +144,7 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
 
         if (result === "unknown then same") {
           expect(queued.raw()).toBe(initial);
-          expect(pendingDeleteRow(queued.id)).toHaveTextContent(/waiting for a sign-out/i);
+          expect(pendingDeleteRow(queued.id)).toHaveTextContent(/waiting.*sign-in verification/i);
           expect(http.documentTraffic()).toEqual([]);
           who = () => identityAnswer("alice");
           await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
@@ -240,12 +246,15 @@ test.each([
     const app = renderApp();
     try {
       await screen.findByText(wholeText("Signed in as alice"));
-      const first = http.requests.length;
-      if (!earlier) who = () => refresh.promise;
+      let first = http.requests.length;
+      const refreshedIdentity = () => refresh.promise.then((answer) => answer.clone());
+      if (!earlier) who = refreshedIdentity;
       const pressed = confirmDelete(app.queryClient, id, "Delete expired-session notes");
       const writes = writesOf(app.queryClient);
       if (earlier) {
-        await act(async () => { await pressed.settled.catch(() => {}); });
+        await act(async () => {
+          await pressed.settled.catch(() => {});
+        });
         expect(JSON.parse(pressed.raw() ?? "null")).toMatchObject({
           phase: "U",
           turn: 1,
@@ -254,18 +263,20 @@ test.each([
         });
         assertSingleDelete(http.documentTraffic(), pressed.key, id);
         act(() => writes.unclaim(pressed.id));
-        who = () => refresh.promise;
+        first = http.requests.length;
+        who = refreshedIdentity;
         seedEarlier = false;
         const row = pendingDeleteRow(pressed.id);
         if (row === null) throw new Error("No earlier Delete notice to Retry.");
         await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
       }
-      await waitFor(() =>
-        expect(http.requests.slice(first).filter(({ path }) => path === "/auth/whoami"))
-          .toHaveLength(1)
-      );
-      const check = http.requests.slice(first).find(({ path }) => path === "/auth/whoami");
+      const checks = () => http.requests.slice(first).filter(({ path }) => path === "/auth/whoami");
+      await waitFor(() => expect(checks().length).toBeGreaterThan(0));
+      const check = checks()[0];
       const ended = check?.saved.get(deleteSlot(pressed.key));
+      expect(checks().map(({ saved }) => saved.get(deleteSlot(pressed.key)))).toEqual(
+        checks().map(() => ended)
+      );
       const turn = earlier ? 2 : 1;
       expect(JSON.parse(ended ?? "null")).toMatchObject({
         phase,

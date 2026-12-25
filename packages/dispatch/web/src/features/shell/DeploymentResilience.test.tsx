@@ -913,7 +913,9 @@ test.each(["N", "P", "S", "R"] as const)(
       if (phase === "P" || phase === "S") expected.push(`DELETE ${target}`);
       if (phase === "P") expected.push(`GET ${target}/text`);
       await waitFor(() =>
-        expect(http.documentTraffic().map(({ method, path }) => `${method} ${path}`)).toEqual(expected)
+        expect(http.documentTraffic().map(({ method, path }) => `${method} ${path}`)).toEqual(
+          expected
+        )
       );
       const raw = press.raw();
       expect(JSON.parse(raw ?? "null")).toMatchObject({

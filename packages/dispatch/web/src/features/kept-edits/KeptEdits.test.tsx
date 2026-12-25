@@ -29,12 +29,15 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
+import { settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
+import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { Writes } from "../writes/write-store";
 import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 
@@ -299,6 +302,79 @@ test("an entry that applies to the live document says what it changes without th
     );
   } finally {
     getArtifactText.mockRestore();
+  }
+});
+
+test("startup discards a malformed Delete without sending or losing the document's kept edit", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [source] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " unsent after reload")],
+    0
+  );
+  if (source === undefined) throw new Error("The editor did not store the test edit.");
+  const tab = keptTab();
+  const client = new QueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = new Writes(client, tab.page(), memoryFiles());
+  const key = "malformed-delete";
+  const name = `dispatch.write:${key}`;
+  const requests: string[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (path: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(`${init?.method ?? "GET"} ${path}`);
+        return Response.json({ document_delete: true, delete_count: 0 });
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    tab.storage.setItem(
+      name,
+      JSON.stringify({
+        version: 2,
+        kind: "document-delete",
+        key,
+        login: "alice",
+        label: "Delete notes",
+        id: artifactId,
+        phase: "S",
+        pressedAt: Date.now(),
+        attempts: 0,
+        approval: { recoverable: true, deleteCount: 0 },
+        priorPossible: false,
+        revision: 1,
+        turn: 1,
+        wireRevision: 0,
+        request: { method: "DELETE", path: `/api/v1/artifacts/${artifactId}` },
+      })
+    );
+    expect(tab.storage.getItem(name)).not.toBeNull();
+    writes.resume("alice");
+    await settle();
+    expect(tab.storage.getItem(name)).toBeNull();
+    expect(writes.rows()).toEqual([]);
+    expect(requests).toEqual([]);
+    const kept = (await listKeptDocuments("alice")).find((doc) => doc.artifactId === artifactId);
+    expect(kept?.rows).toHaveLength(1);
+    expect(kept?.rows[0]).toMatchObject({ key: source.key, update: source.update });
+    const restored = new Y.Doc();
+    try {
+      Y.applyUpdate(restored, Y.encodeStateAsUpdate(server));
+      if (kept?.rows[0] === undefined) throw new Error("The editor lost its kept edit.");
+      Y.applyUpdate(restored, kept.rows[0].update);
+      expect(paragraphText(restored).toString()).toContain("unsent after reload");
+    } finally {
+      restored.destroy();
+    }
+  } finally {
+    writes.clear();
+    fetch.mockRestore();
+    tab.close();
   }
 });
 
