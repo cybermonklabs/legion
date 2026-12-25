@@ -1,4 +1,4 @@
-import { DeferredTooltip } from "@legion/design/ui";
+import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
