@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,9 +112,11 @@ func TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder(t *t
 type replacementControllerClaims struct {
 	*roles.Buckets
 	initialConsumed chan struct{}
+	watchers        atomic.Int32
 }
 
 func (claims *replacementControllerClaims) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+	claims.watchers.Add(1)
 	return claims.Buckets.WatchControllerClaims(ctx, func(project string) {
 		if project == "TT" {
 			select {
@@ -187,6 +190,9 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 		t.Cleanup(func() {
 			releaseScan()
 			stop()
+			if count := claims.watchers.Load(); count != 1 {
+				t.Fatalf("controller claim watcher restarted: got %d invocations, want 1", count)
+			}
 		})
 		testwait.Receive(t, "the first completed scan to schedule the pending feeds' retries", scanDone)
 		testwait.Receive(t, "the previous controller claim's initial replay to be consumed", claims.initialConsumed)
