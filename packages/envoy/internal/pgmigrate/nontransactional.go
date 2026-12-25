@@ -161,15 +161,26 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // leftover is dropped or a watch starts, so the session is left as it was found and nothing is
 // built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil, false)
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, nil, false)
+}
+
+// ExecNonTransactionalBefore runs migration as ExecNonTransactional does, and calls before on
+// conn's session right before the statement: once the session is pinned and set, the statement's
+// bounds and a build's settings set, and a build's leftover handled. An error of before comes
+// back as before returns it, with the statement unsent and the session's settings given back as
+// after any other failure. A setting before makes holds for the statement, and one of those
+// ExecNonTransactional reads first, such as a build's statement_timeout, is given its earlier
+// value back on return, whatever the statement answered.
+func (l Locking) ExecNonTransactionalBefore(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, before func(context.Context, *pgx.Conn) error) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, before, false)
 }
 
 func (l Locking) ExecNonTransactionalWaiting(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, nil, true)
+	return l.execNonTransactional(ctx, conn, migration, signIn, nil, nil, true)
 }
 
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, sent, false)
+	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, false)
 }
 
 type IndexBuild struct {
@@ -231,7 +242,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	return err
 }
 
-func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), waits bool) error {
+func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -254,7 +265,7 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if waits && (statement.Drop || statement.Build.Unique) {
 		return fmt.Errorf("migration %s: waiting requires a non-unique index build", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, before, waits)
 }
 
 func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {

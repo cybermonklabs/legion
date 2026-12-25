@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,7 +16,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -39,6 +39,11 @@ const LargeTableBytes int64 = 64 << 20
 // build of the run is recorded as owed at once; the background job builds each, and first drops
 // the INVALID index a cancelled build leaves.
 const SmallIndexBuildBudget = 30 * time.Second
+
+// indexBuildBudgetFloor is the least remainder of a run's small-build budget at which the step
+// sends a build: the statement_timeout it sets to the remainder also bounds the three statements
+// with which pgmigrate gives the session's settings back, and statement_timeout reads 0 as no bound.
+const indexBuildBudgetFloor = 100 * time.Millisecond
 
 // IndexBuildApplication is the application_name of the one session on which the background job
 // builds an owed index or drops an INVALID leftover of one, set on that session alone and never on
@@ -287,7 +292,6 @@ func windowIndexException(ctx context.Context, conn *pgx.Conn, migrations []pgmi
 }
 
 type indexBuildStep struct {
-	runKey    *pgx.Conn
 	budget    time.Duration
 	spent     time.Duration
 	readAhead sync.Once
@@ -470,9 +474,11 @@ func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn
 	return nil
 }
 
+var errIndexBuildBudgetSpent = errors.New("the step's index build budget is spent")
+
 func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking, step *indexBuildStep, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
 	if step.spent >= step.budget {
-		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare, false)
+		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare)
 	}
 	leftover, err := leftoverStands(ctx, conn, index)
 	if err != nil {
@@ -489,10 +495,18 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	left := step.budget - step.spent
 	bounded := locking
 	bounded.IndexBuildTimeout = max(left.Truncate(time.Millisecond), time.Millisecond)
-	timer := s.armBudgetTimer(ctx, step.runKey, conn.PgConn().PID(), left)
 	started := s.clk().Now()
-	err = bounded.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect)
-	sent := timer.stop()
+	end := started.Add(left)
+	err = bounded.ExecNonTransactionalBefore(ctx, conn, migration, s.Pool.Config().BeforeConnect, func(ctx context.Context, conn *pgx.Conn) error {
+		left := end.Sub(s.clk().Now()).Truncate(time.Millisecond)
+		if left < indexBuildBudgetFloor {
+			return errIndexBuildBudgetSpent
+		}
+		if _, err := conn.Exec(ctx, `select set_config('statement_timeout', $1, false)`, pgx.QueryExecModeExec, strconv.FormatInt(left.Milliseconds(), 10)+"ms"); err != nil {
+			return fmt.Errorf("migration %s: bound the build by the budget's remainder, statement_timeout %s: %w", migration.Name, left, err)
+		}
+		return nil
+	})
 	took := s.clk().Now().Sub(started)
 	step.spent += took
 	var timedOut *pgmigrate.LockTimeoutError
@@ -502,20 +516,20 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 		if err := s.afterStatement(ctx, conn); err != nil {
 			return err
 		}
-		if err := recordAfterBudget(ctx, conn, migration, index, declare, sent); err != nil {
+		if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
 			return err
 		}
 		logBuiltInStep(migration, index, took)
 		return nil
-	case errors.As(err, &timedOut), errors.As(err, &deadlock), sent && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), errors.As(err, &deadlock), ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		step.spent = step.budget
-		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare, sent)
+		return s.recordOwedByTheBudget(ctx, conn, step, migration, index, declare)
 	}
 	return err
 }
 
-func (s *Store) recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step *indexBuildStep, migration pgmigrate.Migration, index OwableIndex, declare, sent bool) error {
-	if err := recordAfterBudget(ctx, conn, migration, index, declare, sent); err != nil {
+func (s *Store) recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step *indexBuildStep, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
+	if err := recordMarkedBuild(ctx, conn, migration, index, declare); err != nil {
 		return err
 	}
 	slog.Info("dispatch: the step's index build budget is spent; recorded the index build as owed",
@@ -533,36 +547,6 @@ func leftoverStands(ctx context.Context, conn *pgx.Conn, index OwableIndex) (boo
 	return stands, nil
 }
 
-const budgetCancel = `select coalesce(bool_or(pg_cancel_backend(p.pid)), false) from pg_stat_progress_create_index p
-	where p.pid = $1 and p.datid = (select oid from pg_database where datname = current_database())`
-
-type budgetTimer struct {
-	timer clock.Timer
-	done  chan struct{}
-	sent  bool
-}
-
-func (s *Store) armBudgetTimer(ctx context.Context, runKey *pgx.Conn, pid uint32, left time.Duration) *budgetTimer {
-	t := &budgetTimer{done: make(chan struct{})}
-	t.timer = s.clk().AfterFunc(left, func() {
-		defer close(t.done)
-		cancelling, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lockTimeout())
-		defer cancel()
-		if err := runKey.QueryRow(cancelling, budgetCancel, pgx.QueryExecModeExec, pid).Scan(&t.sent); err != nil {
-			slog.Warn("dispatch: the step's index build budget ended, and the cancel of its build failed, so the build runs on to its end",
-				"pid", pid, "error", err)
-		}
-	})
-	return t
-}
-
-func (t *budgetTimer) stop() bool {
-	if !t.timer.Stop() {
-		<-t.done
-	}
-	return t.sent
-}
-
 func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
 	if !declare {
 		return pgmigrate.Record(ctx, conn, versionTable, migration)
@@ -576,14 +560,6 @@ func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.
 		}
 		return nil
 	})
-}
-
-func recordAfterBudget(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare, sent bool) error {
-	err := recordMarkedBuild(ctx, conn, migration, index, declare)
-	if sent && ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		err = recordMarkedBuild(ctx, conn, migration, index, declare)
-	}
-	return err
 }
 
 func logBuiltInStep(migration pgmigrate.Migration, index OwableIndex, took time.Duration) {

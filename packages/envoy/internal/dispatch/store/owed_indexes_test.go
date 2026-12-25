@@ -938,7 +938,7 @@ func TestAJobsBuildRunsOnPastItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := startBuildOwedIndexes(ctx, store, nil, nil)
-	pid := testwait.Until(t, "t_k's build to wait in its last phase for H's snapshot", func() (int32, bool) {
+	pid := testwait.UntilBeforeAnswer(t, "t_k's build to wait in its last phase for H's snapshot", "BuildOwedIndexes", answered, func() (int32, bool) {
 		var pid int32
 		err := store.Pool.QueryRow(context.Background(), `select p.pid from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
 			where p.relid = to_regclass('t') and c.relname = 't_k' and p.phase = 'waiting for old snapshots' and p.current_locker_pid = $1

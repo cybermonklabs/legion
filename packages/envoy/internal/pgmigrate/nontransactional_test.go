@@ -884,6 +884,77 @@ func TestExecIndexDropRunsBeforeOnItsSessionJustBeforeTheDrop(t *testing.T) {
 	}
 }
 
+func TestExecNonTransactionalBeforeRunsBeforeOnTheBuildsSessionJustBeforeTheBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `create table things (kind integer); insert into things select g % 25 from generate_series(1, 50) g;
+		create function sleep_row(i integer) returns boolean language plpgsql immutable as $$ begin perform pg_sleep(0.01); return true; end $$`); err != nil {
+		t.Fatal(err)
+	}
+	leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
+	if _, err := conn.Exec(ctx, "set statement_timeout = '45s'"); err != nil {
+		t.Fatal(err)
+	}
+	requireCallerTimeout := func(after string) {
+		t.Helper()
+		var timeout string
+		if err := conn.QueryRow(ctx, "select current_setting('statement_timeout')").Scan(&timeout); err != nil || timeout != "45s" {
+			t.Errorf("after %s the session's statement_timeout is %q (%v), want the caller's 45s given back", after, timeout, err)
+		}
+	}
+	migration := Migration{Name: "0001_index.up.sql", SQL: "create index concurrently if not exists things_kind on things (kind) where sleep_row(kind)", NonTransactional: true}
+	refused := errors.New("the caller's last check refused the build")
+	var seenPID uint32
+	var seenTimeout string
+	var leftoverStood bool
+	err := Locking{}.ExecNonTransactionalBefore(ctx, conn, migration, nil, func(ctx context.Context, on *pgx.Conn) error {
+		seenPID = on.PgConn().PID()
+		if err := on.QueryRow(ctx, "select current_setting('statement_timeout'), to_regclass('things_kind') is not null").Scan(&seenTimeout, &leftoverStood); err != nil {
+			return err
+		}
+		return refused
+	})
+	if !errors.Is(err, refused) {
+		t.Fatalf("ExecNonTransactionalBefore with a before that refuses = %v, want before's error", err)
+	}
+	if seenPID != conn.PgConn().PID() {
+		t.Fatalf("before ran on backend %d, want the build's own session %d", seenPID, conn.PgConn().PID())
+	}
+	if seenTimeout != "0" {
+		t.Errorf("before saw statement_timeout %q, want the build's 0, set before it runs", seenTimeout)
+	}
+	if leftoverStood {
+		t.Errorf("before ran while the INVALID things_kind stood, want the leftover dropped first")
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Errorf("after a refused build things_kind is %+v, want no relation of that name", got)
+	}
+	requireCallerTimeout("a refused build")
+	for _, run := range []struct {
+		name     string
+		timeout  string
+		canceled bool
+	}{
+		{"a build that before's statement_timeout ends", "100ms", true},
+		{"a build within before's statement_timeout", "1min", false},
+	} {
+		err := Locking{}.ExecNonTransactionalBefore(ctx, conn, migration, nil, func(ctx context.Context, on *pgx.Conn) error {
+			_, err := on.Exec(ctx, "select set_config('statement_timeout', $1, false)", run.timeout)
+			return err
+		})
+		var pgErr *pgconn.PgError
+		canceled := errors.As(err, &pgErr) && pgErr.Code == queryCanceled
+		if canceled != run.canceled || (!run.canceled && err != nil) {
+			t.Fatalf("%s: ExecNonTransactionalBefore = %v, want SQLSTATE 57014 %t", run.name, err, run.canceled)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); !got.Index || got.Valid == run.canceled {
+			t.Errorf("after %s things_kind is %+v, want an index, valid %t", run.name, got, !run.canceled)
+		}
+		requireCallerTimeout(run.name)
+	}
+}
+
 func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

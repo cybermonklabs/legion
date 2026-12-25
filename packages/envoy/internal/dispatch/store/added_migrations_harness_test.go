@@ -169,9 +169,10 @@ var seededTemplates = struct {
 }{sets: map[string]*seededTemplate{}}
 
 // seededTemplateOf is the template database of set, migrated and seeded once in the test binary:
-// restored from the dump of the seeded template's Bazel action at dump, a runfiles path
-// (restoreSeededTemplate), or, where dump is empty, as under go test, migrated and seeded here.
-func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededTemplate {
+// restored from the dump of the seeded template's Bazel action whose runfiles path the variable
+// named dumpVariable holds (restoreSeededTemplate), or, where dumpVariable is empty or names an unset
+// variable, as under go test, migrated and seeded here.
+func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string) seededTemplate {
 	t.Helper()
 	key := migrationSetDigest(t, set)
 	seededTemplates.Lock()
@@ -193,7 +194,7 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededT
 	migratedTemplates.made = append(migratedTemplates.made, template.name)
 	migratedTemplates.mu.Unlock()
 	adminExec(t, admin, testdb.WithoutJIT(template.name))
-	if dump != "" {
+	if dump := runfilesPath(t, dumpVariable); dump != "" {
 		start := time.Now()
 		var migrated, seeded time.Duration
 		template.made, migrated, seeded = restoreSeededTemplate(t, admin, template.name, key, dump)
@@ -221,16 +222,16 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededT
 func seededChangeBaseTemplate(t *testing.T) seededTemplate {
 	t.Helper()
 	base, _, _, _ := applyOrderSets(t)
-	dump := os.Getenv(changeBaseSeededTemplate)
+	dumpVariable := changeBaseSeededTemplate
 	if os.Getenv("DISPATCH_MIGRATION_BASE") != "" {
-		dump = ""
+		dumpVariable = ""
 	}
-	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), dump)
+	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), dumpVariable)
 }
 
 func seededEmbeddedTemplate(t *testing.T) seededTemplate {
 	t.Helper()
-	return seededTemplateOf(t, "the embedded set", migrationFiles, os.Getenv(embeddedSeededTemplate))
+	return seededTemplateOf(t, "the embedded set", migrationFiles, embeddedSeededTemplate)
 }
 
 // TestAddedMigrationsPassTheRuleOverTheChangeBase holds the migrations the run's head adds to its

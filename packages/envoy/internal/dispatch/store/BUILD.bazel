@@ -1,6 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:dispatch_seeded_template.bzl", "dispatch_seeded_template")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/postgres:defs.bzl", "postgres_seeded_template")  # keep
 
 # keep
 ISOLATED = {
@@ -64,40 +64,13 @@ ADDED_MIGRATIONS_PARTS = {
 
 # keep
 ADDED_MIGRATIONS_TEMPLATE_PARTS = {
-    "added_migrations_change_base_test": {
-        "data": [
-            "@dispatch_migrations_base//:base",
-            ":change_base_seeded_template",
-        ],
-        "env": {
-            "DISPATCH_CHANGE_BASE_SEEDED_TEMPLATE": "$(rlocationpath :change_base_seeded_template)",
-            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
-        },
-        "tools": ["postgresql"],
-    },
-    "added_migrations_embedded_test": {
-        "data": [
-            "@dispatch_migrations_base//:base",
-            ":embedded_seeded_template",
-        ],
-        "env": {
-            "DISPATCH_EMBEDDED_SEEDED_TEMPLATE": "$(rlocationpath :embedded_seeded_template)",
-            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
-        },
-        "tools": ["postgresql"],
-    },
-    "added_migrations_restore_test": {
-        "data": [
-            "@dispatch_migrations_base//:base",
-            ":embedded_seeded_template",
-        ],
-        "env": {
-            "DISPATCH_EMBEDDED_SEEDED_TEMPLATE": "$(rlocationpath :embedded_seeded_template)",
-            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
-        },
-        "tools": ["postgresql"],
-    },
+    "added_migrations_change_base_test": ("DISPATCH_CHANGE_BASE_SEEDED_TEMPLATE", ":change_base_seeded_template"),
+    "added_migrations_embedded_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
+    "added_migrations_restore_test": ("DISPATCH_EMBEDDED_SEEDED_TEMPLATE", ":embedded_seeded_template"),
 }
+
+# keep
+SEEDED_TEMPLATE_WRITER = ":added_migrations_other_test_inner"
 
 go_library(
     name = "store",
@@ -284,12 +257,18 @@ go_test_part(
             "-test.run",
             anchored(ADDED_MIGRATIONS_PARTS[name]),
         ],
-        data = part["data"],
+        data = [
+            "@dispatch_migrations_base//:base",
+            template,
+        ],
         deadline = 60,
-        env = part["env"],
-        tools = part["tools"],
+        env = {
+            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+            variable: "$(rlocationpath %s)" % template,
+        },
+        tools = ["postgresql"],
     )
-    for name, part in ADDED_MIGRATIONS_TEMPLATE_PARTS.items()
+    for name, (variable, template) in ADDED_MIGRATIONS_TEMPLATE_PARTS.items()
 ]
 
 # keep
@@ -299,19 +278,19 @@ test_suite(
 )
 
 # keep
-postgres_seeded_template(
+dispatch_seeded_template(
     name = "embedded_seeded_template",
     testonly = True,
-    writer = ":added_migrations_other_test_inner",
+    writer = SEEDED_TEMPLATE_WRITER,
 )
 
 # keep
-postgres_seeded_template(
+dispatch_seeded_template(
     name = "change_base_seeded_template",
     testonly = True,
     base = "@dispatch_migrations_base//:base",
     migrations = "packages/envoy/internal/dispatch/store/migrations",
-    writer = ":added_migrations_other_test_inner",
+    writer = SEEDED_TEMPLATE_WRITER,
 )
 
 # keep

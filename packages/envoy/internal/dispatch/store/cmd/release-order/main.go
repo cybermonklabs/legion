@@ -8,7 +8,7 @@
 // (store.ReleaseOrderRefusals).
 //
 //	python3 bazel/stage-change-base.py --commit LEGION_PREVIOUS_RELEASE_SHA=<commit> <base> <dir>
-//	LEGION_BASE_SHA=<base> LEGION_BASE_SNAPSHOTS=<dir> LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations
+//	bazel test --repo_env=LEGION_BASE_SHA=<base> --repo_env=LEGION_BASE_SNAPSHOTS=<dir> --repo_env=LEGION_PREVIOUS_RELEASE_SHA=<commit> //packages/envoy:edited_migrations
 //	release-order --previous-release-state <state file>
 //
 // The previous release is the newest legion-envoy-v* release in the base's history. CI's job
@@ -99,7 +99,7 @@ func releasedList(stateFile string) (text string, released bool, err error) {
 	case "none":
 		return "", false, nil
 	case "unset":
-		return "", false, errors.New("no previous release: LEGION_PREVIOUS_RELEASE_SHA is unset in Bazel's environment, which the change-base repository previous_release_lists reads. CI's job resolves it and passes it with --repo_env (.github/workflows/ci.yaml); outside CI, run LEGION_PREVIOUS_RELEASE_SHA=<commit> bazel test //packages/envoy:edited_migrations")
+		return "", false, errors.New("no previous release: LEGION_PREVIOUS_RELEASE_SHA is unset in Bazel's environment, which the change-base repository previous_release_lists reads. CI's job resolves it and passes it with --repo_env (.github/workflows/ci.yaml); outside CI, stage the previous release beside the base with python3 bazel/stage-change-base.py --commit LEGION_PREVIOUS_RELEASE_SHA=<commit> <base> <dir>, then run bazel test --repo_env=LEGION_BASE_SHA=<base> --repo_env=LEGION_BASE_SNAPSHOTS=<dir> --repo_env=LEGION_PREVIOUS_RELEASE_SHA=<commit> //packages/envoy:edited_migrations")
 	default:
 		return "", false, fmt.Errorf("the change-base state file %s holds %q, not base, none or unset", stateFile, s)
 	}

@@ -26,16 +26,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The variables of a seeded template's Bazel action (//bazel/postgres:defs.bzl,
-// postgres_seeded_template) and of the tests that restore its dump: the file the writer writes the
-// made keys to, the directory of the change base's set, which no variable names for the embedded
-// set, and the runfiles paths of the two dumps (BUILD.bazel).
+// The variables of the seeded template's Bazel action (//bazel:dispatch_seeded_template.bzl) and of
+// the tests that restore its dump: the database the writer migrates and seeds, which the action
+// names, the file the writer writes the set's digest and the made keys to, the state file of the
+// change base whose set the writer migrates, which no variable names for the embedded set, and the
+// runfiles paths of the two dumps (BUILD.bazel).
 const (
+	seededTemplateDatabase   = "DISPATCH_SEEDED_TEMPLATE_DATABASE"
 	seededTemplateKeys       = "DISPATCH_SEEDED_TEMPLATE_KEYS"
-	seededTemplateSet        = "DISPATCH_SEEDED_TEMPLATE_SET"
+	seededTemplateBase       = "DISPATCH_SEEDED_TEMPLATE_BASE"
 	embeddedSeededTemplate   = "DISPATCH_EMBEDDED_SEEDED_TEMPLATE"
 	changeBaseSeededTemplate = "DISPATCH_CHANGE_BASE_SEEDED_TEMPLATE"
-	seededTemplateDatabase   = "dispatch_seeded_template"
 )
 
 // madeKey is a made key as a restore keeps it, by its table's schema and name and its own name,
@@ -59,9 +60,13 @@ type seededTemplateMade struct {
 }
 
 // writeSeededTemplate is the store test binary as the writer of a seeded template's Bazel action:
-// on the server DISPATCH_TEST_DATABASE_URL names, it migrates and seeds dispatch_seeded_template
-// through the set as seededTemplateOf does without a dump, and writes the set's digest and the made
-// keys to the file keys names. It returns the binary's exit code.
+// on the server DISPATCH_TEST_DATABASE_URL names, it migrates and seeds the database
+// DISPATCH_SEEDED_TEMPLATE_DATABASE names through the set as seededTemplateOf does without a dump,
+// and writes the set's digest and the made keys to the file keys names. The set is the embedded
+// one, or the change base's whose state file DISPATCH_SEEDED_TEMPLATE_BASE names, read as the tests
+// read it (changeBaseState, changeBaseMigrationsIn); a change base whose state is not base names no
+// set, so the writer then makes no database and leaves the keys file empty. It returns the binary's
+// exit code.
 func writeSeededTemplate(keys string) int {
 	if err := seedTemplateDatabase(context.Background(), keys); err != nil {
 		fmt.Fprintf(os.Stderr, "the seeded template's writer: %v\n", err)
@@ -75,24 +80,36 @@ func seedTemplateDatabase(ctx context.Context, keys string) error {
 	if err != nil {
 		return errors.New("DISPATCH_TEST_DATABASE_URL does not parse")
 	}
+	database := os.Getenv(seededTemplateDatabase)
+	if database == "" {
+		return fmt.Errorf("%s names no database", seededTemplateDatabase)
+	}
 	set := fs.FS(migrationFiles)
-	if dir := os.Getenv(seededTemplateSet); dir != "" {
-		if set, err = readMigrationsDirectory(dir); err != nil {
-			return fmt.Errorf("read the set in %s: %w", dir, err)
+	if stateFile := os.Getenv(seededTemplateBase); stateFile != "" {
+		state, err := changeBaseState(stateFile)
+		if err != nil {
+			return err
+		}
+		if state != "base" {
+			log.Printf("the change base's state is %s, which names no set: no database, and an empty keys file", state)
+			return os.WriteFile(keys, nil, 0o644)
+		}
+		if set, err = changeBaseMigrationsIn(filepath.Dir(stateFile)); err != nil {
+			return fmt.Errorf("read the change base's migrations: %w", err)
 		}
 	}
 	digest, err := setDigest(set)
 	if err != nil {
 		return err
 	}
-	for _, statement := range []string{"create database " + seededTemplateDatabase, testdb.WithoutJIT(seededTemplateDatabase)} {
+	for _, statement := range []string{"create database " + database, testdb.WithoutJIT(database)} {
 		if err := execOnAdmin(ctx, *admin, statement); err != nil {
 			return fmt.Errorf("%s: %w", statement, err)
 		}
 	}
-	store, err := Open(ctx, databaseOn(*admin, seededTemplateDatabase))
+	store, err := Open(ctx, databaseOn(*admin, database))
 	if err != nil {
-		return fmt.Errorf("open %s: %w", seededTemplateDatabase, err)
+		return fmt.Errorf("open %s: %w", database, err)
 	}
 	defer store.Pool.Close()
 	made, migrated, seeded, err := migrateAndSeedSet(ctx, store, set, log.Printf)
@@ -114,40 +131,42 @@ func seedTemplateDatabase(ctx context.Context, keys string) error {
 	return nil
 }
 
-// restoreSeededTemplate restores the dump of a seeded template's Bazel action at rel, a runfiles
-// path, into the empty database name, and returns the made keys by their oids there, with the
-// writer's migration and seed times. The writer wrote the keys by name, and the rules judge a
-// statement's key by oid, so that a key dropped and added again under its name still holds it for
+// restoreSeededTemplate restores the dump of a seeded template's Bazel action at dump, its path in
+// the test's runfiles, into the empty database name, and returns the made keys by their oids there,
+// with the writer's migration and seed times. The writer wrote the keys by name, and the rules judge
+// a statement's key by oid, so that a key dropped and added again under its name still holds it for
 // nobody. A dump of another set than the one whose digest is set fails the test.
-func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, rel string) (made map[uint32]string, migrated, seeded time.Duration) {
+func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, dump string) (made map[uint32]string, migrated, seeded time.Duration) {
 	t.Helper()
-	dump := runfilesPath(t, rel)
 	text, err := os.ReadFile(strings.TrimSuffix(dump, ".dump") + ".keys")
 	if err != nil {
-		t.Fatalf("read the made keys beside %s: %v", rel, err)
+		t.Fatalf("read the made keys beside %s: %v", dump, err)
 	}
 	var written seededTemplateMade
 	if err := json.Unmarshal(text, &written); err != nil {
-		t.Fatalf("read the made keys beside %s: %v", rel, err)
+		t.Fatalf("read the made keys beside %s: %v", dump, err)
 	}
 	if written.Set != set {
-		t.Fatalf("%s is the seeded template of the set %s, not of %s", rel, written.Set, set)
+		t.Fatalf("%s is the seeded template of the set %s, not of %s", dump, written.Set, set)
 	}
 	restoreDump(t, databaseOn(admin, name), dump)
 	conn, err := pgx.Connect(t.Context(), databaseOn(admin, name))
 	if err != nil {
-		t.Fatalf("connect to the template restored from %s: %v", rel, err)
+		t.Fatalf("connect to the template restored from %s: %v", dump, err)
 	}
 	defer conn.Close(context.Background())
 	made, err = madeKeyOIDs(t.Context(), conn, written.Keys)
 	if err != nil {
-		t.Fatalf("the template restored from %s: %v", rel, err)
+		t.Fatalf("the template restored from %s: %v", dump, err)
 	}
 	return made, written.Migrated, written.Seeded
 }
 
 // restoreDump restores the custom-format dump at path into the empty database databaseURL names,
-// in one transaction, with no owner.
+// in one transaction, with no owner. It leaves out each extension's comment: only an extension's
+// owner may comment on it, the test's role owns none of those the server's template1 holds already,
+// and create extension gives an extension it makes its comment. A failure prints pg_restore's
+// message, which names the server and the database, never the URL's password.
 func restoreDump(t *testing.T, databaseURL, path string) {
 	t.Helper()
 	program, err := exec.LookPath("pg_restore")
@@ -158,8 +177,6 @@ func restoreDump(t *testing.T, databaseURL, path string) {
 	if err != nil {
 		t.Fatalf("pg_restore --list %s: %v", path, err)
 	}
-	// Only an extension's owner may comment on it, and the test's role does not own one the
-	// server's template1 holds already; create extension gives an extension it makes its comment.
 	var kept strings.Builder
 	for line := range strings.Lines(string(listed)) {
 		if !strings.Contains(line, " COMMENT - EXTENSION ") {
@@ -174,23 +191,8 @@ func restoreDump(t *testing.T, databaseURL, path string) {
 	restore := exec.CommandContext(t.Context(), program, "--no-owner", "--single-transaction", "--use-list="+list, "--dbname="+databaseURL, path)
 	restore.Stderr = &stderr
 	if err := restore.Run(); err != nil {
-		// pg_restore's message names the server and the database, never the URL's password.
 		t.Fatalf("pg_restore of %s: %v\n%s", path, err, stderr.String())
 	}
-}
-
-// runfilesPath is the path of rel, a runfiles path as $(rlocationpath) gives it, in the test's
-// runfiles.
-func runfilesPath(t *testing.T, rel string) string {
-	t.Helper()
-	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	switch {
-	case !filepath.IsLocal(filepath.FromSlash(rel)):
-		t.Fatalf("%q is no relative path inside the test's runfiles", rel)
-	case root == "":
-		t.Fatalf("%s names a runfiles path, but neither RUNFILES_DIR nor TEST_SRCDIR is set", rel)
-	}
-	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
 // madeKeyNames is each key of made by name, in name order. A key that a later migration dropped
@@ -257,7 +259,15 @@ func madeKeyOIDs(ctx context.Context, q pgmigrate.Querier, keys []madeKey) (map[
 // keys, the restored template's by oid read back by name, each with the statement that made it. A
 // comparison that passes the restored keys with one left out fails the test. The restore and the
 // slow way run at once, each on a database of its own; on the slow way's database, the seed and its
-// reads run beside its schema's own dump and restore. The comparisons wait for both ways.
+// reads run beside its schema's own dump and restore, since the seed writes rows alone. The
+// comparisons wait for both ways.
+//
+// The restored schema is held to the slow way's after that dump and restore, since a restore reads
+// each trigger's when clause back from its text, which flattens the nested ors PostgreSQL builds for
+// a row comparison such as (a, b) is distinct from (c, d). Read without parentheses, the slow way's
+// own dump is held to the restored one too, so that nothing both restores leave out escapes the
+// comparison. The row counts are compared over the tables of both, and a table that one side lacks
+// counts no row there, since the seed writes a row into every table.
 func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(embeddedSeededTemplate) == "" {
@@ -292,10 +302,6 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 				}
 				slow = factsOf(t, store, made)
 			})
-			// A restore reads each trigger's when clause back from its text, and that flattens the
-			// nested ors PostgreSQL builds for a row comparison such as (a, b) is distinct from
-			// (c, d). So the slow way's schema is compared after a dump and restore of its own too;
-			// the seed writes rows alone, so this dump may run beside it.
 			t.Run("its schema after its own dump and restore", func(t *testing.T) {
 				t.Parallel()
 				archive := filepath.Join(t.TempDir(), "slow.dump")
@@ -313,13 +319,10 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 	if diff := schemaDiff(canonicalSchema, restored.schema); diff != "" {
 		t.Errorf("the restored template's schema differs from the slow way's after its own dump and restore (- slow way, + restored):\n%s", diff)
 	}
-	// Read without parentheses, the slow way's own dump is held to the restored one, so that
-	// nothing both restores leave out escapes the comparison.
 	unparenthesized := strings.NewReplacer("(", "", ")", "")
 	if diff := schemaDiff(unparenthesized.Replace(slow.schema), unparenthesized.Replace(restored.schema)); diff != "" {
 		t.Errorf("the restored template's schema read without parentheses differs from the slow way's (- slow way, + restored):\n%s", diff)
 	}
-	// The seed writes a row into every table, so a table that one side lacks counts no row there.
 	tables := maps.Clone(slow.rows)
 	maps.Copy(tables, restored.rows)
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
@@ -362,7 +365,8 @@ func madeKeysByName(t *testing.T, store *Store, made map[uint32]string) []madeKe
 }
 
 // dumpSchema writes pg_dump's custom-format dump of the schema of the database databaseURL names,
-// with no owner, to path.
+// with no owner, to path. A failure prints pg_dump's message, which names the server and the
+// database, never the URL's password.
 func dumpSchema(t *testing.T, databaseURL, path string) {
 	t.Helper()
 	program, err := exec.LookPath("pg_dump")
@@ -373,7 +377,6 @@ func dumpSchema(t *testing.T, databaseURL, path string) {
 	dump := exec.CommandContext(t.Context(), program, "--format=custom", "--compress=0", "--schema-only", "--no-owner", "--file="+path, "--dbname="+databaseURL)
 	dump.Stderr = &stderr
 	if err := dump.Run(); err != nil {
-		// pg_dump's message names the server and the database, never the URL's password.
 		t.Fatalf("pg_dump of the database's schema: %v\n%s", err, stderr.String())
 	}
 }

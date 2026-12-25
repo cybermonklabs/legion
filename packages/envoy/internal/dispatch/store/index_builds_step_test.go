@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -251,9 +252,8 @@ func TestTheStepBuildsAMarkedBuildOnASmallTable(t *testing.T) {
 
 // A run whose budget ends on its last migration, a small marked build that H holds in its wait
 // for older snapshots, records that build as owed and returns nil, and frees MigrationRunLockKey
-// before it returns: the budget's timer runs on the run key's connection, and the run stops it and
-// waits for its cancel before it frees the key on that connection. The control is the runner
-// before the budget, which waits for H until the test's bound ends the run.
+// before it returns. The control is the runner before the budget, which waits for H until the
+// test's bound ends the run.
 func TestTheBudgetEndingOnTheLastMigrationFreesTheRunKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -459,36 +459,32 @@ func TestASmallBuildBehindAJobsPartialBuildSpendsTheBudgetAndCancelsNothing(t *t
 	}
 }
 
-// The budget's timer ends a small build that no lock holds: one marked partial build whose
-// predicate sleeps about 5 ms for each of 1,000 rows, a scan of about 5 s, under a budget of 2 s,
-// with no older snapshot and no lock held. No lock wait meets the build's lock_timeout, so only the
-// timer's cancel at the budget's end ends the scan, and the runner reads its 57014 as the budget's
-// end: Migrate returns nil within 4 s with the version recorded and the index not valid. The
-// control is a runner without the timer, which returns only after the scan with the index valid.
-func TestTheBudgetsTimerEndsASmallBuildInItsTableScan(t *testing.T) {
+// The statement_timeout the step sets ends a small build that no lock holds: one marked partial
+// build whose predicate sleeps about 5 ms for each of 1,000 rows, a scan of about 5 s, under a
+// budget of 2 s, with no older snapshot and no lock held. No lock wait meets the build's
+// lock_timeout, so only the session's statement_timeout, which the step sets to the budget's
+// remainder right before the statement, ends the scan, and the runner reads its 57014 as the
+// budget's end: Migrate returns nil within 4 s with the version recorded and the index not valid.
+// The control is a runner that leaves the build's statement_timeout at 0, which returns only after
+// the scan with the index valid.
+func TestTheBudgetsStatementTimeoutEndsASmallBuildInItsTableScan(t *testing.T) {
 	// Not parallel: it holds Migrate to 4 s of wall time.
 	ctx := context.Background()
 	store, _ := openStepTestStore(t)
 	store.budget = 2 * time.Second
-	set := fstest.MapFS{
-		"migrations/0001_things.up.sql": {Data: []byte(`
-			create function ib_sleep_row(i integer) returns boolean language plpgsql immutable as $$ begin perform pg_sleep(0.005); return true; end $$;
-			create table things (id integer); insert into things select generate_series(1, 1000)`)},
-		"migrations/0002_things_slow.up.sql": {Data: markedBuildText("things_slow", "things (id) where ib_sleep_row(id)")},
-	}
-	if err := store.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": set["migrations/0001_things.up.sql"]}); err != nil {
+	if err := store.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": slowScanSet["migrations/0001_things.up.sql"]}); err != nil {
 		t.Fatalf("migrate through 0001: %v", err)
 	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	started := time.Now()
-	err := store.migrate(bounded, set)
+	err := store.migrate(bounded, slowScanSet)
 	took := time.Since(started)
 	if err != nil {
 		t.Fatalf("migrate the slow scan under a budget of 2s = %v after %v, want nil", err, took)
 	}
 	if took >= 4*time.Second {
-		t.Errorf("migrate of the slow scan returned after %v, want within 4s: the budget's timer did not end the scan", took)
+		t.Errorf("migrate of the slow scan returned after %v, want within 4s: the budget's statement_timeout did not end the scan", took)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
 		t.Errorf("schema_migrations records %v, want [1 2]", got)
@@ -496,6 +492,133 @@ func TestTheBudgetsTimerEndsASmallBuildInItsTableScan(t *testing.T) {
 	if oid, valid, found := indexValidity(t, store, "things_slow"); found && valid {
 		t.Errorf("things_slow is a valid index (oid %d), want it owed", oid)
 	}
+}
+
+var slowScanSet = fstest.MapFS{
+	"migrations/0001_things.up.sql": {Data: []byte(`
+		create function ib_sleep_row(i integer) returns boolean language plpgsql immutable as $$ begin perform pg_sleep(0.005); return true; end $$;
+		create table things (id integer); insert into things select generate_series(1, 1000)`)},
+	"migrations/0002_things_slow.up.sql": {Data: markedBuildText("things_slow", "things (id) where ib_sleep_row(id)")},
+}
+
+// A small build whose budget ends while the runner sets its session up is never started: one
+// marked partial build whose predicate sleeps about 5 ms for each of 1,000 rows, a scan of about
+// 5 s, under a budget of 1 µs, so the run has a remainder above zero when the build's turn comes
+// and none once the runner has read and set the session and looked for a leftover. Right before
+// the statement the step reads a remainder below indexBuildBudgetFloor, sends no build and records
+// it as owed: Migrate returns nil within 2 s with the version recorded, no index of the build's
+// name, and one budget line naming the migration, the index and its table. The control is the
+// budget's one-shot timer, whose cancel fires during that setup, before the build has a progress
+// row, and cancels nothing, so the scan runs to its end and the index is valid.
+func TestASmallBuildWhoseBudgetEndsInItsSetupIsOwedUnstarted(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the step's lines, and it holds Migrate to 2 s of wall time.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ctx := context.Background()
+	store, _ := openStepTestStore(t)
+	store.budget = time.Microsecond
+	if err := store.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": slowScanSet["migrations/0001_things.up.sql"]}); err != nil {
+		t.Fatalf("migrate through 0001: %v", err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	started := time.Now()
+	err := store.migrate(bounded, slowScanSet)
+	took := time.Since(started)
+	if err != nil {
+		t.Fatalf("migrate the slow scan under a budget of 1µs = %v after %v, want nil", err, took)
+	}
+	if took >= 2*time.Second {
+		t.Errorf("migrate of the slow scan returned after %v, want within 2s: the build ran though the budget ended before its statement", took)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("schema_migrations records %v, want [1 2]", got)
+	}
+	if oid, valid, found := indexValidity(t, store, "things_slow"); found {
+		t.Errorf("things_slow stands (oid %d, valid %t), want no index of that name: the step started no build once its budget had ended", oid, valid)
+	}
+	lines := loggedLines(records, owedByTheBudget)
+	if len(lines) != 1 {
+		t.Fatalf("the run logged %d lines reading %q, want one", len(lines), owedByTheBudget)
+	}
+	stepLine(t, lines[0], "0002_things_slow", "public.things_slow", "public.things")
+}
+
+// A small build that waits for its table's lock when the budget ends, and then scans past it, is
+// ended at the budget's end: H holds things in share mode, so the marked partial build of things,
+// whose predicate sleeps about 5 ms for each of 1,000 rows, waits for H's lock before it lists
+// itself in pg_stat_progress_create_index. Once it waits there, the store's clock moves past the
+// budget of 3 s, and H commits a second later, so the build's scan of about 5 s starts with less
+// than 2 s of the budget left. The statement_timeout the step set to the budget right before the
+// statement ends the scan: Migrate returns nil within 5 s with the version recorded, the index not
+// valid and one budget line naming the migration, the index and its table. The control is the
+// budget's one-shot timer, which fires when the store's clock passes the budget, finds no progress
+// row and cancels nothing, so the build scans to its end and the index is valid after about 6 s.
+func TestASmallBuildThatWaitedForItsTableLockIsEndedAtTheBudgetsEnd(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the step's lines, and it holds Migrate to 5 s of wall time.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ctx := context.Background()
+	store, _ := openStepTestStore(t)
+	store.budget = 3 * time.Second
+	if err := store.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": slowScanSet["migrations/0001_things.up.sql"]}); err != nil {
+		t.Fatalf("migrate through 0001: %v", err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	store.locking.Clock = fake
+	holder := connectForTest(t, ctx, store)
+	h, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	var committed error
+	commit := func() error {
+		once.Do(func() { committed = h.Commit(context.Background()) })
+		return committed
+	}
+	t.Cleanup(func() { _ = commit() })
+	if _, err := h.Exec(ctx, "lock table things in share mode"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	migrated := make(chan error, 1)
+	started := time.Now()
+	go func() { migrated <- store.migrate(bounded, slowScanSet) }()
+	testwait.UntilBeforeAnswer(t, "the build of things_slow to wait for H's lock on things", "migrate", migrated, func() (struct{}, bool) {
+		var waits bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity a
+			where a.datname = current_database() and a.`+lockwaittest.WaitingOn("relation")+` and $1::int = any(pg_blocking_pids(a.pid)))`,
+			holder.PgConn().PID()).Scan(&waits)
+		return struct{}{}, err == nil && waits
+	})
+	fake.Advance(4 * time.Second)
+	ended := make(chan error, 1)
+	commitTimer := time.AfterFunc(time.Second, func() { ended <- commit() })
+	defer commitTimer.Stop()
+	err = testwait.Receive(t, "migrate of things_slow's build to return", migrated)
+	took := time.Since(started)
+	if err != nil {
+		t.Fatalf("migrate the build behind H under a budget of 3s = %v after %v, want nil", err, took)
+	}
+	if took >= 5*time.Second {
+		t.Errorf("migrate of the build behind H returned after %v, want within 5s: the build ran on past the budget's end", took)
+	}
+	if err := testwait.Receive(t, "H's commit", ended); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("schema_migrations records %v, want [1 2]", got)
+	}
+	if oid, valid, found := indexValidity(t, store, "things_slow"); found && valid {
+		t.Errorf("things_slow is a valid index (oid %d), want it owed", oid)
+	}
+	lines := loggedLines(records, owedByTheBudget)
+	if len(lines) != 1 {
+		t.Fatalf("the run logged %d lines reading %q, want one", len(lines), owedByTheBudget)
+	}
+	stepLine(t, lines[0], "0002_things_slow", "public.things_slow", "public.things")
 }
 
 func leftoverDatabase(t *testing.T, opts ...OpenOption) (*Store, uint32, func() error) {
@@ -555,11 +678,12 @@ var leftoverSet = fstest.MapFS{
 
 // Under a budget, a small build whose INVALID leftover of its own name stands on its own table is
 // recorded as owed at once and spends nothing of the budget: its drop would wait for H's lock on a
-// and the timer could not cut it, so Migrate returns within the budget, 2 s, with a_k's version
-// recorded, the leftover still standing, the leftover's own line logged and no budget line, and
-// b_k, a later small build of the same run, built. Without the budget the same database drops the
-// leftover and builds a_k once H commits. The control is a runner that tries the leftover's drop
-// under the budget, which waits for H to the budget's end and records b_k as owed too.
+// before the step sets the build's statement_timeout, so Migrate returns within the budget, 2 s,
+// with a_k's version recorded, the leftover still standing, the leftover's own line logged and no
+// budget line, and b_k, a later small build of the same run, built. Without the budget the same
+// database drops the leftover and builds a_k once H commits. The control is a runner that tries the
+// leftover's drop under the budget, which waits for H to the budget's end and records b_k as owed
+// too.
 func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the step's lines, and it holds Migrate to 2 s of wall time.
 	records := &logtest.Recorder{}

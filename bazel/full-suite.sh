@@ -22,11 +22,21 @@ full_suite_resource_args() {
     "$((milli_cpu / 1000))" "$((milli_cpu % 1000))" "$memory_mb"
 }
 
+full_suite_base_args() {
+  local base=$1 previous=$2 snapshots=$3
+  if [[ ! $previous =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'full-suite: the previous release must be one 40-hex commit, not "%s"\n' "$previous" >&2
+    return 1
+  fi
+  printf -- '%s\n' "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
+    "--repo_env=LEGION_PREVIOUS_RELEASE_SHA=$previous" "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots"
+}
+
 full_suite() {
   set -euo pipefail
-  local head base started bazel_started ended status=0 resources snapshots
+  local head base previous started bazel_started ended status=0 resources snapshots bases
   local bindir=$RUNNER_TEMP/census-bin cache=$XDG_CACHE_HOME/disk out=/work/mainwatch
-  local -a resource_args
+  local -a resource_args base_args
   resources=$(full_suite_resource_args /sys/fs/cgroup)
   mapfile -t resource_args <<< "$resources"
   head=$(git rev-parse HEAD)
@@ -41,17 +51,19 @@ full_suite() {
   bash bazel/fetch-main-history.sh
   /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
   base=$(git merge-base HEAD origin/main)
+  previous=$(LEGION_BASE_SHA=$base packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
   snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")
   snapshots=$snapshots/snapshots
-  python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
+  bases=$(full_suite_base_args "$base" "$previous" "$snapshots")
+  mapfile -t base_args <<< "$bases"
+  python3 bazel/stage-change-base.py --fetch-missing-blobs --commit "LEGION_PREVIOUS_RELEASE_SHA=$previous" "$base" "$snapshots"
   bazel_started=$(date -u +%FT%TZ)
   printf 'CENSUS_BAZEL_BEGIN head=%s base=%s started=%s\n' "$head" "$base" "$bazel_started"
   if (($# == 0)); then set -- //...; fi
   "$bindir/bazel" --host_jvm_args=-Xmx96g test --config=ci --keep_going \
     "--disk_cache=$cache" --nocache_test_results --remote_download_minimal \
     "${resource_args[@]}" \
-    "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
-    "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" \
+    "${base_args[@]}" \
     "--build_metadata=COMMIT_SHA=$head" --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
     "--build_event_json_file=$out/bep.json" --experimental_remote_cache_eviction_retries=0 \
     "$@" 2>&1 | tee "$out/bazel.log" || status=$?

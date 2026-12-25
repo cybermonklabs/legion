@@ -71,11 +71,12 @@ func ReleaseOrderRefusals(set []pgmigrate.Migration, retired, releasedNoLongerOw
 	return readReleaseOrder(set).refusals(retired, releasedNoLongerOwed)
 }
 
+// releaseOrder is ReleaseOrderRefusals' reading of a set before a list lifts any refusal: each
+// refusal with the build it names, and whether a statement dropped each build's table while the
+// build was owed, which makes a later table of that name a remade one.
 type releaseOrder struct {
 	set     *markedBuildSet
 	refused []buildRefusal
-	// a statement dropped the build's table while the build was owed, so a later table of its name
-	// is a remade one
 	dropped []bool
 }
 

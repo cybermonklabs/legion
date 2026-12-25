@@ -325,13 +325,14 @@ func thingsBytes(t *testing.T, store *Store) int64 {
 	return bytes
 }
 
+// runGuardRows runs each of rows as a subtest of t on one rig, one after another: the case cap
+// charges a test its parallel subtests' wait for a slot, which on a loaded node outgrows the rows'
+// own work.
 func runGuardRows(t *testing.T, rows []guardRow) {
 	t.Helper()
 	rig := newGuardRig(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// Not parallel: the case cap charges a test its parallel subtests' wait for a slot, which
-			// on a loaded node outgrows the rows' own work.
 			rig.run(t, row).check(t, row)
 		})
 	}

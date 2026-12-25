@@ -1902,11 +1902,17 @@ func dropCensusCompanions(files fstest.MapFS) {
 
 func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	t.Helper()
-	files, err := readMigrationsDirectory(filepath.Join(changeBaseDirectory(t), "files", filepath.FromSlash(applyOrderPackage), "migrations"))
+	files, err := changeBaseMigrationsIn(changeBaseDirectory(t))
 	if err != nil {
 		t.Fatalf("read the change base's migrations: %v", err)
 	}
 	return files, "the change base's migrations in @dispatch_migrations_base"
+}
+
+// changeBaseMigrationsIn reads the migrations of the change base whose repository is dir, as
+// change_base.bzl lays it out.
+func changeBaseMigrationsIn(dir string) (fstest.MapFS, error) {
+	return readMigrationsDirectory(filepath.Join(dir, "files", filepath.FromSlash(applyOrderPackage), "migrations"))
 }
 
 // readMigrationsDirectory serves the files of dir as migrations/, without census companions.
@@ -1930,28 +1936,51 @@ func readMigrationsDirectory(dir string) (fstest.MapFS, error) {
 func changeBaseDirectory(t *testing.T) string {
 	t.Helper()
 	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
-	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	switch {
-	case rel == "":
+	stateFile := runfilesPath(t, "DISPATCH_MIGRATION_BASE_STATE")
+	if stateFile == "" {
 		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
-	case !filepath.IsLocal(filepath.FromSlash(rel)):
-		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE must name a relative path inside the test's runfiles, got %q", rel)
-	case root == "":
-		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set")
 	}
-	stateFile := filepath.Join(root, filepath.FromSlash(rel))
-	text, err := os.ReadFile(stateFile)
+	state, err := changeBaseState(stateFile)
 	if err != nil {
-		t.Fatalf("read @dispatch_migrations_base's state: %v", err)
+		t.Fatal(err)
 	}
-	switch state := strings.TrimSpace(string(text)); state {
-	case "base":
-	case "none", "unset":
+	if state != "base" {
 		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
-	default:
-		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
 	}
 	return filepath.Dir(stateFile)
+}
+
+// changeBaseState is the state change_base.bzl wrote to the file path: base, or none or unset where
+// the run names no change base.
+func changeBaseState(path string) (string, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read @dispatch_migrations_base's state: %w", err)
+	}
+	switch state := strings.TrimSpace(string(text)); state {
+	case "base", "none", "unset":
+		return state, nil
+	default:
+		return "", fmt.Errorf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
+	}
+}
+
+// runfilesPath is the path in the test's runfiles of the runfiles path, as $(rlocationpath) gives
+// it, that the environment variable named variable holds, or "" where it holds none.
+func runfilesPath(t *testing.T, variable string) string {
+	t.Helper()
+	rel := os.Getenv(variable)
+	if rel == "" {
+		return ""
+	}
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	switch {
+	case !filepath.IsLocal(filepath.FromSlash(rel)):
+		t.Fatalf("%s must name a relative path inside the test's runfiles, got %q", variable, rel)
+	case root == "":
+		t.Fatalf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", variable)
+	}
+	return filepath.Join(root, filepath.FromSlash(rel))
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and

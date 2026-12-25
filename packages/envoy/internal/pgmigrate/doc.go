@@ -391,7 +391,9 @@
 // and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
 // [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
 // earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
-// such setting.
+// such setting. [Locking.ExecNonTransactionalBefore] calls its caller's function on the session
+// after these settings, right before the statement, so a statement_timeout that function sets
+// bounds the build, and the same restore gives the earlier value back.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
