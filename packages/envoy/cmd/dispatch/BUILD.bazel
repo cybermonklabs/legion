@@ -938,6 +938,7 @@ with_tools_test(
     data = _TWOBUILD_INNER_DATA + [":all_files"],
     deadline = 30,
     env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    services = ["postgres"],
     tags = ["manual"],
     test = ":dispatch_twobuild_inner",
     tools = ["bun"],

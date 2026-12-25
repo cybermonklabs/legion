@@ -277,6 +277,12 @@ server_log=""
 if [ -n "${DISPATCH_E2E_SERVER_LOG_DIR:-}" ]; then
   server_log="$DISPATCH_E2E_SERVER_LOG_DIR/dispatch-${DISPATCH_E2E_PROCESS_NAME:-server}.log"
 fi
+release_log_env=()
+if [ -n "${DISPATCH_E2E_RELEASE_LOG_DIR:-}" ]; then
+  # The release smoke joins this launch's registry log to the PID whose executable it measured.
+  server_log="$DISPATCH_E2E_RELEASE_LOG_DIR/$$.log"
+  release_log_env=(DISPATCH_E2E_RELEASE_LOG="$server_log")
+fi
 
 if [ "$dev_embedder" = "1" ] || [ "$fake_embedder" = "1" ]; then
   embedder_off="${DISPATCH_TEST_EMBEDDER_OFF:-0}"
@@ -380,6 +386,7 @@ exec "${listen[@]}" env \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
+  "${release_log_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \

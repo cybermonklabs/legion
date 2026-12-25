@@ -1,35 +1,65 @@
-import { expect, test } from "bun:test";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { schemaPairVerdict } from "./schema-admission";
+import type { BlockSchema } from "../web/src/api/types";
+import { pageWritable, schemaPairVerdict } from "./schema-admission";
 
 const fixtures = join(import.meta.dir, "fixtures", "schema-admission");
 const v44Dir = join(fixtures, "legion-envoy-v44.1.0");
 const v37Dir = join(fixtures, "legion-envoy-v37.0.0");
 const manifestPath = "pmdoc/schema/blocks.json";
 const tag = {
+  instance: "053dd2ee-0316-490b-a410-a2b8923dffbf",
   commit: "478c2b4f29fed284bdb155d5b744e3e5f3a62ac8",
   schema_version: 23,
   schema_creatable: 18,
 };
 const v44 = {
+  instance: "1549bb52-110c-46dc-bfa9-586014399d73",
   commit: "d8e9c87e2c6ca5d54643a1ab2a618ea4155d249a",
   schema_version: 22,
   schema_creatable: 18,
 };
 const v37 = {
+  instance: "1da42776-df04-40e5-8e75-7b7bd773e16b",
   commit: "49c6a355c8d3758573cd917e23fd7599fdb0198b",
   schema_version: 16,
   schema_creatable: 16,
 };
-const pair = { tagCommit: tag.commit, earlierDir: v44Dir };
+const otherInstance = "aaf8ace1-c14c-472e-bbdc-afcc9c862515";
 
-function psqlRows(...rows: (typeof tag)[]): string {
-  return rows
-    .map((row) => `${row.commit}|${row.schema_version}|${row.schema_creatable}`)
+function releasePair(earlierDir: string, earlier: typeof tag) {
+  return {
+    tagCommit: tag.commit,
+    earlierDir,
+    tagInstance: tag.instance,
+    earlierInstance: earlier.instance,
+    earlierManifestSha256: createHash("sha256")
+      .update(readFileSync(join(earlierDir, manifestPath)))
+      .digest("hex"),
+  };
+}
+
+const pair = releasePair(v44Dir, v44);
+const oldPair = releasePair(v37Dir, v37);
+
+type Row = Omit<typeof tag, "schema_creatable"> & { schema_creatable: number | "" };
+
+function sqlFor(...rows: Row[]) {
+  const output = rows
+    .map((row) => `${row.instance}|${row.commit}|${row.schema_version}|${row.schema_creatable}`)
     .join("\n");
+  return async () => output;
 }
 
 const scratch = temporaryDirectory("schema-admission");
@@ -47,11 +77,39 @@ function withoutMarker(name: string, hasManifest: boolean): string {
   return earlierDir;
 }
 
+function changedManifest(dir: string, name: string, change: (manifest: BlockSchema) => unknown) {
+  const earlierDir = join(scratch, name);
+  cpSync(dir, earlierDir, { recursive: true });
+  const target = join(earlierDir, manifestPath);
+  const manifest: BlockSchema = JSON.parse(readFileSync(target, "utf8"));
+  writeFileSync(target, JSON.stringify(change(manifest)));
+  return earlierDir;
+}
+
+function escapedMarker(name: string): string {
+  const earlierDir = join(scratch, name);
+  cpSync(v37Dir, earlierDir, { recursive: true });
+  const asset = join(earlierDir, "web/assets/index-fixture.js");
+  writeFileSync(
+    asset,
+    readFileSync(asset, "utf8").replace("schema_creatable", String.raw`schema_creat\u0061ble`)
+  );
+  return earlierDir;
+}
+
+const envoyDir = join(scratch, "envoy");
+const treeManifestDir = join(envoyDir, "internal", "dispatch", "pmdoc", "schema");
+beforeAll(() => {
+  mkdirSync(treeManifestDir, { recursive: true });
+  copyFileSync(join(v44Dir, manifestPath), join(treeManifestDir, "blocks.json"));
+});
+
 test("admits the v44.1.0 page writable beside v45.0.0 from one fleet read", async () => {
   let reads = 0;
+  const read = sqlFor(v44, tag);
   const result = await schemaPairVerdict(async () => {
     reads += 1;
-    return psqlRows(v44, tag);
+    return read();
   }, pair);
   expect(result).toMatchObject({
     verdict: "writable",
@@ -62,10 +120,7 @@ test("admits the v44.1.0 page writable beside v45.0.0 from one fleet read", asyn
 });
 
 test("admits the v37.0.0 page read-only beside v45.0.0", async () => {
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v37), {
-    ...pair,
-    earlierDir: v37Dir,
-  });
+  const result = await schemaPairVerdict(sqlFor(tag, v37), oldPair);
   expect(result).toMatchObject({
     verdict: "read-only",
     page: { version: 16, creatable: 16 },
@@ -76,32 +131,30 @@ test("admits the v37.0.0 page read-only beside v45.0.0", async () => {
 test.each([16, 22])(
   "returns UNKNOWN for an unexpected live process at schema %i",
   async (version) => {
-    const unexpected = { commit: "3".repeat(40), schema_version: version, schema_creatable: 16 };
-    const result = await schemaPairVerdict(async () => psqlRows(tag, v44, unexpected), pair);
+    const unexpected = { ...v37, commit: "3".repeat(40), schema_version: version };
+    const result = await schemaPairVerdict(sqlFor(tag, v44, unexpected), pair);
     expect(result).toMatchObject({ verdict: "UNKNOWN", live: [tag, v44, unexpected] });
     expect(result.reason).toContain(unexpected.commit);
   }
 );
 
 test("returns UNKNOWN when the manifest contains a malformed node", async () => {
-  const earlierDir = join(scratch, "malformed-node");
-  cpSync(v44Dir, earlierDir, { recursive: true });
-  const target = join(earlierDir, manifestPath);
-  const manifest = JSON.parse(readFileSync(target, "utf8"));
-  writeFileSync(target, JSON.stringify({ ...manifest, nodes: [null] }));
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v44), { ...pair, earlierDir });
+  const earlierDir = changedManifest(v44Dir, "malformed-node", (manifest) => ({
+    ...manifest,
+    nodes: [null],
+  }));
+  const result = await schemaPairVerdict(sqlFor(tag, v44), releasePair(earlierDir, v44));
   expect(result.verdict).toBe("UNKNOWN");
-  expect(result.reason).toContain(target);
+  expect(result.reason).toContain(join(earlierDir, manifestPath));
   expect(result.reason).toContain("/nodes/0");
 });
 
 test("returns UNKNOWN when the earlier manifest's version disagrees with the live process", async () => {
-  const earlierDir = join(scratch, "wrong-version");
-  cpSync(v37Dir, earlierDir, { recursive: true });
-  const target = join(earlierDir, manifestPath);
-  const manifest = JSON.parse(readFileSync(target, "utf8"));
-  writeFileSync(target, JSON.stringify({ ...manifest, version: 22 }));
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v37), { ...pair, earlierDir });
+  const earlierDir = changedManifest(v37Dir, "wrong-version", (manifest) => ({
+    ...manifest,
+    version: 22,
+  }));
+  const result = await schemaPairVerdict(sqlFor(tag, v37), releasePair(earlierDir, v37));
   expect(result.verdict).toBe("UNKNOWN");
   expect(result.reason).toContain("manifest 22/16");
   expect(result.reason).toContain("live 16/16");
@@ -109,10 +162,7 @@ test("returns UNKNOWN when the earlier manifest's version disagrees with the liv
 });
 
 test("returns UNKNOWN when the earlier manifest's creatable version disagrees with the live process", async () => {
-  const result = await schemaPairVerdict(
-    async () => psqlRows(tag, { ...v44, schema_creatable: 16 }),
-    pair
-  );
+  const result = await schemaPairVerdict(sqlFor(tag, { ...v44, schema_creatable: 16 }), pair);
   expect(result.verdict).toBe("UNKNOWN");
   expect(result.reason).toContain("manifest 22/18");
   expect(result.reason).toContain("live 22/16");
@@ -120,15 +170,15 @@ test("returns UNKNOWN when the earlier manifest's creatable version disagrees wi
 });
 
 test("does not trust a compatible registry row with no commit", async () => {
-  const unstamped = { ...v44, commit: "" };
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v44, unstamped), pair);
+  const unstamped = { ...v44, instance: otherInstance, commit: "" };
+  const result = await schemaPairVerdict(sqlFor(tag, v44, unstamped), pair);
   expect(result.verdict).toBe("UNKNOWN");
   expect(result.reason).toContain("no commit");
 });
 
 test("returns UNKNOWN instead of trusting an inconsistent pair that looks read-only", async () => {
   const result = await schemaPairVerdict(
-    async () => psqlRows({ ...tag, schema_creatable: 16 }, { ...v44, schema_creatable: 16 }),
+    sqlFor({ ...tag, schema_creatable: 16 }, { ...v44, schema_creatable: 16 }),
     pair
   );
   expect(result.verdict).toBe("UNKNOWN");
@@ -137,13 +187,13 @@ test("returns UNKNOWN instead of trusting an inconsistent pair that looks read-o
 
 test("returns UNKNOWN with the manifest path, even when the page has no marker", async () => {
   const earlierDir = withoutMarker("no-manifest", false);
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v44), { ...pair, earlierDir });
+  const result = await schemaPairVerdict(sqlFor(tag, v44), { ...pair, earlierDir });
   expect(result.verdict).toBe("UNKNOWN");
   expect(result.reason).toContain(join(earlierDir, manifestPath));
 });
 
 test("returns UNKNOWN naming the earlier commit when its live row is absent", async () => {
-  const result = await schemaPairVerdict(async () => psqlRows(tag), pair);
+  const result = await schemaPairVerdict(sqlFor(tag), pair);
   expect(result).toMatchObject({ verdict: "UNKNOWN", live: [tag] });
   expect(result.reason).toContain(v44.commit);
 });
@@ -155,13 +205,14 @@ test("returns UNKNOWN when the registry has no live rows", async () => {
 });
 
 test.each([tag, v44])("returns UNKNOWN for duplicate live rows of $commit", async (duplicate) => {
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v44, duplicate), pair);
-  expect(result).toMatchObject({ verdict: "UNKNOWN", live: [tag, v44, duplicate] });
+  const additional = { ...duplicate, instance: otherInstance };
+  const result = await schemaPairVerdict(sqlFor(tag, v44, additional), pair);
+  expect(result).toMatchObject({ verdict: "UNKNOWN", live: [tag, v44, additional] });
   expect(result.reason).toContain(duplicate.commit);
 });
 
 test("does not use the same live row for both expected commits", async () => {
-  const result = await schemaPairVerdict(async () => psqlRows(v44), {
+  const result = await schemaPairVerdict(sqlFor(v44), {
     ...pair,
     tagCommit: v44.commit,
   });
@@ -177,11 +228,223 @@ test("returns UNKNOWN with the registry read error", async () => {
   expect(result.reason).toContain("registry connection closed");
 });
 
-test("with no marker, uses the tag server's live schema version and creatable 1", async () => {
+test("uses the earlier manifest even when the page has no marker", async () => {
   const earlierDir = withoutMarker("no-marker", true);
-  const result = await schemaPairVerdict(
-    async () => psqlRows({ ...tag, schema_version: 24 }, v44),
-    { ...pair, earlierDir }
+  const result = await schemaPairVerdict(sqlFor({ ...tag, schema_version: 24 }, v44), {
+    ...pair,
+    earlierDir,
+  });
+  expect(result).toMatchObject({ verdict: "writable", page: { version: 22, creatable: 18 } });
+});
+
+function appendProbeType(manifest: BlockSchema, fields: Partial<BlockSchema["types"][number]>) {
+  return {
+    ...manifest,
+    types: [
+      ...manifest.types,
+      { name: "probe_type", content: "block+", render: "host", attributes: {}, ...fields },
+    ],
+  };
+}
+
+const future = { since: 23, creatable_since: 23 };
+test.each([
+  [
+    "duplicate node name",
+    (manifest: BlockSchema) => ({
+      ...manifest,
+      nodes: [...(manifest.nodes ?? []), { name: "doc" }],
+    }),
+  ],
+  [
+    "node introduced after version 22",
+    (manifest: BlockSchema) => ({
+      ...manifest,
+      nodes: [...(manifest.nodes ?? []), { name: "future_node", ...future }],
+    }),
+  ],
+  [
+    "mark introduced after version 22",
+    (manifest: BlockSchema) => ({
+      ...manifest,
+      marks: [...(manifest.marks ?? []), { name: "future_mark", ...future }],
+    }),
+  ],
+  [
+    "typed block that is also a node",
+    (manifest: BlockSchema) => appendProbeType(manifest, { name: "doc" }),
+  ],
+  [
+    "typed block introduced after version 22",
+    (manifest: BlockSchema) => appendProbeType(manifest, future),
+  ],
+  [
+    "attribute created before it can be read",
+    (manifest: BlockSchema) =>
+      appendProbeType(manifest, {
+        attributes: { note: { kind: "string", since: 3, creatable_since: 2 } },
+      }),
+  ],
+  [
+    "enum choice introduced after version 22",
+    (manifest: BlockSchema) =>
+      appendProbeType(manifest, {
+        attributes: {
+          note: { kind: "enum", choices: ["normal"], choice_versions: { normal: future } },
+        },
+      }),
+  ],
+  [
+    "duplicate enum choice",
+    (manifest: BlockSchema) =>
+      appendProbeType(manifest, {
+        attributes: { note: { kind: "enum", choices: ["normal", "normal"] } },
+      }),
+  ],
+  [
+    "version on an undeclared enum choice",
+    (manifest: BlockSchema) =>
+      appendProbeType(manifest, {
+        attributes: {
+          note: { kind: "enum", choices: ["normal"], choice_versions: { other: future } },
+        },
+      }),
+  ],
+] as const)("returns UNKNOWN for a manifest with a %s", async (name, change) => {
+  const earlierDir = changedManifest(v44Dir, name, change);
+  const result = await schemaPairVerdict(sqlFor(tag, v44), releasePair(earlierDir, v44));
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain(join(earlierDir, manifestPath));
+});
+
+test("refuses a duplicate attribute even when one spelling is escaped", async () => {
+  const earlierDir = join(scratch, "duplicate-attribute");
+  cpSync(v44Dir, earlierDir, { recursive: true });
+  const target = join(earlierDir, manifestPath);
+  writeFileSync(
+    target,
+    readFileSync(target, "utf8").replace(
+      '"title": {',
+      String.raw`"titl\u0065": { "kind": "string" }, "title": {`
+    )
   );
-  expect(result).toMatchObject({ verdict: "writable", page: { version: 24, creatable: 1 } });
+  const result = await schemaPairVerdict(sqlFor(tag, v44), releasePair(earlierDir, v44));
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain(target);
+});
+
+test.each([
+  ["a defaulted creatable version", 23, 0],
+  ["a blank creatable column", 23, ""],
+  ["a creatable version greater than its read version", 18, 21],
+] as const)("returns UNKNOWN for a tag row with %s", async (_case, version, creatable) => {
+  const result = await schemaPairVerdict(
+    sqlFor({ ...tag, schema_version: version, schema_creatable: creatable }, v44),
+    pair
+  );
+  expect(result.verdict).toBe("UNKNOWN");
+});
+
+test("returns UNKNOWN when the tag row is missing the creatable column", async () => {
+  const read = sqlFor(v44);
+  const result = await schemaPairVerdict(
+    async () => `${tag.instance}|${tag.commit}|${tag.schema_version}\n${await read()}`,
+    pair
+  );
+  expect(result.verdict).toBe("UNKNOWN");
+});
+
+test("refuses a v37 process stamped with the tag commit", async () => {
+  const impostor = { ...v37, instance: otherInstance, commit: tag.commit };
+  const result = await schemaPairVerdict(sqlFor(impostor, v37), oldPair);
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain(tag.commit);
+});
+
+test.each([
+  ["the tag receipt is absent", { ...pair, tagInstance: "" }],
+  ["the earlier receipt is absent", { ...pair, earlierInstance: "" }],
+  ["the tag receipt is malformed", { ...pair, tagInstance: "not-a-uuid" }],
+  ["the earlier receipt is malformed", { ...pair, earlierInstance: "not-a-uuid" }],
+  ["the receipts name one process twice", { ...pair, earlierInstance: tag.instance }],
+  ["the earlier manifest digest is absent", { ...pair, earlierManifestSha256: "" }],
+] as const)("returns UNKNOWN when %s", async (_case, expected) => {
+  const result = await schemaPairVerdict(sqlFor(tag, v44), expected);
+  expect(result.verdict).toBe("UNKNOWN");
+});
+
+test("refuses a malformed tag commit even if its registry row matches", async () => {
+  const commit = "not-a-commit";
+  const result = await schemaPairVerdict(sqlFor({ ...tag, commit }, v44), {
+    ...pair,
+    tagCommit: commit,
+  });
+  expect(result.verdict).toBe("UNKNOWN");
+});
+
+test("refuses a malformed earlier commit even if its registry row matches", async () => {
+  const commit = "not-a-commit";
+  const earlierDir = withoutMarker("malformed-commit", true);
+  writeFileSync(join(earlierDir, "COMMIT"), commit);
+  const result = await schemaPairVerdict(sqlFor(tag, { ...v44, commit }), { ...pair, earlierDir });
+  expect(result.verdict).toBe("UNKNOWN");
+});
+
+test.each([tag, v44])("refuses a blank registry instance for $commit", async (row) => {
+  const live = [tag, v44].map((reading) =>
+    reading === row ? { ...reading, instance: "" } : reading
+  );
+  const result = await schemaPairVerdict(sqlFor(...live), pair);
+  expect(result.verdict).toBe("UNKNOWN");
+});
+
+test("reports the v37 page's manifest numbers when the asset escapes the marker", async () => {
+  const result = await schemaPairVerdict(sqlFor(tag, v37), {
+    ...oldPair,
+    earlierDir: escapedMarker("release-escaped-marker"),
+  });
+  expect(result).toMatchObject({ verdict: "read-only", page: { version: 16, creatable: 16 } });
+});
+
+test("does not trust a changed manifest with the same schema bounds", async () => {
+  const earlierDir = join(scratch, "changed-manifest");
+  cpSync(v44Dir, earlierDir, { recursive: true });
+  appendFileSync(join(earlierDir, manifestPath), "\n");
+  const result = await schemaPairVerdict(sqlFor(tag, v44), { ...pair, earlierDir });
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain("SHA-256");
+});
+
+test("the cross-build verdict uses the selected page's manifest when the asset escapes the marker", async () => {
+  const writable = await pageWritable(sqlFor(tag, v37), "b", "a", {
+    buildB: escapedMarker("cross-build-escaped-marker"),
+    envoyDir,
+  });
+  expect(writable).toBe(false);
+});
+
+test("the cross-build verdict still admits a markerless page with no manifest", async () => {
+  const writable = await pageWritable(sqlFor(tag, v44), "b", "a", {
+    buildB: withoutMarker("legacy-no-manifest", false),
+    envoyDir,
+  });
+  expect(writable).toBe(true);
+});
+
+test("the cross-build verdict does not fall back when a markerless page's manifest is unreadable", async () => {
+  const buildB = withoutMarker("bad-legacy-manifest", false);
+  mkdirSync(join(buildB, manifestPath), { recursive: true });
+  await expect(
+    pageWritable(sqlFor(tag, v44), "b", "a", { buildB, envoyDir })
+  ).rejects.toMatchObject({
+    code: "EISDIR",
+  });
+});
+
+test("the cross-build verdict does not fall back when a markerless page's manifest has invalid JSON", async () => {
+  const buildB = withoutMarker("invalid-legacy-manifest", true);
+  writeFileSync(join(buildB, manifestPath), "{");
+  await expect(pageWritable(sqlFor(tag, v44), "b", "a", { buildB, envoyDir })).rejects.toThrow(
+    SyntaxError
+  );
 });
