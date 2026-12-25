@@ -38,9 +38,10 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner. go_stdlib and go_stdlib_cgo seed that GOCACHE with a copy of what a build
-action compiled (bazel/go/stdlib_cache.bzl), so a test that compiles a temporary module reuses the
-standard library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
+comes from the runner. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+(bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
+(bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
+library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
@@ -115,15 +116,19 @@ TOOLS = {
     ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache",
+        },
     ),
-    # A test that runs `go test -trimpath` on a cgo package: with-tools.sh seeds its Go build
-    # cache with the standard library built with cgo, and zig-cc.sh's global cache with the Zig
+    # A test that runs `go test -trimpath` on a cgo package: go reads the standard library built
+    # with cgo through seedcache, and with-tools.sh seeds zig-cc.sh's global cache with the Zig
     # runtime libraries those links build (bazel/go/stdlib_cache.bzl). It requires cc and go
     # (tools_refusal).
     "go_stdlib_cgo": struct(
         path = ["//bazel/tools:go"],
         files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
             "LEGION_GO_STDLIB": "//bazel/tools:go_cgo_stdlib_cache",
             "LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache",
         },

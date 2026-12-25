@@ -2,8 +2,9 @@
 
 go_stdlib_cache builds it without cgo. go_cgo_stdlib_cache builds, with cgo through zig cc as the
 cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test binary imports, and
-keeps the Zig runtime libraries its links build. with-tools.sh copies them into the test's own
-caches (the go_stdlib and go_stdlib_cgo tools). Each action runs once per target configuration and
+keeps the Zig runtime libraries its links build. A test that names the go_stdlib or go_stdlib_cgo
+tool reads the Go cache in place through seedcache (bazel/go/internal/seedcache), and with-tools.sh
+copies the Zig cache into the test's own. Each action runs once per target configuration and
 again when its key changes: the Go SDK or the script, for go_stdlib_cache also its source_program,
 and for the cgo cache also Zig, its lib directory and zig-cc.sh. go_cgo_stdlib_cache's outputs are reproducible: the same key gives the
 same bytes in any exec root or output base, so a rebuild elsewhere does not change the keys of the

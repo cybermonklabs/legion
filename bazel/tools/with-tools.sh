@@ -45,13 +45,11 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
-    # A private copy, not links: go sets the mtime of each entry it uses (markUsed in go's
-    # cmd/go/internal/cache), which through a link would change Bazel's own output. -L: a sandboxed
-    # test sees each file of a tree output as its own link. Bazel makes the tree's directories and
-    # files read-only, and go writes its new entries beside the seed.
-    cp -RL --reflink=auto "$LEGION_GO_STDLIB/." "$GOCACHE/"
-    chmod -R u+w "$GOCACHE"
-    date +%s > "$GOCACHE/trim.txt"
+    # go reads the seed where Bazel left it, through seedcache (bazel/go/internal/seedcache), a
+    # GOCACHEPROG that writes go's new entries under $GOCACHE/seedcache. A copy would cost each run
+    # the seed's size (the go_stdlib one is about 215 MB), and links into GOCACHE would let go set
+    # the mtime of Bazel's own output files (markUsed in go's cmd/go/internal/cache).
+    export GOCACHEPROG="'${LEGION_GO_SEEDCACHE:?the go_stdlib tools name seedcache}' '$LEGION_GO_STDLIB'"
   fi
 fi
 
