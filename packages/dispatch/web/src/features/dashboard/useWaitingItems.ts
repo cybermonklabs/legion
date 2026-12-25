@@ -229,10 +229,10 @@ export interface WaitingView {
   readonly loaded: boolean;
 }
 
-export function useWaitingItems(issueKey: string): WaitingView {
+export function useWaitingItems(issueKey: string, fullIssue = false): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
+  const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(
