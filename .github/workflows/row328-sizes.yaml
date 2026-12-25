@@ -26,7 +26,7 @@ jobs:
 
       - name: Count each test's runfiles
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           out=$RUNNER_TEMP/sizes
           mkdir -p "$out"
           cat > "$out/sizes.cquery" <<'EOF'
@@ -34,10 +34,12 @@ jobs:
               info = providers(target)["DefaultInfo"]
               runfiles = info.default_runfiles
               files = runfiles.files.to_list()
+              links = len(runfiles.symlinks.to_list()) + len(runfiles.root_symlinks.to_list())
+              if len(files) > 150000:
+                  return "\t".join([str(target.label), str(len(files)), str(links), "-", "-", "-", "-", ""])
               external = [f for f in files if f.short_path.startswith("../")]
               main_sources = [f.path for f in files if f.is_source and not f.short_path.startswith("../")]
               generated = len(files) - len(external) - len(main_sources)
-              links = len(runfiles.symlinks.to_list()) + len(runfiles.root_symlinks.to_list())
               directories = len([f for f in files if f.is_directory])
               copied = "|".join(main_sources) if "bazel/sh/harness.sh" in main_sources else ""
               return "\t".join([str(target.label), str(len(files)), str(links), str(len(main_sources)), str(generated), str(len(external)), str(directories), copied])
