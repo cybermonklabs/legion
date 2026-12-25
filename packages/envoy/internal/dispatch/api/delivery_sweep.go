@@ -65,6 +65,16 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 		return sweepPassError(ctx, err)
 	}
 	sent := s.sendOwedSideQuestions(ctx, owed)
+	if rows, err := s.deps.Store.Pool.Query(ctx, `select post_id::text, addressee from delivery_intents
+		where post_kind = 'message' and state = 'pending' and first_tried_at is null limit 4`); err == nil {
+		if untried, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Session string }]); err == nil {
+			for _, attempt := range untried {
+				go func() {
+					_ = s.sendSystemFrame(ctx, systemFrame{id: attempt.ID, body: "owed", writer: attempt.Session, key: attempt.ID + ":steer", mode: "steer"})
+				}()
+			}
+		}
+	}
 	s.resumeStoppedDefinitions(ctx)
 	err = s.settleUnsendableMentions(ctx)
 	sent()
