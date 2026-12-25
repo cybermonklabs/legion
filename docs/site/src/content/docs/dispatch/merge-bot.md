@@ -819,7 +819,7 @@ approval and of a review that asks for changes (kind `changes_requested`), a che
 `completed_at`, and a queue entry's or exit's time in the pull request's timeline. A dismissal, a
 default-branch push whose listener forwarded no `pushed_at`, and a check run whose CI record
 Dispatch cannot read take the time Dispatch recorded them. A change of rank, issue link, result,
-design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
+design gate, approval or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
 recorded before its snapshot with its verdict (`held`, `free` or `unread`), the holders it names
 and the time it decided, and every Dispatch process deletes the rows older than 30 days.

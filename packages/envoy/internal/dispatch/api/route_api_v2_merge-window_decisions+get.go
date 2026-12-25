@@ -22,8 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"check_run (a completed run of a required check at an open pull request's head; source_id the check run id; event_at its completed_at, or the time Dispatch recorded it where its CI record of the head could not be read); " +
 			"labeled and unlabeled (event_at pull_request.updated_at). " +
 			"Every other github kind has an empty source_id. " +
-			"Source dispatch is a change Dispatch made, at Dispatch's time: rank, issue_link, result, design_gate, group_started and group_ended, " +
-			"with source_id the Dispatch event's id, the design-gate change's id (GET /api/v2/design-gate-changes) or the merge bot staging's id. " +
+			"Source dispatch is a change Dispatch made, at Dispatch's time: rank, issue_link, result, design_gate, approval (a review, version, removal, restore or retirement of a document a root issue's gated steps name, or a change of its project's gated steps), group_started and group_ended, " +
+			"with source_id the Dispatch event's id, the design-gate change's id (GET /api/v2/design-gate-changes), the project's key for a change of its gated steps, or the merge bot staging's id. " +
 			"decided_at is when the pass of the window that judged a snapshot holding the event decided, null until one has. " +
 			"verdict is held, free or unread, and empty where the event names no pull request that pass judged (a closed or draft pull request, or number 0). " +
 			"changed says the verdict differs from that pull request's previous decided verdict, where no previous decision, or an empty verdict, counts as free. " +

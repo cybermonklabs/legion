@@ -772,6 +772,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.requireApproval("ACME")
 		r.pass(false)
 		r.requireFree(t, "after #1's issue came to require an approval it does not hold", 2)
+		requireJournalled(t, r, "approval", "ACME", 1)
 	})
 
 	t.Run("only an exclusion is added at the current head", func(t *testing.T) {

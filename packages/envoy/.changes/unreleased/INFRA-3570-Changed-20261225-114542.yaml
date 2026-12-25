@@ -5,9 +5,11 @@ body: |-
   is ready by design where its issue requires no approval, or where each document the required
   approval cites is live and approved at its latest version: the same answer the issue's workflow
   snapshot gives as `approval.approved`. A head that is not ready stays out as
-  `design_gate_not_open`, as before. The merge bot's view of an issue moves when that answer
-  changes, so a change of a project's gated steps reaches the merge window at its next pass.
-  Dispatch still stores the publications that deployed daemons write.
+  `design_gate_not_open`, as before. A review, version, removal, restore or retirement of a document
+  a root issue's gated steps name, and a change of a project's gated steps, journal an `approval`
+  row in the merge window's decision journal (`GET /api/v2/merge-window/decisions`) and wake the
+  window at once, as a design-gate publication did, and the merge bot's view of the issue moves with
+  the answer. Dispatch still stores the publications that deployed daemons write.
 time: 2026-12-25T11:45:42Z
 custom:
   Issue: INFRA-3570

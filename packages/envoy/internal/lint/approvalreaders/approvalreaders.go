@@ -46,6 +46,7 @@ var Anchors = []Anchor{
 	{"G3", "envoy/internal/dispatch/workflowstore/approval_gate.go", "type ApprovalFacts struct {"},
 	{"G3", "envoy/internal/dispatch/inbox/inboxsql/gates.go", "var GateReviews ="},
 	{"G3", "envoy/internal/dispatch/workflowstore/approval_gate.go", "func QueueApprovalGates("},
+	{"G3", "envoy/internal/dispatch/api/workflow_tasks.go", "type issueWorkflowSnapshot struct {"},
 	{"G3", "envoy/internal/dispatch/inbox/statement.go", "func build("},
 	{"G3", "envoy/internal/dispatch/api/me_inbox.go", "func decodeInboxGates("},
 	{"G3", "envoy/internal/dispatch/workflowstore/approval_gate.go", "func ScanLatestReviews("},

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -49,18 +50,15 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 // unread. A claim that names or stops naming the issue, goes stale or is read again, writes no
 // event, and still moves it. The approved part is the answer IssueApproved gives: a change of the
 // project's gated steps writes no event of the issue, and an approval request that opens or
-// closes writes only an ask event the event part leaves out, yet either can move it. The two reads
-// share one snapshot.
+// closes writes only an ask event the event part leaves out, yet either can move it. An issue
+// whose gate names no step needs no approval, so only the issues whose gate names one read it.
+// The reads share one snapshot.
 func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error) {
 	revisions := make(map[string]string, len(issues))
 	if len(issues) == 0 {
 		return revisions, nil
 	}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		approvals, err := workflowstore.ReadWorkflowApprovals(ctx, tx, issues)
-		if err != nil {
-			return err
-		}
 		rows, err := tx.Query(ctx, `select i.key,
 			coalesce((select max(e.seq) from events e where e.issue_key=i.key and not (e.type like any ($2::text[]))),0)::text || '/' ||
 			coalesce((select max(v.seq) from workflow_tuples p
@@ -71,20 +69,43 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 						n.attributes->>'role'='acceptance' or v.kind='pull_request' and v.to_kind='value' and v.asserted))),0)::text || '/' ||
 			coalesce((select md5(string_agg(format('%s %s %s %s %L %s', h.number, h.head_sha, h.head_ref, h.in_repo, h.issue_key, h.unread), ';' order by h.number))
 				from merge_bot_claimed_heads($3, i.key, array(select b.number from pull_request_heads b
-					where lower(b.repo)=lower($3) and b.issue_key=i.key and b.state='open'), 0) h),'')
-			from issues i where i.key=any($1::text[])`, issues, revisionQuietEvents, repo)
+					where lower(b.repo)=lower($3) and b.issue_key=i.key and b.state='open'), 0) h),''),
+			cardinality(`+inboxsql.IssueGateSteps+`) > 0
+			from issues i join projects p on p.key=i.project_key where i.key=any($1::text[])`, issues, revisionQuietEvents, repo)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		var gated []string
 		for rows.Next() {
 			var key, revision string
-			if err := rows.Scan(&key, &revision); err != nil {
+			var requires bool
+			if err := rows.Scan(&key, &revision, &requires); err != nil {
+				rows.Close()
 				return err
 			}
-			revisions[key] = revision + "/" + strconv.FormatBool(approvals[key].Approved)
+			revisions[key] = revision
+			if requires {
+				gated = append(gated, key)
+			}
 		}
-		return rows.Err()
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var approvals map[string]workflowstore.WorkflowApprovalBasis
+		if len(gated) > 0 {
+			if approvals, err = workflowstore.ReadWorkflowApprovals(ctx, tx, gated); err != nil {
+				return err
+			}
+		}
+		for key, revision := range revisions {
+			approved := true
+			if basis, read := approvals[key]; read {
+				approved = basis.Approved
+			}
+			revisions[key] = revision + "/" + strconv.FormatBool(approved)
+		}
+		return nil
 	})
 	return revisions, err
 }
