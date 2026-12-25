@@ -4037,6 +4037,7 @@ type outboxClaimStore struct {
 	claims     map[claim.Token]supervise.Claim
 	deliveries map[claim.Token]supervise.Delivery
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	refused        error
 	onPut          func(supervise.Claim)
 	retirementMark int64

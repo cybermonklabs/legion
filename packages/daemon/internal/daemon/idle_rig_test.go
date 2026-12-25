@@ -122,6 +122,8 @@ type idleRigOptions struct {
 	secondCluster, aimSecond bool
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
+	launchTools              func(*sandbox.Options)
+	wrapRuntime              func(*sandbox.Runtime) legionruntime.Runtime
 	ListenerEnv              []string
 	BeforeBoot               func(*idleWakeRig)
 	Clock                    supervise.Clock
@@ -802,12 +804,18 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	if r.options.unpacedKubeRequests {
 		restConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
 	}
+	if r.options.launchTools != nil {
+		r.options.launchTools(&opts)
+	}
 	rt, err := sandbox.New(ctx, restConfig, opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	_ = tokens
+	if r.options.wrapRuntime != nil {
+		return r.options.wrapRuntime(rt), nil
+	}
 	return rt, nil
 }
 

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"math/rand/v2"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -78,11 +76,11 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ports, releasePorts, err := reserveBuildPorts(7)
+	ports, held, err := reservePorts()
 	if err != nil {
 		return err
 	}
-	defer releasePorts()
+	defer closePorts(held[:])
 	log, err := os.Create(filepath.Join(logs, "clickhouse.log"))
 	if err != nil {
 		return err
@@ -243,67 +241,28 @@ func awaitServer(url string, ended <-chan error) error {
 	return errors.New("ClickHouse did not answer /ping within 2 minutes")
 }
 
-func reserveBuildPorts(count int) ([]string, func(), error) {
-	raw, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the kernel's ephemeral port range: %w", err)
-	}
-	var low, high int
-	if _, err := fmt.Sscan(string(raw), &low, &high); err != nil || low < 1 || high < low || high > 65535 {
-		return nil, nil, fmt.Errorf("invalid kernel ephemeral port range %q", raw)
-	}
-	const first, last = 1024, 65535
-	below := max(0, low-first)
-	above := max(first, high+1)
-	available := below + max(0, last-above+1)
-	if available < count {
-		return nil, nil, fmt.Errorf("no room for %d fixture ports outside the kernel's ephemeral range", count)
-	}
-	ports := make([]string, 0, count)
-	leases := make([]*net.UDPConn, 0, count)
-	release := func() {
-		for _, lease := range leases {
-			_ = lease.Close()
-		}
-	}
-	keep := false
-	defer func() {
-		if !keep {
-			release()
-		}
-	}()
-	host := net.IPv4(127, 0, 0, 1)
-	for range count * 64 {
-		number := rand.IntN(available)
-		if number < below {
-			number += first
-		} else {
-			number += above - below
-		}
-		lease, err := net.ListenUDP("udp4", &net.UDPAddr{IP: host, Port: number})
-		if errors.Is(err, syscall.EADDRINUSE) {
-			continue
+func reservePorts() ([7]string, [7]int, error) {
+	var ports [7]string
+	var held [7]int
+	for i := range ports {
+		fd, port, err := telemetrytest.ReservePort(&syscall.SockaddrInet6{})
+		if errors.Is(err, syscall.EAFNOSUPPORT) {
+			fd, port, err = telemetrytest.ReservePort(&syscall.SockaddrInet4{})
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("lease fixture port %d: %w", number, err)
+			closePorts(held[:i])
+			return ports, held, err
 		}
-		tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: host, Port: number})
-		if err != nil {
-			_ = lease.Close()
-			if errors.Is(err, syscall.EADDRINUSE) {
-				continue
-			}
-			return nil, nil, fmt.Errorf("check fixture port %d: %w", number, err)
-		}
-		_ = tcp.Close()
-		leases = append(leases, lease)
-		ports = append(ports, strconv.Itoa(number))
-		if len(ports) == count {
-			keep = true
-			return ports, release, nil
-		}
+		held[i] = fd
+		ports[i] = strconv.Itoa(port)
 	}
-	return nil, nil, fmt.Errorf("leased %d of %d requested fixture ports outside the kernel's ephemeral range", len(ports), count)
+	return ports, held, nil
+}
+
+func closePorts(held []int) {
+	for _, fd := range held {
+		_ = syscall.Close(fd)
+	}
 }
 
 func withLog(err error, path string) error {

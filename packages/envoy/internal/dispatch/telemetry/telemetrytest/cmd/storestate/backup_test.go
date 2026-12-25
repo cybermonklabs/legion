@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -120,25 +121,51 @@ func TestBuildPortLeaseExcludesAnotherFixtureButAllowsClickHouse(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ClickHouse fixture build runs on Linux")
 	}
-	ports, release, err := reserveBuildPorts(1)
+	ports, held, err := reservePorts()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(release)
-	address := net.JoinHostPort("127.0.0.1", ports[0])
-	competitor, err := net.ListenPacket("udp4", address)
-	if err == nil {
-		_ = competitor.Close()
-		t.Fatalf("a second fixture acquired leased address %s", address)
-	}
-	if !errors.Is(err, syscall.EADDRINUSE) {
-		t.Fatalf("competing lease failed for the wrong reason: %v", err)
-	}
-	server, err := net.Listen("tcp4", address)
+	t.Cleanup(func() { closePorts(held[:]) })
+	other, otherHeld, err := reservePorts()
 	if err != nil {
-		t.Fatalf("the lease prevented ClickHouse from binding %s: %v", address, err)
+		t.Fatal(err)
 	}
-	_ = server.Close()
+	t.Cleanup(func() { closePorts(otherHeld[:]) })
+	seen := make(map[string]bool, 14)
+	for _, set := range [2][7]string{ports, other} {
+		for _, port := range set {
+			if seen[port] {
+				t.Fatalf("two fixture endpoints acquired port %s", port)
+			}
+			seen[port] = true
+		}
+	}
+	for _, port := range ports {
+		number, err := strconv.Atoi(port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		syscall.ForkLock.RLock()
+		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
+		if err == nil {
+			syscall.CloseOnExec(fd)
+		}
+		syscall.ForkLock.RUnlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: number, Addr: [4]byte{127, 0, 0, 1}})
+		_ = syscall.Close(fd)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("ordinary TCP bind to %s: got %v, want EADDRINUSE", port, err)
+		}
+		address := net.JoinHostPort("127.0.0.1", port)
+		server, err := net.Listen("tcp4", address)
+		if err != nil {
+			t.Fatalf("the reservation prevented a holder with SO_REUSEADDR from binding %s: %v", address, err)
+		}
+		_ = server.Close()
+	}
 }
 
 func TestAProcessThatExitsBeforePingReturnsAnError(t *testing.T) {
