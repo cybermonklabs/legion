@@ -225,25 +225,6 @@ test_suite(
     tests = [":verification_results_" + part + "_test" for part in _VERIFICATION_RESULTS_CASES],
 )
 
-# keep
-bun_build(
-    name = "dispatch_broker_clients_bundle",
-    srcs = [
-        "e2e/dispatch-broker-clients.ts",
-        "//packages/envoy-client:srcs",
-        "//packages/pi-envoy:dispatch_broker_proof",
-    ],
-    command = [
-        "bun",
-        "build",
-        "e2e/dispatch-broker-clients.ts",
-        "--target=bun",
-        "--format=esm",
-        "--outfile=bundle/dispatch-broker-clients.js",
-    ],
-    out_dir = "bundle",
-)
-
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
     "controller": "TestBrokerDaemonPublishesProjectController",
@@ -257,7 +238,6 @@ _BROKER_PROOFS = {
         size = "small",
         args = [test_name],
         data = [
-            ":dispatch_broker_clients_bundle",
             "//:bazel_pins",
             "//packages/daemon/internal/daemon:rig_binary",
             "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
@@ -268,7 +248,6 @@ _BROKER_PROOFS = {
         deadline = 60,
         env = {
             "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
-            "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
             "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
