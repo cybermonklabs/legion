@@ -1046,6 +1046,28 @@ test("API client does not invoke its default fetch as a client method", async ()
   }
 });
 
+test("API client's default fetch starts the request after its caller's synchronous work", async () => {
+  const originalFetch = globalThis.fetch;
+  let started = false;
+
+  globalThis.fetch = (() => {
+    started = true;
+    return Promise.resolve(Response.json({ login: "alice" }));
+  }) as unknown as typeof fetch;
+
+  try {
+    const { fetchImpl } = createApiClient() as unknown as {
+      fetchImpl: (path: string, init?: RequestInit) => Promise<Response>;
+    };
+    const answer = fetchImpl("/api/v1/whoami");
+    expect(started).toBe(false);
+    await answer;
+    expect(started).toBe(true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("API client uploads inline artifact content as JSON and files as multipart", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);

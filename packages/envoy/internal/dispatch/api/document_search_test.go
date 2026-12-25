@@ -291,7 +291,7 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 			if statement.present != nil {
 				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
 				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
-				requirePresentAnswer(t, ctx, fixture.database, *statement.present, gotAnswer, wantAnswer)
+				requirePresentAnswer(t, ctx, fixture.database, *statement.present, gotAnswer, wantAnswer, nil, false)
 				want, got = wantAnswer.rows, gotAnswer.rows
 			} else if statement.sorted {
 				want = documentSearchRows(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)

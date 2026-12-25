@@ -1,0 +1,12 @@
+# compact records covered replies but drops their covered results.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -344,7 +344,7 @@
+     fenceOk(drvEpoch.get(d)),
+     not(checkpointed),
+     not(logEmpty),
+-    coveredReplies' = coverNow._1, coveredResults' = coverNow._2,
++    coveredReplies' = coverNow._1, coveredResults' = Set(),
+     checkpointed' = true,
+     noteWrite(drvEpoch.get(d)),
+     keepInputs, keepTurns, keepPlans, keepStarted, keepResults,

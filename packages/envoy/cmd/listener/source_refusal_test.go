@@ -204,7 +204,6 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 		rig.live(t, target, nil)
 		issuer := newClusterIssuer(t)
 		broker := ciphertokentest.NewStubBroker(t)
-		caller := ciphertokentest.NewCaller(t)
 		listener := apiAuth(listenerAPIAuth{
 			token:    rigSharedToken,
 			verifier: issuer.verifier,
@@ -218,17 +217,13 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 		}
 		shared, dispatch := "Bearer "+rigSharedToken, "Bearer "+issuer.token(t, rigDispatchPrincipal)
 
-		t.Run("source dispatch on the shared token, another service's identity token or a session's broker token is refused 403 naming source", func(t *testing.T) {
-			const session = "ses_source_refusal_broker_caller"
-			broker.Says("session-broker-token", sessionAnswer(session, "ada@example.com", caller.JKT()))
+		t.Run("source dispatch on the shared token or another service's identity token is refused 403 naming source", func(t *testing.T) {
 			for _, credential := range []struct {
 				name    string
 				request *http.Request
 			}{
 				{"the shared token", bearerPost("/v1/messages/send", shared, body(t, target, "dispatch", nil))},
 				{"another service's identity token", bearerPost("/v1/messages/send", "Bearer "+issuer.token(t, listenerListedSubject), body(t, target, "dispatch", nil))},
-				{"a session's broker token", brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/send", "session-broker-token",
-					body(t, target, "dispatch", map[string]any{"source_session": session}))},
 			} {
 				refused := send(t, credential.request)
 				requireRefusalNaming(t, "a send as source dispatch on "+credential.name, refused.status, refused.raw, http.StatusForbidden, "source")

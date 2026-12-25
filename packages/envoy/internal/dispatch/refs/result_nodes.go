@@ -23,7 +23,9 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes))
+
+func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(ctx) {
 		return nil
 	}

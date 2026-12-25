@@ -45,6 +45,9 @@ var expected = map[string][]string{
 		"openMergeHistoryStore calls store.OpenGated",
 		"runMergeHistoryReport calls store.TransactWith READ ONLY",
 	},
+	"internal/agentsession/sessionlog": {
+		"Open calls pg.Open",
+	},
 }
 
 func RequiredPackages() []string { return slices.Sorted(maps.Keys(expected)) }

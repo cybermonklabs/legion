@@ -32,11 +32,17 @@ go_test(
         "ci_test.go",
         "main_test.go",
     ],
+    data = [
+        "//:dispatch_spec",
+        "//tests/models:manifest.json",
+    ],  # keep
     deadline = 30,  # keep
     embed = [":models_lib"],
     tools = ["go"],  # keep
     deps = [
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
+        "//tools/models/internal/selection",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

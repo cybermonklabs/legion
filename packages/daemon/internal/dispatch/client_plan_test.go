@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -229,9 +230,34 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
 		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
 	}
-	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {
-		t.Fatal("version 0 was read, want a refusal before any request")
-	}
+	t.Run("version zero is rejected before contacting Dispatch", func(t *testing.T) {
+		var requests int
+		spy := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			requests++
+			return &http.Response{StatusCode: http.StatusBadRequest, Status: "400 Bad Request", Body: http.NoBody}, nil
+		})
+		client := New("https://dispatch.example", dispatchtest.Contract, spy)
+		if _, err := client.PlanDocument(t.Context(), "plan-1", 1); requests != 1 {
+			t.Fatalf("version 1 made %d HTTP requests, want one (error %v)", requests, err)
+		}
+		requests = 0
+		_, err := client.PlanDocument(t.Context(), "plan-1", 0)
+		if requests != 0 {
+			t.Errorf("PlanDocument made %d HTTP requests for version 0, want zero", requests)
+		}
+		if err == nil {
+			t.Fatal("PlanDocument accepted version 0")
+		}
+		detail := ReadFailureDetail(err)
+		if !strings.Contains(detail, "/api/v1/artifacts/plan-1/versions/0") ||
+			!regexp.MustCompile(`(?i)\b(positive|at least 1|1 or more|minimum( of)? 1|greater than 0)\b`).MatchString(detail) {
+			t.Errorf("version validation detail = %q, want version 0 and a positive version requirement", detail)
+		}
+		var upstream *Error
+		if errors.As(err, &upstream) || regexp.MustCompile(`\b[1-5][0-9]{2}\b`).MatchString(detail) {
+			t.Errorf("version validation detail = %q, want no HTTP status", detail)
+		}
+	})
 
 	for _, row := range []struct{ name, artifact string }{
 		{name: "an approval of kind plan_review that carries version 2", artifact: "plan-2"},

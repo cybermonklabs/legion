@@ -570,6 +570,120 @@ func (o OpenedAskTies) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
+type QuestionCitations struct {
+	blocks BlockIndexing
+	held   BlockIndex
+	stated graphstore.Uncaused
+}
+
+func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, at, now time.Time, markdown string, origins text.Origins, blocks []model.ArtifactBlock, located []text.Located, typed TypedFacts, asks []string) (QuestionCitations, error) {
+	plan := QuestionCitations{held: index}
+	opened := make(map[Target]struct{}, len(asks))
+	for _, ask := range asks {
+		opened[Target{Kind: graphstore.KindAsk, ID: ask}] = struct{}{}
+	}
+	nodes, _, _ := uniqueBlocks(blocks)
+	written := blockPairs(nodes, located, nil)
+	cited := map[string]struct{}{}
+	for _, pair := range written {
+		if _, cites := opened[pair.target]; cites && pair.kind == "mentions" {
+			cited[pair.blockID] = struct{}{}
+		}
+	}
+	if len(cited) == 0 {
+		return plan, nil
+	}
+	refKey := record.RefKey
+	fits, _ := blockFits(refKey, nodes)
+	above := blockParents(nodes)
+	positions := make(map[string]int, len(nodes))
+	for position, block := range nodes {
+		positions[block.ID] = position
+	}
+	added := map[string]struct{}{}
+	for id := range cited {
+		for position := positions[id]; position >= 0; position = above[position] {
+			block := nodes[position]
+			_, stored := index.blocks[block.ID]
+			_, walked := added[block.ID]
+			if stored || walked {
+				break
+			}
+			added[block.ID] = struct{}{}
+			if _, underAsk := typed.askParents[block.ID]; underAsk {
+				break
+			}
+		}
+	}
+	var pairs []blockPair
+	for _, pair := range written {
+		if _, own := cited[pair.blockID]; own && pair.kind == "mentions" {
+			pairs = append(pairs, pair)
+		}
+	}
+	plan.blocks = BlockIndexing{
+		artifactID: artifactID, refKey: refKey, version: version, versionAt: at, form: versions.HeadForm,
+		firstIndexing: index.unindexed(), won: true, part: true,
+		pairs: pairs, scope: &pairScope{kinds: []string{"mentions"}, blocks: slices.Sorted(maps.Keys(cited))},
+	}
+	b := &plan.blocks
+	held := maps.Clone(index.blocks)
+	if held == nil {
+		held = map[string]storedBlock{}
+	}
+	var placed []graphstore.Node
+	var members []graphstore.UncausedTuple
+	for position, block := range nodes {
+		if _, adds := added[block.ID]; !adds {
+			continue
+		}
+		body := markdown[block.From:block.To]
+		sum := BlockTextSum(body)
+		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, sum)
+		b.excerpts = append(b.excerpts, BlockExcerpt(body, origins))
+		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
+		held[block.ID] = storedBlock{sum: sum, joined: now, node: namedNode(refKey, block.ID, fits[position])}
+		if !fits[position] {
+			continue
+		}
+		address := blockNodeAddress(refKey, block.ID)
+		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.supertag(block.ID, block.Type), true))
+		members = append(members, membership(address, refKey, now, record.Writer))
+	}
+	if err := b.planTextSince(ctx, q, index); err != nil {
+		return QuestionCitations{}, err
+	}
+	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, fits, typed.askParents, added, record.Writer)
+	if err != nil {
+		return QuestionCitations{}, err
+	}
+	links, heldLinks, err := b.planBlockRefs(ctx, q, index, record.Writer)
+	if err != nil {
+		return QuestionCitations{}, fmt.Errorf("plan the links of the blocks of %s citing a question its settlement opened: %w", artifactID, err)
+	}
+	plan.stated = graphstore.PlanUncaused(placed, nil)
+	plan.stated.Tuples = slices.Concat(members, parents, links)
+	b.stated = plan.stated
+	plan.held = BlockIndex{blocks: held, respellable: index.respellable, links: heldLinks, stand: index.stand, placed: placement}
+	return plan, nil
+}
+
+func (c QuestionCitations) Stated() graphstore.Uncaused {
+	return c.stated
+}
+
+func (c QuestionCitations) Held() BlockIndex {
+	return c.held
+}
+
+func (c QuestionCitations) Queue(batch *store.WriteBatch) error {
+	if c.blocks.scope == nil {
+		return nil
+	}
+	c.blocks.Queue(batch)
+	return nil
+}
+
 func valueTuple(address, kind, value string, at time.Time, writer model.Actor, asserted bool) graphstore.Tuple {
 	return graphstore.Tuple{
 		FromKind: BlockNodeKind, FromID: address, Kind: kind,

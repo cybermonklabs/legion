@@ -332,6 +332,7 @@ type BlockIndexing struct {
 	firstIndexing  bool
 	publicationSeq *int64
 	won            bool
+	part           bool
 	// form is the database's form, which every read of a stored version the pass makes goes
 	// through (textSince, respelledBlocks): as PlanBlocks took it, and versions.HeadForm for the
 	// typed-node pass's share of an index (planTies, PlanOpenedAskTies), which only the server,
@@ -603,7 +604,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
-	b.firstIndexing = len(stored) == 0
+	b.firstIndexing = index.unindexed()
 	// The blocks whose text this version changed (new, changed or restored), and those it
 	// deleted. held is each block's row as the indexing leaves it, which a later indexing of the
 	// document in this transaction plans against (Held): a row the pass writes names its node
@@ -914,7 +915,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.part {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -955,6 +958,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)
+	if b.part {
+		return
+	}
 	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
@@ -1604,6 +1610,11 @@ func namedNode(refKey, blockID string, fits bool) string {
 	return blockNodeAddress(refKey, blockID)
 }
 
+func (i BlockIndex) unindexed() bool {
+	return len(i.blocks) == 0 ||
+		i.stand.held && i.stand.version == nil && i.stand.storeVersion == nil && i.stand.latestIndexed == nil
+}
+
 // NodeOf is the node the document_blocks row of block blockID names in the index as it stands -
 // as ReadBlockIndex read it, or as a planned indexing leaves it (BlockIndexing.Held) before its
 // write phase has run - and false where the index holds no row of that block or its row names no
@@ -1881,7 +1892,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, ends)
+	nodes, err := resolveNodes(ctx, q, who, true, allScopes, ends)
 	if err != nil {
 		return nil, err
 	}
@@ -2183,7 +2194,7 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 		MadeAt:        madeAt,
 		ChangedBy:     changedBy,
 		ChangedAt:     removedAt,
-		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref},
+		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref, NamedDocument: documentParentNamed(documentID)},
 		ParentVersion: held,
 	}
 	setStored(&node, stored)

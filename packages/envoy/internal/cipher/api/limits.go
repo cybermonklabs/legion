@@ -15,14 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
+// LauncherLimits bounds a machine's logins: PerAddress per source address, and PerLogin per login.
+// A person's device login spends the bucket of the person its login_hint names. A token login
+// spends the bucket of the pod its token is bound to, or of its ServiceAccount for a token bound to
+// no pod, and then its ServiceAccount's ceiling, PerAccount, which the account's pods share. A login
+// its own bucket refuses spends nothing of the ceiling, and one the ceiling refuses gives its own
+// bucket's request back. Each bucket is one broker process's own.
 type LauncherLimits struct {
 	PerAddress ratelimit.Limit
 	PerLogin   ratelimit.Limit
+	PerAccount ratelimit.Limit
 }
 
+// DefaultLauncherLimits are the broker's launcher limits, per process. PerAccount holds a roll of a
+// fleet of pods that share one ServiceAccount: about 30 session pods share one account, each logs in
+// twice as it starts, and the burst of 120 is two such rolls; the refill of one every 2 seconds fills
+// it again in four minutes. Each process keeps its own buckets: a deployment of two processes sums
+// two independent ceilings, and one process can refuse its 121st login while the other has its whole
+// burst.
 var DefaultLauncherLimits = LauncherLimits{
 	PerAddress: ratelimit.Limit{Every: 30 * time.Second, Burst: 10},
 	PerLogin:   ratelimit.Limit{Every: time.Minute, Burst: 5},
+	PerAccount: ratelimit.Limit{Every: 2 * time.Second, Burst: 120},
 }
 
 var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60}
@@ -110,7 +124,7 @@ func (r *RereadRate) SetReplicas(n int) {
 }
 
 type launcherLimiter struct {
-	perAddress, perLogin *ratelimit.Keyed
+	perAddress, perLogin, perAccount *ratelimit.Keyed
 	// address is the source address perAddress keys on: the server's own (server.address), so
 	// that every per-address bucket of one listener keys on the one rule that listener reads a
 	// caller's address by (clientAddress on the broker's own address, edgeClientAddress at its
@@ -120,13 +134,17 @@ type launcherLimiter struct {
 	// address's (DefaultEdgeDeviceLimit), at the edge alone, under the one key overallKey; nil on
 	// the broker's own address. Who spends it, and when, is deviceAuthorization's.
 	overall *ratelimit.Keyed
+	now     func() time.Time
+	loginMu sync.Mutex
 }
 
-func newLauncherLimiter(limits LauncherLimits, address func(*http.Request) string) *launcherLimiter {
+func newLauncherLimiter(limits LauncherLimits, address func(*http.Request) string, now func() time.Time) *launcherLimiter {
 	return &launcherLimiter{
 		perAddress: ratelimit.NewKeyed(limits.PerAddress),
 		perLogin:   ratelimit.NewKeyed(limits.PerLogin),
+		perAccount: ratelimit.NewKeyed(limits.PerAccount),
 		address:    address,
+		now:        now,
 	}
 }
 
@@ -177,29 +195,59 @@ func edgeAddressKey(addr netip.Addr) string {
 }
 
 func (l *launcherLimiter) refuseAddress(w http.ResponseWriter, r *http.Request) (giveBack func(), refused bool) {
-	giveBackAt, ok := l.perAddress.TakeAt(l.address(r), time.Now())
+	giveBackAt, ok := l.perAddress.TakeAt(l.address(r), l.now())
 	if ok {
-		return func() { giveBackAt(time.Now()) }, false
+		return func() { giveBackAt(l.now()) }, false
 	}
 	refuseWithRetryAfter(w, l.perAddress.Every(), "too many launcher credential requests; try again later")
 	return nil, true
 }
 
-func (l *launcherLimiter) refuseAccount(w http.ResponseWriter, subject string) (giveBack func(), refused bool) {
-	giveBackAt, ok := l.perLogin.TakeAt("account:"+subject, time.Now())
-	if ok {
-		return func() { giveBackAt(time.Now()) }, false
+func (l *launcherLimiter) refuseLogin(w http.ResponseWriter, account, podUID string) (giveBack func(), refused bool) {
+	key, whose := "account:"+account, "ServiceAccount"
+	if podUID != "" {
+		key, whose = podLoginKey(account, podUID), "pod"
 	}
-	refuseWithRetryAfter(w, l.perLogin.Every(), "too many token logins for this ServiceAccount; try again later")
-	return nil, true
+	giveBackOwn, giveBackCeiling, ownOK, ceilingOK := l.takeLogin(key, account)
+	switch {
+	case !ownOK:
+		refuseWithRetryAfter(w, l.perLogin.Every(), "too many token logins for this "+whose+"; try again later")
+		return nil, true
+	case !ceilingOK:
+		refuseWithRetryAfter(w, l.perAccount.Every(), "too many token logins for this ServiceAccount; try again later")
+		return nil, true
+	}
+	return func() {
+		at := l.now()
+		giveBackOwn(at)
+		giveBackCeiling(at)
+	}, false
+}
+
+func (l *launcherLimiter) takeLogin(key, account string) (giveBackOwn, giveBackCeiling func(time.Time), ownOK, ceilingOK bool) {
+	l.loginMu.Lock()
+	defer l.loginMu.Unlock()
+	now := l.now()
+	if giveBackOwn, ownOK = l.perLogin.TakeAt(key, now); !ownOK {
+		return nil, nil, false, false
+	}
+	if giveBackCeiling, ceilingOK = l.perAccount.TakeAt(account, now); !ceilingOK {
+		giveBackOwn(now)
+		return nil, nil, true, false
+	}
+	return giveBackOwn, giveBackCeiling, true, true
+}
+
+func podLoginKey(account, uid string) string {
+	return "pod:" + strconv.Itoa(len(account)) + ":" + account + ":" + uid
 }
 
 func (l *launcherLimiter) addressAllows(r *http.Request) bool {
-	return l.perAddress.AllowAt(l.address(r), time.Now())
+	return l.perAddress.AllowAt(l.address(r), l.now())
 }
 
 func (l *launcherLimiter) overallAllows() bool {
-	return l.overall == nil || l.overall.AllowAt(overallKey, time.Now())
+	return l.overall == nil || l.overall.AllowAt(overallKey, l.now())
 }
 
 func (s *server) tokenAllows(r *http.Request) bool {

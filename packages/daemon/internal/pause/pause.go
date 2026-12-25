@@ -232,8 +232,12 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	}
 	at := s.now()
 	var held []record.PauseHeldRow
+	var dropped []record.DroppedGoalNotice
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
 		var err error
+		if dropped, err = s.records.EndGoalChecksOfProject(ctx, tx, s.project); err != nil {
+			return err
+		}
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
 	}}
@@ -241,14 +245,17 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		req.Notice = resumedNotice
 	}
 	var resumed store.Resumed
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
 		}
-		ended, rows := resumed.Pause, held
+		ended, rows, goals := resumed.Pause, held, dropped
 		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
+			for _, notice := range goals {
+				s.log.Info(record.GoalNoticeDroppedMessage, "row", notice.Row, "issue", notice.Issue, "opening", notice.Opening)
+			}
 			s.owed.resumeCommitted(ended)
 		})
 		return nil
