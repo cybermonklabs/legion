@@ -2487,7 +2487,11 @@ export function createApiClient(
   wait: Sleep = sleep
 ): DispatchApiClient {
   return fetchImpl === undefined
-    ? new DispatchApiClient((...args) => fetch(...args), upload ?? xhrUpload(), wait)
+    ? new DispatchApiClient(
+        (...args) => Promise.resolve().then(() => fetch(...args)),
+        upload ?? xhrUpload(),
+        wait
+      )
     : new DispatchApiClient(fetchImpl, upload, wait);
 }
 
