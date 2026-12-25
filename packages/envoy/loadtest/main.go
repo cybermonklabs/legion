@@ -91,7 +91,8 @@ commands:
                    head build, each in its own database (-base-db, -head-db) with its step
                    directory (-base-step, -head-step), and each write family's server time; exit 1
                    on a counted difference. With -remeasure writes|answers, report the raw relative
-                   comparison over -remeasure-base and -remeasure-head. With -judge-latency
+                   comparison over -remeasure-base and -remeasure-head. Both modes refuse latency
+                   from a missing or invalid summary or a set-aside step. With -judge-latency
                    writes|answers, judge saved evidence against absolute limits and sticky breaches
 
 Run "loadgen <command> -h" for a command's flags.

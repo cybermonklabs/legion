@@ -314,6 +314,15 @@ func readParityCredits(ctx context.Context, conn *pgx.Conn, events []parityEvent
 }
 
 func readParityLatency(step parityStep) (latencyLog, error) {
+	var sum struct {
+		SetAside *setAsideSummary `json:"set_aside"`
+	}
+	if err := readParityLatencyJSON(filepath.Join(step.Dir, "summary.json"), &sum, false); err != nil {
+		return latencyLog{}, fmt.Errorf("step %s: %w", step.Dir, err)
+	}
+	if sum.SetAside != nil {
+		return latencyLog{}, fmt.Errorf("step %s: no verdict: the step is set aside: %s", step.Dir, sum.SetAside.Why)
+	}
 	f, err := os.Open(filepath.Join(step.Dir, "dispatch.log"))
 	if err != nil {
 		return latencyLog{}, fmt.Errorf("step %s: %w", step.Dir, err)

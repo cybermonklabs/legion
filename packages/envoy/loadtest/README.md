@@ -3061,6 +3061,10 @@ as `sql_dispatch`) with its own `-d`.
 reads each database through the stack's Postgres URL with the database replaced, and each step
 directory's `meta.json` (`window_start`, `replay.replay_seed_max_event_id`, refused where it names
 none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
+Before reading server latency, it requires each step's `summary.json` to be one readable JSON object
+with `set_aside` omitted or null.
+A non-null `set_aside`, including an object with no reason, supplies no latency verdict;
+an unreadable, malformed or nonobject summary leaves validity unknown and stops the comparison.
 
 - *Which events.* A run's replayed events are those above its step's
   `replay_seed_max_event_id`; none of the seed's is compared, and the mark plays no part in telling
@@ -3133,7 +3137,8 @@ none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
 With `-remeasure writes|answers -remeasure-base DIR,DIR,DIR -remeasure-head DIR,DIR,DIR` it makes
 a raw comparative report instead: for every family, the head passes where the lowest of its runs'
 p95 and the lowest of their p99 are no higher than the highest of the base's.
-It exits 1 where a family fails or the runs hold none.
+It requires the same valid step summaries as the initial comparison and exits 1 where a summary
+cannot qualify its step, a family fails or the runs hold none.
 This mode applies no absolute-limit precondition; its report and exit are not the conditional
 latency check's verdict.
 

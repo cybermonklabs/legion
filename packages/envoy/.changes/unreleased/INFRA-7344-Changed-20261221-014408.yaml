@@ -87,7 +87,9 @@ body: |-
   journals, empty originals and registration interrupted before kind publication still recover.
   Recovery regenerates interrupted rendering offline; a classified raw report survives ordinary
   step-directory cleanup. Missing or corrupt classified evidence stops reconstruction. Completed
-  loads and raw comparative reports remain unchanged, and identity switches remove stale public raw text.
+  loads and retained raw reports remain unchanged, and identity switches remove stale public raw text.
+  Initial latency comparison and raw remeasurement require readable whole-object step summaries
+  and refuse set-aside steps, even when their producer completed successfully.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

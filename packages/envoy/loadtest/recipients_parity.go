@@ -692,10 +692,10 @@ func runRecipientsParity(args []string) error {
 	ef.register(fs)
 	baseDB := fs.String("base-db", "", "the database the base's replay step left (required)")
 	headDB := fs.String("head-db", "", "the database the head's replay step left (required)")
-	baseStep := fs.String("base-step", "", "the base's replay step directory: its meta.json, replay-ids.jsonl and dispatch.log (required)")
+	baseStep := fs.String("base-step", "", "the base's replay step directory: its meta.json, replay-ids.jsonl, summary.json and dispatch.log (required)")
 	headStep := fs.String("head-step", "", "the head's replay step directory (required)")
 	out := fs.String("out", "", "write the report as JSON to this file too")
-	remeasure := fs.String("remeasure", "", "make the raw comparative report for writes or answers over -remeasure-base and -remeasure-head")
+	remeasure := fs.String("remeasure", "", "make the raw comparative report for writes or answers over -remeasure-base and -remeasure-head; every step needs a readable summary with no set_aside")
 	remeasureBase := fs.String("remeasure-base", "", "the base's step directories of the figure measured again, comma-separated")
 	remeasureHead := fs.String("remeasure-head", "", "the head's step directories of the figure measured again, comma-separated")
 	var judgment parityLatencyJudgeOptions

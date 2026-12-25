@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func parityLatencyTestFile(t *testing.T, name, text string) string {
@@ -40,6 +43,121 @@ func parityLatencyTestRead(t *testing.T, path string) map[string]any {
 		t.Fatal(err)
 	}
 	return state
+}
+
+func TestRecipientsParityLatencyReaderRequiresAValidSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name, summary string
+		valid         bool
+	}{
+		{"omitted", `{}`, true},
+		{"null", `{"set_aside":null}`, true},
+		{"set aside", `{"set_aside":{"why":"generator oversend"}}`, false},
+		{"empty reason", `{"set_aside":{}}`, false},
+		{"missing", "", false},
+		{"malformed", `{"set_aside":`, false},
+		{"null summary", `null`, false},
+		{"nonobject", `[]`, false},
+		{"two objects", `{} {}`, false},
+		{"invalid marker", `{"set_aside":false}`, false},
+		{"unreadable", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			summaryPath := filepath.Join(dir, "summary.json")
+			if tc.name == "unreadable" {
+				if err := os.Mkdir(summaryPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.name != "missing" {
+				if err := os.WriteFile(summaryPath, []byte(tc.summary), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "dispatch.log"), []byte(parityRequestLines("POST", "/api/v1/issues", 100, 20)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			log, err := readParityLatency(parityStep{Dir: dir, WindowStart: time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)})
+			if !tc.valid {
+				if err == nil || log.routes != nil {
+					t.Fatalf("invalid summary supplied latency samples: %+v, %v", log, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := parityLatencies(log, log)
+			if len(rows) != 1 || rows[0].Family != "POST /api/v1/issues" || rows[0].Head == nil ||
+				rows[0].Head.Count != 100 || rows[0].Head.P95 != 20 || rows[0].Head.P99 != 20 {
+				t.Fatalf("valid summary lost its measured family: %+v", rows)
+			}
+		})
+	}
+}
+
+func TestRecipientsParityLatencyRemeasureCLIRefusesSetAsideSteps(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, summary string
+		invalid       int
+	}{
+		{"omitted", `{}`, -1},
+		{"null", `{"set_aside":null}`, -1},
+		{"base set aside", `{"set_aside":{"why":"generator oversend"}}`, 0},
+		{"head set aside", `{"set_aside":{"why":"generator oversend"}}`, 3},
+		{"empty reason", `{"set_aside":{}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dirs []string
+			for i, ms := range []int64{30, 40, 50, 20, 25, 35} {
+				dir := t.TempDir()
+				dirs = append(dirs, dir)
+				sum := `{}`
+				if tc.invalid < 0 || tc.invalid == i {
+					sum = tc.summary
+				}
+				for name, content := range map[string]string{
+					"summary.json": sum,
+					"meta.json":    `{"window_start":"2026-12-20T10:00:00Z"}`,
+					"dispatch.log": parityRequestLines("POST", "/api/v1/issues", 100, ms) +
+						parityRequestLines("GET", "/api/v1/agents/{session_id}/answers", 100, ms),
+				} {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, figure := range []string{"writes", "answers"} {
+				cmd := exec.Command(executable, "-test.run", "^TestRecipientsParityLatencyScriptCommand$", "--",
+					"-remeasure", figure, "-remeasure-base", strings.Join(dirs[:3], ","), "-remeasure-head", strings.Join(dirs[3:], ","))
+				cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+					name, _, _ := strings.Cut(entry, "=")
+					return name == "TEST_TOTAL_SHARDS" || name == "TEST_SHARD_INDEX" || name == "TEST_SHARD_STATUS_FILE"
+				})
+				cmd.Env = append(cmd.Env, "PARITY_LATENCY_TEST_CHILD=1")
+				output, err := cmd.CombinedOutput()
+				if tc.invalid >= 0 {
+					if err == nil || !strings.Contains(string(output), dirs[tc.invalid]) ||
+						!strings.Contains(string(output), "set aside") || strings.Contains(string(output), "\nPASS\n") {
+						t.Fatalf("%s accepted a set-aside step or hid its identity: %v\n%s", figure, err, output)
+					}
+					continue
+				}
+				family := "POST /api/v1/issues"
+				if figure == "answers" {
+					family = "GET /api/v1/agents/{session_id}/answers"
+				}
+				want := "  " + family + ": base p95 [30 40 50] p99 [30 40 50]; head p95 [20 25 35] p99 [20 25 35]; pass\nPASS\n"
+				if err != nil || !strings.HasSuffix(string(output), want) {
+					t.Fatalf("%s changed a valid comparison: %v\n%s", figure, err, output)
+				}
+			}
+		})
+	}
 }
 
 func TestRecipientsParityLatencyStoredAnswers(t *testing.T) {
