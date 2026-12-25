@@ -270,7 +270,13 @@ func (r *cursorRace) walkFirst(ctx context.Context) error {
 // (keptLaneHandover.pass). It answers the walk's error, or, for a walk that ended before it
 // finished a copy, why it ended.
 func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
-	r.second.takeoverFaults.set.Store(&takeoverFaultSet{keptCursorAnswered: func(string) { answered() }})
+	slowed := false
+	r.second.takeoverFaults.set.Store(&takeoverFaultSet{keptCursorAnswered: func(string) {
+		if !slowed {
+			slowed = true
+			time.Sleep(2 * bus.PublishBound)
+		}
+	}})
 	defer r.second.takeoverFaults.set.Store(nil)
 	lane := keptLane{role: lsfKeptRole}
 	head, err := readKeptLaneHead(ctx, r.second.client, lane)
