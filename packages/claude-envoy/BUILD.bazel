@@ -271,7 +271,10 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 ) for part, pattern in [
-    ("_" + name, pattern)
+    (
+        "_" + name,
+        pattern,
+    )
     for name, pattern in _CODEX_NO_PROC_PARTS.items()
 ] + [(
     "",
