@@ -62,7 +62,7 @@ func taskIssueHint(project string, message jetstream.Msg) (IssueHint, bool, erro
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
-	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed":
+	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
 	}
 	return hint, true, nil
