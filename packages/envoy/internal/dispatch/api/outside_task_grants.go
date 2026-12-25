@@ -22,7 +22,7 @@ func (s *server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	writer, err := s.requestWriter(r, nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if !writer.provesProjectDaemon(project) {

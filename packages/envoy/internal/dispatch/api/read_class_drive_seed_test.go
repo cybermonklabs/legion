@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -54,6 +55,8 @@ type driveWorld struct {
 	caller                                             *brokerCaller
 	readOnly, writer, personalReadOnly, personalWriter string
 	untiedReadOnly                                     string
+	outsideGrant                                       rosterGrant
+	outsideGrantPair                                   [2]driveSend
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
 }
@@ -74,6 +77,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world := newDriveRig(t)
 	world.seed(t)
 	world.seedWorkflowReads(t)
+	world.seedOutsideGrantRead(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -326,6 +330,26 @@ func (w *driveWorld) seedWorkflowReads(t *testing.T) {
 	rig.brokerSays(worker.Token, answer)
 	receipt := seedTaskReportRead(t, rig, worker)
 	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, receipt.Run, receipt.ID
+}
+
+func (w *driveWorld) seedOutsideGrantRead(t *testing.T) {
+	t.Helper()
+	grant, daemon := seedOutsideTaskGrantRead(t, w.rig)
+	project := legionProjectOf(grant.TeamIssue)
+	const readToken = "the-drive-outside-grant-read-only-token"
+	narrowed := liveDaemonTokenOf(daemon.Broker.jkt, project)
+	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	w.rig.broker.Says(readToken, narrowed)
+	w.outsideGrant = grant
+	w.values["outsideExecutor"] = project
+	w.outsideGrantPair = [2]driveSend{
+		{who: "the executing project's daemon session with a read-only credential", request: func(t *testing.T, target string) *http.Request {
+			return drivenRequest(daemon.Broker.presenting(t, http.MethodGet, target, readToken, nil))
+		}},
+		{who: "the executing project's proven daemon", request: func(t *testing.T, target string) *http.Request {
+			return drivenRequest(daemon.Broker.presenting(t, http.MethodGet, target, daemon.Token, nil))
+		}},
+	}
 }
 
 const driveSpec = "# The drive\n\n" +

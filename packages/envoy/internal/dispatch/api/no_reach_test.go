@@ -352,10 +352,15 @@ func threeBadRequests(t *testing.T) {
 	worker := taskRig.worker(t, "session-no-reach-worker")
 	receipt := seedTaskReportRead(t, taskRig, worker)
 	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
-	signedReads := map[string]string{
-		taskLaunchReadRow: run + "/launches/1",
-		runReportReadRow:  run + "/report",
-		receiptReadRow:    run + "/reports/" + receipt.ID,
+	grant, executor := seedOutsideTaskGrantRead(t, broker)
+	signedReads := map[string]struct {
+		target string
+		caller tourCaller
+	}{
+		taskLaunchReadRow:        {run + "/launches/1", worker},
+		runReportReadRow:         {run + "/report", worker},
+		receiptReadRow:           {run + "/reports/" + receipt.ID, worker},
+		outsideTaskGrantsReadRow: {"/api/v2/projects/" + legionProjectOf(grant.TeamIssue) + "/outside-task-grants", executor},
 	}
 
 	if _, err := served.horizon().Await(t.Context()); err != nil {
@@ -369,7 +374,8 @@ func threeBadRequests(t *testing.T) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		target, signed := signedReads[name]
+		probe, signed := signedReads[name]
+		target := probe.target
 		if signed {
 			delete(signedReads, name)
 		} else {
@@ -380,7 +386,7 @@ func threeBadRequests(t *testing.T) {
 		}
 		send := func(path string) *httptest.ResponseRecorder {
 			if signed {
-				return broker.serve(worker.Broker.presenting(t, route.Method, path, worker.Token, nil))
+				return broker.serve(probe.caller.Broker.presenting(t, route.Method, path, probe.caller.Token, nil))
 			}
 			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
 		}
@@ -410,11 +416,14 @@ func threeBadRequests(t *testing.T) {
 				name, plain.Code, target, firstLine(plain.Body.String()))
 		} else {
 			answered++
-			if signed {
+			switch {
+			case name == outsideTaskGrantsReadRow:
+				requireOutsideRosterGrant(t, plain, grant)
+			case signed:
 				checkSignedTaskRead(t, name, plain, receipt)
 			}
 		}
-		if route.decoded() {
+		if route.decoded() || name == outsideTaskGrantsReadRow {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal queryKeyUnknownBody
