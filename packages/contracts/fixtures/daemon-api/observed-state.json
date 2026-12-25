@@ -427,7 +427,7 @@
         "index": 0
       },
       "architect": {
-        "state": "running",
+        "state": "starting",
         "inTurn": false
       },
       "workers": {

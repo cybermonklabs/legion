@@ -181,7 +181,7 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	}})
 	testwait.Eventually(r.t, "the provider error to leave the claim idle owing its task", func() bool {
 		c := r.d.claim(r.token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
+		return claimBetweenTurns(c) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
 	})
 }
 
@@ -340,7 +340,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			r.peer.send(shimwire.PromptResult{ID: r.first.ID, AgentInvoked: true})
 			testwait.Eventually(t, "the turn of the first prompt to settle the task", func() bool {
 				c := r.d.claim(r.token)
-				return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
+				return claimBetweenTurns(c) && c.Pending == nil
 			})
 			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
@@ -418,7 +418,7 @@ func TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened(t *testing.T) {
 			}
 			r.wantOneHandoff()
 			r.wantTheOwedTaskSentOnceAfter()
-			if c := r.d.claim(r.token); !claimHeldIn(c, supervise.StateIdle, nil) {
+			if c := r.d.claim(r.token); !claimBetweenTurns(c) {
 				t.Errorf("the claim is served %s (inTurn %t) after the compaction, want it back idle", c.State, c.InTurn)
 			}
 		})

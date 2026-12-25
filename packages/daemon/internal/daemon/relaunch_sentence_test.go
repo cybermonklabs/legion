@@ -64,7 +64,7 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
 	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
 		now: time.Now,
@@ -319,7 +319,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	workTurn(sh, start)
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
+		return claimBetweenTurns(c) && c.Pending == nil
 	})
 
 	sh.conn.Close()
@@ -346,7 +346,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	workTurn(sh, prompt)
 	testwait.Eventually(t, "the start turn to end with nothing left pending", func() bool {
 		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
+		return claimBetweenTurns(c) && c.Pending == nil
 	})
 	if !storedClaim(t, cfg, token).EndedWork.Told {
 		t.Fatal("the start turn left the record untold, want it told by the turn that took the start message")
