@@ -159,8 +159,8 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	}
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: 1}, true)
 	if n := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1 and payload->>'core' = 'workflow'
-		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`, issueKey); n != 3 {
-		t.Fatalf("points of the first report's open = %d, want its work, alert and outage points", n)
+		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`, issueKey); n != 0 {
+		t.Fatalf("points of the first report's open = %d, want none: an obligation asks for no time", n)
 	}
 	if n := r.count(`select count(*) from core_live_obligations where core = 'workflow' and issue = $1`, issueKey); n != 1 {
 		t.Fatalf("open obligations of the issue = %d, want the first report's one", n)

@@ -48,13 +48,13 @@ func wfSubject(issue, task string, place int64, role string, entry int64) string
 	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }
 
-func wfOpened(l daemon.Limits, issues ...workflow.State) daemon.WorkflowState {
+func wfOpened(issues ...workflow.State) daemon.WorkflowState {
 	var t daemon.Table
 	for _, s := range issues {
 		for _, o := range s.Owed {
-			t, _ = daemon.StepTable(l, t, daemon.OpenEvent(900, core.Open{Kind: workflow.ObligationStep,
+			t, _ = daemon.StepTable(t, daemon.OpenEvent(900, core.Open{Kind: workflow.ObligationStep,
 				Subject: wfSubject(s.Issue, o.Task, o.Place, o.Role, o.Entry), Episode: int64(o.Effect),
-				Owner: s.Owner, WorkLimit: core.DeliverBound}))
+				Owner: s.Owner}))
 		}
 	}
 	return daemon.WorkflowState{Table: t, Issues: issues}
@@ -95,22 +95,20 @@ func wfKinds(effects []daemon.WorkflowEffect) []string {
 
 func TestStepWorkflow(t *testing.T) {
 	t.Parallel()
-	l := daemon.DefaultLimits()
 
 	t.Run("a report that moves its task on gives the table its close and its next step's open", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(1, wfLine())
-		s := wfOpened(l, issue)
+		s := wfOpened(issue)
 		e := daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport(workflow.Implementer, "", `{"head":"h2"}`)))
-		next, effects := daemon.StepWorkflow(l, s, e)
+		next, effects := daemon.StepWorkflow(s, e)
 
 		wantIssue, coreEffects := workflow.Step(issue, e.Workflow)
 		if !reflect.DeepEqual(next.Issues, []workflow.State{wantIssue}) {
 			t.Fatalf("the issue's state is %+v, want the core's next state %+v", next.Issues, wantIssue)
 		}
-		if got, want := wfKinds(effects), []string{"workflow owe_task", "table ask_point", "table ask_point",
-			"table ask_point", "workflow notice", "workflow end_step"}; !slices.Equal(got, want) {
+		if got, want := wfKinds(effects), []string{"workflow owe_task", "workflow notice", "workflow end_step"}; !slices.Equal(got, want) {
 			t.Fatalf("the step answered %v, want %v: the core's close and open go to the table, the rest pass", got, want)
 		}
 		if _, held := wfFind(next.Table, wfOwedID(issue)); held {
@@ -120,8 +118,8 @@ func TestStepWorkflow(t *testing.T) {
 		id := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(wfIssue, "a", 2, workflow.Tester, 1),
 			Episode: int64(owed.Effect)}
 		entry, held := wfFind(next.Table, id)
-		if !held || entry.Created != 5_000 || entry.WorkPoint != 5_000+l.WorkDeliver || entry.Owner != wfOwner {
-			t.Fatalf("the tester's obligation in the table is %+v (held %v), want it created at 5000 with its work point at 5000 plus the deliver limit, owed by %s",
+		if !held || entry.Created != 5_000 || entry.Until != 0 || entry.Owner != wfOwner {
+			t.Fatalf("the tester's obligation in the table is %+v (held %v), want it created at 5000 with no deadline, owed by %s",
 				entry, held, wfOwner)
 		}
 		for _, f := range effects {
@@ -141,12 +139,12 @@ func TestStepWorkflow(t *testing.T) {
 		issue := wfAt(1, wfLine())
 		issue.Rows = []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer),
 			Commit: "h3", Summary: "implemented", Record: "rec-impl", Version: 1, Report: `{"head":"h3"}`, Session: "s-impl"}}
-		s := wfOpened(l, issue)
+		s := wfOpened(issue)
 		pr := issue.PullRequest
 		pr.Head = "h3"
 		e := daemon.WorkflowCoreEvent(wfIssue, workflow.NewPullRequest(5_000,
 			workflow.PullRequestEvent{Task: "a", PullRequest: pr}))
-		next, _ := daemon.StepWorkflow(l, s, e)
+		next, _ := daemon.StepWorkflow(s, e)
 		moved, _ := workflow.Step(issue, e.Workflow)
 		if len(moved.Owed) == 0 || moved.Tasks[0].At != 2 {
 			t.Fatalf("the core did not move task a on to testing at the pull request: %+v", moved.Tasks)
@@ -155,16 +153,16 @@ func TestStepWorkflow(t *testing.T) {
 		id := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(wfIssue, "a", 2, workflow.Tester, 1),
 			Episode: int64(owed.Effect)}
 		entry, held := wfFind(next.Table, id)
-		if !held || entry.Created != 5_000 || entry.WorkPoint != 5_000+l.WorkDeliver {
-			t.Fatalf("the tester's obligation in the table is %+v (held %v), want it created at 5000 with the deliver limit", entry, held)
+		if !held || entry.Created != 5_000 || entry.Until != 0 {
+			t.Fatalf("the tester's obligation in the table is %+v (held %v), want it created at 5000 with no deadline", entry, held)
 		}
 	})
 
 	t.Run("a delivery's close ends its obligation and answers nothing", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(2, wfLine())
-		s := wfOpened(l, issue)
-		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewDelivered(5_000, 2)))
+		s := wfOpened(issue)
+		next, effects := daemon.StepWorkflow(s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewDelivered(5_000, 2)))
 		if effects != nil {
 			t.Fatalf("the delivery answered %v, want no effect", wfKinds(effects))
 		}
@@ -174,24 +172,30 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("a work point goes to the core that opened it, then the owner check tells its owner", func(t *testing.T) {
+	t.Run("a wait's Until point gives its wake to the core that holds the wait, and tells no one", func(t *testing.T) {
 		t.Parallel()
-		issue := wfAt(2, wfLine())
-		s := wfOpened(l, issue)
-		id := wfOwedID(issue)
-		entry, _ := wfFind(s.Table, id)
-		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowTableEvent(daemon.PointEvent(entry.WorkPoint, id,
-			daemon.PointWork)))
-		if got, want := wfKinds(effects), []string{"table owner_notice"}; !slices.Equal(got, want) {
-			t.Fatalf("the work point answered %v, want %v", got, want)
+		s, _ := daemon.StepWorkflow(wfOpened(quietStartIssue()), daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
+			wfReport(workflow.Implementer, "", `{"head":"h2"}`))))
+		pass := wfReport(workflow.Tester, workflow.VerdictPass, `{"verdict":"pass"}`)
+		pass.Task = "b"
+		s, _ = daemon.StepWorkflow(s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(6_000, pass)))
+		ref := daemon.ID{Kind: "start", Subject: fmt.Sprintf("%s/a/2/%s/agent-wait", wfIssue, workflow.Tester), Episode: 4}
+		i := slices.IndexFunc(s.Table.Entries, func(e daemon.Entry) bool { return e.ID == ref })
+		if i < 0 || len(s.Issues[0].AgentWaiters) != 1 {
+			t.Fatalf("the busy tester's start %+v is not held: entries %+v, waiters %+v", ref, s.Table.Entries, s.Issues[0].AgentWaiters)
 		}
-		if effects[0].Table.To != wfOwner || effects[0].Table.Ref != id {
-			t.Fatalf("the owner notice is %+v, want it to tell %s of %+v", effects[0].Table, wfOwner, id)
+		s.Table.Entries = slices.Clone(s.Table.Entries)
+		s.Table.Entries[i].Until = 7_000
+		early, effects := daemon.StepWorkflow(s, daemon.WorkflowTableEvent(daemon.PointEvent(6_999, ref, daemon.PointUntil)))
+		if effects != nil || !reflect.DeepEqual(early, s) {
+			t.Fatalf("the Until point before Until answered %v; want nothing", wfKinds(effects))
 		}
-		after, _ := wfFind(next.Table, id)
-		if !after.WorkDue || !after.OwnerTold || !reflect.DeepEqual(next.Issues, s.Issues) {
-			t.Fatalf("after the work point the entry is %+v and the issues %+v; want it due and told, the issue as the core left it",
-				after, next.Issues)
+		next, effects := daemon.StepWorkflow(s, daemon.WorkflowTableEvent(daemon.PointEvent(7_000, ref, daemon.PointUntil)))
+		if got, want := wfKinds(effects), []string{"workflow owe_task"}; !slices.Equal(got, want) || !effects[0].Workflow.Owe.FromAgentWait {
+			t.Fatalf("the Until point answered %v (%+v); want the core's owe of the waiting task alone", got, effects)
+		}
+		if _, held := wfFind(next.Table, ref); held || len(next.Issues[0].AgentWaiters) != 0 {
+			t.Fatalf("after the wake the start is held %v and the waiters are %+v; want the core to close the start", held, next.Issues[0].AgentWaiters)
 		}
 	})
 
@@ -201,12 +205,11 @@ func TestStepWorkflow(t *testing.T) {
 			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer),
 				Implements: true}}
 		issue := wfAt(1, line)
-		s := wfOpened(l, issue)
-		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
+		s := wfOpened(issue)
+		next, effects := daemon.StepWorkflow(s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport("auditor", workflow.VerdictFail, ""))))
-		if got, want := wfKinds(effects), []string{"workflow owe_task", "table ask_point", "table ask_point", "table ask_point",
-			"workflow notice", "workflow end_step"}; !slices.Equal(got, want) {
-			t.Fatalf("the fail answered %v, want %v: the step runs again, its new obligation asks for its three points, the owner is told it finished, and its run ends", got, want)
+		if got, want := wfKinds(effects), []string{"workflow owe_task", "workflow notice", "workflow end_step"}; !slices.Equal(got, want) {
+			t.Fatalf("the fail answered %v, want %v: the step runs again, the owner is told it finished, and its run ends", got, want)
 		}
 		if _, held := wfFind(next.Table, wfOwedID(issue)); held {
 			t.Fatalf("the auditor's obligation of the failed entry is still in the table after the run again superseded it")
@@ -228,9 +231,9 @@ func TestStepWorkflow(t *testing.T) {
 			Claim: wfClaim(workflow.Implementer), Entry: 1, Given: true}}, issue.Runs...)
 		issue.Owed = append([]workflow.Owed{{Effect: 1, Claim: wfClaim(workflow.Implementer), Task: "a", Place: 1,
 			Role: workflow.Implementer, Entry: 1}}, issue.Owed...)
-		s := wfOpened(l, issue)
+		s := wfOpened(issue)
 		superseded := wfOwedID(issue)
-		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
+		next, effects := daemon.StepWorkflow(s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport(workflow.Tester, workflow.VerdictFail, `{"verdict":"fail"}`))))
 		if _, held := wfFind(next.Table, superseded); held {
 			t.Fatalf("the superseded implementer's obligation is still in the table; effects %v", wfKinds(effects))
@@ -244,62 +247,52 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("a work point of an obligation no workflow issue opened goes to no core, and its owner is told", func(t *testing.T) {
+	t.Run("a wake of an obligation no core holds goes to no core and tells no one", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(2, wfLine())
-		s := wfOpened(l, issue)
+		s := wfOpened(issue)
 		wait := daemon.ID{Kind: "wait", Subject: "w1", Episode: 1}
-		s.Table, _ = daemon.StepTable(l, s.Table, daemon.OpenEvent(900, core.Open{Kind: wait.Kind,
+		s.Table, _ = daemon.StepTable(s.Table, daemon.OpenEvent(900, core.Open{Kind: wait.Kind,
 			Subject: wait.Subject, Episode: 1, Owner: wfOwner, Until: 2_000}))
-		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowTableEvent(daemon.PointEvent(2_000, wait,
-			daemon.PointWork)))
-		if got, want := wfKinds(effects), []string{"table owner_notice"}; !slices.Equal(got, want) {
-			t.Fatalf("the work point answered %v, want %v", got, want)
+		next, effects := daemon.StepWorkflow(s, daemon.WorkflowTableEvent(daemon.PointEvent(2_000, wait, daemon.PointUntil)))
+		if effects != nil {
+			t.Fatalf("the wake of another core's obligation answered %v, want nothing", wfKinds(effects))
 		}
 		if !reflect.DeepEqual(next.Issues, s.Issues) {
-			t.Fatalf("the work point of another core's obligation changed the issues: %+v", next.Issues)
+			t.Fatalf("the wake of another core's obligation changed the issues: %+v", next.Issues)
 		}
 	})
 
 	t.Run("the runner gives the table only point events", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(2, wfLine())
-		s := wfOpened(l, issue)
+		s := wfOpened(issue)
 		id := wfOwedID(issue)
 		for _, e := range []daemon.TableEvent{
-			daemon.OpenEvent(5_000, core.Open{Kind: "step", Subject: "LEG-7/b/1/tester/1", Episode: 9, Owner: wfOwner,
-				WorkLimit: core.DeliverBound}),
+			daemon.OpenEvent(5_000, core.Open{Kind: "step", Subject: "LEG-7/b/1/tester/1", Episode: 9, Owner: wfOwner}),
 			daemon.CloseEvent(5_000, core.Close{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
 				Outcome: core.Delivered}),
 			daemon.MootEvent(5_000, core.Moot{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
 				By: core.Backlog}),
-			daemon.OwnerCheckEvent(5_000, id),
+			{Kind: "notice_carried", At: 5_000, Ref: id},
+			{Kind: "restart", At: 5_000},
 		} {
-			next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowTableEvent(e))
+			next, effects := daemon.StepWorkflow(s, daemon.WorkflowTableEvent(e))
 			if effects != nil || !reflect.DeepEqual(next, s) {
 				t.Fatalf("the runner's %s changed the state or answered %v; only a core's effect opens, closes or withdraws an obligation",
 					e.Kind, wfKinds(effects))
-			}
-		}
-		told := s
-		told.Table.Entries = slices.Clone(s.Table.Entries)
-		told.Table.Entries[0].OwnerTold = true
-		for _, e := range []daemon.TableEvent{{Kind: "notice_carried", At: 5_000, Ref: id}, {Kind: "restart", At: 5_000}} {
-			next, effects := daemon.StepWorkflow(l, told, daemon.WorkflowTableEvent(e))
-			if effects != nil || !reflect.DeepEqual(next, told) {
-				t.Fatalf("the runner's %s changed the state or answered %v", e.Kind, wfKinds(effects))
 			}
 		}
 	})
 
 	t.Run("an event of an issue the state does not hold, or of no part, changes nothing", func(t *testing.T) {
 		t.Parallel()
-		s := wfOpened(l, wfAt(1, wfLine()))
+		s := wfOpened(wfAt(1, wfLine()))
 		for _, e := range []daemon.WorkflowEvent{
 			daemon.WorkflowCoreEvent("LEG-404", workflow.NewReport(5_000, wfReport(workflow.Implementer, "", `{}`))),
 			{Part: "a part no rule names", Issue: wfIssue, Workflow: workflow.NewDelivered(5_000, 1)},
 		} {
-			next, effects := daemon.StepWorkflow(l, s, e)
+			next, effects := daemon.StepWorkflow(s, e)
 			if effects != nil || !reflect.DeepEqual(next, s) {
 				t.Fatalf("%+v changed the state or answered %v", e, wfKinds(effects))
 			}
@@ -309,10 +302,10 @@ func TestStepWorkflow(t *testing.T) {
 	t.Run("the step leaves the state it was given as it was", func(t *testing.T) {
 		t.Parallel()
 		issues := []workflow.State{wfAt(1, wfLine()), {Issue: "LEG-8", Owner: wfOwner}}
-		s := wfOpened(l, issues...)
+		s := wfOpened(issues...)
 		before := daemon.WorkflowState{Table: s.Table, Issues: slices.Clone(s.Issues)}
 		before.Table.Entries = slices.Clone(s.Table.Entries)
-		next, _ := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
+		next, _ := daemon.StepWorkflow(s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport(workflow.Implementer, "", `{"head":"h2"}`))))
 		if !reflect.DeepEqual(s, before) {
 			t.Fatalf("the step changed the state it was given: %+v, was %+v", s, before)

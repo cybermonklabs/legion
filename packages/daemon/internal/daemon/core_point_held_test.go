@@ -78,16 +78,23 @@ func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	return logged.String()
 }
 
-func duePoints(t *testing.T, pool *store.Pool, issue string) int {
+func dueUntilPoint(t *testing.T, pool *store.Pool, records *record.Postgres, issue string) {
 	t.Helper()
-	past := time.Now().Add(-time.Hour).UTC()
-	tag, err := pool.Exec(t.Context(), `update outbox set next_at = $3,
-		payload = jsonb_set(payload, '{due}', to_jsonb($4::bigint))
-		where issue = $1 and kind = $2`, issue, string(record.OutboxKindCorePoint), past, past.UnixMilli())
-	if err != nil {
-		t.Fatalf("bring the core points of %s due: %v", issue, err)
+	var episode int64
+	if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = 1 and task = 'y'`,
+		issue).Scan(&episode); err != nil || episode <= 0 {
+		t.Fatalf("read the start obligation of y's wait: episode %d, %v", episode, err)
 	}
-	return int(tag.RowsAffected())
+	subject, due := issue+"/y/1/tester/agent-wait", time.Now().Add(-time.Hour).UTC()
+	tag, err := pool.Exec(t.Context(), `update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Entries}', (
+		select jsonb_agg(case when e->'ID'->>'Subject' = $1 then e || jsonb_build_object('Until', $2::bigint) else e end order by n)
+		from jsonb_array_elements(t.state->'Table'->'Entries') with ordinality as x(e, n)))
+		where t.core = 'workflow' and t.project = 'LEGION' and jsonb_typeof(t.state->'Table'->'Entries') = 'array'`, subject, due.UnixMilli())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give the start obligation %s a deadline: %d rows, %v", subject, tag.RowsAffected(), err)
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: 1_000_000,
+		Due: due.UnixMilli(), Obligation: record.ObligationRef{Kind: "start", Subject: subject, Episode: episode}, Point: "until"}, due))
 }
 
 func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
@@ -96,13 +103,12 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		const key = "LEGION-209"
-		seedWaitingPlan(t, pool, record.NewStore(), key)
-		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
+		records := record.NewStore()
+		seedWaitingPlan(t, pool, records, key)
+		if err := applyLegacyAgentWaits(t, pool); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		if duePoints(t, pool, key) == 0 {
-			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
-		}
+		dueUntilPoint(t, pool, records, key)
 		logged := corePointLane(t, pool, key)
 		if strings.Contains(logged, "outbox row failed") || strings.Contains(logged, "outbox row waits") {
 			t.Fatalf("the lane of %s logged %q, want its points delivered with neither line", key, logged)
@@ -116,7 +122,7 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 		seedWaitingPlan(t, pool, records, key)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CorePoint{Core: "another", Project: "LEGION", ID: 1,
 			Due: time.Now().Add(-time.Hour).UnixMilli(), Obligation: record.ObligationRef{Kind: "step", Subject: key + "/x/1/tester", Episode: 1},
-			Point: "work"}, time.Now().Add(-time.Hour)))
+			Point: "until"}, time.Now().Add(-time.Hour)))
 		logged := corePointLane(t, pool, key)
 		if !strings.Contains(logged, "outbox row failed") {
 			t.Fatalf("the lane of a point no runner of this daemon takes logged %q, want it as a failure: the control", logged)
