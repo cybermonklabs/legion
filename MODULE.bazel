@@ -105,8 +105,24 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
+pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
+
+pinned_go_module_proxy(
+    name = "nats_config_reloader_proxy",
+    srcs = [
+        "//tools:pinned/nats-server-config-reloader/go.mod",
+        "//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
+    name = "pmdoc_head_proxy",
+    srcs = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -160,6 +176,7 @@ use_repo(
     "com_github_aws_smithy_go",
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
+    "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
     "com_github_docker_docker",
     "com_github_docker_go_connections",
@@ -228,11 +245,16 @@ use_repo(
     "io_k8s_apimachinery",
     "io_k8s_client_go",
     "io_opentelemetry_go_otel",
+    "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
+    "io_opentelemetry_go_otel_sdk",
+    "io_opentelemetry_go_otel_trace",
+    "io_opentelemetry_go_proto_otlp",
     "org_golang_google_api",
     "org_golang_google_grpc",
     "org_golang_google_protobuf",
     "org_golang_x_crypto",
     "org_golang_x_exp",
+    "org_golang_x_image",
     "org_golang_x_mod",
     "org_golang_x_net",
     "org_golang_x_oauth2",
@@ -460,6 +482,12 @@ change_base(
     ],
 )
 
+pinned_go_module_proxy(
+    name = "pmdoc_base_proxy",
+    base_module = "packages/envoy",
+    base_state = "@pmdoc_base_modules//:state",
+)
+
 change_base(
     name = "sleep_rule_base",
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
@@ -493,6 +521,12 @@ deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
     lock = "//bazel/deb:zsh.lock.json",
+)
+
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
 )
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")

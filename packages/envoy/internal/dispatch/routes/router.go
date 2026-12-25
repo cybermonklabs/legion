@@ -156,6 +156,7 @@ type AppContextOptions struct {
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	IssueStreamBound             time.Duration
+	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -290,6 +291,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		IssueStreamBound:             opts.IssueStreamBound,
+		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
@@ -691,7 +693,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
@@ -706,7 +710,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeSignInRefusal(w, req, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)

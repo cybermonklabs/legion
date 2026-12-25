@@ -447,6 +447,17 @@ func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 		t.Fatalf("last_commit = %v, want the projection to stay at %s", source.LastCommit, commitOne)
 	}
 	requireMapHeadOf(t, database, v2, commitBroken)
+
+	v3 := "checks:\n  test / test:\n    - go / unit\n    - go / race\n    - go / lint\n"
+	fake.commit = commitTwo
+	fake.ciChecks = new(v3)
+	trees, blobs := fake.reads()
+	source, err = importer.Sync(ctx, "CORE", archRepo)
+	if err == nil || source.LastError == nil || !strings.Contains(*source.LastError, "duplicate component id") {
+		t.Fatalf("the sync of %s, whose notes are unchanged and do not parse: %+v, %v; want duplicate component id", commitTwo, source, err)
+	}
+	requireMapHeadOf(t, database, v3, commitTwo)
+	requireReadsSince(t, fake, "the sync of a new map with the unchanged broken notes", trees, blobs, 1, 1)
 }
 
 // A sync whose write another write overtook (errSuperseded) stores no row and moves no head row for

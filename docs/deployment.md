@@ -503,8 +503,12 @@ A dispatch after an answered one gets an id of its own, and so does one that run
 A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
-The `worker-image.yaml`, `docs-pages.yaml`, `release.yaml` and `release-envoy-listener.yaml` dispatches declare `request_id` and carry it in their run names.
-Dispatch `release.yaml` for production on `main` and `release-envoy-listener.yaml` for branch candidates.
+The `worker-image-build.yaml`, `image-candidate-build.yaml` and `docs-pages.yaml` dispatches declare `request_id` and carry it in their run names.
+The Listener candidate builder holds no registry write permission. The `Image Candidate` workflow on `main` publishes its successful build's archives.
+Wait for that publisher before using the test image.
+Production releases run only on a push to `main`.
+Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
+An older rerun keeps its original workflow and trigger and can replace the newest pending release.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
@@ -729,7 +733,7 @@ image's wrapper, `/opt/legion/bin/jj`, which expands each command as jj does and
 that it expands into a `jj git push` to `legion jj` itself. In that case the daemon writes no
 `jj` and removes one that an earlier boot wrote.
 `legion jj` runs the next `jj` on `PATH` after `bin/`, a host's own jj wrapper included.
-It reads a command as jj 0.45 and 0.46 do (`packages/daemon/cmd/legion/jj_expand.go`): an
+It reads a command as jj 0.45, 0.46 and 0.48 do (`packages/daemon/cmd/legion/jj_expand.go`): an
 alias's words in place of its command word, an alias of an alias the same way, and
 `ui.default-command` in front of a command that names no command, or that an alias of options
 alone leaves with none, each read from the configuration of the working directory, as jj reads
@@ -772,8 +776,8 @@ The expansion has four limits.
 An alias that a `[[--scope]]` defines for `jj config` alone is expanded as the worker image's
 wrapper expands it, so its push runs with the step where jj alone refuses it.
 A table-form alias with `enabled = false` runs as written, in a pod as in a pane: jj 0.45.1-sami
-pushes it with no step, and jj 0.46.0, which the worker image pins as 0.46.0-sami, refuses it with
-exit 2 and pushes nothing.
+pushes it with no step, and jj 0.46.0 and jj 0.48.0, which the worker image pins as 0.48.0-sami,
+refuse it with exit 2 and push nothing.
 jj 0.38 refuses every table-form alias, that one included; the pane expands one without
 `enabled = false`, so its push runs with the step there.
 jj 0.38 refuses an alias of options alone used twice, which the pane expands, so the step runs and

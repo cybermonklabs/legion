@@ -28,18 +28,35 @@ kind_sandbox_install_kind() {
 
 kind_sandbox_create() {
   kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane
+  local host_kmsg mounts=
   if [ -n "${3:-}" ]; then
+    mounts+="
+      - hostPath: $3
+        containerPath: /var/local-path-provisioner"
+  fi
+  host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --userns=host -v /dev:/hostdev:ro "$kind_busybox" \
+    sh -c 'if [ -e /hostdev/kmsg ]; then echo present; else echo absent; fi') ||
+    fail "a container could not read the Docker host's /dev"
+  case $host_kmsg in
+    present) ;;
+    absent)
+      mounts+="
+      - hostPath: /dev/null
+        containerPath: /dev/kmsg"
+      note "the Docker host has no /dev/kmsg, so the node reads /dev/null there, and its kubelet reads no out-of-memory message from the kernel"
+      ;;
+    *) fail "a container that reads the Docker host's /dev printed '$host_kmsg', not present or absent" ;;
+  esac
+  if [ -n "$mounts" ]; then
     cat >"$2/kind-config.yaml" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
-    extraMounts:
-      - hostPath: $3
-        containerPath: /var/local-path-provisioner
+    extraMounts:$mounts
 EOF
   fi
-  "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${3:+--config "$2/kind-config.yaml"}
+  "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${mounts:+--config "$2/kind-config.yaml"}
   kind_k create namespace legion
   kind_k get storageclass standard -o name
   note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
@@ -105,14 +122,19 @@ kind_sandbox_on_kind() {
 }
 
 kind_sandbox_worker_image() {
-  local token digest
+  local token digest tag
   token=$(curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
     fail "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker"
-  digest=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
-    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-    "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/sha-${1:0:12}" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || true
-  [[ $digest == sha256:* ]] || return 1
-  echo "ghcr.io/cybermonklabs/legion-worker@$digest"
+  for tag in "test-$1" "sha-${1:0:12}"; do
+    digest=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+      "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$tag" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || continue
+    if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      printf 'ghcr.io/cybermonklabs/legion-worker@%s\n' "$digest"
+      return 0
+    fi
+  done
+  return 1
 }
 
 kind_sandbox_teardown() {

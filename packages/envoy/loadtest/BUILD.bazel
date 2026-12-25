@@ -32,6 +32,7 @@ go_library(
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "conditionalreads.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -96,6 +97,7 @@ go_library(
         "restartreport.go",
         "rooms.go",
         "rosterfront.go",
+        "routecost.go",
         "routes.go",
         "run.go",
         "sample.go",
@@ -251,6 +253,7 @@ go_test(
         "accesslog_issuelist_test.go",
         "accesslog_test.go",
         "cloudsqlcpu_test.go",
+        "conditionalreads_test.go",
         "durable_probe_test.go",
         "events_test.go",
         "fixture_json_test.go",
@@ -272,6 +275,7 @@ go_test(
         "replay_bundle_requests_test.go",
         "replay_request_sizes_test.go",
         "rosterfront_test.go",
+        "routecost_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
@@ -291,21 +295,32 @@ go_test(
         "routes-INFRA-7548-v2-priority-gate.txt",  # keep
         "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
         "routes-INFRA-7548-v2-tenfold.txt",  # keep
+        "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                }],
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.identityGiveUpBuild=none",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                    },
+                ],
             },
             {
                 "command": "envoy-dispatch",

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -20,21 +21,22 @@ const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
 var defaultRouteMixText string
 
 type route struct {
-	Name      string
-	Weight    float64
-	Caller    string
-	Identity  identity
-	Group     int
-	person    string
-	Template  string
-	holes     []string
-	lits      []string
-	need      loopNeed
-	form      *routeForm
-	issueList map[string]string
-	cursor    *changedAfterLine
-	cycle     *formCycle
-	value     string
+	Name        string
+	Weight      float64
+	Caller      string
+	Identity    identity
+	Conditional bool
+	Group       int
+	person      string
+	Template    string
+	holes       []string
+	lits        []string
+	need        loopNeed
+	form        *routeForm
+	issueList   map[string]string
+	cursor      *changedAfterLine
+	cycle       *formCycle
+	value       string
 }
 
 type identity string
@@ -166,7 +168,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			group, f = g, f[:last]
 		}
 		if len(f) < 5 || len(f) > 8 {
-			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]] [%s<n>]", len(f), groupMarker)
 		}
 		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
 			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
@@ -187,8 +189,8 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		default:
 			return fail("identity %q is none of person, person:<login>, agent and token", f[2])
 		}
-		if f[3] != "GET" {
-			return fail("method %q is refused: only GET routes are requests (writes are the event generator's)", f[3])
+		if f[3] != http.MethodGet && f[3] != conditionalMethod {
+			return fail("method %q is refused: only GET and %s routes are requests (writes are the event generator's)", f[3], conditionalMethod)
 		}
 		lits, holes, err := checkTemplate(f[4])
 		if err != nil {
@@ -202,8 +204,17 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, person: person,
-			Template: f[4], holes: holes, lits: lits, need: need, form: form}
+		conditional := f[3] == conditionalMethod
+		if conditional && form != nil {
+			return fail("%s cannot use an issue-list form. Use GET for explicit encoding, trees and value cycles.", conditionalMethod)
+		}
+		if conditional {
+			if at := slices.IndexFunc(holes, isPagingHole); at >= 0 {
+				return fail("%s cannot use dynamic paging placeholder {%s}. Use GET for issue-list paging.", conditionalMethod, holes[at])
+			}
+		}
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, person: person,
+			Conditional: conditional, Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if err := r.initCycle(); err != nil {
 			return fail("%v", err)
 		}

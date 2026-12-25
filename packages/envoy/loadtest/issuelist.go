@@ -121,20 +121,7 @@ func (c *countedReader) Read(p []byte) (int, error) {
 }
 
 func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResult, string) {
-	var res callResult
-	if rt.form != nil {
-		form := rt.form
-		if rt.value != "" {
-			copy := *form
-			_, query, _ := strings.Cut(path, "?")
-			values, _ := url.ParseQuery(query)
-			copy.userAgent += "/" + values.Get("offset") + "/" + strconv.FormatInt(form.pager.total.Load(), 10) + "/" + values.Get("limit")
-			form = &copy
-		}
-		res = a.callForm(ctx, path, w, form)
-	} else {
-		res = a.call(ctx, http.MethodGet, path, w, nil)
-	}
+	res, _ := a.sendRoute(ctx, rt, path, w)
 	switch {
 	case rt.cursor != nil:
 		return res, rt.cursor.observe(res)

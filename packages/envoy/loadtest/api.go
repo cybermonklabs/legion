@@ -20,10 +20,11 @@ import (
 )
 
 type api struct {
-	base   string
-	token  string
-	client *http.Client
-	forms  *http.Client
+	base        string
+	token       string
+	client      *http.Client
+	forms       *http.Client
+	conditional conditionalReads
 }
 
 func newAPI(base, token string, maxIdle int) *api {
@@ -202,28 +203,31 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
 	if body == nil {
-		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
+		return a.callRawWithHeaders(ctx, method, path, w, "", nil, callHeaders{key: key})
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
+	return a.callRawWithHeaders(ctx, method, path, w, "application/json", payload, callHeaders{key: key})
 }
 
 func (a *api) callRaw(ctx context.Context, method, path string, w who, contentType string, payload []byte) callResult {
-	return a.callRawKeyed(ctx, method, path, w, contentType, payload, "")
-}
-
-func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
-	return a.roundTrip(ctx, method, path, w, contentType, payload, key, nil)
+	return a.callRawWithHeaders(ctx, method, path, w, contentType, payload, callHeaders{})
 }
 
 func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
-	return a.roundTrip(ctx, http.MethodGet, path, w, "", nil, "", form)
+	return a.callRawWithHeaders(ctx, http.MethodGet, path, w, "", nil, callHeaders{form: form})
 }
 
-func (a *api) roundTrip(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, form *routeForm) callResult {
+type callHeaders struct {
+	key         string
+	ifNoneMatch string
+	userAgent   string
+	form        *routeForm
+}
+
+func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -253,6 +257,10 @@ func (a *api) roundTrip(ctx context.Context, method, path string, w who, content
 		return callResult{err: err}
 	}
 	req.Header.Set("Accept", "application/json")
+	routeCostTagReferences(req)
+	if headers.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", headers.ifNoneMatch)
+	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -264,13 +272,16 @@ func (a *api) roundTrip(ctx context.Context, method, path string, w who, content
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if key != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	if headers.key != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
 	}
 	client := a.client
-	if form != nil {
+	if headers.form != nil {
 		client = a.forms
-		form.setHeaders(req.Header)
+		headers.form.setHeaders(req.Header)
+	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
 	}
 	res := callResult{start: time.Now().UnixNano()}
 	resp, err := client.Do(req)
@@ -279,8 +290,8 @@ func (a *api) roundTrip(ctx context.Context, method, path string, w who, content
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		if form != nil {
-			res.body, res.bytes, err = form.read(resp)
+		if headers.form != nil {
+			res.body, res.bytes, err = headers.form.read(resp)
 			res.cut = err != nil
 		} else {
 			res.body, err = io.ReadAll(resp.Body)

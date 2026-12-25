@@ -352,7 +352,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 	}
 
-	db.locking = threeAttempts
+	db.locking.RetryBudget = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
@@ -395,9 +395,9 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))
-		`, otherPID).Scan(&waits); err != nil {
-			t.Fatalf("read whether a migration waits behind the %s: %v", race.other.name, err)
+			select exists (select 1 from pg_stat_activity where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and $2 = any(pg_blocking_pids(pid)))
+		`, migrationLockKey, otherPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether the runner's migration waits behind the %s: %v", race.other.name, err)
 		}
 		if waits {
 			return "a migration waits behind the " + race.other.name, true

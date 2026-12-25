@@ -742,6 +742,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
+	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
+		return err
 	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
@@ -1202,7 +1204,8 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 
 func requestRecord(rt *route, res callResult, cursor string) reqRec {
 	return reqRec{route: rt.Name, value: rt.value, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
-		code: res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
+		tolerated: rt.Conditional && res.err == nil && !res.cut && res.status == http.StatusNotModified,
+		code:      res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 type requestPicker struct {
