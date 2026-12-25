@@ -316,6 +316,14 @@ func (r *mergeWaitReadableLive) aChangingRead() {
 
 func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 	t := r.t
+	previous := r.reviewers[r.stuck]
+	if previous == nil {
+		t.Fatal("the first review left no registered reviewer")
+	}
+	if err := previous.sh.conn.Close(); err != nil {
+		t.Fatalf("close the first reviewer's shim connection: %v", err)
+	}
+
 	r.github.withhold(r.stuckNumber, true)
 	r.github.head(r.stuckNumber, mergeWaitSecondHead, r.pushedAt)
 	r.publishPush(r.stuck, mergeWaitFirstHead, mergeWaitSecondHead)
@@ -340,6 +348,10 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		return read != nil && read.Head == mergeWaitSecondHead && read.Answer != nil && read.Answer.Read && !read.Clean
 	})
 
+	token := r.token(r.stuck, claim.RoleReviewer)
+	testwait.Eventually(t, "the reviewer to launch at the new head", func() bool {
+		return lastLaunch(t, r.rt, token).Generation > previous.generation
+	})
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
 	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitSecondHead)
 	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
