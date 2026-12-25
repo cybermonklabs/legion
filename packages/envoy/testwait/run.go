@@ -56,23 +56,31 @@ func ByOuterDeadline(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline, bounded
 }
 
+// Run runs m's tests with go test's alarm (-test.timeout) cut to what is left of
+// bazel/sh/deadline.sh's budget (until LEGION_DEADLINE_END) where that is shorter. It sets
+// -test.timeout again where that budget does not shorten it: in a test binary that rules_go builds,
+// the test main (patches/rules_go-case-cap.patch) cuts each value set to the flag to what is left
+// until LEGION_ACTION_DEADLINE_MS as it is set, so setting it as the tests start counts that time
+// after what TestMain did first. Go starts the alarm from the flag's value in m.Run.
 func Run(m *testing.M) int {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	current := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
+	setAlarm(flag.Lookup("test.timeout").Value)
+	return m.Run()
+}
+
+func setAlarm(timeout flag.Value) {
+	current := timeout.(flag.Getter).Get().(time.Duration)
 	if end, bounded := OuterDeadline(); bounded {
-		if span, shorter := alarmSpan(current, time.Until(end)); shorter {
-			if err := flag.Set("test.timeout", span.String()); err != nil {
-				panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", span, err))
-			}
-			current = span
-		}
+		current = alarmSpan(current, time.Until(end))
 	}
-	if current > 0 {
+	if err := timeout.Set(current.String()); err != nil {
+		panic(fmt.Sprintf("testwait: set -test.timeout to %s: %v", current, err))
+	}
+	if current = timeout.(flag.Getter).Get().(time.Duration); current > 0 {
 		alarm = time.Now().Add(current)
 	}
-	return m.Run()
 }
 
 var alarm time.Time
@@ -81,10 +89,10 @@ func AlarmDeadline() (time.Time, bool) {
 	return alarm, !alarm.IsZero()
 }
 
-func alarmSpan(current, left time.Duration) (time.Duration, bool) {
+func alarmSpan(current, left time.Duration) time.Duration {
 	span := max(left.Truncate(time.Millisecond), time.Millisecond)
 	if current > 0 && current <= span {
-		return current, false
+		return current
 	}
-	return span, true
+	return span
 }

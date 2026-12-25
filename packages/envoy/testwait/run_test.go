@@ -1,6 +1,7 @@
 package testwait
 
 import (
+	"flag"
 	"os"
 	"strconv"
 	"testing"
@@ -12,19 +13,17 @@ func TestAlarmSpanShortensTheTimeoutToWhatIsLeftOfTheOuterDeadline(t *testing.T)
 		name          string
 		current, left time.Duration
 		want          time.Duration
-		wantShorter   bool
 	}{
-		{name: "a longer flag", current: 480 * time.Second, left: 445*time.Second + 123456789, want: 445123 * time.Millisecond, wantShorter: true},
-		{name: "no alarm", current: 0, left: 30 * time.Second, want: 30 * time.Second, wantShorter: true},
+		{name: "a longer flag", current: 480 * time.Second, left: 445*time.Second + 123456789, want: 445123 * time.Millisecond},
+		{name: "no alarm", current: 0, left: 30 * time.Second, want: 30 * time.Second},
 		{name: "a shorter flag", current: 10 * time.Second, left: 30 * time.Second, want: 10 * time.Second},
 		{name: "an equal flag", current: 30 * time.Second, left: 30 * time.Second, want: 30 * time.Second},
-		{name: "a passed deadline", current: 480 * time.Second, left: -3 * time.Second, want: time.Millisecond, wantShorter: true},
-		{name: "under a millisecond left", current: 480 * time.Second, left: 400 * time.Microsecond, want: time.Millisecond, wantShorter: true},
+		{name: "a passed deadline", current: 480 * time.Second, left: -3 * time.Second, want: time.Millisecond},
+		{name: "under a millisecond left", current: 480 * time.Second, left: 400 * time.Microsecond, want: time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			span, shorter := alarmSpan(tc.current, tc.left)
-			if span != tc.want || shorter != tc.wantShorter {
-				t.Fatalf("alarmSpan(%s, %s) = %s, %t; want %s, %t", tc.current, tc.left, span, shorter, tc.want, tc.wantShorter)
+			if span := alarmSpan(tc.current, tc.left); span != tc.want {
+				t.Fatalf("alarmSpan(%s, %s) = %s; want %s", tc.current, tc.left, span, tc.want)
 			}
 		})
 	}
@@ -87,5 +86,70 @@ func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 	}
 	if _, bounded := ByOuterDeadline(time.Time{}, false); bounded {
 		t.Fatal("ByOuterDeadline with no flag deadline and no outer deadline is bounded; want none")
+	}
+}
+
+func setOrUnset(t *testing.T, name, value string) {
+	t.Helper()
+	t.Setenv(name, value)
+	if value == "" {
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type cappedTimeout struct {
+	flag.Value
+	most time.Duration
+}
+
+func (c cappedTimeout) Get() any { return c.Value.(flag.Getter).Get() }
+
+func (c cappedTimeout) Set(value string) error {
+	if err := c.Value.Set(value); err != nil {
+		return err
+	}
+	if c.Get().(time.Duration) > c.most {
+		return c.Value.Set(c.most.String())
+	}
+	return nil
+}
+
+func TestSetAlarmSetsTheTimeoutAgainSoTheFlagsOwnBoundHolds(t *testing.T) {
+	saved := alarm
+	t.Cleanup(func() { alarm = saved })
+	for _, tc := range []struct {
+		name        string
+		outer, most time.Duration
+		want        time.Duration
+	}{
+		{name: "the flag's bound alone", most: 45 * time.Second, want: 45 * time.Second},
+		{name: "a later outer deadline", outer: 2 * time.Minute, most: 45 * time.Second, want: 45 * time.Second},
+		{name: "a passed outer deadline", outer: -time.Minute, most: 45 * time.Second, want: time.Millisecond},
+		{name: "no bound and no outer deadline", want: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outer := ""
+			if tc.outer != 0 {
+				outer = strconv.FormatInt(time.Now().Add(tc.outer).Unix(), 10)
+			}
+			setOrUnset(t, deadlineEndVariable, outer)
+			flags := flag.NewFlagSet(tc.name, flag.PanicOnError)
+			flags.Duration("test.timeout", time.Hour, "")
+			timeout := flags.Lookup("test.timeout").Value
+			if tc.most > 0 {
+				timeout = cappedTimeout{timeout, tc.most}
+			}
+			before := time.Now()
+			setAlarm(timeout)
+			got := timeout.(flag.Getter).Get().(time.Duration)
+			if got != tc.want {
+				t.Fatalf("setAlarm left -test.timeout %s with %s=%q and the flag's own cap on each value set at %s (0s for none); want %s", got, deadlineEndVariable, outer, tc.most, tc.want)
+			}
+			if at, set := AlarmDeadline(); !set || at.Before(before.Add(got)) || at.After(time.Now().Add(got)) {
+				t.Fatalf("AlarmDeadline() = %s, %t after setAlarm left -test.timeout %s; want that timeout from when it was set", at, set, got)
+			}
+		})
 	}
 }
