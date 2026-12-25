@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
@@ -213,12 +214,19 @@ func deadlineOf(t testing.TB) (time.Time, bool) {
 	return flagDeadline()
 }
 
+// Context ends at the test's give-up. Under go test -timeout 0, where the test has none, it ends
+// with the test but still reports a deadline (clock.WithShownDeadline), since nats.go refuses
+// FlushWithContext on a context that reports none and puts its own fixed wait on its other calls.
 func Context(t testing.TB) context.Context {
 	end, bounded := GiveUpAt(t)
 	if !bounded {
 		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel)
-		return ctx
+		shown, release := clock.WithShownDeadline(ctx)
+		t.Cleanup(func() {
+			release()
+			cancel()
+		})
+		return shown
 	}
 	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
