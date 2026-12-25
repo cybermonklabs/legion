@@ -535,8 +535,8 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		tick(t, pool, admission, "tick")
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
-		if line, want := waitingLine(t, pool, testProject), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
-			t.Fatalf("the waiting line is %v, want %v: Dispatch puts the explicit P0 before the member with no priority", line, want)
+		if line, want := waitingLine(t, pool, testProject), []string{"LEGION-2", "LEGION-9", "LEGION-1", "LEGION-971"}; !reflect.DeepEqual(line, want) {
+			t.Fatalf("the waiting line is %v, want %v: Dispatch puts the explicit P0 before the member with no priority, behind the rows LEGION-1 and LEGION-2 hold", line, want)
 		}
 		if got := waitingView(t, pool, "LEGION-9")["priority"]; got != float64(0) {
 			t.Fatalf("LEGION-9 waits at the line's priority %v, want 0", got)
