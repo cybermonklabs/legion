@@ -19,6 +19,7 @@ import { pressMenuItem } from "./ask-card";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
@@ -68,10 +69,9 @@ async function decline(page: Page, card: Locator, note: string): Promise<void> {
   await expect(dialog).toHaveCount(0);
 }
 
-async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
-  await page.goto(`/issues/${issueKey}`);
-  await page.getByRole("tab", { name: "Conversation" }).click();
-  return page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${askId}`);
+async function threadsRecord(page: Page, issueKey: string, askId: string): Promise<Locator> {
+  await page.goto(threadsPath(issueKey, askId));
+  return recordEntry(page, askId);
 }
 
 // SLOW(>=2s): two page loads - the Inbox and the issue page - with a decline written through
@@ -100,7 +100,7 @@ test("a question declined from the Inbox with a note leaves the list and reads d
     })
     .toMatchObject({ kind: "declined", reason: note });
 
-  const record = await conversationCard(page, issue.key, ask.id);
+  const record = await threadsRecord(page, issue.key, ask.id);
   await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).toContainText(note);
@@ -136,7 +136,7 @@ test("the Inbox's reading pane declines a question with no note at all", async (
     })
     .toMatchObject({ kind: "declined", reason: "" });
 
-  const record = await conversationCard(page, issue.key, ask.id);
+  const record = await threadsRecord(page, issue.key, ask.id);
   await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).not.toContainText("declined to answer -");
@@ -213,7 +213,7 @@ test("a document's decision block and the issue page both draw Decline to answer
   await expect(hosted).toBeVisible();
   expect(await offersDecline(page, hosted)).toBe(true);
 
-  const listed = await conversationCard(page, issue.key, blockAsk.id);
+  const listed = await threadsRecord(page, issue.key, blockAsk.id);
   expect(await offersDecline(page, listed)).toBe(true);
 });
 
@@ -237,7 +237,7 @@ test("a question waiting on its agent is declined from the Inbox", async ({ page
   await decline(page, card, "The agent decides this one without me.");
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
-  const record = await conversationCard(page, issue.key, ask.id);
+  const record = await threadsRecord(page, issue.key, ask.id);
   await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
 });
 
@@ -309,16 +309,13 @@ test("an answered ask and a declined ask draw no Decline to answer, which an ope
   await page.goto("/");
   await decline(page, await askCard(page, declined.id), "The lease owner decides this one.");
 
-  await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Conversation" }).click();
-  const conversation = page.getByRole("region", { name: "Conversation" });
-  await expect(conversation.getByTestId(`ask-${answered.id}`)).toBeVisible();
-  expect(await offersDecline(page, conversation.getByTestId(`ask-${answered.id}`))).toBe(false);
-  await expect(
-    conversation.getByTestId(`ask-${declined.id}`).getByTestId("ask-resolution-badge")
-  ).toHaveText("Declined");
-  expect(await offersDecline(page, conversation.getByTestId(`ask-${declined.id}`))).toBe(false);
-  expect(await offersDecline(page, conversation.getByTestId(`ask-${open.id}`))).toBe(true);
+  const answeredRecord = await threadsRecord(page, issue.key, answered.id);
+  await expect(answeredRecord).toBeVisible();
+  expect(await offersDecline(page, answeredRecord)).toBe(false);
+  const declinedRecord = await threadsRecord(page, issue.key, declined.id);
+  await expect(declinedRecord.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  expect(await offersDecline(page, declinedRecord)).toBe(false);
+  expect(await offersDecline(page, await threadsRecord(page, issue.key, open.id))).toBe(true);
 });
 
 // SLOW(>=2s): a note of 32,000 characters filled into the dialog, written, and read back from
