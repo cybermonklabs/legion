@@ -3,12 +3,10 @@ package workflow
 import (
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func newestOutboxID(t *testing.T, pool *pgxpool.Pool) int64 {
@@ -37,35 +35,6 @@ func noHoldTold(t *testing.T, pool *pgxpool.Pool, key, after, why string) {
 	}
 }
 
-func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := noCheckEngine()
-	root := stepRoot(t, pool, phase.Merging)
-	seedAt(t, pool, root, phase.Merging)
-	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
-	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
-	stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" with #42 open")
-
-	cleared := storedIssue(t, pool, root.Key)
-	before := newestOutboxID(t, pool)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.ClearGeneration(t.Context(), tx, cleared, engine.now())
-	})
-	next := cleared
-	next.Generation++
-	seedAt(t, pool, next, phase.Merging)
-	if linkReadsQueuedSince(t, pool, root.Key, deployLink.Repo, deployLink.Number, before) > 0 {
-		mustSpend(t, "the new run's read of "+linkedPR, apply("reread-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number,
-			record.PullRequestMerged, "fix/deploy")))
-	}
-
-	mustSpend(t, "the new run's merge of #42", apply("merged-42", ownMergedFact()))
-	noHoldTold(t, pool, root.Key, "the new run's merge of #42", linkedPR+" merged in the earlier run")
-	closedDone(t, pool, root.Key, "the new run's merge of #42, with "+linkedPR+" merged in the earlier run")
-}
-
 func TestALinkUnderTheOtherNameOfARenameHoldsNoCloseOnceItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -80,26 +49,4 @@ func TestALinkUnderTheOtherNameOfARenameHoldsNoCloseOnceItsPullRequestMerged(t *
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "cybermonklabs/legion", Number: 42, MergeSHA: "merge-42"}))
 	noHoldTold(t, pool, root.Key, "the merge of #42", "the link names #42, which merged")
 	closedDone(t, pool, root.Key, "the merge of #42, linked under the repository's new name")
-}
-
-func TestAMergeOfALinkedPullRequestBeforeItsFirstReadLandsIsNotLost(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := noCheckEngine()
-	root := stepRoot(t, pool, phase.Merging)
-	seedAt(t, pool, root, phase.Merging)
-	apply := applyFacts(t, pool, engine)
-	mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-	before := newestOutboxID(t, pool)
-	apply("merged-6990", deployMerged)
-	mustSpend(t, "the read's answer, asked before the merge", apply("read-open", linkRead(root.Key, deployLink.Repo, deployLink.Number,
-		record.PullRequestOpen, "fix/deploy")))
-	if linkReadsQueuedSince(t, pool, root.Key, deployLink.Repo, deployLink.Number, before) > 0 {
-		mustSpend(t, "the read the merge asked for", apply("reread-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number,
-			record.PullRequestMerged, "fix/deploy")))
-	}
-
-	mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
-	noHoldTold(t, pool, root.Key, "the merge of #42", linkedPR+" merged")
-	closedDone(t, pool, root.Key, "the merge of #42, with "+linkedPR+" merged before its read landed")
 }

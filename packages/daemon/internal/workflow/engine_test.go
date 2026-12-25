@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -27,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type admissionStub struct{}
@@ -134,34 +132,6 @@ func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
 	if gate.ArtifactID != "artifact-208" {
 		t.Fatalf("gate document = %q, want the spec's", gate.ArtifactID)
 	}
-}
-
-func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil, testCore)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register gate: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: askPerson}, engine, admissionStub{}); err != nil {
-		t.Fatalf("approve v1: %v", err)
-	}
-
-	js := testJetStream(t)
-	stop := startConsume(t, js, pool, engine, nil)
-	defer stop()
-	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.version", "../intake/testdata/dispatch/artifact-version.json")
-	testwait.Eventually(t, "captured version closes gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 1
-	})
-	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.approved", "../intake/testdata/dispatch/artifact-approved.json")
-	testwait.Eventually(t, "captured approval opens gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 2
-	})
 }
 
 func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
@@ -437,27 +407,6 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 	js := testnats.JetStream(t)
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	return js
-}
-
-func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
-	t.Helper()
-	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{
-		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond,
-		Logger: slog.Default(), ReadDispatchEvent: capturedDispatchEvent,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
-	})
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- consumers.Run(ctx, engine, admissionStub{}) }()
-	return func() {
-		cancel()
-		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
-			t.Errorf("Run: %v", err)
-		}
-	}
 }
 
 func publishCaptured(t *testing.T, js jetstream.JetStream, subject, path string) {

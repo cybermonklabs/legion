@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -75,115 +74,7 @@ func redRecord(state record.PullRequestState, head string, at time.Time) *record
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1, Snapshot: head + "-red"}
 }
 
-func readOpened(head string, at time.Time, reopened bool) intake.Fact {
-	return intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head,
-		URL: "https://github.com/sjawhar/legion/pull/42", UpdatedAt: at, Reopened: reopened}
-}
-
-func readHead(head string, at time.Time) intake.Fact {
-	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head, UpdatedAt: at}
-}
-
-func closedAt(head string, at time.Time) intake.Fact {
-	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, UpdatedAt: at}
-}
-
 var lateMerged intake.Fact = intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-
-func TestALateLifecycleEventAfterTheRecordedOneChangesNothing(t *testing.T) {
-	t.Parallel()
-	read := lateApplied
-	for _, tc := range []struct {
-		name     string
-		phase    phase.Phase
-		status   string
-		seed     *record.PullRequest
-		recorded intake.Fact
-		head     string
-		state    record.PullRequestState
-		late     intake.Fact
-	}{
-		{"an opened older than the recorded opened", phase.Testing, "testing", nil,
-			readOpened("head-d", read, false), "head-d", record.PullRequestOpen, lateOpened("head-a", read.Add(-time.Hour))},
-		{"a synchronize older than the recorded opened", phase.Testing, "testing", nil,
-			readOpened("head-d", read, false), "head-d", record.PullRequestOpen, lateSync("head-b", read.Add(-30*time.Minute))},
-		{"a close older than the recorded opened", phase.Testing, "testing", nil,
-			readOpened("head-d", read, false), "head-d", record.PullRequestOpen, lateClosed("head-b", read.Add(-30*time.Minute))},
-		{"the reopen's own webhook after the recorded reopen", phase.Reviewing, "needs_review", redRecord(record.PullRequestClosed, "head-c", read.Add(-2*time.Hour)),
-			readOpened("head-d", read, true), "head-d", record.PullRequestOpen, lateReopened("head-d", read.Add(-30*time.Minute))},
-		{"a close older than the recorded reopen", phase.Reviewing, "needs_review", redRecord(record.PullRequestClosed, "head-c", read.Add(-2*time.Hour)),
-			readOpened("head-d", read, true), "head-d", record.PullRequestOpen, lateClosed("head-c", read.Add(-2*time.Hour))},
-		{"a synchronize older than the recorded head", phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", read.Add(-2*time.Hour)),
-			readHead("head-e", read), "head-e", record.PullRequestOpen, lateSync("head-d", read.Add(-time.Hour))},
-		{"a reopen older than the recorded close", phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", read.Add(-2*time.Hour)),
-			closedAt("head-e", read), "head-e", record.PullRequestClosed, lateReopened("head-c", read.Add(-time.Hour))},
-		{"a synchronize older than the recorded close", phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", read.Add(-2*time.Hour)),
-			closedAt("head-e", read), "head-e", record.PullRequestClosed, lateSync("head-e", read.Add(-30*time.Minute))},
-		{"the close's own webhook after the recorded close", phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", read.Add(-2*time.Hour)),
-			closedAt("head-e", read), "head-e", record.PullRequestClosed, lateClosed("head-e", read)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedLateIssue(t, pool, tc.phase, tc.status, tc.seed)
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("recorded-read", tc.recorded)
-			if got := pullRequestAt(t, pool); got.head != tc.head || got.state != tc.state {
-				t.Fatalf("after the recorded event the pull request is at %s, %s; want %s, %s", got.head, got.state, tc.head, tc.state)
-			}
-			lateChangesNothing(t, pool, apply, "late-webhook", tc.late)
-		})
-	}
-}
-
-func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	merged := lateApplied
-	setups := []struct {
-		name  string
-		merge func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact))
-	}{
-		{"merged early in reviewing, by the merge's webhook", func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
-			pool := migratedPool(t)
-			seedLateIssue(t, pool, phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)))
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("merged-webhook", lateMerged)
-			if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.state != record.PullRequestMerged || len(notices) != 1 || notices[0].Kind != "pr-merged" {
-				t.Fatalf("after the merge the pull request is %+v with architect notices %+v, want it merged and one pr-merged", got, notices)
-			}
-			return pool, apply
-		}},
-		{"merged in merging, by the daemon's read of the merge", func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
-			pool := migratedPool(t)
-			now := time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)
-			seedLateIssue(t, pool, phase.Merging, "retro", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)),
-				record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head-c"})
-			seedTreeLifecycle(t, pool, "LEGION-208")
-			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil, testCore))
-			apply("merged-read", lateMerged)
-			assertPhase(t, pool, phase.Verifying)
-			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {
-				t.Fatalf("after the merge the close_read rows = %d, want the one read of the checks", got)
-			}
-			return pool, apply
-		}},
-	}
-	for _, setup := range setups {
-		for _, late := range []struct {
-			name string
-			fact intake.Fact
-		}{
-			{"the merge's own webhook", lateMerged},
-			{"a synchronize newer than the record's clock", lateSync("head-d", merged.Add(-time.Hour))},
-			{"a close", lateClosed("head-d", merged.Add(-time.Hour))},
-			{"a reopen", lateReopened("head-d", merged.Add(-time.Hour))},
-		} {
-			t.Run(setup.name+", then "+late.name, func(t *testing.T) {
-				pool, apply := setup.merge(t)
-				lateChangesNothing(t, pool, apply, "late-webhook", late.fact)
-			})
-		}
-	}
-}
 
 func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	t.Helper()

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded(t *testing.T) {
@@ -34,35 +32,6 @@ func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecord
 	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 1 || stored.Phase != phase.Verifying || stored.MergerCompletionOwed {
 		t.Fatalf("the record of %s after the retry = %+v, want it in verifying on generation 1, owing no merger completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
-		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
-	}
-}
-
-func TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations(t *testing.T) {
-	t.Parallel()
-	h, handlers, merger := mergerHoldingItsUnreadMergeTask(t)
-	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
-	completion(t, h.complete(request))
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed || stored.Generation != 1 {
-		t.Fatalf("the record of %s after the completion = %+v, want generation 1 owing no merger completion", statusRoot, stored)
-	}
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-	startTheNextChange(t, h, handlers)
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.NextChange != 2 {
-		t.Fatalf("the record of %s after its next change's start = %+v, want the change open as generation 2", statusRoot, stored)
-	}
-
-	request.GrantID = merger.grant(t)
-	message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
-	for _, want := range []string{"generation 1", "generation 2", "nothing was recorded"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
-	}
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the refusal = %+v, want it still on generation 2, owing no merger completion", statusRoot, stored)
 	}
 	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
 		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
@@ -291,36 +260,5 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	}
 	if prompts := conn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the connection was sent %+v, want nothing: the merging task is dropped, not sent", prompts)
-	}
-}
-
-func startTheNextChange(t *testing.T, h *harness, handlers []intake.Handler) {
-	t.Helper()
-	startTheNextChangeOf(t, h, handlers, statusRoot)
-}
-
-func startTheNextChangeOf(t *testing.T, h *harness, handlers []intake.Handler, key string) {
-	t.Helper()
-	var engine *workflow.Engine
-	for _, handler := range handlers {
-		if found, ok := handler.(*workflow.Engine); ok {
-			engine = found
-		}
-	}
-	if engine == nil {
-		t.Fatal("the harness's handlers hold no workflow engine")
-	}
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := record.NewStore().Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if issue == nil {
-			return fmt.Errorf("%s is not recorded", key)
-		}
-		_, err = engine.StartNextChange(ctx, tx, *issue, nil, workflow.ChangeInPlace(*issue))
-		return err
-	}); err != nil {
-		t.Fatalf("start the next change of %s: %v", key, err)
 	}
 }

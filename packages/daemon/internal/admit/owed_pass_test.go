@@ -896,3 +896,8 @@ func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {
 
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
+
+func markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true,
+		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
+}

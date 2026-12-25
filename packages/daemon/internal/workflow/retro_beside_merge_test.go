@@ -22,25 +22,6 @@ func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 }
 
-func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the walk of %s: %v", key, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	issue, err := engine.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		t.Fatalf("read %s: %+v, %v", key, issue, err)
-	}
-	s, err := engine.mergingScope(ctx, tx, *issue)
-	if err != nil {
-		t.Fatalf("read the walk of %s: %v", key, err)
-	}
-	return s.walk
-}
-
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)

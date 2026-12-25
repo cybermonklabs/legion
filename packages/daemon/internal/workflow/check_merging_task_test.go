@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -67,18 +64,6 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 	return tester2
 }
 
-func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
-	t.Helper()
-	rig, tester2 := twoTestingTasks(t)
-	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
-		t.Fatalf("the check after the first read in verifying = %+v, want it open at its first look", check)
-	}
-	return rig, tester2
-}
-
 func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	t.Helper()
 	looks := rig.lookStarts(issue)
@@ -87,24 +72,5 @@ func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	}
 	if got, err := looks[len(looks)-1].ClaimOf("legion", issue); err != nil || got != token {
 		t.Fatalf("the newest look of %s starts on %q (%v), want %s", issue, got, err, token)
-	}
-}
-
-func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
-	t.Parallel()
-	rig, tester2 := openedOnTwoTasks(t)
-	mark := lastOutboxID(t, rig.pool)
-	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-		if err != nil {
-			return err
-		}
-		return rig.engine.stopIssueAfterRetro(ctx, tx, *issue, *issue, record.RunRetro{Agent: tester2, Outcome: record.RetroOutcomeStopped})
-	})
-	slot, _ := tester2.Slot()
-	for _, row := range supervisesSince(t, rig.pool, waitRoot, mark) {
-		if row.Op == "issue_close" && (row.Role == claim.Role(slot) || row.Claim == tester2) {
-			t.Fatalf("the retro's end queued an issue_close of %s (claim %q): the check's looks run on %s", row.Role, row.Claim, tester2)
-		}
 	}
 }

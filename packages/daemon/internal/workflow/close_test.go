@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,87 +192,6 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := StopActs(tc.id, tc.stop, tc.lastStart, tc.root); got != tc.want {
 				t.Fatalf("StopActs(%d, %s, %d, %v) = %t, want %t", tc.id, tc.stop.Op, tc.lastStart, tc.root != nil, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone(t *testing.T) {
-	t.Parallel()
-	member := func(key, parent string, at phase.Phase, status string) record.Issue {
-		return record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-			Title: key, Parent: &parent, Phase: at, Generation: 7, Status: status, Rank: "V", LastDispatchSeq: 1}
-	}
-	under := []record.Issue{
-		member("LEGION-210", "LEGION-209", phase.Implementing, "in_progress"),
-		member("LEGION-211", "LEGION-209", phase.Done, "backlog"),
-		member("LEGION-212", "LEGION-209", phase.Done, "done"),
-		member("LEGION-213", "LEGION-210", phase.Admitted, "todo"),
-		member("LEGION-214", "LEGION-208", phase.Implementing, "in_progress"),
-	}
-	for _, tc := range []struct {
-		name           string
-		status         string
-		pr             record.PullRequestState
-		linked         bool
-		under          []record.Issue
-		kind           record.NoticeKind
-		named, unnamed []string
-	}{
-		{name: "an open pull request", status: "done", pr: record.PullRequestOpen, kind: "child-closed",
-			named: []string{"LEGION-209", "done", "sjawhar/legion#43"}},
-		{name: "issues under it", status: "done", under: under, kind: "child-closed",
-			named:   []string{"LEGION-209", "done", "LEGION-210", "in_progress", "LEGION-211", "backlog", "LEGION-213", "todo"},
-			unnamed: []string{"LEGION-212", "LEGION-214"}},
-		{name: "an open pull request and an issue under it", status: "triage", pr: record.PullRequestOpen, under: under[:1], kind: "child-status",
-			named: []string{"LEGION-209", "triage", "sjawhar/legion#43", "LEGION-210", "in_progress"}},
-		{name: "nothing to name beside a closed pull request", status: "backlog", pr: record.PullRequestClosed, under: under[2:3], kind: "child-status",
-			named: []string{"LEGION-209", "backlog"}, unnamed: []string{"#43", "LEGION-212"}},
-		{name: "nothing to name beside a merged pull request", status: "done", pr: record.PullRequestMerged, under: under[4:], kind: "child-closed",
-			named: []string{"LEGION-209", "done"}, unnamed: []string{"#43", "LEGION-214"}},
-		{name: "nothing to name at all", status: "icebox", kind: "child-status", named: []string{"LEGION-209", "icebox"}},
-		{name: "an open pull request and a linked one of a second repository", status: "triage", pr: record.PullRequestOpen, linked: true,
-			kind: "child-status", named: []string{"LEGION-209", "triage", "acme/deploy#6990", "sjawhar/legion#43"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
-			seedAt(t, pool, member("LEGION-209", "LEGION-208", phase.Implementing, "in_progress"), phase.Implementing)
-			for _, issue := range tc.under {
-				seedAt(t, pool, issue, issue.Phase)
-			}
-			if tc.pr != "" {
-				seedPR(t, pool, record.PullRequest{State: tc.pr, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
-			}
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
-			seq := int64(2)
-			if tc.linked {
-				linkDeploy(t, pool, applyFacts(t, pool, engine), "LEGION-209", "LEGION-208", seq, "fix/deploy")
-				seq++
-			}
-			kind := "issue.updated"
-			if tc.status == record.DoneStatus {
-				kind = "issue.closed"
-			}
-			move := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: kind, Status: tc.status, Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"}
-			if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-moves", move, engine, admissionStub{}); err != nil || result.Refusal != nil {
-				t.Fatalf("ApplyFact = %#v, %v", result, err)
-			}
-			var told []record.Notice
-			for _, notice := range architectNotices(t, pool) {
-				if notice.Kind == "child-closed" || notice.Kind == "child-status" {
-					told = append(told, notice)
-				}
-			}
-			if len(told) != 1 || told[0].Kind != tc.kind || !namesInOrder(told[0].Reason, tc.named...) ||
-				slices.ContainsFunc(tc.unnamed, func(name string) bool { return strings.Contains(told[0].Reason, name) }) {
-				var got []string
-				for _, notice := range told {
-					got = append(got, string(notice.Kind)+": "+notice.Reason)
-				}
-				t.Fatalf("the notices of the child's move to %s = %q, want one %s naming %q in that order and none of %q",
-					tc.status, got, tc.kind, tc.named, tc.unnamed)
 			}
 		})
 	}

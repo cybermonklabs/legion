@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,31 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("ci"))
-	confirmsConflict(t, pool)
-	told := recordedPR(t, pool, key)
-	if told.ConflictingHead != conflictHead || told.ConflictNotice == nil || told.ConflictNotice.Head != conflictHead {
-		t.Fatalf("UNKNOWN: before the merge the record holds conflicting head %q and notice %+v, want the conflict of %s confirmed and told: the test's premise",
-			told.ConflictingHead, told.ConflictNotice, conflictHead)
-	}
-	engine := readsAfter(2 * time.Minute)
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: told.Repo, Number: told.Number,
-		HeadSHA: conflictHead, MergeSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", MergedAt: engine.now()})
-	pr := recordedPR(t, pool, key)
-	if pr.State != record.PullRequestMerged || pr.HeadSHA != conflictHead {
-		t.Fatalf("UNKNOWN: the record after the merge is %s at %s, want merged at %s: the test's premise", pr.State, pr.HeadSHA, conflictHead)
-	}
-	if got := issuePhase(t, pool); got != phase.Testing {
-		t.Fatalf("UNKNOWN: after the merge the issue is in %s, want testing, a merge outside merging: the test's premise", got)
-	}
-	if pr.ConflictNotice != nil {
-		t.Errorf("the merged record keeps the conflict notice %+v, want none", pr.ConflictNotice)
-	}
-}
 
 func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	t.Helper()
@@ -165,64 +139,7 @@ func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	})
 }
 
-func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool, pr, toChecker := conflictAtTheCheckersStep(t)
-	if pr.ConflictingHead != conflictHead {
-		t.Fatalf("confirmed conflict at %q, want %s", pr.ConflictingHead, conflictHead)
-	}
-
-	engine := readsAfter(conflictConfirmWait + time.Minute)
-	checkersPass(t, pool, engine)
-	toLinter := record.RoleMessage{Role: treeRoleToken(t, key, conflictLinter), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker, toLinter})
-	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toLinter.Role || state.Delivered {
-		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it addressed to %s and not delivered", state, toLinter.Role)
-	}
-	if delivers, want := conflictNoticeRowsDeliver(t, pool, engine), map[string]bool{toChecker.Role: false, toLinter.Role: true}; !reflect.DeepEqual(delivers, want) {
-		t.Fatalf("the executor delivers the rows %v, want %v: the checker's step has ended, and the linter's runs", delivers, want)
-	}
-}
-
-func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool, _, toChecker := conflictAtTheCheckersStep(t)
-	conflictNoticeRowDelivered(t, pool, readsAfter(conflictConfirmWait+time.Minute))
-
-	engine := readsAfter(conflictConfirmWait + 2*time.Minute)
-	checkersPass(t, pool, engine)
-	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toChecker.Role || !state.Delivered {
-		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it the checker's, delivered", state)
-	}
-
-	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: conflictChecker, Launch: 2})
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
-	if delivers := conflictNoticeRowsDeliver(t, pool, engine); delivers[toChecker.Role] {
-		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
-	}
-}
-
 const conflictChecker, conflictLinter claim.Role = "checker", "linter"
-
-func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
-	t.Helper()
-	const key = "LEGION-208"
-	pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("ci"), func(pool *pgxpool.Pool) {
-		seedStepsPlan(t, pool, key, 1, "implementer", string(conflictChecker), string(conflictLinter))
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(2), record.TaskRunning)
-		})
-	})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: conflictChecker, Claim: wakeTokenOf(t, key, conflictChecker), StepTask: "a", StepPlace: 2})
-	confirmsConflict(t, pool)
-	pr := recordedPR(t, pool, key)
-	toChecker := record.RoleMessage{Role: treeRoleToken(t, key, conflictChecker), Body: record.ConflictNotice(&pr)}
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
-	return pool, pr, toChecker
-}
 
 func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()

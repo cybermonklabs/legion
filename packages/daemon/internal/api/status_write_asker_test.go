@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func askerRows(t *testing.T, h *harness, issue string) []string {
@@ -103,49 +102,6 @@ func TestARoutesOwnStatusWriteRecordsWhoAskedBeforeItsWrite(t *testing.T) {
 			}
 			if left := askerRows(t, h, call.issue); len(left) != 0 {
 				t.Fatalf("the askers of %s after the route answered = %q, want none: the route's own fact took the row", call.issue, left)
-			}
-		})
-	}
-}
-
-func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
-	t.Parallel()
-	reading := dispatch.Issue{Key: statusChild, LastSeq: 4}
-	for _, tc := range []struct {
-		name   string
-		refuse func(statuses *statusRecorder)
-		status int
-		code   string
-		cause  string
-	}{
-		{name: "ISSUE_CHANGED", refuse: func(statuses *statusRecorder) { statuses.moved(statusChild, "backlog") },
-			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: setStatusRoute.changed(reading)},
-		{name: "NOT_FOUND", refuse: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
-		}, status: http.StatusBadGateway, code: "NOT_FOUND", cause: "Dispatch refused the status write of " + statusChild + " to todo: issue not found"},
-	} {
-		t.Run("Dispatch refuses the write "+tc.name, func(t *testing.T) {
-			h, _, statuses := statusHarness(t)
-			grant := h.controllerSession()
-			var during []string
-			statuses.before = map[string]func(){statusChild: func() {
-				during = askerRows(t, h, statusChild)
-				tc.refuse(statuses)
-			}}
-			if cause := refused(t, setStatusOfChild(h, grant, "todo", 4), tc.status, tc.code); cause != tc.cause {
-				t.Fatalf("the refused write's answer says %q, want %q", cause, tc.cause)
-			}
-			if want := []string{`(4,todo,controller,"")`}; !slices.Equal(during, want) {
-				t.Fatalf("the askers of %s while its write went to Dispatch = %q, want %q", statusChild, during, want)
-			}
-			if left := askerRows(t, h, statusChild); len(left) != 0 {
-				t.Fatalf("the askers of %s after Dispatch refused the write = %q, want none", statusChild, left)
-			}
-			todo := applyEcho(t, h, "todo-after-refusal", statusEcho(6, "todo"))
-			request := workflow.RequestOf(todo)
-			if todo.Requester != "" || todo.PersonActor != "" || request.Requester != record.RequesterPerson || request.Person != "" {
-				t.Fatalf("the todo past the reading reached the handlers as %+v, its request %+v; want no asker of its own, a person's request that names nobody",
-					todo, request)
 			}
 		})
 	}

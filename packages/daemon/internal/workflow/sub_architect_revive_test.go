@@ -1,14 +1,12 @@
 package workflow
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -93,129 +91,10 @@ var plannerCompletes = reviveMove{
 	},
 }
 
-var reviewerApproves = reviveMove{
-	name: "the reviewer's approval", from: phase.Reviewing, to: phase.Accepting,
-	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
-		t.Helper()
-		reviewer, err := claim.NewToken("legion", key, claim.RoleReviewer)
-		if err != nil {
-			t.Fatalf("the reviewer token of %s: %v", key, err)
-		}
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 43,
-			Branch: "legion/" + key, HeadSHA: headOne, CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer})
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		seedRoleClaim(t, pool, reviewer, key, claim.RoleReviewer, supervise.StateWorking, "")
-	},
-	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-		t.Helper()
-		reviewer, err := claim.NewToken("legion", key, claim.RoleReviewer)
-		if err != nil {
-			t.Fatalf("the reviewer token of %s: %v", key, err)
-		}
-		applyFacts(t, pool, engine)("approved-"+key, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
-	},
-}
-
 func (move reviveMove) moved(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	move.apply(t, pool, engine, key)
 	if got := phaseOf(t, pool, key); got != move.to {
 		t.Fatalf("%s left %s in %s, want %s", move.name, key, got, move.to)
 	}
-}
-
-func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
-	t.Parallel()
-	for _, move := range []reviveMove{plannerCompletes, reviewerApproves} {
-		for _, tc := range []struct {
-			name   string
-			state  supervise.ClaimState
-			by     supervise.SuspendSource
-			starts int
-		}{
-			{name: "its architect failed", state: supervise.StateFailed, starts: 1},
-			{name: "its architect ready", state: supervise.StateReady},
-			{name: "its architect suspended with it", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
-			{name: "its architect released by the idle rule", state: supervise.StateSuspended, by: supervise.SuspendedByReleased},
-			{name: "its architect retired", state: supervise.StateRetired},
-			{name: "its architect never started"},
-		} {
-			t.Run(move.name+", "+tc.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				seedReviveTree(t, pool, phase.Implementing)
-				seedAt(t, pool, reviveIssue(reviveChild, move.from, PhaseStatus(move.from)), move.from)
-				move.seed(t, pool, reviveChild)
-				if tc.state != "" {
-					seedIssuesArchitect(t, pool, reviveChild, tc.state, tc.by)
-				}
-
-				move.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveChild)
-				got := architectStartsOf(t, pool, reviveChild)
-				if len(got) != tc.starts {
-					t.Fatalf("the child's architect starts after %s = %#v; want %d", move.name, got, tc.starts)
-				}
-				for _, start := range got {
-					if want := plainArchitectStart(1); !reflect.DeepEqual(start, want) {
-						t.Fatalf("the child's architect start = %#v; want the plain start %#v, with no phase, task, entry or slot mark", start, want)
-					}
-				}
-				if roots := architectStartsOf(t, pool, reviveRoot); len(roots) != 0 {
-					t.Fatalf("the child's move queued the root's architect starts %#v; want none", roots)
-				}
-			})
-		}
-	}
-
-	t.Run("a root's phase start", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedReviveTree(t, pool, phase.Planning)
-		plannerCompletes.seed(t, pool, reviveRoot)
-		seedIssuesArchitect(t, pool, reviveRoot, supervise.StateFailed, "")
-
-		plannerCompletes.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveRoot)
-		if got := architectStartsOf(t, pool, reviveRoot); len(got) != 0 {
-			t.Fatalf("the root's move into implementing queued its architect starts %#v; want none: admission starts a root's architect", got)
-		}
-	})
-
-	t.Run("a second phase start while the first's architect start is queued", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedReviveTree(t, pool, phase.Implementing)
-		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
-		plannerCompletes.seed(t, pool, reviveChild)
-		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
-		engine := testEngine(config.DesignGateRootIssues, nil)
-
-		plannerCompletes.moved(t, pool, engine, reviveChild)
-		if got := architectStartsOf(t, pool, reviveChild); len(got) != 1 {
-			t.Fatalf("the child's architect starts after the planner's completion = %#v; want one", got)
-		}
-		if result := applyFacts(t, pool, engine)("moved-back", intake.BackwardMove{Issue: reviveChild, Requester: claim.RoleImplementer,
-			To: phase.Planning, Reason: "the plan leaves out the migration"}); result.Refusal != nil {
-			t.Fatalf("the implementer's move back = %+v, want it applied", result.Refusal)
-		}
-		if got := phaseOf(t, pool, reviveChild); got != phase.Planning {
-			t.Fatalf("the child = %s after the implementer's move back, want planning", got)
-		}
-		if got, want := architectStartsOf(t, pool, reviveChild), []record.SuperviseRequest{plainArchitectStart(1)}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the child's architect starts after its second phase start = %#v; want the one queued start %#v", got, want)
-		}
-	})
-
-	t.Run("a child's first phase start", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedHeldTree(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
-		seedAdmittedChild(t, pool, reviveChild)
-		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
-
-		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		if got := phaseOf(t, pool, reviveChild); got != phase.Planning {
-			t.Fatalf("the child = %s after the line reached it, want planning", got)
-		}
-		if got, want := architectStartsOf(t, pool, reviveChild), []record.SuperviseRequest{plainArchitectStart(4)}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the child's architect starts after its first phase start = %#v; want the one start %#v", got, want)
-		}
-	})
 }

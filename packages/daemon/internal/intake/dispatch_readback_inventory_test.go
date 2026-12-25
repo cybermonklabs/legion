@@ -47,7 +47,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			t.Errorf("the hand-back decodes to %+v, want it waiting on the human whatever its payload holds", fact)
 		}
 	}
-	seqAlone := storedWith(func(*testing.T, map[string]any) {})
 	rows := []inventoryRow{
 		{name: "issue.created", eventType: "issue.created", want: "DispatchIssue", variant: "issue-created",
 			fields: []string{"Seq", "Status"}, diverge: status},

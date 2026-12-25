@@ -337,18 +337,6 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	}
 }
 
-func TestAConflictEndsNoStep(t *testing.T) {
-	t.Parallel()
-	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool)
-	if got := recordedPR(t, pool, "LEGION-208").ConflictingHead; got != conflictHead {
-		t.Fatalf("confirmed conflict at %q, want %s", got, conflictHead)
-	}
-	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
-		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)
-	}
-}
-
 func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

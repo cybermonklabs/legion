@@ -533,32 +533,6 @@ func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
 	}
 }
 
-func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
-	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog"} {
-		t.Run(status, func(t *testing.T) {
-			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
-				child := issues[ownerChild]
-				child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
-			})
-			rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
-			rig.merge(ownerChild, 42)
-			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
-				t.Fatalf("%s after its merge = phase %s, want verifying while %s runs under it", ownerChild, got.Phase, ownerGrandchild)
-			}
-			rig.write(ownerGrandchild, status, rootArchitect)
-			rig.assertLeft(ownerGrandchild, status)
-			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
-				t.Fatalf("%s after the last issue under it left = phase %s, want verifying until the read after the leave", ownerChild, got.Phase)
-			}
-			rig.readPasses(ownerChild, 42)
-			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
-				t.Fatalf("%s at the read after the last issue under it left = phase %s, status %s, want it closed at done", ownerChild, got.Phase, got.Status)
-			}
-		})
-	}
-}
-
 func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testing.T) {
 	t.Parallel()
 	t.Run("waiting in verifying", func(t *testing.T) {

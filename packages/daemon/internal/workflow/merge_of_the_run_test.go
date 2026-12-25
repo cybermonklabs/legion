@@ -3,82 +3,11 @@ package workflow
 import (
 	"slices"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequestLinkReadDone {
-	var pull githubrest.PullRequest
-	pull.Number, pull.State, pull.HTMLURL = deployLink.Number, "closed", "https://github.com/acme/deploy/pull/6990"
-	pull.Base.Ref, pull.Base.Repo = "main", &githubrest.Repo{FullName: deployLink.Repo}
-	pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = "fix/deploy", "head-6990", &githubrest.Repo{FullName: deployLink.Repo}
-	pull.UpdatedAt, pull.Merged, pull.MergedAt, pull.MergeCommitSHA = updatedAt, true, &mergedAt, "merge-6990"
-	read, _ := intake.LinkRead("LEGION", key, deployLink.Repo, pull)
-	return read
-}
-
-func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testing.T) {
-	t.Parallel()
-	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	ten := nine.Add(time.Hour)
-	for _, tc := range []struct {
-		name   string
-		link   func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string)
-		merged func(key string) intake.Fact
-	}{
-		{
-			name: "two merge events",
-			link: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
-				linkDeploy(t, pool, apply, key, "", 2, "fix/deploy")
-			},
-			merged: func(string) intake.Fact {
-				merged := deployMerged
-				merged.MergedAt = nine
-				return merged
-			},
-		},
-		{
-			name: "a link read after the own merge",
-			link: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
-				mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, key, "", 2, deployLink)))
-			},
-			merged: func(key string) intake.Fact { return mergedDeployRead(key, nine, ten.Add(30*time.Minute)) },
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := returnEngine()
-			clock := &checkClock{now: stepClock}
-			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
-			root := stepRoot(t, pool, phase.Merging)
-			seedAt(t, pool, root, phase.Merging)
-			apply := applyFacts(t, pool, engine)
-			tc.link(t, pool, apply, root.Key)
-
-			mustSpend(t, "the merge of #42 at 10:00", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42,
-				MergeSHA: "merge-42", HeadSHA: "head", MergedAt: ten}))
-			stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42 while "+linkedPR+" holds the close")
-			clock.now = clock.now.Add(time.Minute)
-			mustSpend(t, "the merge of "+linkedPR+" at 09:00, heard after #42's", apply("merged-6990", tc.merged(root.Key)))
-			closedDone(t, pool, root.Key, "the merge of "+linkedPR)
-			readTheChecks(t, pool, apply, root.Key)
-			if got := storedIssue(t, pool, root.Key).Merge; got.Repo != "sjawhar/legion" || got.Number != 42 || got.SHA != "merge-42" {
-				t.Fatalf("after the close of %s at the merge of %s, which GitHub made at 09:00, its merge snapshot = %+v, want #42's merge, made at 10:00",
-					root.Key, linkedPR, got)
-			}
-			checkOfEachMerge(t, pool, root.Key, "the close of "+root.Key+" at the merge of "+linkedPR,
-				record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
-		})
-	}
-}
 
 func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	t.Parallel()

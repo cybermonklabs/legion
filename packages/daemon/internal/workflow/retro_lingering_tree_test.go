@@ -16,19 +16,6 @@ const returnedMember = "LEGION-209"
 
 const configLinger = 72 * time.Hour
 
-func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
-	t.Helper()
-	r.root(t, phase.Implementing)
-	r.member(t, returnedMember, "LEGION-208", phase.Admitted, 43)
-	if oldLine {
-		r.runTodaysLineTo(t, returnedMember, phase.Merging)
-	} else {
-		r.runTo(t, returnedMember, phase.Merging)
-	}
-	r.at(time.Hour)
-	mergerSendsBack(t, r)
-}
-
 func mergerSendsBack(t *testing.T, r *retroRig) {
 	t.Helper()
 	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: returnedMember, Requester: claim.RoleMerger, To: phase.Implementing,

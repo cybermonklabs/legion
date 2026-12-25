@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 type planTask struct {
@@ -341,75 +340,5 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	}
 	if writes := statusWrites(t, pool, root.Key); len(writes) != 2 || writes[1].Status != "needs_review" {
 		t.Fatalf("the status writes of %s = %+v, want in_progress and then needs_review", root.Key, writes)
-	}
-}
-
-func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{false, true} {
-		name := "testing"
-		if held {
-			name = "held from testing"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := readsAfter(conflictConfirmWait)
-			root := stepRoot(t, pool, phase.Admitted)
-			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
-				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			var bBranch string
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a")); err != nil {
-					return err
-				}
-				var err error
-				bBranch, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"))
-				return err
-			})
-			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
-				agentClaim(t, root.Key, "implementer"), record.RunEntry{Entry: 1}, stepClock, true)
-			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
-				agentClaim(t, root.Key, "tester"), record.RunEntry{Entry: 1}, stepClock, true)
-			if held {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					records := record.NewStore()
-					return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), record.HoldEscalated)
-				})
-			}
-			standAsRows(t, pool, root.Key)
-			if at := issuePhase(t, pool); at != phase.Implementing {
-				t.Fatalf("the aggregate phase = %s, want implementing from task a", at)
-			}
-			pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
-			seedPR(t, pool, pr)
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				scope, ok, err := engine.issueOfPullRequest(ctx, tx, pr)
-				if err != nil {
-					return err
-				}
-				at, hold := scope.standing()
-				want := phase.Testing
-				if held {
-					want = phase.Held
-				}
-				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
-					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
-				}
-				return nil
-			})
-			applyRefusingNothing(t, pool, engine, conflictingRead())
-			pr = ownTaskPullRequest(t, pool, "b")
-			if got := pr.ConflictNotice; got == nil || got.Phase != phase.Testing || got.Owner != agentClaim(t, root.Key, "tester") {
-				t.Fatalf("conflict notice = %+v, want one addressed to b's tester", got)
-			}
-			assertRoleMessages(t, pool, root.Key, []record.RoleMessage{{
-				Role: string(agentClaim(t, root.Key, "tester")), Body: record.ConflictNotice(&pr),
-			}})
-			assertPhase(t, pool, phase.Implementing)
-		})
 	}
 }

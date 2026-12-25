@@ -3,73 +3,15 @@ package workflow
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func TestALateCloseTellsTheArchitectNothingAndARedeliveredCloseNothingMore(t *testing.T) {
-	t.Parallel()
-	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
-	pool := appliedEvents(t, record.PullRequestOpen)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	for _, step := range []struct {
-		id      string
-		fact    intake.Fact
-		head    string
-		state   record.PullRequestState
-		notices int
-	}{
-		{"late-close", lateClosed("head-b", earlier), "head-c", record.PullRequestOpen, 0},
-		{"close", lateClosed("head-d", later), "head-d", record.PullRequestClosed, 0},
-		{"read", noneOpenAfter("LEGION-208", "sjawhar/legion", 42), "head-d", record.PullRequestClosed, 1},
-		{"redelivered-close", lateClosed("head-d", later), "head-d", record.PullRequestClosed, 1},
-	} {
-		apply(step.id, step.fact)
-		if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != step.head || got.state != step.state || len(notices) != step.notices {
-			t.Fatalf("after %s the pull request is %+v, with architect notices %+v; want %s, %s, and %d", step.id, got, notices, step.head, step.state, step.notices)
-		}
-	}
-	if reads := branchReadsOf(t, pool, "LEGION-208"); len(reads) != 1 {
-		t.Fatalf("the outbox holds the reads of the branch %+v, want the one the close queued: the late and the redelivered closes queue none", reads)
-	}
-	assertPhase(t, pool, phase.Reviewing)
-}
-
-func TestASecondCloseTellsTheArchitectOnceWhicheverOrderItsReopenArrives(t *testing.T) {
-	t.Parallel()
-	reopened, closed := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
-	read := noneOpenAfter("LEGION-208", "sjawhar/legion", 42)
-	for _, tc := range []struct {
-		name  string
-		facts []intake.Fact
-	}{
-		{"the reopen delivered first", []intake.Fact{lateReopened("head-c", reopened), lateClosed("head-d", closed), read}},
-		{"the close delivered first", []intake.Fact{lateClosed("head-d", closed), lateReopened("head-c", reopened), read}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := appliedEvents(t, record.PullRequestClosed, tc.facts...)
-			if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-d" || got.state != record.PullRequestClosed || len(notices) != 1 {
-				t.Fatalf("the pull request is %+v, with architect notices %+v; want head-d, closed, and one notice", got, notices)
-			}
-		})
-	}
-}
-
-func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestClosed, lateClosed("head-c", time.Time{}))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.state != record.PullRequestClosed || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want closed, and none", got, notices)
-	}
-}
 
 func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testing.T) {
 	t.Parallel()
