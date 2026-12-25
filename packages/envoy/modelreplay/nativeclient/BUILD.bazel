@@ -6,6 +6,8 @@ _MODULE_TESTS = {
     "nativeclient_context_retired_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelContextRetiredTrace",
     "nativeclient_delivered_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelDeliveredTrace",
     "nativeclient_forced_restart_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelForcedRestartTrace",
+    "nativeclient_notifications_again_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelNotificationsAgainTrace",
+    "nativeclient_notifications_relanded_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelNotificationsRelandedTrace",
     "nativeclient_repository_withheld_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelRepositoryWithheldTrace",
     "nativeclient_restart_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelRestartTrace",
     "nativeclient_retention_trace_test": "TestTheClientMachineFollowsTheDeliveryPromiseModelRetentionTrace",
