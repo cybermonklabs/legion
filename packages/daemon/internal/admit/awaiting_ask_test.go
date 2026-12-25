@@ -218,8 +218,8 @@ func backlogChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 func assertStartedInItsSlot(t *testing.T, pool *pgxpool.Pool, why string) {
 	t.Helper()
 	got := issue(t, pool, "LEGION-100")
-	if got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("root after %s = %#v, want it in its first phase with no wait", why, got)
+	if got.Phase != phase.Admitted || got.Awaiting != nil {
+		t.Fatalf("root after %s = %#v, want it resumed onto its row with no wait", why, got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 }
@@ -434,8 +434,8 @@ func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 
 			root := issue(t, pool, "LEGION-100")
 			if tc.want == nil {
-				if root.Phase != phase.Planning || root.Awaiting != nil {
-					t.Fatalf("root after %s = %#v, want it in its first phase with no wait", tc.name, root)
+				if root.Phase != phase.Admitted || root.Awaiting != nil {
+					t.Fatalf("root after %s = %#v, want it resumed onto its row with no wait", tc.name, root)
 				}
 				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 				assertNoAwaitingEffects(t, pool, "LEGION-100")
@@ -494,8 +494,8 @@ func TestAPersonsActDeliveredBeforeTheEventThatStartsItsWaitStartsNoWait(t *test
 		Actor: alice, Mark: record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}})
 	applyFact(t, pool, admission, "wait-start-retried-later", intake.DispatchAskOpened{Key: "LEGION-100", Ask: "ask-question", Kind: "question",
 		AuthorSession: architect.ID, Mark: handBack})
-	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("root after a person's reply before the question it replies to = %#v, want it in its first phase with no wait", got)
+	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted || got.Awaiting != nil {
+		t.Fatalf("root after a person's reply before the question it replies to = %#v, want it resumed onto its row with no wait", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 	assertNoAwaitingEffects(t, pool, "LEGION-100")

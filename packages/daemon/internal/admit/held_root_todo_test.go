@@ -75,8 +75,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
 		readmitted := issue(t, pool, root)
-		if readmitted.Phase != phase.Planning || readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Hold != nil {
-			t.Fatalf("the lingering root after the todo = %#v, want it re-admitted at generation 4, planning, with no linger", readmitted)
+		if readmitted.Phase != phase.Admitted || readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Hold != nil {
+			t.Fatalf("the lingering root after the todo = %#v, want it re-admitted at generation 4 with no linger", readmitted)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})

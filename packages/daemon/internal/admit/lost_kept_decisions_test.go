@@ -99,8 +99,8 @@ func TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt(t *testing.T) {
 	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "B", HandedOver: handed},
 		admission.engine)
-	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning {
-		t.Fatalf("%s = %#v, want a tree of its own at generation 2, admitted fresh with no run carried and started in its first phase, planning", child, got)
+	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Admitted {
+		t.Fatalf("%s = %#v, want a tree of its own at generation 2, admitted fresh with no run carried", child, got)
 	}
 
 	task := architectStartTask(t, pool, child)

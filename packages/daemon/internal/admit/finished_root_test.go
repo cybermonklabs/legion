@@ -876,8 +876,8 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 
 			tc.consume(t, pool, admission, engine)
 			got := issue(t, pool, "LEGION-209")
-			if got.Tree != "LEGION-209" || got.Generation != 2 || got.Phase != phase.Planning {
-				t.Fatalf("handed-over finished child = %#v, want its own root at generation 2, admitted fresh and started in its first phase, planning", got)
+			if got.Tree != "LEGION-209" || got.Generation != 2 || got.Phase != phase.Admitted {
+				t.Fatalf("handed-over finished child = %#v, want its own root at generation 2, admitted fresh", got)
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -901,8 +901,8 @@ func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
 	seedFinishedChildUnderLingeringRoot(t, pool, "LEGION-208", "LEGION-209")
 
 	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-209", Parent: "LEGION-208", Rank: "B", HandedOver: true}, engine)
-	if got := issue(t, pool, "LEGION-209"); got.Tree != "LEGION-209" || got.Phase != phase.Planning {
-		t.Fatalf("labelled finished child = %#v, want its own root, admitted fresh and started in its first phase, planning", got)
+	if got := issue(t, pool, "LEGION-209"); got.Tree != "LEGION-209" || got.Phase != phase.Admitted {
+		t.Fatalf("labelled finished child = %#v, want its own root, admitted fresh", got)
 	}
 	if fence := handoverOf(t, pool, "LEGION-209"); fence != nil {
 		t.Fatalf("fence after the fresh orphan admission = %#v, want none", fence)

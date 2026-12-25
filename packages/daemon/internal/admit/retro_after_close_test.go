@@ -163,8 +163,8 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 				Title: root, Rank: "A", HandedOver: true}, engine)
-			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Planning || got.Lingers() {
-				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, in its first phase, planning, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
+			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
+				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
 			}
 
 			var ends, rated []record.StepRecord

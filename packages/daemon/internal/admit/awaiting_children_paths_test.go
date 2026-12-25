@@ -261,8 +261,8 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engineStub{})
 
 	got := issue(t, pool, spParent)
-	if got.Generation != 2 || got.Phase != phase.Planning || got.ChildrenWait != nil {
-		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 planning, holding nothing",
+	if got.Generation != 2 || got.Phase != phase.Admitted || got.ChildrenWait != nil {
+		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 at admitted, holding nothing",
 			got.Generation, got.Phase, got.ChildrenWait)
 	}
 }

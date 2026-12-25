@@ -273,7 +273,7 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 					Title: title, Rank: "A", HandedOver: true, ActorSession: actor}, engine)
 			}
 			event(2, "", "in_progress", "LEGION-1")
-			wantPhase, wantStatus := phase.Planning, "in_progress"
+			wantPhase, wantStatus := phase.Admitted, "in_progress"
 			if tc.queued != nil {
 				wantPhase, wantStatus = phase.Testing, tc.queued.Status
 				inTx(t, pool, func(tx pgx.Tx) {
@@ -368,8 +368,8 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 				return got
 			}
 			queued, finished := run(false), run(true)
-			if queued.root.Phase != phase.Planning || queued.root.LingerUntil != nil || queued.root.Status != "in_progress" || queued.notices != 1 {
-				t.Fatalf("with the set-back queued, the edit left %+v, want the tree running at in_progress, planning, and one notice", queued)
+			if queued.root.Phase != phase.Admitted || queued.root.LingerUntil != nil || queued.root.Status != "in_progress" || queued.notices != 1 {
+				t.Fatalf("with the set-back queued, the edit left %+v, want the tree running at in_progress, admitted, and one notice", queued)
 			}
 			if !reflect.DeepEqual(finished, queued) {
 				t.Fatalf("with the set-back finished, the edit left %+v; with it queued, %+v: want the same", finished, queued)
@@ -394,8 +394,8 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	write(3, "backlog")
 	write(4, "todo")
 	got := issue(t, pool, "LEGION-1")
-	if got.Generation != 2 || got.LingerUntil != nil || got.Phase != phase.Planning {
-		t.Fatalf("root after the park and todo = %#v, want generation 2 re-admitted, planning and not lingering", got)
+	if got.Generation != 2 || got.LingerUntil != nil || got.Phase != phase.Admitted {
+		t.Fatalf("root after the park and todo = %#v, want generation 2 re-admitted and not lingering", got)
 	}
 	var writes []record.StatusWrite
 	for _, effect := range effects(t, pool) {

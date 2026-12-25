@@ -115,8 +115,8 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-99999012")
-	if got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-		t.Fatalf("reconciled parked child = %#v, want re-entered at generation 2 and planning in its running tree — not stranded todo at phase done", got)
+	if got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
+		t.Fatalf("reconciled parked child = %#v, want re-entered at generation 2 and admitted in its running tree — not stranded todo at phase done", got)
 	}
 }
 
@@ -264,8 +264,8 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 	if got.Title != "renamed" || got.Rank != "B" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {
 		t.Fatalf("newer todo observation = %#v, want the listed title and rank at sequence 2", got)
 	}
-	if got.Phase != phase.Planning || got.Status != "in_progress" || got.Generation != 4 {
-		t.Fatalf("newer todo listing = %#v, want phase planning, status in_progress and generation 4", got)
+	if got.Phase != phase.Admitted || got.Status != "in_progress" || got.Generation != 4 {
+		t.Fatalf("newer todo listing = %#v, want phase admitted, status in_progress and generation 4", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999013", Index: 0, AdmittedAt: fixedNow}})
 }

@@ -302,8 +302,8 @@ func mnwWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, r
 func mnwRerun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	got := issue(t, pool, key)
-	if got.Generation != generation || got.NextChange != 0 || got.Phase != phase.Planning {
-		t.Fatalf("%s stands at generation %d in %s with change %d, want today's rerun at generation %d in its first phase, planning, and no next change",
+	if got.Generation != generation || got.NextChange != 0 || got.Phase != phase.Admitted {
+		t.Fatalf("%s stands at generation %d in %s with change %d, want today's rerun at generation %d at admitted and no next change",
 			key, got.Generation, got.Phase, got.NextChange, generation)
 	}
 	if requests := mnwRequests(t, pool, key); len(requests) != 0 {

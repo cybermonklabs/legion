@@ -174,8 +174,8 @@ func rankRuleWaiting(t *testing.T, revisions bool) {
 	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil || !holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("rank state = %+v, unread %+v, slots %v; want the fresh answer taken and %s holding", got, got.Unread, slots(t, pool), rankFirst)
 	}
-	if got := issue(t, pool, rankFirst).Phase; got != phase.Planning {
-		t.Fatalf("%s stands at %s after the fresh answer, want planning: the read that ranks its first phase start starts it", rankFirst, got)
+	if got := issue(t, pool, rankFirst).Phase; got != phase.Admitted {
+		t.Fatalf("%s stands at %s after the fresh answer, want admitted: the read that ranks it gives it the row, not its first phase", rankFirst, got)
 	}
 }
 

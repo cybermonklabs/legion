@@ -78,8 +78,8 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			}, engine)
 
 			got := issue(t, pool, root.Key)
-			if got.Generation != 2 || got.Phase != phase.Planning || got.NextChange != tc.nextChange {
-				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 in its first phase, planning, with change %d", got.Generation, got.Phase, got.NextChange, tc.nextChange)
+			if got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != tc.nextChange {
+				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 at admitted with change %d", got.Generation, got.Phase, got.NextChange, tc.nextChange)
 			}
 			var check *record.ProductionCheck
 			inTx(t, pool, func(tx pgx.Tx) {

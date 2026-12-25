@@ -170,8 +170,8 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 			got.Lingers())
 	}
 	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)
-	if got := issue(t, pool, rcRoot); got.Generation != 2 || got.Phase != phase.Planning || got.NextChange != 0 || got.NextChanges != 0 {
-		t.Fatalf("%s after a person's todo = generation %d in %s, change %d of %d; want the re-admission's run at generation 2 in its first phase, planning, no change",
+	if got := issue(t, pool, rcRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
+		t.Fatalf("%s after a person's todo = generation %d in %s, change %d of %d; want the re-admission's run at generation 2 at admitted, no change",
 			rcRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
 	}
 	if rows := rcReasons(t, pool, rcRoot); len(rows) != 1 || rows[0].kind != record.DefectKindDefect || rows[0].generation != 1 ||

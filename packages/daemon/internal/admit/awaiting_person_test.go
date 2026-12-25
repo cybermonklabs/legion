@@ -261,16 +261,16 @@ func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 	putAsk(answered)
 	admission := newAdmission(t, 1, nil)
 	tick(t, pool, admission, "tick-answered")
-	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Planning || root.DeclaredSeq != 0 {
-		t.Fatalf("root = %+v, want it in its first phase with its answered hand-back taken in", root)
+	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Admitted || root.DeclaredSeq != 0 {
+		t.Fatalf("root = %+v, want it on its row with its answered hand-back taken in", root)
 	}
 
 	restored := answered
 	restored.Open, restored.Seq = true, 9
 	putAsk(restored)
 	tick(t, pool, admission, "tick-restored")
-	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Planning || root.Awaiting != nil {
-		t.Fatalf("root = %+v (awaiting %+v), want it in its first phase, waiting on nothing", root, root.Awaiting)
+	if root := issue(t, pool, "LEGION-208"); root.Phase != phase.Admitted || root.Awaiting != nil {
+		t.Fatalf("root = %+v (awaiting %+v), want it on its row, waiting on nothing", root, root.Awaiting)
 	}
 	if requests := architectRequestsBesideTheFirstPhase(t, pool, "LEGION-208"); len(requests) != 0 {
 		t.Fatalf("architect requests = %+v, want no new task for a hand-back the architect already took in", requests)

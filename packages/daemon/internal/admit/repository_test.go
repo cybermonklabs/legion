@@ -57,8 +57,8 @@ func TestARootIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T)
 	})
 	for key, want := range map[string][2]string{"LEGION-208": {"acme/tools", "release/v7.1"}, "LEGION-209": {"acme/widgets", "main"}} {
 		got := issue(t, pool, key)
-		if got.Repo != want[0] || got.DefaultBranch != want[1] || got.Phase != phase.Planning {
-			t.Fatalf("%s = %#v, want it admitted and planning on %s at %s", key, got, want[0], want[1])
+		if got.Repo != want[0] || got.DefaultBranch != want[1] || got.Phase != phase.Admitted {
+			t.Fatalf("%s = %#v, want it admitted on %s at %s", key, got, want[0], want[1])
 		}
 	}
 }
