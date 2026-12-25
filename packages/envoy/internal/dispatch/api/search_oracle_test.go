@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -2806,6 +2807,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				return answer
 			}
+			// The BM25 input depends on the kind, project and filter, not the
+			// final statement form, limit or offset passed to it.
+			scorers := make(map[form]searchBM25Read)
+			pages := 0
 			for _, key := range cases {
 				statement := statements[key.statement]
 				scope := "every project"
@@ -2821,7 +2826,19 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
-						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+						read, cached := scorers[key.form]
+						if !cached {
+							read = readTestBM25(t, ctx, fixture.database, page)
+							scorers[key.form] = read
+						}
+						pages++
+						arguments := searchBM25StatementArguments(bind(page), read)
+						if cached && offset == 50 && key.filter <= 1 && key.statement == len(statements)-1 {
+							uncached := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+							if !reflect.DeepEqual(arguments, uncached) {
+								t.Fatalf("cached BM25 inputs differ from the original read for %+v, offset %d", key, offset)
+							}
+						}
 						want := reference(t, key).page(offset, page.limit)
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
@@ -2847,6 +2864,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					})
 				}
 			}
+			t.Logf("PRESENT_SCORER %d live page statements used %d distinct BM25 reads before parity checks", pages, len(scorers))
 		})
 	}
 }
