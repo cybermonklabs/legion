@@ -1,0 +1,4 @@
+{
+  "internal/kvwatch/kvwatch.go": "C-4947-registry-784--kvwatch.go.patch",
+  "internal/kvwatch/complete.go": "C-4947-registry-784--complete.go.patch"
+}

@@ -1,0 +1,11 @@
+--- a/internal/session/registry_test.go
++++ b/internal/session/registry_test.go
+@@ -618,7 +618,7 @@
+ 		t.Fatal("stopped watcher should make the registry unhealthy")
+ 	}
+ 
+-	replacement := bustest.Client(t, url, givenUpOptions(t)...)
++	replacement := bustest.Client(t, testnats.ResponseGateURL(t, url, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 1}, 11*time.Second), givenUpOptions(t)...)
+ 	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
+ 		t.Fatalf("rewatch registry: %v", err)
+ 	}

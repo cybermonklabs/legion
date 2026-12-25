@@ -1,0 +1,11 @@
+--- a/internal/session/registry_test.go
++++ b/internal/session/registry_test.go
+@@ -27,7 +27,7 @@
+ 
+ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+ 	t.Helper()
+-	return setupSessionBus(t, testnats.URL(t), options...)
++	return setupSessionBus(t, testnats.ResponseGateURL(t, testnats.URL(t), testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", Key: "", Ordinal: 3}, 11*time.Second), options...)
+ }
+ 
+ func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {

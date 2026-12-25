@@ -1,0 +1,4 @@
+{
+  "internal/session/stopwatch_test.go": "F-stopwatch-start-guard--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-stopwatch-start-guard--response-gate-add.patch"
+}

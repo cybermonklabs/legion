@@ -1,0 +1,3 @@
+{
+  "internal/kvwatch/shutdown.go": "G3-stop-request--shutdown.go.patch"
+}

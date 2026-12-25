@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-replacement-bucket-read--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-replacement-bucket-read--response-gate-add.patch"
+}

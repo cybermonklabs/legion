@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "F-handler-input-ttl--registry.go.patch"
+}

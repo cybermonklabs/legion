@@ -1,0 +1,5 @@
+{
+  "internal/testnats/nats.go": "F-fixture-rebuild-wait--nats.go.patch",
+  "internal/testnats/response_gate.go": "F-fixture-rebuild-wait--response-gate-add.patch",
+  "internal/testnats/hold_dial.go": "F-fixture-rebuild-wait--hold_dial.go.patch"
+}

@@ -1,0 +1,31 @@
+--- a/internal/kvwatch/shutdown.go
++++ b/internal/kvwatch/shutdown.go
+@@ -5,13 +5,18 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingEndHoldOnce prints the N-known-end forcing's marker once (forced-run.sh).
++var forcingEndHoldOnce sync.Once
+ 
+ func (w *Watcher) Stop() {
+ 	w.mu.Lock()
+@@ -165,6 +170,9 @@
+ }
+ 
+ func (s *subscription) stop() error {
++	// N-known-end: the consumer-stop hold: every stop waits 6 s before its work.
++	forcingEndHoldOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: N-known-end") })
++	time.Sleep(6 * time.Second)
+ 	err := s.watcher.Stop()
+ 	s.cancel()
+ 	return err

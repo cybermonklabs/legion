@@ -1,0 +1,39 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -12,6 +13,13 @@
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
++)
++
++// C-4947-change-33: forcingOnce prints the forcing's marker once (forced-run.sh), and forcingHeld
++// holds each watcher whose first apply of ses_remote has taken its hold.
++var (
++	forcingOnce sync.Once
++	forcingHeld sync.Map
+ )
+ 
+ type Cache interface {
+@@ -520,6 +528,14 @@
+ 	case send:
+ 		w.confirmStream(generation)
+ 	}
++	// C-4947-change-33: each watcher's first apply of ses_remote waits 6 s before the cache takes
++	// it, so the follower reports the writer's Put 6 s late.
++	if entry.Key == "ses_remote" {
++		if _, held := forcingHeld.LoadOrStore(w, true); !held {
++			forcingOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-change-33") })
++			time.Sleep(6 * time.Second)
++		}
++	}
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	if !w.current(generation) {
