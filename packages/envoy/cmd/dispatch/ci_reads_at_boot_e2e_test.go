@@ -59,7 +59,6 @@ type bootReadsLoop struct {
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the CI-results repair", `msg="dispatch: CI-results repair pass"`, false},
 	{"the webhook redelivery sweep", `msg="webhook redelivery sweep"`, false},
 	{"the GitHub rate reading", `"msg":"github_rate_reading"`, false},
 	{"the merge-group cancel, which writes its start and no pass", `msg="dispatch: merge group cancel on"`, false},
@@ -115,6 +114,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.awaitLoops(first, true)
 	s.gap(first)
 	s.awaitLoops(s.process, false)
+	s.feedCIResultsRun()
 	s.deliverH1()
 	s.completeRetainedRuns()
 	s.markedFlow()
@@ -150,19 +150,9 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	t.Helper()
 	database := storetest.Open(t)
 	s := &bootReadsServer{t: t, database: database, databaseURL: databaseURLOf(t, database), base: time.Now().UTC().Add(bootReadsBaseAhead).Truncate(time.Second)}
-	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
-	s.natsURL = cluster.Servers[0].URL()
-	bustest.ProvisionURL(t, s.natsURL, 3)
+	s.natsURL = bootReadsHub(t)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared())
-	if err != nil {
-		t.Fatalf("apply the hub's topology before the server starts: %v", err)
-	}
-	for _, change := range changes {
-		t.Logf("the hub's topology: %s", change)
-	}
-	bustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -180,6 +170,24 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	s.env = bootReadsSettings(t, s.github.counter.URL(), bootReadsWorker(t), files)
 	s.binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	return s
+}
+
+func bootReadsHub(t *testing.T) string {
+	t.Helper()
+	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+	natsURL := cluster.Servers[0].URL()
+	bustest.ProvisionURL(t, natsURL, 3)
+	conn := testnats.Connect(t, natsURL)
+	t.Cleanup(conn.Close)
+	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared())
+	if err != nil {
+		t.Fatalf("apply the hub's topology before the server starts: %v", err)
+	}
+	for _, change := range changes {
+		t.Logf("the hub's topology: %s", change)
+	}
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	return natsURL
 }
 
 func bootReadsSettings(t *testing.T, apiBase, workerURL string, files []string) map[string]string {
@@ -467,6 +475,34 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 	})
 }
 
+func (s *bootReadsServer) feedCIResultsRun() {
+	t := s.t
+	t.Helper()
+	s.listener.sendGitHubWebhook(t, contracts.GithubWorkflowRun, bootReadsCIResultsWebhook(s.base))
+	subject := contracts.GithubWorkflowSubject(bootReadsOwner, bootReadsName, bootReadsCIResultsFile, "completed")
+	var seq uint64
+	bootReadsAwait(t, "the listener to publish the CI-results run on "+subject, func() (string, bool) {
+		msg, err := s.lane.js.GetLastMsg(bus.Stream, subject)
+		if err != nil {
+			return "no message on " + subject + " yet: " + err.Error(), false
+		}
+		seq = msg.Sequence
+		return fmt.Sprintf("stream sequence %d", seq), true
+	})
+	bootReadsAwait(t, fmt.Sprintf("%s to take the CI-results run at stream sequence %d", bus.DispatchDeliveryDurable, seq), func() (string, bool) {
+		info, err := s.lane.js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		if err != nil {
+			return bus.DispatchDeliveryDurable + ": " + err.Error(), false
+		}
+		return fmt.Sprintf("ack floor %d, %d awaiting acknowledgement", info.AckFloor.Stream, info.NumAckPending),
+			info.AckFloor.Stream >= seq && info.NumAckPending == 0
+	})
+	s.listener.awaitCIApplied(t)
+	s.awaitDeliveryPass()
+	t.Logf("the completed %s run %d, event schedule on main at %s, reached the GitHub intake at stream sequence %d, and a delivery reconcile pass has run since",
+		bootReadsCIResultsPath, bootReadsCIResultsRunID, bootReadsCIResultsHead, seq)
+}
+
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
 	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
@@ -594,8 +630,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			case r.Kind == githubtest.GraphQLCheckSuites:
 				counts["the merge window's reads of Dispatch's own approval check"]++
 			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
-				counts["the CI-results repair's listings of workflow runs"]++
-				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
+				counts["listings of one workflow file's runs, which the loops' subtest below names"]++
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckRead(r):
@@ -613,6 +648,89 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 		if len(unnamed) > 0 {
 			t.Errorf("the fake took %d check-run, check-suite, status or rollup reads that are none of the named reads:\n%s", len(unnamed), strings.Join(unnamed, "\n"))
+		}
+	})
+
+	t.Run("the completed CI-results run on main causes no read of it, its jobs, its artifacts or its workflow file", func(t *testing.T) {
+		run := fmt.Sprintf("/actions/runs/%d", bootReadsCIResultsRunID)
+		var reads []string
+		for _, r := range requests {
+			_, rest, ok := bootReadsSplitRepoPath(r.Path)
+			switch {
+			case !ok:
+				continue
+			case rest == run || strings.HasPrefix(rest, run+"/"):
+			case strings.HasPrefix(rest, "/actions/artifacts/"):
+			case bootReadsNamesCIResultsWorkflow(bootReadsTarget(r)):
+			default:
+				continue
+			}
+			reads = append(reads, bootReadsTarget(r))
+		}
+		t.Logf("requests naming the CI-results run %d, an artifact or either CI-results workflow file, over the fake's %d requests: %d",
+			bootReadsCIResultsRunID, len(requests), len(reads))
+		if len(reads) > 0 {
+			t.Errorf("the fake took %d requests of the fed CI-results run, its artifacts or its workflow file:\n%s", len(reads), strings.Join(reads, "\n"))
+		}
+	})
+
+	t.Run("the fake takes no listing of a repository's workflow runs", func(t *testing.T) {
+		var listings []string
+		for _, r := range requests {
+			if _, rest, ok := bootReadsSplitRepoPath(r.Path); ok && rest == "/actions/runs" {
+				listings = append(listings, bootReadsTarget(r))
+			}
+		}
+		t.Logf("listings of a repository's workflow runs (/actions/runs, any query), over the fake's %d requests: %d", len(requests), len(listings))
+		if len(listings) > 0 {
+			t.Errorf("the fake took %d listings of a repository's workflow runs:\n%s", len(listings), strings.Join(listings, "\n"))
+		}
+	})
+
+	t.Run("the fake takes no listing of the runs of ci-results.yaml or ci-results-push.yaml", func(t *testing.T) {
+		var listings []string
+		for _, r := range requests {
+			if _, workflow, ok := bootReadsWorkflowListing(r); ok && bootReadsNamesCIResultsWorkflow(workflow) {
+				listings = append(listings, bootReadsTarget(r))
+			}
+		}
+		t.Logf("listings of the runs of %s or %s, over the fake's %d requests: %d",
+			bootReadsCIResultsPath, bootReadsCIResultsPushPath, len(requests), len(listings))
+		if len(listings) > 0 {
+			t.Errorf("the fake took %d listings of the two CI-results workflows' runs:\n%s", len(listings), strings.Join(listings, "\n"))
+		}
+	})
+
+	t.Run("every other listing of one workflow file's runs is the delivery reconcile's, the merge-group cancel's or the merge bot's", func(t *testing.T) {
+		loops := s.workflowLoops()
+		for _, loop := range loops {
+			t.Logf("the server's settings give %s the workflow %s of %s", loop.loop, loop.workflow, loop.repo)
+		}
+		var listed, unnamed []string
+		for _, r := range requests {
+			repo, workflow, ok := bootReadsWorkflowListing(r)
+			if !ok || bootReadsNamesCIResultsWorkflow(workflow) {
+				continue
+			}
+			listed = append(listed, bootReadsTarget(r))
+			loop := ""
+			for _, named := range loops {
+				if strings.EqualFold(named.repo, repo) && bootReadsWorkflowFile(named.workflow) == bootReadsWorkflowFile(workflow) {
+					loop = named.loop
+					break
+				}
+			}
+			if loop == "" {
+				unnamed = append(unnamed, bootReadsTarget(r))
+				continue
+			}
+			t.Logf("%s: %s", loop, bootReadsTarget(r))
+		}
+		t.Logf("listings of one workflow file's runs apart from the two CI-results workflows, over the fake's %d requests: %d (%d named by no loop)",
+			len(requests), len(listed), len(unnamed))
+		if len(unnamed) > 0 {
+			t.Errorf("the fake took %d listings of a workflow file's runs that belong to none of the delivery reconcile, the merge-group cancel or the merge bot:\n%s",
+				len(unnamed), strings.Join(unnamed, "\n"))
 		}
 	})
 
@@ -849,6 +967,9 @@ func (s *bootReadsServer) forbiddenNames() map[string]string {
 	names[bootReadsMergeGroupHead] = "M, the merge-group head"
 	names[strconv.FormatInt(bootReadsSuiteZ, 10)] = "R0's suite"
 	names[strconv.FormatInt(bootReadsWorkflowZ, 10)] = "R0's workflow run"
+	names[bootReadsCIResultsHead] = "the CI-results run's head"
+	names[strconv.FormatInt(bootReadsCIResultsRunID, 10)] = "the CI-results run"
+	names[strconv.FormatInt(bootReadsCIResultsSuite, 10)] = "the CI-results run's suite"
 	return names
 }
 
@@ -865,4 +986,86 @@ func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (strin
 	s.t.Helper()
 	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
+}
+
+type bootReadsWorkflowLoop struct {
+	repo, workflow, loop string
+}
+
+func (s *bootReadsServer) workflowLoops() []bootReadsWorkflowLoop {
+	t := s.t
+	t.Helper()
+	var loops []bootReadsWorkflowLoop
+	rows, err := s.database.Pool.Query(context.Background(), `select coalesce(deploy_repo, ''), coalesce(pr_checks_workflow_path, ''),
+		coalesce(deploy_workflow_path, '') from delivery_settings where singleton`)
+	if err != nil {
+		t.Fatalf("read the delivery settings the reconcile lists workflow runs from: %v", err)
+	}
+	settings := 0
+	for rows.Next() {
+		var repo, checks, deploy string
+		if err := rows.Scan(&repo, &checks, &deploy); err != nil {
+			rows.Close()
+			t.Fatalf("read the delivery settings: %v", err)
+		}
+		settings++
+		for _, workflow := range []string{checks, deploy} {
+			if repo != "" && workflow != "" {
+				loops = append(loops, bootReadsWorkflowLoop{repo: repo, workflow: workflow, loop: "the delivery reconcile"})
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the delivery settings: %v", err)
+	}
+	if settings == 0 {
+		t.Log("the server holds no delivery settings, so its delivery reconcile lists no workflow's runs")
+	}
+	for _, entry := range strings.Split(s.env["DISPATCH_MERGE_GROUP_CANCELS"], ",") {
+		owner, rest, named := strings.Cut(strings.TrimSpace(entry), "/")
+		name, workflow, cut := strings.Cut(rest, "/")
+		if !named || !cut || workflow == "" {
+			continue
+		}
+		loops = append(loops, bootReadsWorkflowLoop{repo: owner + "/" + name, workflow: workflow, loop: "the merge-group cancel"})
+	}
+	for _, repo := range strings.Split(s.env["DISPATCH_MERGE_WINDOW_REPOS"], ",") {
+		if repo = strings.TrimSpace(repo); repo != "" {
+			loops = append(loops, bootReadsWorkflowLoop{repo: repo, workflow: bootReadsMergeBotWorkflow, loop: "the merge bot"})
+		}
+	}
+	return loops
+}
+
+func bootReadsWorkflowListing(r githubtest.Request) (repo, workflow string, ok bool) {
+	repo, rest, ok := bootReadsSplitRepoPath(r.Path)
+	if !ok {
+		return "", "", false
+	}
+	workflow, found := strings.CutPrefix(rest, "/actions/workflows/")
+	if !found {
+		return "", "", false
+	}
+	workflow, found = strings.CutSuffix(workflow, "/runs")
+	if !found || workflow == "" {
+		return "", "", false
+	}
+	return repo, workflow, true
+}
+
+func bootReadsWorkflowFile(workflow string) string {
+	if cut := strings.LastIndex(workflow, "/"); cut >= 0 {
+		return workflow[cut+1:]
+	}
+	return workflow
+}
+
+func bootReadsNamesCIResultsWorkflow(text string) bool {
+	for _, workflow := range []string{bootReadsCIResultsPath, bootReadsCIResultsPushPath} {
+		if strings.Contains(text, workflow) || strings.Contains(text, bootReadsWorkflowFile(workflow)) {
+			return true
+		}
+	}
+	return false
 }

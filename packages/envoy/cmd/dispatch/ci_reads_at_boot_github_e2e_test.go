@@ -70,6 +70,16 @@ const bootReadsSuiteZ int64 = 61000
 const bootReadsWorkflowZ int64 = 62000
 const bootReadsRunR0 int64 = 63000
 
+const bootReadsCIResultsPath = ".github/workflows/ci-results.yaml"
+const bootReadsCIResultsPushPath = ".github/workflows/ci-results-push.yaml"
+const bootReadsCIResultsFile = "ci-results.yaml"
+const bootReadsCIResultsRunID int64 = 62008
+const bootReadsCIResultsSuite int64 = 61008
+
+var bootReadsCIResultsHead = strings.Repeat("d4", 20)
+
+const bootReadsMergeBotWorkflow = "ci.yaml"
+
 const bootReadsNameR1 = "build"
 const bootReadsNameR2 = "unit"
 const bootReadsNameR3 = "docs"
@@ -759,6 +769,19 @@ func bootReadsWorkflowRunObject(head string, id, suite int64, attempt int, concl
 	run["event"], run["path"], run["status"], run["conclusion"] = "pull_request", ".github/workflows/ci.yaml", "completed", conclusion
 	run["run_started_at"], run["updated_at"] = bootReadsGitHubTime(startedAt), bootReadsGitHubTime(updatedAt)
 	return run
+}
+
+func bootReadsCIResultsWebhook(base time.Time) map[string]any {
+	run := map[string]any{"id": bootReadsCIResultsRunID, "name": "CI results", "run_attempt": 1, "check_suite_id": bootReadsCIResultsSuite}
+	run["head_sha"], run["head_branch"], run["event"], run["path"] = bootReadsCIResultsHead, "main", "schedule", bootReadsCIResultsPath
+	run["status"], run["conclusion"] = "completed", "success"
+	run["run_started_at"], run["updated_at"] = bootReadsGitHubTime(base), bootReadsGitHubTime(base.Add(4*time.Minute))
+	run["pull_requests"], run["head_repository"], run["repository"] = []any{}, bootReadsRepository(), bootReadsRepository()
+	run["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", bootReadsRepo, bootReadsCIResultsRunID)
+	return map[string]any{
+		"action": "completed", "workflow_run": run, "repository": bootReadsRepository(),
+		"installation": map[string]any{"id": bootReadsInstallation}, "sender": map[string]any{"login": "github-actions[bot]", "type": "Bot"},
+	}
 }
 
 func bootReadsTrustedSender() map[string]any {
