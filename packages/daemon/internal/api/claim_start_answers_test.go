@@ -327,31 +327,31 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 			}
 		})
 	}
-	t.Run("Dispatch's report of no unmet blocker ends the wait", func(t *testing.T) {
+	t.Run("Dispatch's report that the issue is eligible ends the wait", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
 		failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		const issue, blocker = "LEGION-209", "LEGION-300"
 		blockedBy(t, h, issue, blocker)
 		records := record.NewStore()
 		s := &server{pool: h.store.Pool(), records: records, dispatchProject: testDispatchProject}
-		readWait := func(want string) {
+		readWait := func(want bool) {
 			t.Helper()
 			_, wait, err := s.restartedIssue(h.ctx, issue, phase.Implementing)
 			if err != nil || wait == nil {
 				t.Fatalf("restartedIssue = %+v, %v; want a slot wait", wait, err)
 			}
-			if got := strings.Join(wait.waitsOn, ","); got != want {
-				t.Fatalf("restartedIssue waits on %q, want %q", got, want)
+			if wait.blocked != want {
+				t.Fatalf("restartedIssue waits on Dispatch's blockers %t, want %t", wait.blocked, want)
 			}
 		}
-		readWait(blocker)
+		readWait(true)
 		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: testDispatchProject, Seq: 2,
 				Eligible: record.Carry(true)})
 		}); err != nil {
 			t.Fatal(err)
 		}
-		readWait("")
+		readWait(false)
 	})
 }
 
