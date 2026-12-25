@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load(":inputs.bzl", "registry_test_files")
 
-# gazelle:exclude declared_maps_test.go
-# gazelle:exclude report_test.go
+MAP_TESTS = [
+    "TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase",
+    "TestRegistryMoves",
+    "TestRegistryMovesWithNoBase",
+]
 
 registry_test_files(
     name = "test_files",
@@ -17,9 +20,15 @@ go_test(
     name = "registry_test",
     size = "small",  # keep
     srcs = [
+        "declared_maps_test.go",
         "declared_test.go",
         "registry_test.go",
+        "report_test.go",
     ],
+    args = [
+        "-test.run",
+        anchored(MAP_TESTS),
+    ],  # keep
     data = [
         "//bazel/tools:go",
         "//bazel/tools:go_stdlib_trimpath_cache",
@@ -44,18 +53,18 @@ go_test(
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
     ],
 )
 
 # keep
-go_test(
+go_test_part(
     name = "registry_fixtures_test",
-    size = "small",
-    srcs = [
-        "declared_maps_test.go",
-        "declared_test.go",
-        "report_test.go",
+    of = "registry_test",
+    args = [
+        "-test.skip",
+        anchored(MAP_TESTS),
     ],
     data = [
         "//bazel/tools:go",
@@ -75,12 +84,4 @@ go_test(
         "LEGION_REGISTRY_GO_STDLIB": "$(rlocationpath //bazel/tools:go_stdlib_trimpath_cache)",
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
     },
-    deps = [
-        "//packages/envoy/testwait",
-        "//tools/moves/internal/check",
-        "//tools/moves/internal/gitx",
-        "//tools/moves/internal/manifest",
-        "//tools/moves/internal/refuse",
-        "//tools/moves/internal/testrepo",
-    ],
 )

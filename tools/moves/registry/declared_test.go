@@ -32,7 +32,7 @@ const main = "origin/main"
 var processDir string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "registry-test-")
+	dir, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "registry-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -159,6 +159,7 @@ func compareDeclared(ctx context.Context, logf func(string, ...any), r *gitx.Rep
 
 func unreadGoSources(ctx context.Context, logf func(string, ...any), r *gitx.Repo, m manifest.Loaded) (problem, err error) {
 	start := time.Now()
+	problems := []error{overlaidCommands(m)}
 	entries, err := r.LsTree(ctx, m.Registry)
 	if err != nil {
 		return nil, err
@@ -177,12 +178,6 @@ func unreadGoSources(ctx context.Context, logf func(string, ...any), r *gitx.Rep
 			irregular = append(irregular, e.Path+" (a submodule)")
 		default:
 			irregular = append(irregular, e.Path+" (mode "+e.Mode+")")
-		}
-	}
-	var overlays []string
-	for _, argv := range [][]string{m.Splitter, m.Joiner} {
-		if overlaid(argv) {
-			overlays = append(overlays, strings.Join(argv, " "))
 		}
 	}
 	sources, err := r.Blobs(ctx, oids)
@@ -210,13 +205,9 @@ func unreadGoSources(ctx context.Context, logf func(string, ...any), r *gitx.Rep
 		}
 	}
 	logf("scanned map %s's %d Go files for imports in %s", m.ID, len(goFiles), time.Since(start).Round(time.Microsecond))
-	var problems []error
 	if len(irregular) > 0 {
 		problems = append(problems, fmt.Errorf("map %s's registry directory holds entries that are not regular files (%s): the registry test reads the imports of regular files alone, "+
 			"and go would compile what a symbolic link names, so a map's registry directory holds regular files only", m.ID, strings.Join(irregular, ", ")))
-	}
-	if len(overlays) > 0 {
-		problems = append(problems, fmt.Errorf("map %s runs go with -overlay (%s): go would compile the overlay's files, whose imports the registry test does not read", m.ID, strings.Join(overlays, "; ")))
 	}
 	if len(imports) > 0 {
 		problems = append(problems, fmt.Errorf("map %s imports %s, outside the standard library: the registry test runs a map's Go splitter and joiner offline, "+
@@ -228,35 +219,20 @@ func unreadGoSources(ctx context.Context, logf func(string, ...any), r *gitx.Rep
 	return errors.Join(problems...), nil
 }
 
-var goBoolFlags = map[string]bool{"a": true, "asan": true, "buildvcs": true, "cover": true, "json": true, "linkshared": true,
-	"modcacherw": true, "msan": true, "n": true, "race": true, "trimpath": true, "v": true, "work": true, "x": true}
-
-func overlaid(argv []string) bool {
-	if len(argv) == 0 || filepath.Base(argv[0]) != "go" {
-		return false
-	}
-	command := false
-	for i := 1; i < len(argv); i++ {
-		arg := argv[i]
-		if arg == "--" {
-			return false
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			if command {
-				return false
-			}
-			command = true
-			continue
-		}
-		name, _, valued := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		if name == "overlay" {
-			return true
-		}
-		if !valued && !goBoolFlags[name] {
-			i++
+func overlaidCommands(m manifest.Loaded) error {
+	var overlaid []string
+	for _, argv := range [][]string{m.Splitter, m.Joiner} {
+		if len(argv) > 0 && filepath.Base(argv[0]) == "go" && slices.ContainsFunc(argv[1:], func(arg string) bool {
+			name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+			return strings.HasPrefix(arg, "-") && name == "overlay"
+		}) {
+			overlaid = append(overlaid, strings.Join(argv, " "))
 		}
 	}
-	return false
+	if len(overlaid) == 0 {
+		return nil
+	}
+	return fmt.Errorf("map %s runs go with -overlay (%s): go would compile the overlay's files, whose imports the registry test does not read", m.ID, strings.Join(overlaid, "; "))
 }
 
 func setupMoveTools(t *testing.T, modules string) {

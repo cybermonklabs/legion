@@ -279,7 +279,6 @@ func main() {
 		files            map[string]string
 		setup            func(t *testing.T, registry string)
 		want             []string
-		unwanted         string
 	}{
 		{name: `cgo's "C" in a file that CGO_ENABLED=0 leaves out`, splitter: run("split.go", "helper.go"),
 			files: map[string]string{"split.go": split, "helper.go": cgo},
@@ -326,10 +325,12 @@ func main() {
 		{name: "go commands with -overlay", splitter: run("-overlay=overlay.json", "split.go"), joiner: run("-C", "sub", "--overlay", "overlay.json", "join.go"),
 			files: map[string]string{"split.go": split, "overlay.json": "{\"Replace\": {\"split.go\": \"helper.txt\"}}\n"},
 			want:  []string{"runs go with -overlay (go run -overlay=overlay.json split.go; go run -C sub --overlay overlay.json join.go)"}},
-		{name: "an -overlay argument of the program", splitter: run("split.go", "-overlay=an-argument"),
-			files:    map[string]string{"split.go": semver},
-			want:     []string{"imports golang.org/x/mod/semver (split.go:6:2), outside", alone},
-			unwanted: "runs go with -overlay"},
+		{name: "go -- run with -overlay", splitter: []string{"go", "--", "run", "-overlay=o.json", "split.go"},
+			files: map[string]string{"split.go": split, "o.json": "{\"Replace\": {\"split.go\": \"helper.txt\"}}\n"},
+			want:  []string{"runs go with -overlay (go -- run -overlay=o.json split.go)"}},
+		{name: "go test with -overlay", splitter: []string{"go", "test", "-short", "-overlay=o.json", "."},
+			files: map[string]string{"split.go": split, "o.json": "{\"Replace\": {\"split.go\": \"helper.txt\"}}\n"},
+			want:  []string{"runs go with -overlay (go test -short -overlay=o.json .)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := testrepo.Init(t, map[string]string{"docs/guide.md": "# The guide.\nentry alpha\n"})
@@ -351,9 +352,6 @@ func main() {
 				if !strings.Contains(problem, want) {
 					t.Errorf("the problem\n%s\nholds no %q: it names what the test cannot read", problem, want)
 				}
-			}
-			if tc.unwanted != "" && strings.Contains(problem, tc.unwanted) {
-				t.Errorf("the problem\n%s\nholds %q", problem, tc.unwanted)
 			}
 			for _, ran := range []string{"applied to", "module lookup disabled", "no required module", "cannot find module"} {
 				if strings.Contains(problem, ran) {

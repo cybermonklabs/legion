@@ -695,7 +695,8 @@ The test runs each added map's `splitter` and `joiner` as the carry runs them, a
 It runs them offline, with the standard library alone, so a map's programs import the standard library only.
 Before it runs a map, the test reads the imports of every `.go` file in the map's registry directory, and it refuses the map for any other import (cgo's `"C"`, a module, or a vendored or locally replaced dependency), naming each such import with its file and line.
 It refuses a map with a `.go` file that does not parse too, naming the parse error.
-It also refuses a map whose registry directory holds an entry that is not a regular file (a symbolic link or a submodule), naming its path, and a map whose `splitter` or `joiner` runs `go` with `-overlay`, naming the command, since go would then compile files whose imports the test does not read.
+It also refuses a map whose registry directory holds an entry that is not a regular file (a symbolic link or a submodule), naming its path, and a map whose `splitter` or `joiner` is a `go` command with an `-overlay` flag anywhere in it, naming the command, since go would then compile files whose imports the test does not read.
+The test reads `-overlay` only where the command's program is `go`: a command that runs go through another program, such as `env GOFLAGS=-overlay=o.json go run split.go` or `sh -c`, is not read.
 It runs none of a refused map's commands.
 Before any map runs, the test checks with `go list` that every public standard-library package loads and that the seeded `GOCACHE` serves it and its dependencies, and otherwise fails, naming the first package that does not load or is stale and why, since each `go run` would then fail or compile the standard library.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
