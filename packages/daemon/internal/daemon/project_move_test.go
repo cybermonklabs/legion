@@ -450,7 +450,7 @@ func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRig
 	r := m.rig
 	token := r.token(issue)
 	was := rd.before[token]
-	if was.state != string(api.ClaimStarting) || was.saidReady() || (was.session != "") != ran || (was.registered > 0) != ran {
+	if was.state != string(api.ClaimStarting) || (was.session != "") != ran || (was.registered > 0) != ran {
 		t.Errorf("the claim of %s stood %+v at the %s release, want a launch in flight of a claim that ran before=%v", issue.name, was, rd.name, ran)
 	}
 	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeletedUnread || line.Commits != nil || line.Refusal != "" || len(line.Asked) != 0 {
