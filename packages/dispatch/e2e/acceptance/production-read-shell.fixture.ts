@@ -78,6 +78,7 @@ export function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "production-read-commands-"));
   const roles: string[] = [];
   let holder = "ses_fixture_current";
+  let roleLookupCost = 0;
   const envoy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -91,6 +92,7 @@ export function fixture() {
       ) {
         return Response.json({ error: "wrong fixture role request" }, { status: 403 });
       }
+      if (roleLookupCost > 0) put("clock", String(Number(file("clock")) + roleLookupCost));
       return Response.json({
         role: controller.role,
         holder,
@@ -146,7 +148,18 @@ exec "$FIXTURE_BUN" --no-env-file --preload "$FIXTURE_CLOCK" "$@"`,
   };
   const start = (command: "request" | "wait", args: string[] = [], override: Env = {}) => {
     put("clock", override.FIXTURE_CLOCK_START_AT ?? "0");
-    return Bun.spawn(["bash", src(`production-read-${command}.sh`), ...args], {
+    const reader = ["bash", src(`production-read-${command}.sh`), ...args];
+    const argv =
+      override.FIXTURE_LIMIT_FILE_SIZE === "1"
+        ? [
+            "bash",
+            "-c",
+            'trap "" XFSZ; ulimit -f 4 || exit 99; exec "$@"',
+            "fixture-limit",
+            ...reader,
+          ]
+        : reader;
+    return Bun.spawn(argv, {
       env: { ...env, ...override },
       stdin: override.FIXTURE_PAUSE_WAIT === "1" ? "pipe" : "ignore",
       stdout: "pipe",
@@ -162,6 +175,9 @@ exec "$FIXTURE_BUN" --no-env-file --preload "$FIXTURE_CLOCK" "$@"`,
     start,
     setHolder(id: string) {
       holder = id;
+    },
+    setRoleLookupCost(ms: number) {
+      roleLookupCost = ms;
     },
     calls(): ChildCall[] {
       return existsSync(join(directory, "calls.jsonl"))

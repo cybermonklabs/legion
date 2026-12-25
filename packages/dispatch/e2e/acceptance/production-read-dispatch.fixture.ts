@@ -71,7 +71,7 @@ switch (command) {
       console.log(`document "${slug}" not found by slug`);
       process.exit(1);
     }
-    const raw = response.psqlStatus === 0 ? "fixture stdout bytes\n" : "";
+    const raw = response.psqlStatus === 0 ? (response.stdout ?? "fixture stdout bytes\n") : "";
     const body = JSON.stringify({
       schema: 1,
       runId: "2ec1e6fd-e4e7-49cf-acbd-46a33fcd3c2d",

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, open, rename, writeFile } from "node:fs/promises";
+import { link, lstat, open, rename, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   handedConfigFile,
@@ -626,26 +626,46 @@ async function saveCaptured(
   attempt: number
 ) {
   const receipt = readReceipt(captured.receipt, request, attempt);
-  await saveCapturedFile(join(directory, `${outputSlug}.stdout`), captured.raw);
+  const repair = captured.artifactSha256 !== null;
+  await saveCapturedFile(join(directory, `${outputSlug}.stdout`), captured.raw, repair);
   await saveCapturedFile(
     join(directory, `${outputSlug}.receipt.json`),
     Buffer.from(
       `${JSON.stringify({ attempt, receipt, artifactSha256: captured.artifactSha256 }, null, 2)}\n`
-    )
+    ),
+    repair
   );
   return receipt;
 }
 
-async function saveCapturedFile(path: string, bytes: Buffer) {
+async function saveCapturedFile(path: string, bytes: Buffer, repair: boolean) {
+  const saved = await readPrivateFile(path, bytes.length).catch(() => undefined);
+  if (saved?.equals(bytes)) return;
+
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  const file = await open(temporary, "wx", 0o600);
   try {
-    await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+    try {
+      await file.writeFile(bytes);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    if (repair) {
+      await rename(temporary, path);
+    } else {
+      try {
+        await link(temporary, path);
+      } catch (error) {
+        if (!record(error) || error.code !== "EEXIST") throw error;
+        const existing = await readPrivateFile(path, bytes.length).catch(() => undefined);
+        requireEvidence(existing?.equals(bytes), "the saved test result differs from the new read");
+      }
+      await unlink(temporary);
+    }
   } catch (error) {
-    if (!record(error) || error.code !== "EEXIST") throw error;
-    const saved = await readPrivateFile(path);
-    requireEvidence(
-      saved.equals(bytes),
-      "the saved controller answer differs from the verified receipt"
-    );
+    await unlink(temporary).catch(() => undefined);
+    throw error;
   }
 }
 

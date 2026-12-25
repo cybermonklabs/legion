@@ -71,6 +71,7 @@ The reader persists each attempt's number, publication and delivery status, veri
 The last receipt lookup and the send are separate operations: a receipt that appears after the lookup still answers the same attempt. Start a new private directory when switching from an older driver with a different saved state format.
 
 The request and receipt bind the SHA-256 of the whole SQL file. Only the two run documents are queried.
+The production reader syncs each result file before renaming it into place. If saving fails, run command 3 again. It replaces any local copy that does not match the same verified controller receipt. A fresh test-stack read cannot replace an existing result.
 The export reads a checkpoint's position, never its contents.
 The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.
 It must end at the run's last acknowledged write, with no extra versions.

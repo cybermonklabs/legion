@@ -404,6 +404,46 @@ test("reader bypasses the production profile in test and staging modes", async (
   }
 });
 
+test("a fresh test-stack read cannot replace a saved result", async () => {
+  const f = fixture();
+  try {
+    const origin = "http://127.0.0.1:12345";
+    const local = {
+      DISPATCH_CHECK_MODE: "test",
+      DISPATCH_URL: origin,
+      DISPATCH_CHECK_DATABASE_URL: "postgres://127.0.0.1:5432/fixture",
+    };
+    f.put("scenario.json", JSON.stringify({ ...JSON.parse(scenario), mode: "test", origin }));
+    const output = "original test-stack stdout\n";
+    writeFileSync(
+      join(f.directory, "psql"),
+      `#!/bin/sh\n[ "\${FIXTURE_PSQL_FAIL:-}" != 1 ] || exit 2\nprintf "%s" "$FIXTURE_PSQL_OUTPUT"\n`,
+      { mode: 0o700 }
+    );
+    const requested = await f.run("request", [], local);
+    expect(requested.status, requested.stderr).toBe(0);
+    const stdout = `${requested.stdout}.stdout`;
+    const receipt = `${requested.stdout}.receipt.json`;
+    const captured = await f.run("wait", [requested.stdout], {
+      ...local,
+      FIXTURE_PSQL_OUTPUT: output,
+    });
+    expect(captured.status, captured.stderr).toBe(0);
+    expect(f.file(stdout)).toBe(output);
+    const saved = f.file(receipt);
+    expect(JSON.parse(saved).receipt.psqlStatus).toBe(0);
+    const failed = await f.run("wait", [requested.stdout], {
+      ...local,
+      FIXTURE_PSQL_FAIL: "1",
+    });
+    expect(failed.status, failed.stderr).toBe(3);
+    expect(f.file(stdout)).toBe(output);
+    expect(f.file(receipt)).toBe(saved);
+  } finally {
+    f.close();
+  }
+});
+
 test("a role lookup refusal does not print the private role or publish the request", async () => {
   const f = fixture();
   try {
@@ -858,5 +898,80 @@ for (const arrival of [
     },
   ]);
 }
+
+protocol.push([
+  "collect a receipt that arrives during controller resolution",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const unanswered = await f.run("wait", [requested.stdout], emptyPolls);
+      expect(unanswered).toMatchObject({
+        status: 3,
+        elapsed: 900_000,
+        stderr: "UNKNOWN: the controller did not answer",
+      });
+      const callsBefore = f.calls().length;
+      const rolesBefore = f.roles.length;
+      f.setRoleLookupCost(5_000);
+      const collected = await f.run("request", ["--resend"], {
+        FIXTURE_CLOCK_START_AT: "900000",
+        FIXTURE_RECEIPTS: '{"1":{"psqlStatus":0,"retry":null,"availableAt":903000}}',
+      });
+      expect(collected).toMatchObject({ status: 0, stdout: requested.stdout });
+      expect(f.roles).toHaveLength(rolesBefore + 1);
+      expect(
+        f
+          .calls()
+          .slice(callsBefore)
+          .map(({ command, at }) => ({ command, at }))
+      ).toEqual([
+        { command: "doc-read", at: 900_000 },
+        { command: "doc-read", at: 905_000 },
+      ]);
+      expect(sentSessions(f.calls())).toHaveLength(1);
+      expect(f.file(`${requested.stdout}.stdout`)).toBe("fixture stdout bytes\n");
+    } finally {
+      f.close();
+    }
+  },
+]);
+
+protocol.push([
+  "recover the verified result after a 4096-byte file size limit",
+  async () => {
+    const f = fixture();
+    try {
+      const requested = await f.run("request");
+      expect(requested.status, requested.stderr).toBe(0);
+      const name = requested.stdout;
+      const output = "0123456789".repeat(3_600);
+      const reply = {
+        FIXTURE_RECEIPTS: JSON.stringify({ 1: { psqlStatus: 0, retry: null, stdout: output } }),
+      };
+      const limited = await f.run("wait", [name], { ...reply, FIXTURE_LIMIT_FILE_SIZE: "1" });
+      expect(limited.status, limited.stderr).toBe(3);
+      const outputPath = join(f.directory, `${name}.stdout`);
+      const exposedPartial = existsSync(outputPath);
+      expect(existsSync(join(f.directory, `${name}.receipt.json`))).toBe(false);
+      if (!exposedPartial) f.put(`${name}.stdout`, output.slice(0, 4_096));
+      expect(f.file(`${name}.stdout`)).toBe(output.slice(0, 4_096));
+      const recovered = await f.run("wait", [name], reply);
+      expect(recovered.status, recovered.stderr).toBe(0);
+      expect(exposedPartial).toBe(false);
+      const full = readFileSync(outputPath);
+      expect(full.equals(Buffer.from(output))).toBe(true);
+      expect(JSON.parse(f.file(`${name}.receipt.json`)).receipt).toMatchObject({
+        stdoutBytes: full.length,
+        stdoutSha256: digest(full),
+      });
+      expect(sentSessions(f.calls())).toHaveLength(1);
+      expect(f.calls().filter(({ command }) => command === "artifact")).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  },
+]);
 
 test.each(protocol)("reader protocol: %s", async (_name, drive) => drive(), 45_000);
