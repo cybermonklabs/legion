@@ -2550,17 +2550,18 @@ the list holds (`github-app-by-name`), and a profile named as one of a GitHub Ap
 [access words](#github-app-access-words) (`name-is-access-word`, which the name alone decides, so
 the check refuses it without the list too); the load refuses these two for the profile's name
 before it reads the profile's source, so the check reports one of them alone for that profile,
-whatever its source and kind. It refuses the name, namespace and word rules of the load the same
-way, in the load's words: a secret in another person's namespace (`namespace-owner-mismatch`), or
-a secret of no person's (`shared`, a service or a `group:`) in a namespace the file does not
+whatever its source and kind. It refuses the owner, name, namespace and word rules of the load the
+same way, in the load's words: a secret with no `owner` tag (`owner-tag-missing`), a secret in
+another person's namespace (`namespace-owner-mismatch`), or a secret of no person's (`shared`, a
+service or a `group:`) in a namespace the file does not
 declare (`namespace-undeclared`), a secret named as an access word (`name-is-access-word`), a
 dotted secret whose first label is not the kind its `proxy` tag names (`name-kind-mismatch`), and
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
 `namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
 for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
-the load names the narrowed rule alone. It reads a secret's owner from
-its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
-it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
+the load names the narrowed rule alone. It reads a secret's owner from its `owner` tag through the
+load's own reader, and reads an owner that is neither a person, `shared` nor a group as a service,
+which it cannot list. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still
 stands in it, exits 1 and names that secret. It exits 1 when a name behind the proxy under the old
 file is behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a

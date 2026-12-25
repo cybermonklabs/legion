@@ -368,8 +368,10 @@ func sourcelessRefusal(profile *Profile, set *Set, uppercaseOff bool) Refusal {
 // serve one person's source in another's namespace. The load holds each profile to it after its
 // source and its name are found servable and before its blocks (serve), and `envoy-broker profiles
 // check` holds each profile to it under its source as Profiles.SecretOfTags reads the store's
-// tags, which leave a secret with no owner tag no owner: such a source takes no rule here, as no
-// secret the load serves lacks one.
+// tags. Both refuse a source with no owner tag before this rule (ownerTag), so the one source
+// here with no owner is one whose owner tag is empty: the load refuses it
+// (ReasonOwnerTagMalformed), and the check, which lists no registered service, does not. Such a
+// source takes no rule here.
 func (p Profiles) NamespaceFault(profile *Profile, source Secret) ProfileFault {
 	if source.Owner == "" {
 		return ProfileFault{}
@@ -658,7 +660,7 @@ func (p Profiles) aliasFault(profile *Profile, source *Secret) string {
 		return ""
 	case source.Type() != TypeSlackLogin && source.Type() != TypeGoogleLogin:
 		return fmt.Sprintf("a login alias's source is a %s or %s secret, and %s is a %s secret", TypeSlackLogin, TypeGoogleLogin, profile.Source, kindOf(source.Type()))
-	case source.ownership != ownerPerson:
+	case source.ownership != ownerPerson || !ValidPersonOwner(source.Owner):
 		return fmt.Sprintf("a login alias's source is a login a person owns, and no person owns %s", profile.Source)
 	case source.Proxy != "" || source.ProxyNarrowed:
 		return fmt.Sprintf("a login alias is served directly, and its source %s is behind the proxy", profile.Source)

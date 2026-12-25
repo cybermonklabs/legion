@@ -3,6 +3,10 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestProfilesCheckHoldsALoginAliasAsTheLoadDoes: `profiles check --secrets-json` reads a login
@@ -37,6 +41,32 @@ func TestProfilesCheckHoldsALoginAliasAsTheLoadDoes(t *testing.T) {
 			}
 			if refused := strings.Contains(stderr, `profile "OWNER_ALIAS": profile-block-mismatch`); refused != (c.code == 1) {
 				t.Fatalf("profiles check of an alias of %s wrote stderr %q; want a profile-block-mismatch refusal of OWNER_ALIAS: %t", c.source, stderr, c.code == 1)
+			}
+		})
+	}
+}
+
+// TestProfilesCheckRefusesAnAliasOfAnOwnerlessLoginAsTheLoadDoes: the policy load refuses a login
+// whose store entry carries no owner tag (owner-tag-missing), and so refuses each alias of it
+// (profile-source-missing). `profiles check --secrets-json` reads the owner tag as the load reads
+// it, so it refuses the alias with the load's reason and detail (loadRow), and it refuses the
+// source for owner-tag-missing. The control, the same login with its owner tag, passes both.
+func TestProfilesCheckRefusesAnAliasOfAnOwnerlessLoginAsTheLoadDoes(t *testing.T) {
+	t.Parallel()
+	const file = `{"profiles": [{"name": "OWNER_LOGIN", "source": "LOGIN", "loginAlias": true}]}`
+	for _, secretType := range []string{policy.TypeSlackLogin, policy.TypeGoogleLogin} {
+		t.Run(secretType, func(t *testing.T) {
+			t.Parallel()
+			login := func() memory.Secret {
+				return policytest.TypeSecret("LOGIN", faultOwner, policy.TierAgent, secretType, policytest.TypeValue(secretType))
+			}
+			loadRow{file: file, store: []memory.Secret{login()}}.holds(t)
+			ownerless := login()
+			delete(ownerless.Tags, policy.TagOwner)
+			loadRow{file: file, store: []memory.Secret{ownerless}, profile: "OWNER_LOGIN", reason: policy.ReasonProfileSourceMissing}.holds(t)
+			if code, _, stderr := runCheck(t, profilesFile(t, file), "--secrets-json", gcloudList(t, []memory.Secret{ownerless})); code != 1 ||
+				!strings.Contains(stderr, `secret "LOGIN": `+policy.ReasonOwnerTagMissing+"\n") {
+				t.Fatalf("the check of an ownerless login = exit %d, stderr %q; want exit 1 refusing the secret %s", code, stderr, policy.ReasonOwnerTagMissing)
 			}
 		})
 	}
