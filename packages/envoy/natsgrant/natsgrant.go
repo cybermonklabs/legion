@@ -124,8 +124,6 @@ func Listener(machineID string) Permissions {
 	return grant
 }
 
-// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
-// on: a host's sessions share Host's user and list no consumer.
 const migrationNames = bus.StreamConsumerNamesSubject
 
 func ListenerHost(machineID string) Permissions {
