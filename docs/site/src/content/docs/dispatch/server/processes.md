@@ -60,6 +60,9 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
 
+- <a id="github-proxy-memory"></a>Each process keeps the GitHub proxy's memory to itself, so two processes can answer one read differently for a while.
+  [`responseCache.fetchResponse`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/githubapi/cache.go) decides which kept answer that process can serve.
+
 - The keyword fill (`textversions.Run`) is a held duty: one process holds `search-text-versions-fill` for as long as it serves, and every other process stands by for it.
   Before each batch, the fill pauses while the answer reads that its own process serves are slow (`sessionanswers.Pause`), so the fill must stay on that process rather than move between processes from pass to pass, as a lease taken for each pass would let it.
 
@@ -148,7 +151,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Routes.**
   A route is added freely.
-  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`), and it answers a known path asked with a method it does not serve the same way (see `internal/dispatch/routes` package documentation).
+  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`).
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.

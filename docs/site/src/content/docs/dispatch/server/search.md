@@ -6,7 +6,7 @@ title: Search
 A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`:
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
-Only `OR` in capitals is an operator, so `or` is a word, which the english configuration drops as a stop word, as a web search does, and an address, a host or a path that begins with it (`or@theorem.dev`, `or.example.com`, `or/x`) stays one word.
+`OR` is an operator only in capitals, so `or` is a word, which the english configuration drops as a stop word, as a web search does, and an address, a host or a path that begins with it (`or@example.com`, `or.example.com`, `or/x`) stays one word.
 `websearch_to_tsquery` reads an `or` in any case as `OR`, so without that rule a question in a sentence (`in a day or two`, `a layer on top of it or something`) would ask for either half of it; an `or` inside a quoted phrase stays the phrase's own word.
 `websearch_to_tsquery` requires every word written beside an operator, so a question that quotes a phrase no item holds, or one whose `-word` stands beside a word no item holds, matches nothing at all.
 Where a question's conditions leave out every item its narrowing and visibility keep, a search of the present reads the question's words again as plain words, since pasted text writes dashes that are no exclusion (a list's bullets, a command's flags).
@@ -131,7 +131,10 @@ A model change on Azure takes a new deployment name, since the embedder's identi
 ### Ranking and paging
 
 A search at a past time weighs each leg's own score onto one scale — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity ([`searchKeywordWeight` 1, `searchMeaningWeight` 0.4](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go)) — and divides the sum by 61 (`searchFusionK` + 1), so that a sum of 1 scores 1/61, what reciprocal rank fusion gives the first row of a list, the scale `rank` is published on; a row both legs find scores the sum of both, which is above what either leg alone gives it.
-At the present, an issue that is a hit stands above the best of its own documents that are hits, by at least a hair (`searchIssueAboveItsDocument`): its text holds its spec's, so the two match the same words, and BM25 can weigh the longer issue text below its document.
+In a search of the present, an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher.
+Its search text includes its spec, and BM25 can rank the longer issue text below the spec document.
+A query with a phrase, an exclusion or `OR` adds no issue that is not itself a hit, even with [`DISPATCH_SEARCH_ADDED_ISSUES`](/legion/dispatch/reference/configuration/) on or after broadening.
+Testing those conditions would read the issue's search vector, where adding an issue otherwise reads only the owner fields its document's row already carries.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 Of the forms a person writes an issue key in (`searchKeyForms`), only `INFRA-1042` and `infra-1042` match an issue's own vector, which holds its key as two adjacent lexemes, its project and the hyphen with the number (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
 `number_project` is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.

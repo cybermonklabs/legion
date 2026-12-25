@@ -16,7 +16,8 @@ That `ALTER TABLE` waits for ACCESS EXCLUSIVE on the table, so a session that ho
 `/healthz` reports `schema_version` as the highest applied version from `readSchemaVersion` (`max(version)`), not proof that every lower version has applied.
 
 Where `DISPATCH_MIGRATION_BASE` or `DISPATCH_MIGRATION_HEAD` names a commit, `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) reads that commit's migrations from git (`gitfs.Read`).
-In a partial clone, such as CI's checkout, git fetches each missing blob with a request of its own when a read reaches it, so `gitfs.Read` first runs `git diff-tree --stat` from the empty tree to the directory, which makes git fetch every missing blob of that directory in one batch.
+In a partial clone, such as CI's checkout, git fetches each missing blob with a request of its own when a read reaches it.
+`gitfs.Read` uses `git diff-tree -r --stat` from the empty tree to the directory to fetch its missing blobs in one batch before `gitblob.Read` reads them.
 It runs the plumbing `git diff-tree` because, unlike the porcelain `git diff`, it reads no `diff.orderFile`, a setting that fails a diff when git cannot read its file.
 A pull request after which that test's seed leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
 The entry identifies the constraint, trigger or unsupported column type it handles.

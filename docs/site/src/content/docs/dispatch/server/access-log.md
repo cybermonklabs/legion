@@ -28,5 +28,5 @@ Each line's `db_ms` is charged to its caller (a person, a session, a token by it
 
 ## Handler error lines
 
-Handler error lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
+The handler, caller-lookup and restricted-member lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
 Use a handler error line's route and time to find the request's access-log line and its caller, path, status and duration.

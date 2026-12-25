@@ -1475,7 +1475,9 @@ A migration whose lock wait times out is tried again after pauses, within a retr
 When something holds the table past that budget, the run fails and names the migration and, where it saw them, the lock and its holders; end the holder, or let it finish, and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 The holders a migration's lock timeout names come from `pg_stat_activity`, which lists no prepared transaction, so a prepared transaction that holds the lock goes unnamed.
-A lock watch reads what a migration's statement waits for and then cancels that wait, so a lock granted between the two can let the cancel stop the statement's work instead; a transactional migration then rolls back.
+A lock watch reads what a migration's statement waits for and then cancels that wait, so a lock granted between the final recheck and the cancel can let the cancel stop the statement's work or the runner's next statement instead; a transactional migration then rolls back.
+The watch compares PostgreSQL's `statement_timestamp()`, `backend_start` and `waitstart`, which are wall-clock times, so it assumes the server's clock never steps back: a backward step can make a later wait look older and expose it to cancellation.
+After the retry-budget cut, a slow connection dial can delay the cancellation until it connects, fails or the watch stops.
 
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.

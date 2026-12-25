@@ -23,8 +23,9 @@ Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that 
 Never use the sessions database or a production database.
 Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
 
-Every answer Dispatch gives before it has read a request's body - `KEY_INVALID`, the closed-issue upload refusal, `LOGIN_CHANGED`, a refused path parameter, a refusal before decoding - is written only once the rest of the body has been read and discarded, never spooled, up to the route's limit.
+For a request not waiting for `100 Continue`, an answer Dispatch gives before reading its body waits until the rest of the body has been read and discarded, never spooled, up to the route's limit.
 A browser that sends a whole upload before it reads the answer (WebKit, Firefox) would otherwise meet the connection's close as a reset and never see the answer.
+A client that sends `Expect: 100-continue` waits for permission before sending its body, so an early answer must leave that body unread.
 
 A `403 ISSUE_CREATE_SCOPE_REQUIRED` wrote nothing, and the grant it lacked can be turned on while the key is kept, so a repeat under the same key creates the issue once the credential or the project's outage grant allows it.
 `503 CHECK_STATES_UNSETTLED` is stored by the keyed layer (`storedAnswer` in `api/request_keys.go`), for a release whose `test` handoff waits for its issue's check states.

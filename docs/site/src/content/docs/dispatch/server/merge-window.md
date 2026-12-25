@@ -29,7 +29,6 @@ A stack's chain of base branches steps onto no fork's pull request, since a fork
 
 GitHub's events keep the window's state ([`window_apply.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_apply.go)), and the window's repair pass (`WindowReconcile.Repair`) stamps `read_at` with the pass's start only where the delivery durable is bound and holds no window event the window has not applied: its acknowledgement floor has reached the stream's last sequence read at that start, or the stream holds nothing for it, undelivered or unacknowledged.
 The floor moves only on a message the durable's filters take, and the stream carries the agent, Dispatch, Slack and CI subjects they leave out, so one message of another lane after the last window event leaves a caught-up durable below that sequence.
-The repair pass reads each repository's default-branch rules at every pass, since no event the listener's App receives says a ruleset changed.
 After a push to the base, GitHub can answer a pull request's `mergeable` with `UNKNOWN` while it computes the merges, so a complete read that leaves an open pull request with no answer owes another complete read at the next pass, up to three more at that base (`windowUnknownReads`): one measurement on agent-infra read 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to main, and none 78 seconds after it.
 
 A fall of the delivery durable's `NumPending` between two first deliveries by more than the one delivery takes records a gap of the window's events (`intakeDelivery.checkMissed`): only a delivery lowers that count by one and only a stored message raises it, so a larger fall means messages left the stream before their delivery, by a purge, an expiry or a loss.
@@ -49,6 +48,15 @@ GitHub documents a secondary limit of 2,000 GraphQL points a minute and prices a
 On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point, without the approval check's selection.
 The same day it priced the approval check's selection alone on a list page of 100 of that repository's open pull requests: 4 points with two suites and two runs in each, which the read asks (`windowApprovalCheckPage`), 4 with two suites and one run, 3 with one of each and 7 with five of each, against 1 point for the page without the selection.
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
+
+### GitHub readiness observations
+
+GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so the readiness reader keeps the affected facts unread until a read reflects that change.
+
+To roll back the readiness reader, redeploy the previous image.
+Keep the tables and their migration record.
+For a database rollback in a maintenance window, stop all processes that use the reader before running the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql).
+It discards the observations and deletes the migration record in the same transaction so a later release can create the storage again.
 
 ### The `merge-window` check run
 
