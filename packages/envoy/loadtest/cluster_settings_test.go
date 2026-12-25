@@ -47,6 +47,11 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_SESSION_MOVE_CONSUMERS":       "production's stack sets no sessionMoveConsumers, so production renders none",
 	"DISPATCH_CONNECTION_BUDGET":            "production's stack sets no connectionBudget, so production renders none",
 	"DISPATCH_CONNECTION_PROCESSES":         "production's stack sets no connectionBudget, so production renders none",
+	"DISPATCH_DATABASE_GAUGE":               "production's stack sets no databaseGauge, so production renders none",
+	"DISPATCH_INDEX_UPKEEP_TABLES":          "production's stack sets no indexUpkeepTables, so production renders none",
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":   "production's stack sets no meaningGraphBuildMemory, so production renders none",
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":     "production's stack sets no meaningGraphBuildCpus, so production renders none",
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":  "production's stack sets no meaningGraphBuildWorkers, so production renders none",
 	"DISPATCH_ANSWERER":                     retiredAnswererSetting,
 	"DISPATCH_AZURE_CHAT_API_VERSION":       retiredAnswererSetting,
 	"DISPATCH_AZURE_CHAT_DEPLOYMENT":        retiredAnswererSetting,
@@ -660,6 +665,9 @@ const (
 	whyLocal      = "a local harness's setting, which no deployment sets"
 	whyCommandBar = "production's stack names no command bar group; the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
 	whyNewer      = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
+	whyUnread     = "production sets none: infra/gcp's render has no input for it, agentInfra's program names it nowhere, and main's server, which production runs, does not read it"
+	whyUpkeep     = whyUnread + "; the server's default applies in the copy, where the index upkeep it tunes keeps no table and reads no gauge, since the copy renders neither DISPATCH_INDEX_UPKEEP_TABLES nor DISPATCH_DATABASE_GAUGE (copySettingExceptions)"
+	whyPrewarm    = whyUnread + "; the server's default applies in the copy but where a run sets it on every Dispatch Deployment before it serves, with --dispatch-env or a --prewarm step's settings (cluster.sh dispatch_env_set), never in the manifests it renders"
 )
 
 var copyUnrenderedSettings = map[string]unrendered{
@@ -675,6 +683,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":        {"grok-4.7", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":          {"/var/run/secrets/stub-chat/token", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": {"1000000", whyCommandBar},
+	"DISPATCH_DATABASE_GAUGE_FAILING_AGE":          {"", whyUpkeep},
 	"DISPATCH_DECISION_MODEL":                      {"", whyNewer},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"", whyNewer},
 	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"", whyNewer},
@@ -689,12 +698,21 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_GITHUB_READ_REPOSITORY":              {"", whyNewer},
 	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"", whyDefault},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED":             {"", "header identity is for the local stack (stack.sh, results-load.sh), the VM driver (vm/vm.sh) and the tests that start Dispatch so; the copy signs its people in with Google, as production does"},
+	"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY":           {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS":          {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_CPU_BAR":                {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_CYCLE_DEADLINE":         {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_DISK_FACTOR":            {"", whyUpkeep},
+	"DISPATCH_INDEX_UPKEEP_RESTART_WINDOW":         {"", whyUpkeep},
 	"DISPATCH_INSECURE_COOKIE":                     {"", whyDefault},
 	"DISPATCH_LISTEN_FD":                           {"", whyDefault},
 	"DISPATCH_MAX_DOC_CONNECTIONS":                 {"", whyDefault},
 	"DISPATCH_MAX_LIVE_ROOMS":                      {"", whyDefault},
 	"DISPATCH_MEANING_FILL_DUTY":                   {"", whyDefault},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND":   {"", whyDefault},
+	"DISPATCH_MEANING_PREWARM_SCOPE":               {"", whyPrewarm},
+	"DISPATCH_MEANING_PREWARM_SESSIONS":            {"", whyPrewarm},
+	"DISPATCH_MEANING_VECTOR_ARMS":                 {"", whyUnread + "; the server's default, off, applies in the copy but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, prepare and shape; dispatch_env_set), never in the manifests it renders"},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"", whyDefault},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"", whyDefault},
 	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             {"grok-4.7=1000000", "the quota production's stack gives the deployment it answers with (agentInfra's dispatch/Pulumi.prod.yaml:480, azureChatTokensPerMinute), which the copy's card names (copyCommandBarSettings), so the pacer is no kinder than production's"},
@@ -738,6 +756,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_CREATE_STAGED":                      {"", whyTest},
 	"DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE":             {"", whyTest},
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR":                   {"", whyTest},
+	"DISPATCH_TEST_DATABASE_GAUGE_FILE":                {"", whyTest},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":            {"", whyTest},
 	"DISPATCH_TEST_DEFINE_BOUND":                       {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_COMMIT":                    {"", whyTest},
@@ -746,6 +765,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS":               {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS":           {"", whyTest},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":                  {"", whyTest},
+	"DISPATCH_TEST_EMBEDDER_FILE":                      {"", whyTest},
 	"DISPATCH_TEST_EMBEDDER_OFF":                       {"", whyTest},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":                {"", whyTest},
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":         {"", whyTest},
@@ -757,6 +777,12 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER":                {"", whyTest},
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":                 {"", whyTest},
 	"DISPATCH_TEST_HTTP_DRAIN":                         {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_INTERVAL":              {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT":            {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES":             {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT":           {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT":          {"", whyTest},
+	"DISPATCH_TEST_INDEX_UPKEEP_RETIRED":               {"", whyTest},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":               {"", whyTest},
 	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":           {"", whyTest},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":         {"", whyTest},

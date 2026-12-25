@@ -47,9 +47,10 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: api.RunEmbeddingProjectKeyFill":                    "embedding project-key fill",
 	"startStoreLoops: api.RunMeaningVectorsFill":                         "meaning vectors fill",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":       "meaning vector index build",
+	"startStoreLoops: api.RunMeaningVectorPrewarm":                       "meaning vector prewarm",
 	"startStoreLoops: api.RunSearchItemsWorker":                          "search items worker",
 	"startStoreLoops: api.RunFileTextExtractor":                          "file text extractor",
-	"startStoreLoops: api.RunBM25CountsFill":                             "search items fill",
+	"startStoreLoops: api.RunSearchWordCountsFill":                       "search items fill",
 	"startStoreLoops: api.RunPriorityMembersFill":                        "priority members fill",
 	"startStoreLoops: api.RunIssueResolvedFill":                          "issue_resolved fill",
 	"startStoreLoops: api.RunPriorityMembersFieldsFill":                  "priority members fields fill",
@@ -65,6 +66,7 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: documentService.RunCompactionSweep":                "compaction sweep",
 	"startTextTreeFill: texttreefill.Run":                                "display tree fill",
 	"startStoreLoops: hnswfreeze.Worker.Run":                             "HNSW freeze",
+	"startIndexUpkeep: upkeep.Run":                                       "index upkeep",
 	"startStoreLoops: documentService.RunEditNotices":                    "edit notices",
 	"startStoreLoops: documentService.RunBlockIndexReconciliation":       "block index reconciliation",
 	"startStoreLoops: documentService.RunBlockIndexReconciliationOnWake": "block index reconciliation",
@@ -123,7 +125,6 @@ var backgroundDrains = []struct {
 }{
 	{name: "document compaction queue", loop: "compaction sweep", pkg: "internal/dispatch/docs", function: "compactionQueue.run"},
 	{name: "settlement of a written document", loop: "settlement resumption", pkg: "internal/dispatch/docs", function: "Service.scheduleSettle"},
-	{name: "the related check's term statistics rebuild", loop: "term statistics refresh", pkg: "internal/dispatch/api", function: "server.ensureSearchTermStats"},
 }
 
 func inventoryClasses() map[string][]string {
