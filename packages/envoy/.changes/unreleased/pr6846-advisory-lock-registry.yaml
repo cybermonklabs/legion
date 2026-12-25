@@ -78,6 +78,9 @@ body: |-
   server's concurrent write tests with the registry's recorder on and fails on a lock-order cycle
   that the registry does not list, on a listed cycle that no longer occurs, and on an edge against
   the published order.
+  The settlement of a project's document takes the project's copied-asks lock before the
+  document's room lock, as a write of an ask's block does, where it took that lock under the room
+  lock when the document held an ask.
   A take's row-reader failures close its result, retain the first error and finish its surrounding
   timeout restore and any batch it owns, keeping a caller-owned batch's next result aligned where
   pgx permits continuation.

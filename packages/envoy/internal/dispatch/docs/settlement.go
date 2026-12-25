@@ -153,6 +153,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if owner.Removed {
 		return settleOutcome{}
 	}
+	if err := lockProjectCopies(ctx, tx, owner); err != nil {
+		return settle.stoppedShort(err)
+	}
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
 		return settle.stoppedShort(err)
 	}
