@@ -156,7 +156,7 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
           (nodeRow) => (document.activeElement?.closest(nodeRow) ?? null) !== null,
           SELECTORS.nodeRow
         ),
-      { message: "the page opened with the focus on no row of its own", timeout: 0 }
+      { message: "the page opened with the focus on no row of its own" }
     )
     .toBe(true);
 }
