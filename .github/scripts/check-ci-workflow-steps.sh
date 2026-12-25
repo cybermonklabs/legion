@@ -12,6 +12,11 @@ CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
 SAVE = "Save Bazel repository cache on main"
+NATIVE = (
+    "Select Claude Code releases for native coverage",
+    "Set up Bun for native coverage",
+    "Run native Claude Code coverage",
+)
 
 
 def steps(path, job):
@@ -38,7 +43,7 @@ def shared(path, job, own):
     return [step for step in listed if step.get("name") not in own]
 
 
-ci = shared(CI, "ci", {OWN_BASE})
+ci = shared(CI, "ci", {OWN_BASE, *NATIVE})
 main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
 problems = []
 for index in range(max(len(ci), len(main_cache))):
@@ -53,6 +58,6 @@ for index in range(max(len(ci), len(main_cache))):
 if problems:
     for problem in problems:
         print(f"::error::{problem}")
-    sys.exit(f"{MAIN_CACHE}'s main-cache steps must equal {CI}'s ci steps but for {OWN_BASE!r} and {SAVE!r}")
-print(f"{MAIN_CACHE} runs {CI}'s {len(ci)} shared ci steps, plus its own {OWN_BASE!r} and {SAVE!r}")
+    sys.exit(f"{MAIN_CACHE}'s main-cache steps must equal {CI}'s ci steps but for {OWN_BASE!r}, {SAVE!r} and ci's native coverage steps")
+print(f"{MAIN_CACHE} runs {CI}'s {len(ci)} shared ci steps, plus its own {OWN_BASE!r} and {SAVE!r}; ci adds its {len(NATIVE)} native coverage steps")
 PY

@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# > 1 )) || [[ $# == 1 && $1 != --list-added ]]; then
-  printf 'usage: BASE=<base commit> bash %s [--list-added]\n' "$0" >&2
+if (( $# > 1 )) || [[ $# == 1 && $1 != --list ]]; then
+  printf 'usage: BASE=<base commit> bash %s [--list]\n' "$0" >&2
   exit 2
 fi
 
 base=${BASE:?BASE names no commit: set it to the base commit whose coverage list this run compares against}
 cd "$(dirname "$0")/../.."
 list=packages/daemon/internal/claudebridge/coverage-versions.json
+capture_paths=(
+  'packages/daemon/internal/claudebridge/*.go'
+  'packages/daemon/internal/claudelaunch/*.go'
+  .github/scripts/capture-coverage-run.sh
+)
+capture_tests=packages/daemon/internal/claudebridge/capture_coverage_test.go
 test_names=(TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks)
 test_pattern="^($(IFS='|'; echo "${test_names[*]}"))\$"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/capture-coverage.XXXXXX")
@@ -23,9 +29,13 @@ if [[ -n $base_entry ]]; then
 else
   echo '{}' >"$work/base.json"
 fi
-added=$(python3 - "$list" "$work/base.json" <<'PY'
+git diff --name-only --no-renames "$base_commit" -- >"$work/changed"
+selected=$(python3 - "$list" "$work/base.json" "$work/changed" "$capture_tests" "${capture_paths[@]}" <<'PY'
+import fnmatch
 import json
 import sys
+
+listed_path, base_path, changed_path, capture_tests, *capture_paths = sys.argv[1:]
 
 def releases(path):
     with open(path, encoding="utf-8") as f:
@@ -34,15 +44,47 @@ def releases(path):
         raise SystemExit(f"::error file={path}::{path} is not a JSON object of releases")
     return set(listed)
 
-print(" ".join(sorted(releases(sys.argv[1]) - releases(sys.argv[2]))))
+def order(version):
+    try:
+        return tuple(int(part) for part in version.split("."))
+    except ValueError:
+        raise SystemExit(f"::error file={listed_path}::{version!r} in {listed_path} is no dotted release number")
+
+listed = releases(listed_path)
+added = listed - releases(base_path)
+with open(changed_path, encoding="utf-8") as f:
+    changed = [line.rstrip("\n") for line in f if line.strip()]
+
+def in_capture_set(path):
+    if path == capture_tests:
+        return True
+    if path.endswith("_test.go"):
+        return False
+    return any(
+        path.rpartition("/")[0] == pattern.rpartition("/")[0] and fnmatch.fnmatchcase(path, pattern)
+        for pattern in capture_paths
+    )
+
+capture = [path for path in changed if in_capture_set(path)]
+selected = set(added)
+for version in sorted(added, key=order):
+    print(f"Claude Code {version}: this change adds it to {listed_path}", file=sys.stderr)
+if capture and listed:
+    newest = max(listed, key=order)
+    selected.add(newest)
+    print(f"Claude Code {newest}: the newest listed release; this change edits the capture code or its loader: "
+          + " ".join(capture), file=sys.stderr)
+elif capture:
+    print(f"this change edits the capture code or its loader, but {listed_path} lists no release", file=sys.stderr)
+print(" ".join(sorted(selected, key=order)))
 PY
 )
-if [[ ${1:-} == --list-added ]]; then
-  [[ -z $added ]] || printf '%s\n' "$added"
+if [[ ${1:-} == --list ]]; then
+  [[ -z $selected ]] || printf '%s\n' "$selected"
   exit 0
 fi
-if [ -z "$added" ]; then
-  echo "this change adds no release to $list, so no coverage run is due"
+if [ -z "$selected" ]; then
+  echo "this change adds no release to $list and edits neither the capture code nor its loader, so no coverage run is due"
   exit 0
 fi
 
@@ -53,7 +95,7 @@ case $(uname -m) in
 esac
 
 failed=0
-for version in $added; do
+for version in $selected; do
   echo "::group::coverage run of Claude Code $version"
   dir="$work/claude-code-$version"
   mkdir -p "$dir"

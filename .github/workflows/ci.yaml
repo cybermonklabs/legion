@@ -28,7 +28,7 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Free disk space
         run: |
@@ -111,6 +111,24 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Select Claude Code releases for native coverage
+        id: native-coverage
+        run: |
+          set -euo pipefail
+          releases=$(BASE="$LEGION_BASE_SHA" bash .github/scripts/capture-coverage-run.sh --list)
+          if [[ -n "$releases" ]]; then
+            printf 'releases=%s\n' "$releases" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Bun for native coverage
+        if: steps.native-coverage.outputs.releases != ''
+        uses: ./.github/actions/setup-bun
+
+      - name: Run native Claude Code coverage
+        if: steps.native-coverage.outputs.releases != ''
+        timeout-minutes: 40
+        run: BASE="$LEGION_BASE_SHA" bash .github/scripts/capture-coverage-run.sh
 
       - name: Stage the base files used by sandboxed tests
         run: |
