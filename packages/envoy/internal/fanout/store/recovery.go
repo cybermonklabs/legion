@@ -564,6 +564,7 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 	for {
 		done, err := r.Step(ctx)
 		if err != nil {
+			r.end()
 			w.setHeld(nil, 0)
 			return err
 		}
@@ -583,6 +584,11 @@ type Rebuilding struct {
 	reading  atomic.Bool
 	next     uint64
 	done     bool
+	// ctx is the rebuild's own context, under which the boundary read beside the steps runs, so a
+	// step's context that ends with the step ends no read: the owner's, which ends at its stop,
+	// and ended once the rebuild ends (end).
+	ctx context.Context
+	end context.CancelFunc
 }
 
 // StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
@@ -619,6 +625,7 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
 		}
 	}
 	w.setHeld(rec.held, rec.owning())
+	r.ctx, r.end = context.WithCancel(w.owner.Context())
 	return r, nil
 }
 
@@ -656,19 +663,20 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 // and reports true from then on. An error leaves the step to be taken again.
 //
 // Where rec holds no boundary yet, the step takes the boundary the read beside the steps found, if
-// it has found one, and otherwise starts that read where none runs (awaitBoundary), and goes on
-// without waiting for it. That read checks whether every head value envoy_context_records held
-// when it began has landed in ENVOY_NOTIFICATIONS: the newest record of
-// notifications.envoy.context.> of a counted epoch names the newest head message's revision or a
-// later one, read at the stream's leader, or, where none does, a sync record the check puts to
-// h.sync has landed (HeadLanding). Once it has, it reads ENVOY_NOTIFICATIONS' last sequence at its
-// leader as rec.Through, which the open rebuild then names (Recovery.OpenRebuild), so a
-// registration committed before the restore, landed late or landed again, is decided before
-// rebuild_complete. A failed read, a refused or unanswered sync put and an unlanded value hold the
-// boundary and rebuild_complete alone: each step still hands the arm the stream's next source, the
-// gap markers are stored, the arm commits between steps, and at the stream's tail the step answers
-// ErrUndecided. The rebuild passes rec.Through only at a read that returns a message above it, so a
-// "no message" answer at or below Through decides nothing (ErrUndecided).
+// it has found one, and otherwise starts that read where none runs (awaitBoundary), under the
+// rebuild's own context, and goes on without waiting for it. That read checks whether every head
+// value envoy_context_records held when it began has landed in ENVOY_NOTIFICATIONS: the newest
+// record of notifications.envoy.context.> of a counted epoch names the newest head message's
+// revision or a later one, read at the stream's leader, or, where none does, a sync record the
+// check puts to h.sync has landed (HeadLanding). Once it has, it reads ENVOY_NOTIFICATIONS' last
+// sequence at its leader as rec.Through, which the open rebuild then names
+// (Recovery.OpenRebuild), so a registration committed before the restore, landed late or landed
+// again, is decided before rebuild_complete. A failed read, a refused or unanswered sync put and an
+// unlanded value hold the boundary and rebuild_complete alone: each step still hands the arm the
+// stream's next source, the gap markers are stored, the arm commits between steps, and at the
+// stream's tail the step answers ErrUndecided. The rebuild passes rec.Through only at a read that
+// returns a message above it, so a "no message" answer at or below Through decides nothing
+// (ErrUndecided).
 func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if r.done {
 		return true, nil
@@ -683,7 +691,7 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 			r.w.setHeld(r.rec.held, r.rec.owning())
 		default:
 			if r.reading.CompareAndSwap(false, true) {
-				go r.awaitBoundary(ctx)
+				go r.awaitBoundary(r.ctx)
 			}
 		}
 	}
@@ -725,6 +733,7 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	r.w.setHeld(nil, 0)
+	r.end()
 	r.done = true
 	return true, nil
 }
@@ -732,7 +741,8 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 // awaitBoundary reads the rebuild's boundary beside its steps: every headLandingPoll on the owner's
 // clock it reports the wait (RebuildArm.BoundaryWait) and checks the landing once (readBoundary),
 // logging a check that fails, until it hands Step the boundary it read. The owner's stop and ctx's
-// end end it with the wait reported as 0, and Step starts it again while the boundary is unread.
+// end, the rebuild's end with its context (Rebuilding.ctx), end it with the wait reported as 0,
+// and Step starts it again while the boundary is unread.
 func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 	defer r.reading.Store(false)
 	o := r.w.owner
