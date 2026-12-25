@@ -163,6 +163,7 @@ Record the activation only where every replica of every path publishes the copie
 Record it also only once every listener replica that stores copies, and every Dispatch process, runs a release that stores each receipt before its copy, and after that roll has finished: a lane gap clears only under an activation newer than that release's migration, more than 5 minutes before the gap's copies ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
 Dispatch also checks the writers itself: such a release marks every receipt it stores `receipt_first`, and a receipt without that mark stored from 5 minutes before the activation on keeps every gap under that activation marked, until a new activation after the last such writer has gone.
 Gaps clear only once Dispatch's ledger of committed receipts reaches back past the receipt stream's first retained receipt: create the `dispatch-ci-receipts` durable again from the topology after the Dispatch roll, or wait out the receipt stream's 72-hour retention.
+`ci-lane serve` refuses an activation under which no gap can clear, and a ledger that does not reach back so ([Recovery](#recovery), step 6).
 Before rolling either the listener or Dispatch back past that release, and before replacing `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS`, follow [A planned shutdown of the copies](#a-planned-shutdown-of-the-copies) in order: switch to legacy, suspend, then drain.
 After a stream replacement, follow [Recovery](#recovery), whose activation is the one the replacement's gaps clear under.
 
@@ -205,6 +206,17 @@ When the copies are to carry every delivery again:
    The proxy answers a head's check runs and workflow runs from it where the record reads the head whole, and reads GitHub for any other head.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
+
+   `serve` reaches NATS as `activate` does, and switches only once a lane gap under the activation can clear; otherwise it exits 2, names the reason and switches nothing:
+
+   - generation `<N>` is not the latest control, or has no completed full backfill;
+
+   - the activation was not published more than 5 minutes after Dispatch's migration to the release that stores receipts before copies: suspend the lane and activate it again;
+
+   - a receipt without the `receipt_first` mark was stored from 5 minutes before the activation on: suspend the lane and activate it again once every listener that stores copies before their receipts has gone;
+
+   - the receipt ledger cannot prove a gap's receipt coverage: `dispatch-ci-receipts` is not the durable the topology declares (every receipt, explicit acknowledgements, no delivery limit), the receipt intake holds no position on that durable, its acknowledgement floor passed a receipt the intake never committed, or its ledger of committed receipts starts at or after the first receipt `ENVOY_CI_RECEIPTS` retains.
+     Create `dispatch-ci-receipts` again from the topology, or wait out the stream's retention, then run `serve` again.
 
 ## An outage nobody planned
 
