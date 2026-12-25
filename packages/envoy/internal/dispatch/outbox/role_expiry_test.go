@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -451,6 +452,55 @@ func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
 			t.Fatalf("the expiry cursor is %d once the hold is back, want the notice's sequence %d", cursor, sequence)
 		}
 	})
+}
+
+func TestANoticeOfARoleNamedPastAnIndexEntryIsRecordedAndTheReaderGoesOn(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	long := randomRoleName(2672)
+	const short = "expiry-after-a-long-role"
+	outbox := holding(t, rig.deps())
+	longEvent, longKept := keptOnce(t, rig, outbox, long)
+	rig.silent(t, contracts.RoleTopicPrefix+short)
+	shortEvent := rig.routedEvent(t, "T-2", short, model.Actor{Kind: "user", ID: "alice"})
+	outbox.scan(ctx, unfenced{})
+	shortLane := keptLane(t, rig.client, short)
+	if len(shortLane) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", short, len(shortLane))
+	}
+	shortKept := shortLane[0]
+	longNotice, shortNotice := expiryNoticeOf(t, long, longKept), expiryNoticeOf(t, short, shortKept)
+	ids := []string{bus.KeptExpiryMsgID(long, longNotice.Sequence), bus.KeptExpiryMsgID(short, shortNotice.Sequence)}
+	storeNotice(t, rig.client, longNotice, ids[0])
+	last := storeNotice(t, rig.client, shortNotice, ids[1])
+
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	for _, kept := range []struct {
+		event model.Event
+		role  string
+	}{{longEvent, long}, {shortEvent, short}} {
+		if rows := expiryRows(t, rig.database, kept.event.ID, kept.role); len(rows) != 1 || rows[0].attempt != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+			t.Fatalf("the outbox recorded %+v for the role named in %d bytes, want attempt 1's expiry kept again", rows, len(kept.role))
+		}
+	}
+	if marks := expiryMarks(t, rig.database); !slices.Equal(marks, slices.Sorted(slices.Values(ids))) {
+		t.Fatalf("the outbox holds %d receipt marks, want the two notices' complete ids", len(marks))
+	}
+	if cursor := expiryCursor(t, rig.database); cursor != int64(last) {
+		t.Fatalf("the expiry cursor is %d, want the later notice's sequence %d", cursor, last)
+	}
+}
+
+func randomRoleName(size int) string {
+	const letters, digits = "abcdefghijklmnopqrstuvwxyz", "0123456789"
+	source := rand.New(rand.NewPCG(7, 7))
+	name := make([]byte, size)
+	name[0] = letters[source.IntN(len(letters))]
+	for i := 1; i < size; i++ {
+		name[i] = (letters + digits)[source.IntN(len(letters)+len(digits))]
+	}
+	return string(name)
 }
 
 func keptOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) (model.Event, bus.StoredMessage) {

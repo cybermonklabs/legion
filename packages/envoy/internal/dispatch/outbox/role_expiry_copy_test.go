@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -186,7 +187,7 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	`, int64(notice.Sequence)+1000); err != nil {
 		t.Fatalf("plant the cursor of another stream: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `insert into outbox_role_expiry_deliveries (delivery_id) values ($1)`, reused); err != nil {
+	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error { return markKeptExpiry(ctx, tx, reused) }); err != nil {
 		t.Fatalf("plant the receipt mark of the other stream's notice: %v", err)
 	}
 
