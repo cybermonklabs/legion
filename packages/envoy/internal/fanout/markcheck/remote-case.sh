@@ -15,7 +15,7 @@ usage() {
 }
 (($# == 1 || $# == 2)) || usage
 case=$1
-[[ $case =~ ^[A-Z][A-Za-z]*[0-9]*[ab]?$ ]] || usage
+[[ $case =~ ^[A-Z][A-Za-z0-9]*$ ]] || usage
 tags=natslive
 # The record settings' longest case waits past twice ENVOY_NOTIFICATIONS' age of 11 minutes; a scaled
 # run takes a quarter of each setting.

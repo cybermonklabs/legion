@@ -104,7 +104,21 @@ func TestMarksVMail1(t *testing.T) {
 			r.AwaitItems(t, "the registration", c, native.MarkerRegistration)
 		}
 		m.mail(t, r, "waiting 1")
-		m.mail(t, r, "waiting 2")
+	}
+	// The second waiting copies and the marks go out right after a commit passes the first copies,
+	// so the answer is made while each context keeps both copies below P unpruned (a commit keeps only
+	// each context's last copy at or below it): the answer must name the second.
+	firsts := max(inProject.sources[0], noProject.sources[0])
+	testwait.Until(t, "partition 0's checkpoint to pass the first waiting copies' sources, at "+strconv.FormatUint(firsts, 10), func() (uint64, bool) {
+		at := r.Checkpoint(t, 0)
+		return at, at >= firsts
+	})
+	for _, m := range sessions {
+		seq, err := m.send(testnats.Context(t), []byte(`{"test":"waiting 2"}`))
+		if err != nil {
+			t.Fatalf("store waiting 2 of %s: %v", m.sid, err)
+		}
+		m.sources = append(m.sources, seq)
 	}
 
 	type suspended struct {
@@ -118,6 +132,15 @@ func TestMarksVMail1(t *testing.T) {
 			answer, err := r.Owner.Suspend(testnats.Context(t), m.sid, 1, 1)
 			done[m.sid] <- suspended{answer, err}
 		}()
+	}
+	for _, m := range sessions {
+		want := []string{native.MarkerRegistration}
+		for _, source := range m.sources {
+			want = append(want, CopyOf(source))
+		}
+		for _, c := range m.contexts {
+			r.AwaitItems(t, "waiting 2", c, want...)
+		}
 	}
 	for _, m := range sessions {
 		for _, c := range m.contexts {
@@ -174,6 +197,9 @@ func TestMarksVMail1(t *testing.T) {
 			if value, kept := r.Kept(t, c); !kept {
 				t.Errorf("%s's context %s, without presence past fan-out's absence bound while marked, has the value %+v; want it kept registered", m.sid, c.Ctx, value)
 			}
+		}
+		if requests := r.RetirementRequests(t, m.sid); len(requests) > 0 {
+			t.Errorf("fan-out requested the retirement of %s's contexts %+v while its mark stood, without presence past the absence bound; want them kept", m.sid, requests)
 		}
 		requireRewakes(t, r.WakesOf(t, nativeaccounts.RigOwner, m.sid), stoppedAt, time.Now(), s.ReWake, m.sid)
 	}

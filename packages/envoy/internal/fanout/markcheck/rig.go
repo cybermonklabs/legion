@@ -509,6 +509,24 @@ func (r *Rig) AwaitAnswer(t *testing.T, sid, id string) LaneAnswer {
 	})
 }
 
+// RetirementRequests are the retirement requests fan-out's owners stored for sid's contexts on its
+// partition's retire subject in ENVOY_NOTIFICATIONS, in the order stored: catch-up commits each, so
+// a case that runs no catch-up reads fan-out's requests themselves.
+func (r *Rig) RetirementRequests(t *testing.T, sid string) []listenerwire.CatchupOwnerRetirementRequest {
+	t.Helper()
+	var out []listenerwire.CatchupOwnerRetirementRequest
+	for _, msg := range r.Messages(t, bus.Stream, native.RetirementRequestSubject(uint64(native.FanoutPartition(sid, r.partitions)))) {
+		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](msg.Data)
+		if err != nil {
+			t.Fatalf("the retirement request at %d does not decode: %v", msg.Sequence, err)
+		}
+		if req.SessionID == sid {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
 // WakesOf are the stored times of the wakes of sid on owner's lane, in the order stored.
 func (r *Rig) WakesOf(t *testing.T, owner, sid string) []time.Time {
 	t.Helper()
