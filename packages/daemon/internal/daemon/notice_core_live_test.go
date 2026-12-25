@@ -58,7 +58,7 @@ func TestANoticeItsRecipientCannotTakeReachesOnlyItsIssuePageLive(t *testing.T) 
 		p.noPublish(absent, absent.raised.Add(liveNoticeIssueBudget))
 	})
 	p.step("its-issue-page-holds-the-message", func() {
-		p.issueMessage(absent, absent.raised, absent.raised.Add(liveNoticeIssueBudget))
+		p.issueComment(absent, absent.raised, absent.raised.Add(liveNoticeIssueBudget))
 	})
 	p.step("the-issue-fallback-settles-once", func() {
 		p.issueFallbackSettled(absent)
@@ -71,7 +71,7 @@ func TestANoticeItsRecipientCannotTakeReachesOnlyItsIssuePageLive(t *testing.T) 
 		n := p.raise(p.suspendedIssue, false)
 		deadline := n.raised.Add(liveNoticeIssueBudget)
 		p.noPublish(n, deadline)
-		p.issueMessage(n, n.raised, deadline)
+		p.issueComment(n, n.raised, deadline)
 		p.issueFallbackSettled(n)
 	})
 	p.step("a-running-architect-takes-it-once", func() {
@@ -122,7 +122,7 @@ func TestANoticeItsRecipientCannotTakeReachesOnlyItsIssuePageLive(t *testing.T) 
 		if report.issued().Before(expires) || report.stored.After(deadline) {
 			p.fails("dead-letter-clock", "row %d: stored at %s with keep %s, expires at %s, dead letter stored at %s (deadline %s)", n.id, copy.at, keep, expires, report.stored, deadline)
 		}
-		p.issueMessage(n, report.issued(), report.stored.Add(liveNoticeIssueBudget))
+		p.issueComment(n, report.issued(), report.stored.Add(liveNoticeIssueBudget))
 		p.issueFallbackSettled(n)
 		p.onlyPublish(n, http.StatusAccepted, false)
 		if got := rigCards(held.SessionFile, n.marker); len(got) != 0 {
@@ -373,36 +373,34 @@ func (p *noticeCoreLive) noPublish(n liveNotice, until time.Time) {
 	p.note("row %d ended with no publish", n.id)
 }
 
-type liveNoticeMessage struct {
+type liveNoticeComment struct {
 	ID        string    `json:"id"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (p *noticeCoreLive) issueMessages(n liveNotice) []liveNoticeMessage {
+func (p *noticeCoreLive) issueComments(n liveNotice) []liveNoticeComment {
 	if n.id == 0 {
 		p.fails("row", "no raised notice was available for this check")
 	}
-	var threads []struct {
-		Message liveNoticeMessage `json:"message"`
-	}
-	dispatchCall(p.t, p.scratch.base, http.MethodGet, "/api/v1/issues/"+n.issue+"/messages", nil, &threads)
-	var found []liveNoticeMessage
-	for _, thread := range threads {
-		if strings.Contains(thread.Message.Body, n.marker) {
-			found = append(found, thread.Message)
+	var comments []liveNoticeComment
+	dispatchCall(p.t, p.scratch.base, http.MethodGet, "/api/v1/issues/"+n.issue+"/comments", nil, &comments)
+	var found []liveNoticeComment
+	for _, comment := range comments {
+		if strings.Contains(comment.Body, n.marker) {
+			found = append(found, comment)
 		}
 	}
 	return found
 }
 
-func (p *noticeCoreLive) issueMessage(n liveNotice, after, until time.Time) {
-	var found []liveNoticeMessage
+func (p *noticeCoreLive) issueComment(n liveNotice, after, until time.Time) {
+	var found []liveNoticeComment
 	if !testwait.Holds(time.Until(until), 500*time.Millisecond, func() bool {
-		found = p.issueMessages(n)
+		found = p.issueComments(n)
 		return len(found) > 0
 	}) {
-		p.fails("issue-message", "%s's message list has no post of row %d by %s", n.issue, n.id, until)
+		p.fails("issue-comment", "%s's comment list has no post of row %d by %s", n.issue, n.id, until)
 	}
 	lead := liveNoticeKind + ": "
 	carried := false
@@ -412,10 +410,10 @@ func (p *noticeCoreLive) issueMessage(n liveNotice, after, until time.Time) {
 	}
 	if len(found) != 1 || found[0].ID == "" || !carried ||
 		found[0].CreatedAt.Before(after.Truncate(time.Millisecond)) || found[0].CreatedAt.After(until) {
-		p.fails("issue-message", "row %d's Dispatch posts = %+v, want one carrying its %s notice with reason %s, closed by %s, and time in [%s, %s]",
+		p.fails("issue-comment", "row %d's Dispatch comments = %+v, want one carrying its %s notice with reason %s, closed by %s, and time in [%s, %s]",
 			n.id, found, liveNoticeKind, n.marker, record.MessageMarker(n.id), after, until)
 	}
-	p.note("Dispatch issue %s message %s at %s: %s", n.issue, found[0].ID, found[0].CreatedAt.Format(time.RFC3339Nano), found[0].Body)
+	p.note("Dispatch issue %s comment %s at %s: %s", n.issue, found[0].ID, found[0].CreatedAt.Format(time.RFC3339Nano), found[0].Body)
 }
 
 func (p *noticeCoreLive) alertMessages(n liveNotice) []map[string]string {
@@ -437,15 +435,15 @@ func (p *noticeCoreLive) issueFallbackSettled(n liveNotice) {
 	if !testwait.Holds(liveNoticeIssueBudget, 250*time.Millisecond, func() bool { return p.rowLeft(n) }) {
 		p.fails("row-ended", "row %d did not finish its issue fallback", n.id)
 	}
-	if got := p.issueMessages(n); len(got) != 1 {
-		p.fails("issue-once", "row %d has %d issue posts after settlement", n.id, len(got))
+	if got := p.issueComments(n); len(got) != 1 {
+		p.fails("issue-once", "row %d has %d issue comments after settlement", n.id, len(got))
 	}
-	p.note("row %d finished with one issue message", n.id)
+	p.note("row %d finished with one issue comment", n.id)
 }
 
 func (p *noticeCoreLive) noFallback(n liveNotice) {
-	if posts, alerts := p.issueMessages(n), p.alertMessages(n); len(posts) != 0 || len(alerts) != 0 {
-		p.fails("no-fallback", "row %d has %d issue posts and %d alerts", n.id, len(posts), len(alerts))
+	if comments, alerts := p.issueComments(n), p.alertMessages(n); len(comments) != 0 || len(alerts) != 0 {
+		p.fails("no-fallback", "row %d has %d issue comments and %d alerts, want none", n.id, len(comments), len(alerts))
 	}
 }
 
