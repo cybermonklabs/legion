@@ -233,13 +233,13 @@ func sendLift(ctx context.Context, tx pgx.Tx) error {
 // 13 and later), so the lift covers sql's parse and wait. Where sql fails, the server may still
 // have granted the lock, as when a cancel races the grant, so ExecSessionLockWait closes conn's
 // session: pgxpool destroys the connection as its caller releases it, whatever the caller does,
-// and the session's end frees the lock.
+// and the session's end frees the lock. The request's line counts the message as its two
+// statements in db_calls.
 func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) error {
 	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
 		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
 	}
 	_, err := conn.Exec(ctx, LiftDefaultStatementTimeout+"; "+sql, append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...)
-	// The request's timer counts this one message as one statement, and it carries two.
 	accesslog.TimingOf(ctx).AddDatabase(0, 1)
 	if err != nil {
 		return closeSession(conn, err)

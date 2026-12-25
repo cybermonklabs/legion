@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -94,6 +95,11 @@ type chargeLog struct {
 	charges []accesslogtest.Charge
 }
 
+func newObservedShares(registry *metrics.Registry, clk clock.Clock) (*accesslog.Shares, *chargeLog) {
+	shares := accesslog.NewShares(registry, clk)
+	return shares, observeCharges(shares)
+}
+
 func observeCharges(shares *accesslog.Shares) *chargeLog {
 	charged := &chargeLog{}
 	shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
@@ -110,8 +116,6 @@ func (charged *chargeLog) all() []accesslogtest.Charge {
 	return slices.Clone(charged.charges)
 }
 
-// chargeMeasurement holds each request a test sends to the one charge it made, and sums that
-// charge under the caller the test sent the request as, not the caller the ledger named.
 type chargeMeasurement struct {
 	handler    http.Handler
 	logged     *logBuffer
@@ -126,8 +130,6 @@ type chargeMeasurement struct {
 	lines      int64
 }
 
-// measureCharges starts a measurement of kind on charged, which has observed every charge of its
-// ledger since the ledger was made, so before is all the time the kind's counter holds.
 func measureCharges(handler http.Handler, logged *logBuffer, charged *chargeLog, kind string, wantStatus int) *chargeMeasurement {
 	all := charged.all()
 	var before time.Duration
@@ -159,9 +161,6 @@ func (m *chargeMeasurement) send(t *testing.T, request *http.Request, key string
 	return made[0].Spent
 }
 
-// requireCounterRose requires that the counter of the measurement's kind, read beforeCounter as
-// the measurement began, rose by the measured requests' time: a scrape cuts the kind's whole time
-// to the millisecond, so the rise counts the fraction of a millisecond the earlier charges left.
 func (m *chargeMeasurement) requireCounterRose(t *testing.T, registry *metrics.Registry, beforeCounter int64) {
 	t.Helper()
 	afterCounter := counterMilliseconds(t, registry, m.kind)
@@ -310,8 +309,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -333,8 +331,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		key := seedShareProject(t, handler)
@@ -364,8 +361,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		rig := newBrokerTokenRigOn(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedProject(t, rig, brokerTestProject, "Broker")
@@ -400,8 +396,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -473,8 +468,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		issuer := newServiceTokenIssuer(t)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
 			store: flooredStore(t), clock: fake, metrics: registry, shares: shares,
@@ -508,8 +502,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -533,8 +526,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		logged := captureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
-		shares := accesslog.NewShares(registry, fake)
-		charged := observeCharges(shares)
+		shares, charged := newObservedShares(registry, fake)
 		database := flooredStore(t)
 		cookieIdentity := identity.CookieIdentity{
 			SigningKey: testSigningKey,
@@ -573,9 +565,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 	logged := captureLog(t)
 	fake := clocktest.New(callerShareStartMinute)
 	registry := metrics.New()
-	shares := accesslog.NewShares(registry, fake)
-
-	charged := observeCharges(shares)
+	shares, charged := newObservedShares(registry, fake)
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 	tok := mintPersonalToken(t, handler, "alice", "whoami-token", nil)
 

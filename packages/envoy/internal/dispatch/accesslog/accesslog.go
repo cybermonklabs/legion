@@ -243,8 +243,11 @@ func TimingOf(ctx context.Context) *Timing {
 	return &rec.timing
 }
 
-// AddDatabase adds one send to the database: spent, from its send to its end, and statements, how
-// many statements it sent (one for a statement sent on its own, a batch's count of queries).
+// AddDatabase adds spent to the request's database time and statements to its count of
+// statements. A send adds its time, from its send to its end, and the statements it carried: one
+// for a statement sent on its own, a batch's count of queries. A message that carries more
+// statements than its send counted, as a simple-protocol message of several, adds the rest with no
+// time.
 func (t *Timing) AddDatabase(spent time.Duration, statements int) {
 	if t == nil {
 		return
