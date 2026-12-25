@@ -371,6 +371,71 @@ with_tools_test(
     tools = ["jq"],
 )
 
+_FORCED_ORDER_WRITER_HOLD = [
+    "./writerhold",
+    "./streams",
+]
+
+_FORCED_ORDER_WRITER_HOLD_SOURCES = [
+    "//:go_work",
+    "//packages/envoy:writer_hold_proof_go_srcs",
+    "//packages/envoy/infra/streams:all_files",
+    "//packages/envoy/infra/writerhold:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+# keep
+go_source_tree(
+    name = "forced_order_writer_hold_tree",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_WRITER_HOLD_SOURCES,
+)
+
+# keep
+[
+    forced_order_binaries(
+        name = "forced_order_writer_hold_%s_binaries" % name,
+        testonly = True,
+        module = "packages/envoy/infra",
+        packages = _FORCED_ORDER_WRITER_HOLD,
+        server = server,
+        tree = ":forced_order_writer_hold_tree",
+    )
+    for name, server in [
+        ("linked", ""),
+        ("v2_10_29", "2.10.29"),
+    ]
+]
+
+# keep
+[
+    with_tools_test(
+        name = "forced_order_writer_hold_%s_test" % name,
+        size = "small",
+        args = [
+            "packages/envoy/infra",
+            "github.com/sjawhar/envoy/infra",
+            "$(rootpath :forced_order_writer_hold_%s_binaries)" % name,
+            "$(rootpath //bazel/go:test2json)",
+            "-",
+        ] + _FORCED_ORDER_WRITER_HOLD,
+        data = _FORCED_ORDER_WRITER_HOLD_SOURCES + [
+            ":forced_order_writer_hold_%s_binaries" % name,
+            "//bazel/go:test2json",
+        ],
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name in [
+        "linked",
+        "v2_10_29",
+    ]
+]
+
 # keep
 go_srcs(
     name = "forced_order_go_srcs",

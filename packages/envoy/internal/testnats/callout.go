@@ -226,7 +226,7 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n i
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := l.startCluster(t, parent, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := l.startCluster(t, parent, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...), nil)
 	cluster.readySeed = readySeed
 	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {

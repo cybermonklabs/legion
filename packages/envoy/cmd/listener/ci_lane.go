@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -18,7 +21,10 @@ const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 
 const ciLaneStartPause = time.Second
 
-func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard time.Duration, logger *logging.Logger) error {
+func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, guard time.Duration, logger *logging.Logger) error {
+	if operatorMade {
+		conn = operatorMadeStreams{conn}
+	}
 	var row topology.Store
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
@@ -70,9 +76,26 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, guard t
 	}
 }
 
+// streamCreatePrefix is the subject prefix of a JetStream stream create.
+const streamCreatePrefix = "$JS.API.STREAM.CREATE."
+
+// operatorMadeStreams is the requester of a start whose streams the operator makes
+// (bus.StreamsOperatorMadeEnvVar): it sends every request but a stream create, which it refuses
+// before sending it with an error wrapping bus.ErrStreamNotMade. The auth service answers such a
+// listener with no stream create (natsgrant.ForCallout), so a create sent would be denied; this
+// names the stream and the operator's command instead.
+type operatorMadeStreams struct{ reconcile.Requester }
+
+func (o operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
+		return nil, fmt.Errorf("%s is missing, and %s=1 makes no stream: %w", stream, bus.StreamsOperatorMadeEnvVar, bus.ErrStreamNotMade)
+	}
+	return o.Requester.RequestWithContext(ctx, subject, data)
+}
+
 func ciLaneStartRefused(err error) bool {
 	var answer *reconcile.APIError
-	return errors.Is(err, bus.ErrPublishDenied) ||
+	return errors.Is(err, bus.ErrStreamNotMade) || errors.Is(err, bus.ErrPublishDenied) ||
 		errors.As(err, &answer) && answer.ErrCode != reconcile.ErrCodeTemporarilyUnavailable &&
 			answer.ErrCode != reconcile.ErrCodeNoSuitablePeers
 }

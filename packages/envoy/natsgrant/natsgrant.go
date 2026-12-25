@@ -479,6 +479,34 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// NotificationDurable is a durable consumer of the notification stream (bus.Stream) that a grant
+// of this package names: the one named Name, or, with Family, each whose name begins with Name.
+type NotificationDurable struct {
+	Name   string
+	Family bool
+}
+
+// NotificationDurables are the durables of the notification stream that this package's grants
+// name, each grant building its subjects from these names: each listener's, the family of
+// consumernames.ListenerDurablePrefix by machine id (bus.ListenerDurable); Dispatch's
+// (DispatchReservedDurables: DispatchDurables, its CI intake's bus.DispatchCIDurable and its merge
+// bot's runner durable, bus.DispatchMergeBotRunnerDurable); the OSS Verify runner's
+// (OSSVFindDurable); ClickHouse's (bus.ClickHouseDurable, which ClickHouse and ConsumerAge read);
+// the consumer drill's (ConsumerDrillDurable); and each proof-frontier project's, the family of
+// ProofFrontierDurablePrefix. A grant that reaches the stream's consumers by a wildcard (a
+// session's, a daemon's) names none of them. The writer hold's census deletes every consumer of the
+// stream it does not declare (packages/envoy/infra/streams), so it declares a consumer of each of
+// these, and a durable a grant reads survives a hold.
+func NotificationDurables() []NotificationDurable {
+	durables := []NotificationDurable{{Name: consumernames.ListenerDurablePrefix, Family: true}}
+	for _, durable := range DispatchReservedDurables() {
+		durables = append(durables, NotificationDurable{Name: durable})
+	}
+	return append(durables, NotificationDurable{Name: OSSVFindDurable},
+		NotificationDurable{Name: bus.ClickHouseDurable}, NotificationDurable{Name: ConsumerDrillDurable},
+		NotificationDurable{Name: ProofFrontierDurablePrefix, Family: true})
+}
+
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
@@ -715,6 +743,28 @@ func JSRead() Permissions {
 
 const ProofFrontierInbox = "_INBOX_proof_frontier"
 
+// ProofFrontierDurablePrefix begins the name of each proof-frontier durable of the notification
+// stream, proof-frontier-dispatch-<PROJECT>, one for each project a proof-frontier entry lists.
+const ProofFrontierDurablePrefix = "proof-frontier-dispatch-"
+
+// ProofFrontierFilter is the one filter subject of project's proof-frontier durable: every
+// Dispatch event of an issue of that project. The grant authorizes by the durable's name alone,
+// so this is the shape the deployment makes the durable in, and the one the census keeps.
+func ProofFrontierFilter(project string) string {
+	return contracts.DispatchIssueTopicPrefix + project + ".>"
+}
+
+// ProofFrontierProject is the project of the proof-frontier durable named durable, and false for a
+// name outside the family: one without ProofFrontierDurablePrefix, or whose rest is no project key
+// by the rule ProofFrontier holds its projects to (oauthwire.ValidProjects).
+func ProofFrontierProject(durable string) (string, bool) {
+	project, found := strings.CutPrefix(durable, ProofFrontierDurablePrefix)
+	if !found || oauthwire.ValidProjects([]string{project}) != nil {
+		return "", false
+	}
+	return project, true
+}
+
 func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
@@ -723,13 +773,13 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
 	publish := make([]string, 0, 3*len(projects))
 	for _, project := range projects {
+		consumer := bus.Stream + "." + ProofFrontierDurablePrefix + project
 		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
-			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
-			jsAck+durablePrefix+project+".>",
+			jsAPI+"CONSUMER.INFO."+consumer,
+			jsAPI+"CONSUMER.MSG.NEXT."+consumer,
+			jsAck+consumer+".>",
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
@@ -810,8 +860,12 @@ func ConsumerAge() Permissions {
 
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
 
+// ConsumerDrillDurable is the one durable of the notification stream the consumer drill manages
+// (ConsumerDrill).
+const ConsumerDrillDurable = "clickhouse-drill"
+
 func ConsumerDrill() Permissions {
-	const durable = bus.Stream + ".clickhouse-drill"
+	const durable = bus.Stream + "." + ConsumerDrillDurable
 	return Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + durable,
@@ -872,6 +926,77 @@ const MeasureInbox = ReplyRoot + "._measure"
 
 const legacyMeasureInbox = "_INBOX_envoy_measure"
 
+// streamConfigurationCalls are the JetStream API calls that make a stream, change its
+// configuration or remove it: a create, an update, a delete, and a restore, which makes the stream
+// a snapshot carries with that snapshot's configuration.
+var streamConfigurationCalls = []string{
+	jsAPI + "STREAM.CREATE.>",
+	jsAPI + "STREAM.UPDATE.>",
+	jsAPI + "STREAM.DELETE.>",
+	jsAPI + "STREAM.RESTORE.>",
+}
+
+// ForCallout is p as the auth service answers it: no publish entry can reach a stream create,
+// update, delete or restore (streamConfigurationCalls), and every other subject p allows it still
+// allows, in lists of its own. An entry those calls contain (a create of one stream, or of every
+// stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
+// $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
+// nats-server applies after the allow list. internal/cipher/natscallout answers every connection
+// but the operator's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and
+// infra/core renders every static user beside a callout through it once the hub's
+// streamsOperatorMade input is true (core.Authorization.StreamsOperatorMade), so no client but the
+// operator can make, change or remove a stream: a create or an update carries a configuration of
+// the caller's choosing, and a source or a republish in it reads every stream of the account, since
+// nats-server checks a republish destination only against the stream's own subjects. Every stream
+// is made at deploy time by the operator instead (envoy-infra streams), and a start beside the auth
+// service reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+//
+// A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
+// its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
+// notification stream's info and stored-message get. Measure holds no stream call to remove. No
+// grant of this package holds a wildcard that reaches one of the calls, so none of them is answered
+// with a deny. The static sets stay as they are: a hub that runs no auth service renders them, and
+// so does a hub beside one whose streamsOperatorMade input is unset, and the programs of either
+// make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false answers
+// each grant whole too.
+func ForCallout(p Permissions) Permissions {
+	var publish []string
+	if p.Publish != nil {
+		publish = make([]string, 0, len(p.Publish))
+	}
+	deny := slices.Clone(p.PublishDeny)
+	for _, entry := range p.Publish {
+		tokens := strings.Split(entry, ".")
+		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
+			continue
+		}
+		publish = append(publish, entry)
+		for index, call := range streamConfigurationCallTokens {
+			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, streamConfigurationCalls[index]) {
+				deny = append(deny, streamConfigurationCalls[index])
+			}
+		}
+	}
+	return Permissions{
+		Publish:       publish,
+		Subscribe:     slices.Clone(p.Subscribe),
+		PublishDeny:   deny,
+		SubscribeDeny: slices.Clone(p.SubscribeDeny),
+	}
+}
+
+// streamConfigurationCallTokens are streamConfigurationCalls split into their tokens, in the same
+// order, once for every ForCallout: the auth service answers every connection but the operator's
+// through it while its BROKER_NATS_STREAMS_OPERATOR_MADE is true, so each entry of a grant is split
+// once and weighed against these.
+var streamConfigurationCallTokens = func() [][]string {
+	tokens := make([][]string, len(streamConfigurationCalls))
+	for index, call := range streamConfigurationCalls {
+		tokens[index] = strings.Split(call, ".")
+	}
+	return tokens
+}()
+
 type OperatorPhase string
 
 const (
@@ -884,14 +1009,18 @@ const OperatorInbox = ReplyRoot + "._operator"
 
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 
-const measureStream = topology.MeasureStream
+// MeasureStream is the measurement job's stream, ENVOY_MEASURE, the one stream no client depends
+// on, which the operator creates only inside a hold (envoy-infra streams update): a create carries
+// a configuration of the caller's choosing, whose republish or source can write any subject.
+// internal/streamset and the grants use the topology table's name.
+const MeasureStream = topology.MeasureStream
 
 func copiedBuckets() []string {
 	return []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
 }
 
 func otherProtectedBuckets() []string {
-	return []string{kvStream + bus.LegionAgentBucket, kvStream + bus.DPoPProofBucket, kvStream + bus.WebhookRedeliveryBucket}
+	return []string{kvStream + bus.LegionAgentBucket, kvStream + bus.MergeStateBucket, kvStream + bus.DPoPProofBucket, kvStream + bus.WebhookRedeliveryBucket}
 }
 
 func otherDeclaredStreams() []string {
@@ -913,7 +1042,7 @@ func operatorReleased() []string {
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		bus.StreamConsumerNamesSubject,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
-		jsAPI+"STREAM.INFO."+measureStream,
+		jsAPI+"STREAM.INFO."+MeasureStream,
 	)
 }
 
@@ -933,13 +1062,13 @@ func operatorHeld() []string {
 		jsAPI+"STREAM.NAMES",
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
-		jsAPI+"STREAM.CREATE."+measureStream,
 		kvSubjects+consumernames.SessionBucket+".>",
 		jsAPI+"STREAM.CREATE."+kvStream+consumernames.SessionBucket,
 		jsAPI+"STREAM.SNAPSHOT."+kvStream+consumernames.SessionBucket,
 		"$JS.SNAPSHOT.ACK."+kvStream+consumernames.SessionBucket+".>",
 		jsAPI+"STREAM.RESTORE."+kvStream+consumernames.SessionBucket,
 		"$JS.SNAPSHOT.RESTORE."+kvStream+consumernames.SessionBucket+".*",
+		jsAPI+"STREAM.PURGE."+kvStream+consumernames.SessionBucket,
 	)
 	for _, bucket := range copiedBuckets() {
 		stream := kvStream + bucket
@@ -951,7 +1080,9 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.ACK."+stream+".>",
 			jsAPI+"STREAM.RESTORE."+stream,
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
-			kvSubjects+bucket+".hold.barrier.*",
+			kvSubjects+bucket+".hold.barrier",
+			jsAPI+"STREAM.MSG.GET."+stream,
+			jsAPI+"STREAM.PURGE."+stream,
 		)
 	}
 	for _, stream := range otherDeclaredStreams() {
@@ -959,6 +1090,14 @@ func operatorHeld() []string {
 	}
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
+	}
+	for _, store := range topology.Declared() {
+		stream := store.Name()
+		publish = union(publish, []string{
+			jsAPI + "STREAM.INFO." + stream,
+			jsAPI + "STREAM.CREATE." + stream,
+			jsAPI + "STREAM.UPDATE." + stream,
+		})
 	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,

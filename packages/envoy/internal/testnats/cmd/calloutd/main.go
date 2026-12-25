@@ -42,6 +42,7 @@ func run(args []string) error {
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
+	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator without a stream create, update, delete or restore")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
@@ -82,10 +83,11 @@ func run(args []string) error {
 		Services:       services,
 		Account:        *account,
 	}, natscallout.Deps{
-		Introspect:       sessions,
-		ServiceToken:     tokens.caller,
-		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
-		ClickHouseIssuer: clickHouseIssuer,
+		Introspect:          sessions,
+		ServiceToken:        tokens.caller,
+		Log:                 slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		StreamsOperatorMade: *operatorMade,
+		ClickHouseIssuer:    clickHouseIssuer,
 	}, decide)
 	if err != nil {
 		return err

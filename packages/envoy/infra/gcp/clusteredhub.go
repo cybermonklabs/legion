@@ -67,15 +67,26 @@ func clusteredHubSelector(release string) map[string]string {
 }
 
 type ClusteredNatsHubArgs struct {
-	Kubeconfig             pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
-	Namespace              string                              `pulumi:"namespace"`
-	Name                   string                              `pulumi:"name"`
-	ServiceName            string                              `pulumi:"serviceName"`
-	NatsImage              string                              `pulumi:"natsImage"`
-	ReloaderImage          string                              `pulumi:"reloaderImage"`
-	ExporterImage          string                              `pulumi:"exporterImage"`
-	NatsReplicas           *int                                `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes         *int                                `pulumi:"streamMaxBytes,optional"`
+	Kubeconfig     pulumi.StringInput `pulumi:"kubeconfig" provider:"secret"`
+	Namespace      string             `pulumi:"namespace"`
+	Name           string             `pulumi:"name"`
+	ServiceName    string             `pulumi:"serviceName"`
+	NatsImage      string             `pulumi:"natsImage"`
+	ReloaderImage  string             `pulumi:"reloaderImage"`
+	ExporterImage  string             `pulumi:"exporterImage"`
+	NatsReplicas   *int               `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes *int               `pulumi:"streamMaxBytes,optional"`
+	// Whether the hub's streams are the operator's to make, as they are beside the NATS auth
+	// service once its broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, when it answers no
+	// client but the operator with a stream create or update: true
+	// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, so its start reads its streams
+	// and makes none, and the operator's `envoy-infra streams update` makes them; and beside
+	// authCallout it renders every static user but the auth service's without a stream create,
+	// update, delete or restore (core.Authorization.StreamsOperatorMade). Refused with neither a
+	// session listener nor authCallout, where nothing takes it. Unset or false, the variable is
+	// unset and every static user renders the rules it holds, callout or not: the render is as
+	// before. The deployment's apply sets it together with the callout.
+	StreamsOperatorMade    *bool                               `pulumi:"streamsOperatorMade,optional"`
 	NotificationsRetention *string                             `pulumi:"notificationsRetention,optional"`
 	MaxFileStoreGb         *int                                `pulumi:"maxFileStoreGb,optional"`
 	DiskSizeGb             *int                                `pulumi:"diskSizeGb,optional"`
@@ -400,6 +411,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if len(args.StaticPublishDeny) != 0 {
 		for i := range auth.Users {

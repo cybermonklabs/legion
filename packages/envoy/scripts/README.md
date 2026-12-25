@@ -915,11 +915,12 @@ answer `natsprobe` exits 4 for; the hub lists the listener's connection authoriz
 `listener/<its machine id>`; and with one broker killed, three new sessions are each
 admitted within 2 s, the first counted from the kill. A session opened before the hub has
 read the killed broker's close can be routed to the dead replica and refused at the hub's
-authorization timeout, so the check opens the first session once the hub lists one
-`envoy-broker-callout` connection fewer (both brokers' connections carry that name, with the
-broker's build after it when the binary names one), and says how long the drop took. The last
-line is `all 6 assertions passed` (exit 0) or `<k> of 6 assertions failed` (exit 1); a probe that
-reports nothing reads `UNKNOWN` and fails.
+authorization timeout, so the check opens the first session once the hub lists one auth service
+connection fewer (each broker's is named `envoy-auth <build>`, or `envoy-auth <build> hold-aware`
+when it reads the hold row, the name the NATS writer hold's report requires, with the broker's
+build after it when the binary names one; the dev stack's brokers read no hold row), and says
+how long the drop took. The last line is `all 6 assertions passed` (exit 0) or
+`<k> of 6 assertions failed` (exit 1); a probe that reports nothing reads `UNKNOWN` and fails.
 
 ```bash
 LEGION_TEST_PG_DSN=postgres://... bash scripts/callout-check.sh   # starts and stops its own stack
@@ -1095,6 +1096,7 @@ that version reports is refused before anything is built, so a mistyped point ca
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
+With `-noskip` it also fails a package where any `TestForcedOrder` test or subtest skipped, and prints that package's `ok` as `FAIL`; only the writer hold's forced-order targets pass it, since other callers' tests skip by design where a nats-server version has no hook point they hold at.
 `-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
 with the same checks; the prefix is `Test` and letters, digits or underscores.
 `-tests <test>/<subtest path>` runs only the subtests under that path of the one test so named, each
@@ -1140,7 +1142,9 @@ delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
-When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+`forced_order_writer_hold_linked_test` and `forced_order_writer_hold_v2_10_29_test` run the script with `-C packages/envoy/infra -noskip` over `./writerhold/ ./streams/`, on the linked server and on v2.10.29: every row of the writer hold and the census barrier must run on both.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's, the infra module's and the daemon's, fail until the hooks are ported.
+The writer hold's two take a 15-minute Go timeout and a 1,200-second Bazel deadline.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.

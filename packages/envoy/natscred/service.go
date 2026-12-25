@@ -20,6 +20,13 @@ const ServiceUser = "service"
 
 const StepDownUser = "stepdown"
 
+// IsServiceUser reports whether user is a CONNECT user a client presents beside its platform
+// identity token, ServiceUser or StepDownUser: the auth service reads such a user beside a
+// password as a service's credential and verifies the password as that token. It is the one rule
+// of which users are a service's, which the auth service and a client refusing to present one
+// both read.
+func IsServiceUser(user string) bool { return user == ServiceUser || user == StepDownUser }
+
 const ClickHouseUser = "clickhouse"
 
 const ServiceRenewBefore = 10 * time.Minute

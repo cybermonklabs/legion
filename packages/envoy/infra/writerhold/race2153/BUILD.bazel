@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
+load("//packages/envoy/infra/buckets:test_parts.bzl", BUCKETS_PARTED = "PART_TESTS", BUCKETS_RUNS = "RUNS")
+load("//packages/envoy/infra/writerhold:writerhold_cases.bzl", WRITERHOLD_PARTED = "NAMED", WRITERHOLD_RUNS = "RUNS")
+load(":race.bzl", "race_2153_binaries", "race_2153_tests")
+
+all_files()
+
+_MODULE = "packages/envoy/infra"
+
+go_srcs(
+    name = "race_2153_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/infra/buckets:buckets_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+    ],
+)
+
+go_source_tree(
+    name = "race_2153_tree",
+    testonly = True,
+    srcs = [
+        ":race_2153_go_srcs",
+        "//:go_work",
+    ],
+)
+
+race_2153_binaries(
+    name = "race_2153_binaries",
+    testonly = True,
+    module = _MODULE,
+    packages = [
+        "./buckets",
+        "./writerhold",
+    ],
+    tags = ["manual"],
+    tree = ":race_2153_tree",
+)
+
+race_2153_tests(
+    binaries = ":race_2153_binaries",
+    module = _MODULE,
+    package = "writerhold",
+    rest = "race2153_writerhold_test",
+    runs = WRITERHOLD_RUNS,
+    skip = WRITERHOLD_PARTED,
+)
+
+race_2153_tests(
+    binaries = ":race_2153_binaries",
+    module = _MODULE,
+    package = "buckets",
+    rest = "race2153_buckets_test",
+    runs = BUCKETS_RUNS,
+    shards = 3,
+    skip = BUCKETS_PARTED,
+)

@@ -428,6 +428,17 @@ func (s *Server) Freeze(t testing.TB) func() {
 	return s.relay.freeze()
 }
 
+// Config is the server's configuration as its file holds it now, which a test changes and passes
+// to Reload: a reload takes a whole configuration.
+func (s *Server) Config(t testing.TB) string {
+	t.Helper()
+	data, err := os.ReadFile(s.configPath)
+	if err != nil {
+		t.Fatalf("read the server's configuration: %v", err)
+	}
+	return string(data)
+}
+
 func (s *Server) FreezeReplies(t testing.TB) func() {
 	t.Helper()
 	return s.relay.freezeReplies()

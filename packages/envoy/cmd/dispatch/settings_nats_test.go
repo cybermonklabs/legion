@@ -11,9 +11,13 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -113,6 +117,51 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const want = "ENVOY_STREAM_MAX_BYTES is no longer read by Dispatch: the stream's byte limit is the listener's setting"
 		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
 			t.Errorf("boot logged %v, want one warning: %s", got, want)
+		}
+	},
+	"ENVOY_STREAMS_OPERATOR_MADE": func(t *testing.T) {
+		if err := natsConnect(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, localNATS); err == nil || !strings.Contains(err.Error(), `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`) {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=yes: connect = %v, want the value refused by name", err)
+		}
+		// The publisher's start check still refuses a confirmed missing notification stream.
+		// The sweep opens the redelivery bucket read-only and names the operator's command
+		// when it is missing. Neither path creates a stream.
+		_, url := testnats.Start(t)
+		writes := testnats.WatchStreamWrites(t, url)
+		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
+		log := slog.New(&logtest.Recorder{})
+		client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(env.lookup), bus.WithLogger(log))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if got := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
+		}
+		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
+		if !errors.Is(err, bus.ErrStreamNotMade) || !strings.Contains(err.Error(), "KV_"+bus.WebhookRedeliveryBucket) || !strings.Contains(err.Error(), "envoy-infra streams update") {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the missing redelivery bucket returned %v, want it to name the bucket and envoy-infra streams update", err)
+		}
+		for _, stream := range []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket} {
+			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: %s after Dispatch's start: %v, want none made", stream, err)
+			}
+		}
+		if got := writes.Take(t); len(got) != 0 {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: Dispatch asked for stream writes: %v", got)
+		}
+		fixture := connectSettingsBus(t, url)
+		bustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
+			Bucket: bus.WebhookRedeliveryBucket, TTL: bus.WebhookRedeliveryRetention,
+			Storage: natsgo.FileStorage, Replicas: 1,
+		})
+		writes.Take(t) // The fixture, not Dispatch, provisioned these streams.
+		if _, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 3); err != nil {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing one-copy bucket at replica setting 3: %v", err)
+		}
+		client.Close()
+		if got := writes.Take(t); len(got) != 0 {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing bucket asked for stream writes: %v", got)
 		}
 	},
 	"NATS_NKEY_SEED": func(t *testing.T) {

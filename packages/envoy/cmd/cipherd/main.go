@@ -588,10 +588,14 @@ func main() {
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
+		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
+		// but the operator is answered without a stream create, update, delete or restore. With the
+		// switch off each is answered its kind's grant whole.
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := openHoldPool(st, cfg.NATS.HoldPoolSize)

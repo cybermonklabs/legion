@@ -125,6 +125,20 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 				return struct{}{}, err
 			})
 		}},
+		{name: "CreateCopiedBucket", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			return runCall(func() (struct{}, error) {
+				_, err := CreateCopiedBucket(t.Context(), client.Connection(), js, SessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(t.Context(), client.Connection(), js, SessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
 		{name: "a keeper pass's step", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			logs := captureLogs()
 			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithName(t.Name()), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withKeeperStepGuard(stepGuard), WithLogger(logs.logger))...)

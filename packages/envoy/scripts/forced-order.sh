@@ -26,7 +26,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-noskip] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
   echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
@@ -35,6 +35,7 @@ module="$envoy"
 server=""
 output=""
 drops=()
+noskip=false
 preparing=""
 prepare=""
 tests=TestForcedOrder
@@ -65,6 +66,10 @@ while [ $# -gt 0 ]; do
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
       shift 2
+      ;;
+    -noskip)
+      noskip=true
+      shift
       ;;
     -prepare)
       [ $# -ge 2 ] || usage
@@ -200,7 +205,7 @@ follow() {
   {
     "$runner" "$@" |
       tee --output-error=exit "$events" |
-      jq --unbuffered -nRj --arg tests "$tests" '
+      jq --unbuffered -nRj --arg tests "$tests" --argjson noskip "$noskip" '
         def selected($name):
           if $tests | contains("/") then $name == $tests or ($name | startswith($tests + "/"))
           else $name | test("^" + $tests + "[^/]*$") end;
@@ -219,7 +224,7 @@ follow() {
 
         # Raw inputs are strings. Null marks the end of the stream.
         foreach (inputs, null) as $line (
-          {ran: {}, refused: [], text: "", open_source: null};
+          {ran: {}, refused: [], skipped: {}, text: "", open_source: null};
           if $line == null then .
           else
             ($line | fromjson? // null) as $event
@@ -227,20 +232,30 @@ follow() {
               else
                 ($event.Package // "") as $package
                 | ($event.Output // "") as $output
+                | ($event.Action == "output" and $event.Test == null and ($output | test("^ok[[:blank:]]"))) as $ok
                 | if $package == "" then emit($output; $package)
                   elif ($event.Action == "pass" or $event.Action == "fail")
                     and selected($event.Test // "") then
                     .ran[$package] = true | emit($output; $package)
-                  elif $event.Action == "output" and $event.Test == null
-                    and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
+                  elif $noskip and $event.Action == "skip"
+                    and ($event.Test // "" | test("^" + $tests)) then
+                    .skipped[$package] += [$event.Test] | emit($output; $package)
+                  elif $ok and (.ran[$package] | not) then
                     .refused += [$package]
                     | emit("FAIL\t\($package)\t(forced-order.sh: no \($tests) test of the package ran: each skipped, or none matched)\n"; null)
+                  elif $ok and .skipped[$package] != null then
+                    emit("FAIL\t\($package)\t(forced-order.sh: \(.skipped[$package] | join(", ")) skipped, and -noskip requires every \($tests) test to run)\n"; null)
                   else emit($output; $package) end
               end
           end;
           if $line != null then .text
-          elif .refused != [] then
-            (start_line + "forced-order.sh: no \($tests) test ran in: \(.refused | join(" "))\n"),
+          elif .refused != [] or .skipped != {} then
+            (start_line
+              + (if .refused == [] then "" else
+                  "forced-order.sh: no \($tests) test ran in: \(.refused | join(" "))\n" end)
+              + (if .skipped == {} then "" else
+                  "forced-order.sh: a \($tests) test skipped under -noskip in: \(.skipped | to_entries
+                    | map("\(.key) (\(.value | join(", ")))") | join(" "))\n" end)),
             ("" | halt_error(1))
           else empty end
         )

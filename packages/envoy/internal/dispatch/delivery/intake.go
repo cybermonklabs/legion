@@ -401,9 +401,7 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+var githubIntakeSubjects = bus.DispatchDeliveryFilters()
 
 const intakeMessageTimeout = time.Minute
 
@@ -416,22 +414,18 @@ func (t *intakeTuning) ackWait() time.Duration {
 const intakeAckLanding = time.Minute
 
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:        bus.DispatchDeliveryDurable,
-		DeliverSubject: natsgo.NewInbox(),
-		FilterSubjects: githubIntakeSubjects,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		AckWait:        tuning.ackWait(),
-		MaxAckPending:  tuning.maxAckPending,
-		Metadata:       consumerGenerationMetadata(),
-	}
+	config := bus.DispatchDeliveryConsumer()
+	config.DeliverSubject = natsgo.NewInbox()
+	config.AckWait = tuning.ackWait()
+	config.MaxAckPending = tuning.maxAckPending
+	config.Metadata = consumerGenerationMetadata()
+	return config
 }
 
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
-	config.FilterSubject = contracts.GithubTopicPrefix + ">"
+	config.FilterSubject = bus.DispatchDeliveryFallbackFilter
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
 	return config

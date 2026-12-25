@@ -1052,7 +1052,7 @@ func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subj
 
 func filterIntersection(a, b string) string {
 	left, right := strings.Split(a, "."), strings.Split(b, ".")
-	if !tokensOverlap(left, right) {
+	if !TokensOverlap(left, right) {
 		return ""
 	}
 	for i := range left {

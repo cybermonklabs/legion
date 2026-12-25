@@ -1036,9 +1036,9 @@ type Config struct {
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
-	// auth service the broker
-	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
+	// BROKER_NATS_HOLD_POOL_SIZE: the NATS auth service the broker runs
+	// (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
@@ -1153,6 +1153,13 @@ type Config struct {
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator until a row that verifies is written.
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
+	// answers every client but the operator without a stream create, update, delete or restore
+	// (natsgrant.ForCallout): false, every client is answered its kind's grant whole, stream calls
+	// included, so a program that makes its own streams keeps the calls its start sends; true, only
+	// the operator makes, changes or removes a stream, for a hub whose every program beside the
+	// auth service starts with ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is
+	// set true only after each of them does.
 	// BROKER_NATS_HOLD_SIGNING_KEYS is the operator's Ed25519 public keys, a list for rotation,
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
@@ -1376,6 +1383,7 @@ type NATSCallout struct {
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
+	StreamsOperatorMade                    bool
 	HoldSigningKeys                        []ed25519.PublicKey
 	HoldPoolSize                           int
 	Account                                string

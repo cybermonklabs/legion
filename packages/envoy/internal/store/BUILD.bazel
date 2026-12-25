@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
@@ -48,6 +49,7 @@ go_test(
         "delete_history_clock_test.go",
         "delete_newest_read_test.go",
         "heartbeat_reap_test.go",
+        "hold_barrier_skip_test.go",
         "index_walk_work_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",
@@ -114,6 +116,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",

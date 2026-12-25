@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -24,14 +25,21 @@ import (
 )
 
 type Deps struct {
-	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
-	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
-	Now              func() time.Time
-	Clock            clock.Clock
-	Log              *slog.Logger
-	Metrics          *Metrics
-	Hold             *HoldView
-	ClickHouseIssuer string
+	Introspect   func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
+	Now          func() time.Time
+	Clock        clock.Clock
+	Log          *slog.Logger
+	Metrics      *Metrics
+	Hold         *HoldView
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
+	// is answered its grant less any stream create, update, delete or restore
+	// (natsgrant.ForCallout), for a hub whose every program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps
+	// the calls its start sends.
+	StreamsOperatorMade bool
+	ClickHouseIssuer    string
 }
 
 func (d Deps) now() time.Time {
@@ -60,6 +68,9 @@ type Decision struct {
 	Name    string
 	Grant   natsgrant.Permissions
 	Expires time.Time
+	// HoldUnknown is why the hold row was unknown to a decision that admitted the operator on
+	// released's grant all the same, for the log.
+	HoldUnknown error
 }
 
 const (
@@ -108,6 +119,7 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
+	labelHeld              = "held"
 	labelUserJWTInvalid    = "user_jwt_invalid"
 )
 
@@ -115,7 +127,7 @@ func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case req.Password != "" && (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser || req.User == string(config.NATSCaptureRead)):
+	case req.Password != "" && (natscred.IsServiceUser(req.User) || req.User == string(config.NATSCaptureRead)):
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
@@ -177,16 +189,33 @@ const operatorLife = 10 * time.Minute
 
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 
+// heldReason is the refusal of every client but the operator while the hold row holds held; its
+// label in the decision counter is labelHeld.
+const heldReason = "held: the NATS writer hold is set, and admits only its operator"
+
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
-	if _, err := deps.Hold.phase(ctx); err != nil {
+	phase, err := deps.Hold.phase(ctx)
+	switch {
+	case err != nil:
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
+	case phase == natsgrant.OperatorPhaseHeld:
+		return Decision{}, refuse(labelHeld, heldReason)
+	}
+	if deps.StreamsOperatorMade {
+		decision.Grant = natsgrant.ForCallout(decision.Grant)
 	}
 	return decision, nil
 }
 
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
-	if err != nil {
+	phase, unknown := deps.Hold.phase(ctx)
+	if errors.Is(unknown, signedrecord.ErrReplay) {
+		phase, unknown = deps.Hold.phase(ctx)
+	}
+	switch {
+	case errors.Is(unknown, errHoldUnread):
+		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(unknown)
+	case unknown != nil:
 		phase = natsgrant.OperatorPhaseReleased
 	}
 	grant, err := scopeGrant(entry, natsgrant.Operator(phase))
@@ -196,7 +225,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
+	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry, HoldUnknown: unknown}, nil
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
@@ -206,15 +235,20 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
 // for a stepdown entry and natscred.ServiceUser for every other, that names the token's issuer
-// (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
-// every other client it would admit is refused while the hold row cannot be read
-// (outsideTheHold); either reads the row once, after the credential verified, so a client refused
-// for its credential costs the broker's Postgres nothing. A session's answer is held to its
-// deadline once more after that read, the last step of its decision that can wait
-// (answerDeadline): an answer that ran out while the row was read admits nobody, since the
-// decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
-// not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
-// userLife in admit (callout.go), whatever decided it.
+// (decideService). While Deps.StreamsOperatorMade is true, every answer but the operator's is the
+// grant so decided less any stream create, update, delete or restore (natsgrant.ForCallout,
+// applied by outsideTheHold to whatever natsgrant.Session or scopeGrant returns, never in place of
+// them, once the hold admits it), so no connection it admits but the operator's makes, changes or
+// removes a stream, while what a kind may reach and the projects it is held to stay scopeGrant's;
+// while it is false, every answer is the grant so decided, stream calls included. The operator
+// entry's grant is the writer hold's phase's (decideOperator), and every other client it would
+// admit is refused while the hold row holds held or cannot be read (outsideTheHold); either reads
+// the row once, after the credential verified, so a client refused for its credential costs the
+// broker's Postgres nothing. A session's answer is held to its deadline once more after that read,
+// the last step of its decision that can wait (answerDeadline): an answer that ran out while the
+// row was read admits nobody, since the decision's 1.5 s budget is longer than an answer of one
+// second holds. The grant it answers is not yet checked, nor its user's life bounded: every answer
+// passes the guard and the cap of userLife in admit (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
@@ -414,9 +448,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	scoped, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: scoped, Expires: caller.Expiry})
 }

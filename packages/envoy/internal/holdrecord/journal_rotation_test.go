@@ -34,8 +34,8 @@ func TestHoldJournalKeyRotation(t *testing.T) {
 	t.Run("ROT4: a routine rotation on a mixed history, step 4 as written: the row restored only when the read listed it", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		old, oldKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -44,8 +44,8 @@ func TestHoldJournalKeyRotation(t *testing.T) {
 		signedBy(t, r, oldKey)
 		r.RestartListing(old)
 		c = listingClient(t, r, old)
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		listed := readKeyRows(t, r, signedrecord.KeyID(old))
 		tables := runKeyDeletes(t, r, listed, keepAll)
@@ -63,7 +63,7 @@ func TestHoldJournalKeyRotation(t *testing.T) {
 
 	t.Run("a leaked key while a hold is live: steps 1 and 2, the hold ended with the new key, then step 4", func(t *testing.T) {
 		r := newRig(t)
-		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
@@ -88,7 +88,7 @@ func TestHoldJournalKeyRotation(t *testing.T) {
 	t.Run("a leaked key that signed the live row: step 4 deletes the row, and every client but the operator is refused until the restore", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
 		release(t, c, "h-1")
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {

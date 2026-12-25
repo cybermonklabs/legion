@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,6 +23,7 @@ type Cluster struct {
 	Servers        []*Server
 	routes         []*relay
 	readySeed      string
+	auth           *routeAuth
 	fileStoreLimit FileStoreLimit
 }
 
@@ -32,9 +34,43 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, "", n, config, nil)
 	cluster.awaitInitial(t)
 	return cluster
+}
+
+// StartClusterRouteAuth is StartClusterConfig with route authorization: every member's cluster
+// block holds an authorization of user and password, and every member routes to the others with
+// them, so a route that presents no credential, or others, is refused (nats-server's
+// isRouterAuthorized) and never joins the cluster, as the clustered hub's render makes it. user and
+// password are letters and digits alone: each is written into the route URLs as it is.
+func StartClusterRouteAuth(t testing.TB, n int, user, password, config string) *Cluster {
+	t.Helper()
+	cluster := noFileStoreLimit.startCluster(t, "", n, config, newRouteAuth(t, user, password))
+	cluster.awaitInitial(t)
+	return cluster
+}
+
+// routeAuth is the credential every member's routes present and its cluster block requires.
+type routeAuth struct {
+	user, password string
+}
+
+// routeCredential is what a route credential may hold: letters and digits, which a route URL's
+// user information carries with no escape and the configuration reads as a string.
+var routeCredential = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+
+// newRouteAuth is the routeAuth of user and password, failing t when either holds anything but
+// letters and digits. The refusal names the user and never prints the password.
+func newRouteAuth(t testing.TB, user, password string) *routeAuth {
+	t.Helper()
+	if !routeCredential.MatchString(user) {
+		t.Fatalf("a route credential is letters and digits alone, not user %q", user)
+	}
+	if !routeCredential.MatchString(password) {
+		t.Fatalf("a route credential is letters and digits alone, and user %q's password is not", user)
+	}
+	return &routeAuth{user: user, password: password}
 }
 
 func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
@@ -42,7 +78,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, "", n, config, nil)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
@@ -73,10 +109,22 @@ const noFileStoreLimit FileStoreLimit = 0
 
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
+	return l.StartClusterConfig(t, n, "")
+}
+
+// StartClusterConfig is StartClusterConfig with each member taking l as its file store limit.
+func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *Cluster {
+	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, "")
+	cluster := l.startCluster(t, "", n, config, nil)
 	cluster.awaitInitial(t)
 	return cluster
+}
+
+func (l FileStoreLimit) StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
+	t.Helper()
+	l.require(t)
+	return StartConfig(t, l.jetStreamConfig()+"\n"+config, serverArgs, anonymous, options...)
 }
 
 func (l FileStoreLimit) require(t testing.TB) {
@@ -86,7 +134,7 @@ func (l FileStoreLimit) require(t testing.TB) {
 	}
 }
 
-func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
+func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string, auth *routeAuth) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -118,9 +166,9 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, auth: auth, fileStoreLimit: l}
 	for i := range n {
-		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l, auth)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -128,10 +176,15 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	return cluster
 }
 
-func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
+func clusterConfig(i int, routes []string, host string, limit FileStoreLimit, auth *routeAuth) string {
+	credential, authorization := "", ""
+	if auth != nil {
+		credential = auth.user + ":" + auth.password + "@"
+		authorization = fmt.Sprintf("  authorization {\n    user: %q\n    password: %q\n  }\n", auth.user, auth.password)
+	}
 	urls := make([]string, len(routes))
 	for j, route := range routes {
-		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
+		urls[j] = fmt.Sprintf("%q", "nats-route://"+credential+route)
 	}
 	return fmt.Sprintf(`server_name: %q
 %s
@@ -140,9 +193,9 @@ cluster {
   listen: %q
   advertise: %q
   no_advertise: true
-  routes: [ %s ]
+%s  routes: [ %s ]
 }
-`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], authorization, strings.Join(urls, ", "))
 }
 
 func (l FileStoreLimit) jetStreamConfig() string {
@@ -298,11 +351,19 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
-	restarts := 0
+	restarts, frozen := 0, false
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
 		if err == nil {
 			return nil, true
+		}
+		if c.routesFrozen() {
+			frozen = true
+			return err, false
+		}
+		if frozen {
+			frozen = false
+			listening = time.Now()
 		}
 		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
@@ -315,6 +376,15 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+func (c *Cluster) routesFrozen() bool {
+	for _, route := range c.routes {
+		if route.frozen() {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {

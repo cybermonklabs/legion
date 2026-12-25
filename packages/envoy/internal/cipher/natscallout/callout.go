@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -24,8 +26,44 @@ const (
 	authSubject      = "$SYS.REQ.USER.AUTH"
 	queueGroup       = "envoy-auth"
 	serverXKeyHeader = "Nats-Server-Xkey"
-	connectionName   = "envoy-broker-callout"
+	// inboxPrefix is the prefix of the service's own connection's reply inboxes, which no other
+	// client of the hub takes.
+	inboxPrefix = "_INBOX_envoy_auth"
 )
+
+// connectionName is the name the service's own connection carries in the server's listings:
+// `envoy-auth <build> hold-aware` when holdAware is true (this replica reads the hold row,
+// Deps.Hold != nil), or `envoy-auth <build>` when it does not, and in a stamped binary the build
+// bus appends to every connection name after it (`… legion@<commit>`). The writer hold's report
+// (envoy-infra hold) admits a connection of the service's static user only under a name ending
+// ` hold-aware`, or ` hold-aware` and that one build word, the mark of a replica whose decision
+// refuses every client but the operator while the hold row holds held (outsideTheHold); a replica
+// of an older build, or one that reads no hold row, names its connection without ` hold-aware`,
+// and its connection stops the hold.
+func connectionName(holdAware bool) string {
+	name := "envoy-auth " + buildName()
+	if holdAware {
+		return name + " hold-aware"
+	}
+	return name
+}
+
+// connectionBuild is the build this binary names after its connection names
+// (buildversion.ConnectionBuild): legion@<commit>, or "" for a build that holds no commit. A test
+// replaces it.
+var connectionBuild = buildversion.ConnectionBuild
+
+// buildName names the build the service runs, one word: the first 12 characters of the commit
+// connectionBuild names (legion@<commit>: the commit the image stamps, or the one Go recorded
+// building from a checkout with no change), so the name carries the build bus appends after it in
+// short and never twice whole; "dev" for a build that holds no commit.
+func buildName() string {
+	_, commit, found := strings.Cut(connectionBuild(), "@")
+	if !found || len(commit) < 12 {
+		return "dev"
+	}
+	return commit[:12]
+}
 
 const concurrentDecisions = 64
 
@@ -179,11 +217,12 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return "", false
 	}
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(),
+		bus.WithInboxPrefix(inboxPrefix)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	conn, err := bus.Dial(connectionName, settings.URLs, lookup, options...)
+	conn, err := bus.Dial(connectionName(deps.Hold != nil), settings.URLs, lookup, options...)
 	if err != nil {
 		entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(settings.URLs))
 		if len(settings.URLs) == 1 {
@@ -196,7 +235,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, unknownHolds: &tally{clock: clk}, failures: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -322,16 +361,16 @@ func (s *Service) Ready(ctx context.Context) error {
 }
 
 type answerer struct {
-	issuer, xkey                nkeys.KeyPair
-	account                     string
-	deps                        Deps
-	services                    []config.NATSService
-	decide                      DecideFunc
-	clock                       clock.Clock
-	refusalWork                 func()
-	drops                       *drops
-	dropped, refusals, failures *tally
-	hub                         *hubClock
+	issuer, xkey                              nkeys.KeyPair
+	account                                   string
+	deps                                      Deps
+	services                                  []config.NATSService
+	decide                                    DecideFunc
+	clock                                     clock.Clock
+	refusalWork                               func()
+	drops                                     *drops
+	dropped, refusals, unknownHolds, failures *tally
+	hub                                       *hubClock
 }
 
 type settle func(req Request) (Decision, *Refusal)
@@ -423,6 +462,8 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+	} else if decision.HoldUnknown != nil {
+		a.unknownHolds.add(labelHoldUnknown, func() string { return decision.Name + " from " + req.Host + ": " + decision.HoldUnknown.Error() })
 	}
 }
 
