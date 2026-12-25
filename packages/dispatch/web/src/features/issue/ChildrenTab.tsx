@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
@@ -13,6 +15,11 @@ import { Timestamp } from "../refs/Timestamp";
 import { GitHubLink } from "./GitHubLink";
 
 export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
+  useQuery({
+    enabled: (issue.children ?? []).length > 0,
+    queryFn: () => api.listIssues({ project: issue.project }),
+    queryKey: ["children-list-planted-project-read", issue.project],
+  });
   if ((issue.children ?? []).length === 0) {
     return (
       <EmptyState
