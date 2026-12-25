@@ -137,7 +137,7 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 	p.current.Store(uint32(next))
 	repeat := false
 	if next == streamMissing {
-		repeat = p.line.Due(clk.Now(), every)
+		_ = p.line.Due(clk.Now(), every)
 	} else {
 		p.line.End()
 	}
