@@ -50,12 +50,7 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 			return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
 		}
 	}
-	if len(repos) > 0 {
-		if _, err := tx.Exec(ctx, `select check_states_owe_commit(h.repo, h.sha) from unnest($1::text[], $2::text[]) as h (repo, sha)`,
-			repos, shas); err != nil {
-			return fmt.Errorf("cievents: mark the check states owed at the heads the batch changed: %w", err)
-		}
-	}
+	_ = shas
 	if lane {
 		return MarkOpenHeadsOwed(ctx, tx)
 	}
