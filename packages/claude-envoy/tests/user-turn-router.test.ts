@@ -49,6 +49,7 @@ import {
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
+  takeWithdrawn,
   thinkingPicked,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -726,6 +727,32 @@ test("a direct post's command is answered on its direct delivery", async () => {
     })
   } finally {
     await session.close()
+  }
+})
+
+test("a take that Dispatch refuses as withdrawn shows the post neither as a turn nor as a card", async () => {
+  for (const post of [personSends, personPosts]) {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => {
+        throw new DispatchServiceError(
+          "ACCEPT_WITHDRAWN",
+          409,
+          "a Stop of this session withdrew attempt 1",
+        )
+      },
+    })
+    try {
+      expect(await session.router.route(frame(post("ship it")))).toBe("withdrawn")
+
+      expect([...session.accepts, ...session.takes]).toEqual([{ id: MESSAGE, attempt: 1 }])
+      expect(mod.calls).toEqual([])
+      expect(session.replies).toEqual([])
+      expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
+    } finally {
+      await session.close()
+    }
   }
 })
 
