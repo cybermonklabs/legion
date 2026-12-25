@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -242,10 +243,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
-	input.Observed = pmdoc.LineFeeds(input.Observed)
-	input.Surface = pmdoc.LineFeeds(input.Surface)
-	input.Run = pmdoc.LineFeeds(input.Run)
-	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	input.Observed = lineending.ToLF(input.Observed)
+	input.Surface = lineending.ToLF(input.Surface)
+	input.Run = lineending.ToLF(input.Run)
+	input.NegativeControl = lineending.ToLF(input.NegativeControl)
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
