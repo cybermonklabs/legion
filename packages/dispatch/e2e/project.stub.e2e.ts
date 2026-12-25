@@ -14,18 +14,11 @@ import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { assertPageFits } from "./unclipped";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
-  },
-  {
-    project: "stub",
-    row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
-    request: "GET /api/v2/me/inbox?shape=counts",
-  }
-);
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
+  request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+});
 
 const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };
 
