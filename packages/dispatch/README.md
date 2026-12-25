@@ -798,11 +798,12 @@ The mark's request fields depend on how the run ends:
    request and any server part are those of the attempt that answered.
 3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
    is out, sends its mark at the bound with `request_pending: true` and that read's
-   `request_route`. Its own read is the ask, the comment list, the message list or the session's
-   messages the open reads. That read can be one that was already out before the press, or the
-   refetch of a list the cache held without the thread's root. Only a read the result still needs
-   can be pending: a refetch made after the result had its data is not that read, even while it is
-   still out at the bound. A document read the result also waits on is never named.
+   `request_route`. Its own read is the ask, the comment thread, the issue-message conversation
+   or the session's messages the open reads. That read can be one that was already out before the
+   press, or the refetch of a list the cache held without the thread's root. Only a read the
+   result still needs can be pending: a refetch made after the result had its data is not that
+   read, even while it is still out at the bound. A document read the result also waits on is
+   never named.
 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
    reads include one already out before the press and a refetch of a cached list. A measured open
    whose own read's first attempt answered with no timing ID also names no request field. It
@@ -935,8 +936,9 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 6.` and include `Server GET /api/v1/comments/{id}`
-for Inbox opens. The checker still accepts formats 3–5 without that row.
+Current reports use `Timing report format: 7.` and include `Server GET /api/v1/comments/{id}`
+and `Server GET /api/v1/issues/{key}/messages/{id}` for Inbox opens.
+The checker still accepts formats 3–5 without either row and format 6 without the issue-message row.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
@@ -1061,12 +1063,12 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 6 for current reports, and each older format a published record holds.
+`--check-record` validates timing report format 7 for current reports, and each older format a published record holds.
 Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
-In formats 5 and 6, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+In formats 5, 6 and 7, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
 The checker matches these shares by step, part and cohort, not by physical row order.
 The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
