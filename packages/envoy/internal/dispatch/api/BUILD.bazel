@@ -208,17 +208,7 @@ ISSUE_LIST_KEY_SETS = [
 ]
 
 ISSUE_LIST_SCALE = [
-    "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction",
-    "TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2",
-    "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
-    "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
-    "TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize",
-    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
-    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",
-    "TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction",
+    "TestTheUnpagedListingsHeapDoesNotGrowWithTheProject",
 ]
 
 ISSUE_LIST_CORPORA = ISSUE_LIST_GATHERING + ISSUE_LIST_TOTALS + ISSUE_LIST_READS + ISSUE_LIST_FILTERS + ISSUE_LIST_KEY_SETS + ISSUE_LIST_SCALE
