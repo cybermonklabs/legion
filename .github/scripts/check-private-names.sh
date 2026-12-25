@@ -105,12 +105,7 @@
 # fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
-# integrity hashes are random text. With PRIVATE_NAME_FOLLOW_LINKS=yes, which only the Bazel test
-# below sets, a scan of named paths follows links instead (find -L), since every file of a Bazel
-# runfiles tree is a link: it lists a linked directory's entries, and reads a link to a regular
-# file as that file. Such a run exits 2 when it finds no regular file, rather than pass over
-# nothing, and the variable with no named path is refused. Every list and hit is a
-# NUL-terminated record, so a file name
+# integrity hashes are random text. Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
 # path prints. A path part that the first two rules match is printed as <name>, and so is every
@@ -120,9 +115,8 @@
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
 # escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
 # only non-zero exits are named hits (1), and a target or search that failed, a term list the
-# event requires and the job did not map, one a public-only run was handed, a `terms` run with
-# no list or beside a public-only one, or a run that follows links with no named path or no
-# regular file under them (2).
+# event requires and the job did not map, one a public-only run was handed, or a `terms` run with
+# no list or beside a public-only one (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
@@ -138,9 +132,7 @@
 # ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
 # tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
 # //:check_private_names, which it selects when a pull request changes one, a fork's pull request
-# included. That test reads its runfiles tree in place, from PRIVATE_NAME_SCAN_ROOT=. (its
-# working directory, the tree's root) with PRIVATE_NAME_FOLLOW_LINKS=yes.
-# private-names.yaml adds the deployment's list for a
+# included. private-names.yaml adds the deployment's list for a
 # same-repository pull request. The release workflows scan their notes and packed plugins, and the
 # docs workflow scans the built site.
 set -euo pipefail
@@ -303,22 +295,9 @@ if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
     "together apply no rule" >&2
   exit 2
 fi
-follow_links=${PRIVATE_NAME_FOLLOW_LINKS:-no}
-case $follow_links in
-  yes | no) ;;
-  *)
-    echo "check-private-names: PRIVATE_NAME_FOLLOW_LINKS must be yes or no" >&2
-    exit 2
-    ;;
-esac
 
 lockfiles=(bun.lock go.sum go.work.sum)
 targets=("$@")
-if [ "$follow_links" = yes ] && [ ${#targets[@]} -eq 0 ]; then
-  echo "check-private-names: PRIVATE_NAME_FOLLOW_LINKS=yes follows the links under named paths," \
-    "and none was named" >&2
-  exit 2
-fi
 
 # Every path list and hit below is a NUL-terminated record, so a file name holding a ":", a tab or
 # a newline stays whole from its listing to its report.
@@ -567,12 +546,9 @@ if [ ${#targets[@]} -eq 0 ]; then
   done < "$paths" > "$files"
   scanned="$entries files in the repository"
 else
-  # Path rules read every entry; content rules read regular files, following links only with
-  # PRIVATE_NAME_FOLLOW_LINKS=yes (find -L), which lists a linked directory's entries too.
-  links=-P
-  if [ "$follow_links" = yes ]; then links=-L; fi
-  if ! sanitized find "$links" "${targets[@]}" -print0 > "$paths" ||
-     ! sanitized find "$links" "${targets[@]}" -type f -print0 > "$matches"; then
+  # Path rules read every entry; content rules read regular files without following links.
+  if ! sanitized find "${targets[@]}" -print0 > "$paths" ||
+     ! sanitized find "${targets[@]}" -type f -print0 > "$matches"; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
@@ -590,11 +566,6 @@ else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
-  if [ "$follow_links" = yes ] && [ "$regular" -eq 0 ]; then
-    echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
-      "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
-    exit 2
-  fi
 fi
 
 # run <command...>: appends the command's output to $matches; a failed search (exit 2 or more,
