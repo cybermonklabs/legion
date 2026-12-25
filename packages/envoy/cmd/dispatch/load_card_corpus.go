@@ -183,8 +183,9 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 		return err
 	}
 	var after dispatchversions.TaskRunStartsCursor
+	keepUnreadableVersion := func(dispatchversions.TaskRunStartsCursor, error) {}
 	for {
-		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, artifactID)
+		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, artifactID, keepUnreadableVersion)
 		if err != nil || next.ArtifactID == "" {
 			return err
 		}

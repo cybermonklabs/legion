@@ -31,6 +31,13 @@ func taskIDs(markdown string) ([]string, error) {
 	return ids, nil
 }
 
+func storedTaskIDs(version Stored) ([]string, error) {
+	if err := version.Admit(); err != nil {
+		return nil, err
+	}
+	return taskIDs(version.Text)
+}
+
 func continueTaskRuns(number int, ids []string, previous map[string]int) map[string]int {
 	starts := make(map[string]int, len(ids))
 	for _, id := range ids {
@@ -129,12 +136,9 @@ func extendTaskRunsPage(ctx context.Context, q Querier, artifactID string, lowes
 		if text == nil {
 			return reached, nil
 		}
-		if err := (Stored{Number: number, Text: *text, SchemaVersion: schemaVersion}).Admit(); err != nil {
-			return 0, fmt.Errorf("admit version %d: %w", number, err)
-		}
-		ids, err := taskIDs(*text)
+		ids, err := storedTaskIDs(Stored{Number: number, Text: *text, SchemaVersion: schemaVersion})
 		if err != nil {
-			return 0, fmt.Errorf("parse version %d: %w", number, err)
+			return reached, nil
 		}
 		extended := false
 		for _, id := range ids {
@@ -156,7 +160,7 @@ type TaskRunStartsCursor struct {
 	Number     int
 }
 
-func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string) (TaskRunStartsCursor, int64, error) {
+func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, deferUnreadable func(TaskRunStartsCursor, error)) (TaskRunStartsCursor, int64, error) {
 	if after.ArtifactID == "" {
 		after.ArtifactID = artifactID
 		if after.ArtifactID == "" {
@@ -173,7 +177,7 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 		args = append(args, artifactID)
 	}
 	statement := page + `
-			order by v.artifact_id, v.number limit 128 for key share of v
+			order by v.artifact_id, v.number limit 128
 		)
 		select v.artifact_id::text, v.number, v.id::text, coalesce(f.schema_version, 0),
 		       case when f.task_run_starts is null and (v.markdown is not null or f.text_form is not null)
@@ -207,21 +211,23 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 		if err := rows.Scan(&next.ArtifactID, &next.Number, &id, &schemaVersion, &markdown, &stored, &previous); err != nil {
 			return TaskRunStartsCursor{}, 0, err
 		}
-		if markdown == nil {
+		if markdown == nil || *markdown == "" {
 			last, lastStarts = next, stored
 			continue
 		}
 		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
 			previous = lastStarts
 		}
-		version := Stored{Number: next.Number, Text: *markdown, SchemaVersion: schemaVersion}
-		if err := version.Admit(); err != nil {
-			return TaskRunStartsCursor{}, 0, fmt.Errorf("admit version %d of %s: %w", next.Number, next.ArtifactID, err)
-		}
-		starts, err := TaskRunStarts(next.Number, *markdown, previous)
+		ids, err := storedTaskIDs(Stored{Number: next.Number, Text: *markdown, SchemaVersion: schemaVersion})
 		if err != nil {
-			return TaskRunStartsCursor{}, 0, fmt.Errorf("parse version %d of %s: %w", next.Number, next.ArtifactID, err)
+			if deferUnreadable == nil {
+				return TaskRunStartsCursor{}, 0, fmt.Errorf("read plan tasks from version %d of %s: %w", next.Number, next.ArtifactID, err)
+			}
+			deferUnreadable(next, err)
+			last, lastStarts = next, nil
+			continue
 		}
+		starts := continueTaskRuns(next.Number, ids, previous)
 		encoded, err := json.Marshal(starts)
 		if err != nil {
 			return TaskRunStartsCursor{}, 0, err

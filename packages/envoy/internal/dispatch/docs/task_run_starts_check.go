@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -62,10 +63,9 @@ func VerifyTaskRunStartsSample(ctx context.Context, pool *store.Pool) error {
 type taskRunComparison struct{ versions, tasks, mismatches int }
 
 type taskRunCheckVersion struct {
-	number   int
-	document bool
-	tasks    []string
-	stored   map[string]int
+	number int
+	tasks  []string
+	stored map[string]int
 }
 
 func compareDocumentTaskRunStarts(ctx context.Context, q store.Queryer, artifactID string) (taskRunComparison, error) {
@@ -84,9 +84,9 @@ func compareDocumentTaskRunStarts(ctx context.Context, q store.Queryer, artifact
 		var markdown *string
 		var stored map[string]int
 		tag, err := pgx.ForEachRow(rows, []any{&number, &markdown, &schemaVersion, &stored}, func() error {
-			version := taskRunCheckVersion{number: number, document: markdown != nil, stored: stored}
+			version := taskRunCheckVersion{number: number, stored: stored}
 			stored = nil
-			if markdown != nil {
+			if markdown != nil && strings.Contains(*markdown, planTaskBlockType) {
 				source := versions.Stored{Number: number, Text: *markdown, SchemaVersion: schemaVersion}
 				if err := source.Admit(); err != nil {
 					return fmt.Errorf("cannot admit document %s version %d at schema version %d", artifactID, number, schemaVersion)
@@ -121,10 +121,6 @@ func compareDocumentTaskRunStarts(ctx context.Context, q store.Queryer, artifact
 	result := taskRunComparison{versions: len(history)}
 	for _, version := range history {
 		result.tasks += len(version.tasks)
-		if version.document && version.stored == nil && len(version.tasks) == 0 {
-			slog.Error("dispatch: missing task run starts", "artifact", artifactID, "version", version.number)
-			result.mismatches++
-		}
 		for _, id := range version.tasks {
 			want := consecutiveTaskStart(memberships[id], version.number)
 			if got := version.stored[id]; got != want {

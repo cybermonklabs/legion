@@ -522,6 +522,23 @@ func TestAStepOffServerBackfillsTaskRunStartsBeforeServing(t *testing.T) {
 	}
 }
 
+func seedUnreadableTaskVersions(t *testing.T, db *store.Store) (string, string) {
+	t.Helper()
+	seedReleaseFill(t, db, 2)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const otherDoc = "00000000-0000-0000-0000-000000000002"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	const unreadable = task + "\n:::unknown\nHistorical content.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id in ($1, $3)`, doc, task, otherDoc)
+	migrateSQL(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, $3), ($1, 4, $2), ($1, 5, $3), ($1, 6, $2)`, doc, task, unreadable)
+	migrateSQL(t, db, `
+		insert into artifact_version_forms (version_id, schema_version)
+		select id, 23 from artifact_versions where artifact_id = $1 and number in (3, 5)`, doc)
+	return doc, otherDoc
+}
+
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,20 @@ import (
 )
 
 func FillTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
+	return fillTaskRunStarts(ctx, pool, nil)
+}
+
+func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
+	var lastDeferred string
+	return fillTaskRunStarts(ctx, pool, func(version versions.TaskRunStartsCursor, err error) {
+		if version.ArtifactID != lastDeferred {
+			slog.Error("dispatch: defer task run starts for an unreadable version", "artifact", version.ArtifactID, "version", version.Number, "error", err)
+			lastDeferred = version.ArtifactID
+		}
+	})
+}
+
+func fillTaskRunStarts(ctx context.Context, pool *Pool, deferUnreadable func(versions.TaskRunStartsCursor, error)) (int64, error) {
 	var filled int64
 	var after versions.TaskRunStartsCursor
 	for {
@@ -17,7 +32,7 @@ func FillTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 		var written int64
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			var err error
-			next, written, err = versions.FillTaskRunStartsBatch(ctx, tx, after, "")
+			next, written, err = versions.FillTaskRunStartsBatch(ctx, tx, after, "", deferUnreadable)
 			return err
 		}); err != nil {
 			return filled, fmt.Errorf("fill task run starts after version %d of document %q: %w", after.Number, after.ArtifactID, err)
