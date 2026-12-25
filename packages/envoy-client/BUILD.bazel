@@ -67,7 +67,20 @@ _RUNTIME_READS = {
 filegroup(
     name = "artifact_route_sources",
     srcs = glob(
-        ["**/*." + ext for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "sh", "py", "go"]],
+        ["**/*." + ext for ext in [
+            "ts",
+            "tsx",
+            "mts",
+            "cts",
+            "js",
+            "jsx",
+            "mjs",
+            "cjs",
+            "sh",
+            "py",
+            "go",
+        ]],
+        allow_empty = True,  # Not every source extension exists in this package.
         exclude = [
             "**/" + directory + "/**"
             for directory in [
@@ -82,10 +95,22 @@ filegroup(
             ]
         ] + [
             "**/*" + suffix + "." + ext
-            for suffix in [".generated", ".gen", ".d"]
-            for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+            for suffix in [
+                ".generated",
+                ".gen",
+                ".d",
+            ]
+            for ext in [
+                "ts",
+                "tsx",
+                "mts",
+                "cts",
+                "js",
+                "jsx",
+                "mjs",
+                "cjs",
+            ]
         ] + ["src/__tests__/dispatch-artifact-route-census.test.ts"],
-        allow_empty = True,  # Not every source extension exists in this package.
     ),
 )
 

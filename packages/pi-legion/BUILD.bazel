@@ -473,7 +473,20 @@ filegroup(
 filegroup(
     name = "artifact_route_sources",
     srcs = glob(
-        ["**/*." + ext for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "sh", "py", "go"]],
+        ["**/*." + ext for ext in [
+            "ts",
+            "tsx",
+            "mts",
+            "cts",
+            "js",
+            "jsx",
+            "mjs",
+            "cjs",
+            "sh",
+            "py",
+            "go",
+        ]],
+        allow_empty = True,  # Not every source extension exists in this package.
         exclude = [
             "**/" + directory + "/**"
             for directory in [
@@ -488,14 +501,26 @@ filegroup(
             ]
         ] + [
             "**/*" + suffix + "." + ext
-            for suffix in [".generated", ".gen", ".d"]
-            for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+            for suffix in [
+                ".generated",
+                ".gen",
+                ".d",
+            ]
+            for ext in [
+                "ts",
+                "tsx",
+                "mts",
+                "cts",
+                "js",
+                "jsx",
+                "mjs",
+                "cjs",
+            ]
         ] + [
             "scripts/skill-scenarios/controls/**",
             "scripts/skill-scenarios/rubrics/**",
             "scripts/skill-scenarios/worlds/**",
         ],
-        allow_empty = True,  # Not every source extension exists in this package.
     ),
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -506,7 +531,10 @@ filegroup(
         "scripts/skill-scenarios/fetch-spec-sources.ts",
         "scripts/skill-scenarios/production-dispatch.ts",
     ] + glob(
-        ["extensions/**/*.ts", "src/**/*.ts"],
+        [
+            "extensions/**/*.ts",
+            "src/**/*.ts",
+        ],
         exclude = ["**/*.test.ts"],
     ),
     visibility = ["//packages/envoy-client:__pkg__"],
