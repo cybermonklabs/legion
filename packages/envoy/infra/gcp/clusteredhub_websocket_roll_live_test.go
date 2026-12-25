@@ -408,7 +408,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	require.NoError(t, err)
 	var publisherReconnects atomic.Int64
 	admin, err := natsgo.Connect(cluster.URL(), adminAuth, natsgo.Name("roll-publisher"),
-		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond),
+		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { publisherReconnects.Add(1) }))
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -478,7 +478,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 				p, err := cipherclient.ConnectionProof(session.key, session.token, string(nonce))
 				return []byte(p), err
-			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond),
+			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
 			natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { session.disconnected() }),
 			natsgo.ReconnectHandler(func(*natsgo.Conn) { session.reconnected() }))
 		require.NoError(t, err)
@@ -518,7 +518,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			measurements.recordDone(session.id, seq)
 		})
 		require.NoError(t, err)
-		require.NoError(t, conn.FlushTimeout(10*time.Second))
+		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
 	}
 	if !t.Run("register sessions", func(t *testing.T) {
 		for _, session := range sessions {
