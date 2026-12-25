@@ -39,7 +39,8 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version > workerEventsFenceMigration && migration.Version != issueStoppedByStamp {
+		above := migration.Version > workerEventsFenceMigration
+		if above && !migrations.AddsColumnsOnly(migration) {
 			continue
 		}
 		switch migration.Version {
@@ -62,6 +63,9 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
 			return err
 		}); err != nil {
+			if above {
+				continue
+			}
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}

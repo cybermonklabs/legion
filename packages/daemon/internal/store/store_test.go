@@ -764,6 +764,20 @@ func applyVersion(t *testing.T, store *Store, version int) {
 	}
 }
 
+func applyWideningAbove(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || !migrations.AddsColumnsOnly(migration) {
+			continue
+		}
+		_, _ = store.apply(context.Background(), migration)
+	}
+}
+
 const claimStartObligationVersion = 20261217084906
 
 const (

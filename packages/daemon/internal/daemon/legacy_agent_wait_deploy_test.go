@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,10 +25,6 @@ import (
 
 const attestationBlockIdentityStamp = 20261222161400
 
-const dismissedReviewsStamp = 20261222161500
-
-const issueStoppedByStamp = 20261225041905
-
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -44,9 +39,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != attestationBlockIdentityStamp &&
-			migration.Version != dismissedReviewsStamp && migration.Version != issueStoppedByStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
-			!strings.HasSuffix(migration.Name, "_pull_request_merge_read_fence.up.sql") {
+		above := migration.Version >= legacyAgentWaitsMigration
+		if above && !migrations.AddsColumnsOnly(migration) {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -62,6 +56,9 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
 			return err
 		}); err != nil {
+			if above {
+				continue
+			}
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}

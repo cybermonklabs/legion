@@ -24,10 +24,6 @@ import (
 
 const legacyWaitConversionStamp = 20261218200127
 
-const attestationBlockIdentityStamp = 20261222161400
-
-const issueStoppedByStamp = 20261225041905
-
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -81,8 +77,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp && migration.Version != issueStoppedByStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		above := migration.Version >= legacyWaitConversionStamp
+		if above && !migrations.AddsColumnsOnly(migration) {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -98,6 +94,9 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
 			return err
 		}); err != nil {
+			if above {
+				continue
+			}
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
