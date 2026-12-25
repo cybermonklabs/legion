@@ -1,6 +1,7 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import {
   isRecoveryReadFailure,
+  operatorCause,
   recoveryFailureSummary,
   StoreUnavailableError,
   UnreadSessionsError,
@@ -1810,6 +1811,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.
         writeFailure.run(reason, previous?.id ?? null);
+        // The page shows only the reason; the operator also needs the cause: its class and its
+        // store or SQLite code (never the query or an answer). It comes after the record, so that
+        // an error whose own fields throw cannot take the record with it.
+        console.error(`Activity refresh failed while ${operation}: ${operatorCause(error)}.`);
         throw new Error(reason);
       } finally {
         refreshing = false;

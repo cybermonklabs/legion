@@ -91,8 +91,38 @@ test("a project whose stage marks read fails publishes without them, says since 
   }
 });
 
-test("any other source that fails keeps the last whole generation", async () => {
+// Fails if the writer logs the cause before it records the failure: an error whose own fields
+// throw would then take the record with it, and the page would show the getter's words.
+test("a failure whose cause cannot be read is still recorded", async () => {
   const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await model.refresh(source(new Set()), firstCut, signal());
+    const unreadable = new Error("unreadable");
+    Object.defineProperty(unreadable, "code", {
+      get() {
+        throw new Error("this error does not answer for itself");
+      },
+    });
+    const failing = source(new Set());
+    failing.markers = async function* () {
+      yield* [];
+      throw unreadable;
+    } as never;
+    await expect(model.refresh(failing, secondCut, signal())).rejects.toThrow();
+    expect(model.failure()).toBe("The activity data refresh failed.");
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("any other source that fails keeps the last whole generation, and its cause is logged once", async () => {
+  const model = openModel(":memory:");
+  const said: string[] = [];
+  const errors = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
   try {
     const kept = await model.refresh(source(new Set()), firstCut, signal());
     for (const read of ["markers", "activity", "memberships"] as const) {
@@ -106,7 +136,14 @@ test("any other source that fails keeps the last whole generation", async () => 
       );
       expect(model.current()?.id).toBe(kept.id);
     }
+    // The page's sentence names the stage; the log also names the cause, and no store text.
+    expect(said).toEqual([
+      "Activity refresh failed while reading markers: StoreResponseError (ClickHouse 241).",
+      "Activity refresh failed while reading activity: StoreResponseError (ClickHouse 241).",
+      "Activity refresh failed while reading memberships: StoreResponseError (ClickHouse 241).",
+    ]);
   } finally {
+    errors.mockRestore();
     model.close();
   }
 });
