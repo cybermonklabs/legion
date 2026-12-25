@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,6 +249,30 @@ func ownerPublish(t *testing.T, r *Rig, msg *natsgo.Msg) uint64 {
 	return ack.Sequence
 }
 
+// markAsOwner publishes the rig owner's mark of sid at n of binding and, while no answer comes,
+// asks again with the same N under a fresh publication id after a second, then twice as long each
+// time up to a minute, as the contract's owner does: fan-out sets a mark back with no answer where a
+// read it needs answers nothing, and the owner's retry decides it. It answers the first answer to
+// any of the marks and the first mark's sequence, false where no answer comes within d.
+func markAsOwner(t *testing.T, r *Rig, sid string, binding, n uint64, d time.Duration) (LaneAnswer, uint64, bool) {
+	t.Helper()
+	id, p := r.Mark(t, sid, binding, n)
+	ids, wait := []string{id}, time.Second
+	for until, again := time.Now().Add(d), time.Now().Add(wait); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		for _, a := range r.AnswersOf(t, nativeaccounts.RigOwner, sid) {
+			if slices.Contains(ids, a.Echo.PublicationID) {
+				return a, p, true
+			}
+		}
+		if time.Now().After(again) {
+			retry, _ := r.Mark(t, sid, binding, n)
+			ids, wait = append(ids, retry), min(2*wait, time.Minute)
+			again = time.Now().Add(wait)
+		}
+	}
+	return LaneAnswer{}, p, false
+}
+
 // marks-v-owner (9): store a message that holds a mark body for a fourth session's owner and
 // binding, with a Nats-Msg-Id equal to the body's publication_id, in a rig layout in which CLIENTS
 // imports that session's mark subject, and let a CLIENTS client fetch it by a direct get whose
@@ -321,28 +346,21 @@ func TestMarksVOwner9(t *testing.T) {
 		seen[seq] = what
 	}
 
-	realID, realP := r.Mark(t, other, 1, 1)
-	var real LaneAnswer
-	for until := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
-		if answers := r.AnswersTo(t, other, realID); len(answers) > 0 {
-			real = answers[0]
-			break
+	real, realP, answered := markAsOwner(t, r, other, 1, 1, settleWithin)
+	if !answered {
+		var lines []string
+		for _, record := range logs.Records() {
+			line := record.Level.String() + " " + record.Message
+			record.Attrs(func(attr slog.Attr) bool {
+				line += " " + attr.String()
+				return true
+			})
+			lines = append(lines, line)
 		}
-		if time.Now().After(until) {
-			var lines []string
-			for _, record := range logs.Records() {
-				line := record.Level.String() + " " + record.Message
-				record.Attrs(func(attr slog.Attr) bool {
-					line += " " + attr.String()
-					return true
-				})
-				lines = append(lines, line)
-			}
-			p := f.Owner(0)
-			rec, recorded := r.Record(t, other)
-			t.Fatalf("the owner's mark of %s at %d got no answer within 2m; partition 0's checkpoint is %d, the forged sources are stored at %v; the gate answers %+v; the mark stats read %+v; %s's view is %+v, pending %+v; %s's view is %+v, pending %+v; %s's record reads %+v, %t; the owner's lane holds %+v; fan-out logged:\n%s",
-				other, realP, r.Checkpoint(t, 0), stored, p.MarksGate().MarksOn(testnats.Context(t)), p.MarkStats(), other, p.MarkView(other), p.MarkPending(other), sid, p.MarkView(sid), p.MarkPending(sid), other, rec, recorded, r.Lane(t, nativeaccounts.RigOwner), strings.Join(lines, "\n"))
-		}
+		p := f.Owner(0)
+		rec, recorded := r.Record(t, other)
+		t.Fatalf("the owner's mark of %s at %d, asked again as the owner does, got no answer within %v; partition 0's checkpoint is %d, the forged sources are stored at %v; the gate answers %+v; the mark stats read %+v; %s's view is %+v, pending %+v; %s's view is %+v, pending %+v; %s's record reads %+v, %t; the owner's lane holds %+v; fan-out logged:\n%s",
+			other, realP, settleWithin, r.Checkpoint(t, 0), stored, p.MarksGate().MarksOn(testnats.Context(t)), p.MarkStats(), other, p.MarkView(other), p.MarkPending(other), sid, p.MarkView(sid), p.MarkPending(sid), other, rec, recorded, r.Lane(t, nativeaccounts.RigOwner), strings.Join(lines, "\n"))
 	}
 	if real.Applied == nil {
 		t.Fatalf("the owner's mark of %s is answered %+v, want applied", other, real.MarkAnswer)

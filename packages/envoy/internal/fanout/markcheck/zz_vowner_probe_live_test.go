@@ -55,7 +55,7 @@ func TestVownerProbeMarkStoreWrites(t *testing.T) {
 		info       map[string]string
 	}
 	forms := map[string]*form{}
-	for {
+	for drainUntil := time.Now().Add(20 * time.Second); time.Now().Before(drainUntil); {
 		msg, err := sub.NextMsg(2 * time.Second)
 		if err != nil {
 			break
@@ -101,5 +101,12 @@ func TestVownerProbeMarkStoreWrites(t *testing.T) {
 		}
 		slices.Sort(names)
 		t.Logf("PROBE %s: %d writes, largest header block %d B (on %s), header names %v, Nats-Request-Info forms %s", family, fm.n, fm.maxHdr, fm.maxSubject, names, fmt.Sprint(fm.info))
+		stream := "KV_" + strings.Split(family, ".")[1]
+		if last, err := r.Ops.Leader(stream).LastBySubject(ctx, stream, fm.maxSubject); err == nil {
+			block, err := r.Ops.Leader(stream).StoredHeaderBlock(ctx, stream, last.Sequence)
+			t.Logf("PROBE %s: stored header block of the last %s at %d: %d B %q, value %d B, err %v", family, fm.maxSubject, last.Sequence, len(block), block, len(last.Data), err)
+		} else {
+			t.Logf("PROBE %s: no stored message on %s now: %v", family, fm.maxSubject, err)
+		}
 	}
 }

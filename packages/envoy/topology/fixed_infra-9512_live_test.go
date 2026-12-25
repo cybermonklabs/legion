@@ -27,9 +27,10 @@ const largestFileStoreSequence = 1<<62 - 1
 // MarkRecordMaxBytes under the longest mark.<sid>, by compare-and-set; envoy_session_ends takes the
 // operator's end.<owner>.<sid>.op by compare-and-set and the owner's end.<owner>.<sid> under its
 // 32-hex Nats-Msg-Id, each at MarkEndMaxBytes under the longest owner token and session id. The
-// server accepts each, the stream's stored bytes grow with each by exactly the size the need counts
-// for that key, and a value a byte past what MaxValueSize leaves beside a compare-and-set's header
-// is refused for its size.
+// server accepts each, and the stream's stored bytes grow with each by exactly the size the need
+// counts for that key. A value a byte past what MaxValueSize leaves beside a compare-and-set's header is
+// refused for its size. That limit is the largest value, the largest header block the bucket's
+// writes carry and the longest Nats-Request-Info line an import adds to them.
 func TestTheMarkStoresFixedSettings(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -48,7 +49,7 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 	for _, store := range []struct {
 		row                topology.Store
 		bucket, casKey     string
-		value              int
+		value, header      int
 		casKeyBytes        uint64
 		ownerKey           string
 		ownerKeyBytes      uint64
@@ -59,6 +60,7 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 			bucket:      "envoy_session_marks",
 			casKey:      "mark." + session,
 			value:       native.MarkRecordMaxBytes,
+			header:      116,
 			casKeyBytes: topology.SessionMarksRecordBytes(),
 			firstSeq:    largestFileStoreSequence - 1,
 		},
@@ -67,6 +69,7 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 			bucket:        "envoy_session_ends",
 			casKey:        "end." + owner + "." + session + ".op",
 			value:         native.MarkEndMaxBytes,
+			header:        topology.MarkCompareAndSetHeaderBytes,
 			casKeyBytes:   topology.SessionEndsOperatorKeyBytes(),
 			ownerKey:      "end." + owner + "." + session,
 			ownerKeyBytes: topology.SessionEndsOwnerKeyBytes(),
@@ -100,8 +103,8 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 			if !made.AllowDirect {
 				t.Errorf("%s reads back allow_direct false, want true", config.Name)
 			}
-			if want := int32(store.value + topology.MarkCompareAndSetHeaderBytes); made.MaxMsgSize != want {
-				t.Errorf("%s reads back a maximum message size of %d, want %d: its largest value and its writers' largest header block", config.Name, made.MaxMsgSize, want)
+			if want := int32(store.value + store.header + topology.RequestInfoHeaderMaxBytes); made.MaxMsgSize != want {
+				t.Errorf("%s reads back a maximum message size of %d, want %d: its largest value, its writers' largest header block and the longest Nats-Request-Info line", config.Name, made.MaxMsgSize, want)
 			}
 			storedBytes := func() uint64 {
 				t.Helper()

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -31,10 +32,10 @@ const CopiedLayout = "INFRA-7057 spec v24"
 // operator user that may do anything there. No import carries one store account's operations into
 // another.
 const (
-	MailboxesAccount     = "MAILBOXES"
-	NotificationsAccount = "NOTIFICATIONS"
-	PresenceAccount      = "PRESENCE"
-	StoreAccount         = "STORE"
+	MailboxesAccount     = topology.MailboxesAccount
+	NotificationsAccount = topology.NotificationsAccount
+	PresenceAccount      = topology.PresenceAccount
+	StoreAccount         = topology.StoreAccount
 )
 
 // StoreAccounts are the store accounts, in the order Accounts renders them.
@@ -44,14 +45,14 @@ var StoreAccounts = []string{MailboxesAccount, NotificationsAccount, PresenceAcc
 // their account's imports.
 const (
 	// FanoutAccount holds fan-out's users and no other identity.
-	FanoutAccount = "FANOUT"
+	FanoutAccount = topology.FanoutAccount
 	// RoleAccount holds the role-service stand-in.
-	RoleAccount = "ROLE"
+	RoleAccount = topology.RoleAccount
 	// ServingAccount holds the writer, which stands in for the services that store notifications,
 	// context records, presence and positions.
-	ServingAccount = "SERVING"
+	ServingAccount = topology.ServingAccount
 	// SessionAccount holds the session users.
-	SessionAccount = "SESSION"
+	SessionAccount = topology.SessionAccount
 )
 
 // The accounts of the mark's other writers, each with JetStream disabled, whose users reach the
@@ -59,11 +60,11 @@ const (
 const (
 	// ClientsAccount is BROKER_NATS_SERVICES' account, whose users the auth callout admits
 	// (Layout.Callout), the move tool's operator entry among them.
-	ClientsAccount = "CLIENTS"
+	ClientsAccount = topology.ClientsAccount
 	// EndToolAccount holds the operator's end command.
-	EndToolAccount = "ENDTOOL"
+	EndToolAccount = topology.EndToolAccount
 	// OwnerAccount holds RigOwner's owner: one account for each owner.
-	OwnerAccount = "OWNER_THEOREM_SESSION"
+	OwnerAccount = topology.OwnerAccountPrefix + "THEOREM_SESSION"
 )
 
 // RigOwner is the owner token of the rig's default owner, which OwnerAccount holds.
@@ -75,7 +76,7 @@ func OwnerAccountOf(owner string) string {
 	if owner == RigOwner {
 		return OwnerAccount
 	}
-	return "OWNER_" + strings.ToUpper(strings.ReplaceAll(owner, "-", "_"))
+	return topology.OwnerAccountPrefix + strings.ToUpper(strings.ReplaceAll(owner, "-", "_"))
 }
 
 // OwnerLaneDurable is the durable on ENVOY_NOTIFICATIONS through which owner reads its lane,
@@ -743,6 +744,10 @@ type Layout struct {
 	// ClientsLiteral, a mark subject or an end key a forged answer is aimed at (clientsDirectGets).
 	ClientsDirectGet bool
 	ClientsLiteral   []string
+	// Listeners are the listener entries of BROKER_NATS_SERVICES the layout's callout admits into
+	// ClientsAccount, whose imports of what their grants use of the stores it renders
+	// (ListenerCrossings).
+	Listeners []ListenerEntry
 }
 
 // Callout is the auth callout: Issuer, the account key that signs its answers, XKey, the curve key
@@ -781,11 +786,14 @@ var ErrFanoutWithJetStream = errors.New("nativeaccounts: fan-out's users sit in 
 // operator, StoreAccount also the ready user, and each serving account with JetStream disabled
 // holding its users, fan-out's in layout.FanoutAccount alone. The accounts cross only through
 // Crossings: each store account exports each subject a serving account imports from it, to those
-// importers alone, and each serving account imports it under its own name. With layout.Callout,
+// importers alone, and each serving account imports it under its own name, ClientsAccount also
+// what the grants of layout.Listeners use of the stores (ListenerCrossings). With layout.Callout,
 // an authorization block follows, whose auth callout admits every client that is none of the
 // layout's users, which it lists as its auth users: into ClientsAccount, or, as one of catch-up's
 // kinds, into its CatchupAccount. It refuses a layout whose fan-out account has JetStream
-// (ErrFanoutWithJetStream) or holds another identity, and one with a crossing cross refuses.
+// (ErrFanoutWithJetStream) or holds another identity, one with a listener entry whose machine id
+// Cipher refuses in BROKER_NATS_SERVICES (natsgrant.ServiceMachineID), and one with a crossing
+// cross refuses.
 func Accounts(layout Layout) (string, error) {
 	if len(layout.Fanout) == 0 {
 		return "", errors.New("nativeaccounts: a layout names no fan-out user")
@@ -877,9 +885,21 @@ func Accounts(layout Layout) (string, error) {
 		return "", fmt.Errorf("nativeaccounts: fan-out's account %s holds another identity; fan-out's users sit there alone", fanout.name)
 	}
 
+	for _, entry := range layout.Listeners {
+		if !natsgrant.ServiceMachineID(entry.MachineID) {
+			return "", fmt.Errorf("nativeaccounts: %q is no machine id of a listener entry of BROKER_NATS_SERVICES", entry.MachineID)
+		}
+	}
 	crossings := Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement, owners...)
+	crossings = append(crossings, ListenerCrossings(layout.Placement, layout.Listeners...)...)
 	if layout.ClientsDirectGet {
-		crossings = append(crossings, clientsDirectGets(layout.Placement, layout.ClientsLiteral)...)
+		for _, c := range clientsDirectGets(layout.Placement, layout.ClientsLiteral) {
+			// The listener's rows import JetStream's account information into ClientsAccount already,
+			// and nats-server forwards a request once for each import it matches.
+			if !slices.ContainsFunc(crossings, func(other Crossing) bool { return other.Into == c.Into && other.Subject == c.Subject }) {
+				crossings = append(crossings, c)
+			}
+		}
 	}
 	if err := cross(accounts, crossings); err != nil {
 		return "", err
