@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,6 +38,7 @@ func run() error {
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives data, access and keeper")
+	memory := flag.Int64("memory", 858993459, "max_server_memory_usage")
 	flag.Parse()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
 		"fixture-config": fixtureConfig, "fixture-users": fixtureUsers, "out": out}
@@ -78,7 +80,7 @@ func run() error {
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
 		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1], "CLICKHOUSE_INTERSERVER_PORT=" + ports[2],
-		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=858993459",
+		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=" + strconv.FormatInt(*memory, 10),
 		"LEGION_REPLICA=", "MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2"}
 	url := "http://127.0.0.1:" + ports[0]
 	ctx := context.Background()
@@ -105,11 +107,26 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		for _, statement := range statements {
-			if err := admin.Exec(ctx, statement); err != nil {
+		fmt.Fprintf(os.Stderr, "MEASURE cap=%d after-migrations %s\n", *memory, memoryLine(ctx, admin))
+		for i, statement := range statements {
+			stop := make(chan struct{})
+			peak := make(chan int64)
+			go sample(ctx, admin, stop, peak)
+			started := time.Now()
+			err := admin.Exec(ctx, statement)
+			close(stop)
+			high := <-peak
+			fmt.Fprintf(os.Stderr, "MEASURE cap=%d statement=%d seconds=%.1f peak_tracked=%d failed=%t\n", *memory, i+1, time.Since(started).Seconds(), high, err != nil)
+			if err != nil {
 				return fmt.Errorf("fill the store from %s: %w", *fill, err)
 			}
 		}
+		fmt.Fprintf(os.Stderr, "MEASURE cap=%d after-fill %s\n", *memory, memoryLine(ctx, admin))
+		if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+			return err
+		}
+		rows, err := admin.Query(ctx, "SELECT left(query, 48), memory_usage, query_duration_ms FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' ORDER BY event_time_microseconds FORMAT TabSeparated")
+		fmt.Fprintf(os.Stderr, "MEASURE cap=%d query_log (query, memory_usage, ms):\n%s(err %v)\n", *memory, rows, err)
 		return nil
 	}
 	settle := func() error {
@@ -247,4 +264,32 @@ func withLog(err error, path string) error {
 		text = text[len(text)-4000:]
 	}
 	return fmt.Errorf("%w; ClickHouse's log ends: %s", err, text)
+}
+
+func sample(ctx context.Context, admin *telemetry.Client, stop <-chan struct{}, peak chan<- int64) {
+	var high int64
+	for {
+		select {
+		case <-stop:
+			peak <- high
+			return
+		default:
+		}
+		text, err := admin.Query(ctx, "SELECT value FROM system.metrics WHERE metric = 'MemoryTracking' FORMAT TabSeparated")
+		if err == nil {
+			if value, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil && value > high {
+				high = value
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func memoryLine(ctx context.Context, admin *telemetry.Client) string {
+	text, err := admin.Query(ctx, "SELECT metric, value FROM system.asynchronous_metrics WHERE metric IN ('MemoryResident', 'MemoryResidentMax', 'jemalloc.resident', 'jemalloc.allocated') "+
+		"UNION ALL SELECT metric, value FROM system.metrics WHERE metric = 'MemoryTracking' FORMAT TabSeparated")
+	if err != nil {
+		return err.Error()
+	}
+	return strings.Join(strings.Fields(text), " ")
 }

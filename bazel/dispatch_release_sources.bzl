@@ -23,13 +23,16 @@ mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
 export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+step() { local name=$1 start=$SECONDS rc=0; shift; "$@" || rc=$?; echo "MEASURE release ${commit:0:12} $name $((SECONDS - start))s rc=$rc at $(date -u +%T)" >&2; return $rc; }
+echo "MEASURE release ${commit:0:12} start at $(date -u +%T)" >&2
 
-# Fetch the tree by its immutable commit, and check ancestry in a separate history-only clone.
-# Fetching history into the shallow repository can break Git's repack of its partial clone.
 git init -q --bare "$work/repo"
-git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
+step depth1 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
 git init -q --bare "$work/history"
-git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
+step history git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
+echo "MEASURE release ${commit:0:12} history tags $(git -C "$work/history" tag | wc -l)" >&2
+git init -q --bare "$work/history-notags"
+step history-notags git -C "$work/history-notags" fetch -q --no-tags --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
 git -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
   { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
 git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
@@ -40,9 +43,9 @@ tar -xf "$out/source.tar" -C "$work/src"
 filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
 filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)
-bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
-bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
+step bun-install bash -c 'cd "$1" && BUN_INSTALL_CACHE_DIR="$2" exec bun install --frozen-lockfile --ignore-scripts "${@:3}" >&2' _ "$work/src" "$work/bun-cache" "${filters[@]}"
+step install-tar bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
+step go-modules bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
 """
 
 _BUILD = """load("@@//packages/envoy/scripts:defs.bzl", "dispatch_release_inputs")
@@ -97,7 +100,7 @@ def _dispatch_release_source_impl(rctx):
         install_tar,
         finalizer,
         str(rctx.attr.include_pi_shared),
-    ])
+    ], quiet = False, timeout = 3600)
     if result.return_code != 0:
         fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
 

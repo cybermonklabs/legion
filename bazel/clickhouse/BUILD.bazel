@@ -101,6 +101,22 @@ clickhouse_state(
 )
 
 [
+    clickhouse_state(
+        name = "measure_%s_%s" % (blocks, memory),
+        fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill%s.sql" % ("" if blocks == "262144" else "-" + blocks),
+        memory = memory,
+    )
+    for blocks in [
+        "262144",
+        "16384",
+    ]
+    for memory in [
+        "858993459",
+        "1717986918",
+    ]
+]
+
+[
     itest_service(
         name = name,
         data = _SERVER_DATA + ([state] if state else []),

@@ -16,6 +16,7 @@ def _clickhouse_state_impl(ctx):
         args.add("-before", ctx.attr.before)
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
+    args.add("-memory", ctx.attr.memory)
     args.add("-out", out.path)
     ctx.actions.run(
         executable = ctx.executable._tool,
@@ -42,6 +43,7 @@ clickhouse_state = rule(
     attrs = {
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
+        "memory": attr.string(default = "858993459"),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
         "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),
