@@ -673,7 +673,6 @@ func TestProfilesCheckRefusesASecretsListThatShowsNoTags(t *testing.T) {
 	if want := "profiles check: tags read from " + path + ": 18 agent secrets (1 entry of no agent secret not read)\n"; code != 0 || stderr != "" || !strings.Contains(stdout, want) {
 		t.Fatalf("the fixture's list beside an entry of no agent secret = exit %d, stderr %q; want exit 0 and the line %q", code, stderr, want)
 	}
-	// An agent secret whose annotations are null carries no owner tag, which the load refuses it for.
 	code, stdout, stderr = runCheck(t, kindsFixture, "--against", proxyBlocksFixture, "--secrets-json", withEntries(nil))
 	if code != 1 || stdout != "" || !strings.Contains(stderr, `secret "KMS_KEY_RING": `+policy.ReasonOwnerTagMissing+"\n") {
 		t.Fatalf("an agent secret with null annotations = exit %d, stdout %q, stderr %q; want exit 1 refusing it %s", code, stdout, stderr, policy.ReasonOwnerTagMissing)
