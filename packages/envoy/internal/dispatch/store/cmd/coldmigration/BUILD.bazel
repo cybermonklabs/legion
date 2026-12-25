@@ -35,5 +35,8 @@ go_test(
     # beside it leave about as they are, so it needs neither the runner to itself nor a fresh reading
     # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
-    deps = ["//packages/envoy/internal/testpg/testdb"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

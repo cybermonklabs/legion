@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -80,15 +82,18 @@ func TestBlocksOfCountsSharedBufferHitsAndReads(t *testing.T) {
 	if err := worker.Close(ctx); err != nil {
 		t.Fatalf("disconnect the worker: %v", err)
 	}
-	blocks, err := blocksOf(ctx, server, scratch.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
 	observer, err := testdb.Connect(ctx, urlFlag, server)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = observer.Close(ctx) }()
+	if _, err := observer.Exec(ctx, "alter database "+pgx.Identifier{scratch.Name}.Sanitize()+" allow_connections false"); err != nil {
+		t.Fatalf("prevent new backends from changing the scratch database's counters: %v", err)
+	}
+	blocks, err := blocksOf(ctx, server, scratch.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var hits, reads int64
 	if err := observer.QueryRow(ctx, `select blks_hit, blks_read from pg_stat_database where datname = $1`, scratch.Name).Scan(&hits, &reads); err != nil {
 		t.Fatalf("read the scratch database's block counters: %v", err)
