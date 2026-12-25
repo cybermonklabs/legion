@@ -33,16 +33,27 @@ import (
 // and a listener without a lease, the machine's one deliverer, keeps retrying and answers /healthz
 // 503 unhealthy past the bound, so its runtime counts it unready.
 func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
-	// Not parallel: the alarm must follow /healthz's 503 within 1 s, and its test lease lapses if
+	// Not parallel: the alarm must follow /healthz's 503 within 1 s. The sole holder's lease reads
+	// a held clock: under load its 400 ms term lapsed, each renewal after a lapse resumed it, the
+	// receiver began preparing anew, and no alarm came of the failed reads.
 	timing := testReceiveTiming()
 	timing.alarmAfter, timing.alarmEvery = 5*time.Second, time.Millisecond
 	t.Run("sole holder", func(t *testing.T) {
 		granted, denied := consumerInfoUnansweredNATS(t, "box-stuck-alone")
 		handle, _ := recordingHandler()
 		rig := newReceiverRigVia(t, denied, granted, "box-stuck-alone", "pod-a", handle, timing, testLeaseTiming())
+		leaseClock := &runningLeaseClock{}
+		leaseClock.hold()
+		rig.lease.now = leaseClock.now
 		rig.lease.Start(context.Background(), nil)
 		rig.receiver.Start(nil)
-		waitFor(t, "pod-a to give its lease up and take it again", func() bool {
+		waitFor(t, "pod-a to give its lease up", func() bool {
+			return strings.Contains(rig.logs.String(), "giving the listener lease up")
+		})
+		// pod-a holds its own released record back for two standby polls, time for another pod to
+		// take it; the clock moves once past that, and is held again from then on.
+		leaseClock.advance(2 * testLeaseTiming().standbyPoll)
+		waitFor(t, "pod-a to take the lease again", func() bool {
 			status := rig.lease.Status()
 			return status.Term >= 2 && status.Holding
 		})

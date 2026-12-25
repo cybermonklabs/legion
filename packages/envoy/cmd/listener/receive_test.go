@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -185,6 +186,38 @@ func startReceiverRigTakingAnExpiredRecord(t *testing.T, uri, machineID, instanc
 	leaseClock.Advance(leaseTiming.ttl)
 	waitFor(t, instance+" to take the expired record", rig.lease.Holding)
 	return rig
+}
+
+// runningLeaseClock reads the wall clock until hold, and the instant of that call, plus whatever
+// advance has added, from then on. A row whose subject is a lapse keeps the wall clock for that
+// part of the row and holds the clock for the term it reads after it, which a lapse would end and
+// begin again; advance is how such a row lets a record age past the lease's TTL.
+type runningLeaseClock struct {
+	mu      sync.Mutex
+	held    time.Time
+	holding bool
+	offset  time.Duration
+}
+
+func (c *runningLeaseClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.holding {
+		return c.held.Add(c.offset)
+	}
+	return time.Now().Add(c.offset)
+}
+
+func (c *runningLeaseClock) hold() {
+	c.mu.Lock()
+	c.held, c.holding = time.Now(), true
+	c.mu.Unlock()
+}
+
+func (c *runningLeaseClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.offset += d
+	c.mu.Unlock()
 }
 
 func (rig *receiverRig) awaitState(t *testing.T, state receiveState, within time.Duration) time.Time {

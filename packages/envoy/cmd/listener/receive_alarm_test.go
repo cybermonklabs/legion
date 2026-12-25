@@ -429,7 +429,11 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 // lease would keep the term from settling, and pod-x would deliver the newer message first, the
 // dead pod's one ack wait later.
 func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel. pod-x's lease reads the wall clock while its lease connection is frozen, since
+	// the lapse that ends its first term is this row's subject; the clock is held from pod-x's
+	// step-down on, so the term it takes over pod-y's record cannot lapse and begin its settle
+	// hold again (under load "pod-x's first message: nothing received within 11s"). pod-y's lease
+	// reads a held clock throughout.
 	const machineID = "box-lost-lease"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
@@ -444,6 +448,8 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	xLeaseLink := startListenerRelay(t, granted.URL())
 	handle, received := recordingHandler()
 	x := newReceiverRigAs(t, granted.URL(), xLeaseLink.relayed, seed, machineID, "pod-x", handle, testReceiveTiming(), testLeaseTiming())
+	xLeaseClock := &runningLeaseClock{}
+	x.lease.now = xLeaseClock.now
 	x.lease.Start(context.Background(), nil)
 	x.receiver.Start(nil)
 	x.awaitState(t, receiveAwaitingBinding, 10*time.Second)
@@ -458,6 +464,7 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 		<-release
 	}, testReceiveTiming(), testLeaseTiming())
 	t.Cleanup(func() { close(release) })
+	y.lease.now = clocktest.New(time.Now()).Now
 	y.lease.Start(context.Background(), nil)
 	y.receiver.Start(nil)
 	waitFor(t, "pod-y to read pod-x's lease", func() bool { return y.lease.Status().ActiveInstance == "pod-x" })
@@ -477,6 +484,7 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	waitFor(t, "pod-x to step down to a standby", func() bool {
 		return !x.lease.Holding() && x.lease.Status().ActiveInstance == "pod-y"
 	})
+	xLeaseClock.hold()
 
 	publishDurable(t, admin, "older")
 	select {
@@ -492,6 +500,14 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	})
 	publishDurable(t, admin, "newer")
 
+	// pod-y's connections are cut, so its record stays at its last revision. A poll notes when it
+	// saw a revision before the step after it sends the next request, so after three requests
+	// pod-x has noted pod-y's last one; its clock then moves once, by the TTL, and is held again,
+	// so the take and the renewals of its term read one instant.
+	leaseConn := x.lease.bucket().Conn()
+	sent := leaseConn.Stats().OutMsgs
+	waitFor(t, "pod-x's lease to read pod-y's last record", func() bool { return leaseConn.Stats().OutMsgs >= sent+3 })
+	xLeaseClock.advance(testLeaseTiming().ttl)
 	waitFor(t, "pod-x to take pod-y's expired lease", x.lease.Holding)
 	if status := x.lease.Status(); status.How != leaseTakenExpired || !status.Settle || status.Resumed {
 		t.Fatalf("pod-x's lease = %+v, want taken over pod-y's expired record, settling, no resume of its own", status)

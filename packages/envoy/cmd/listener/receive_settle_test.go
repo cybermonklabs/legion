@@ -303,7 +303,9 @@ func TestASettleHoldWhoseDurableReadHangsEndsAtItsCap(t *testing.T) {
 // or from a released one that says it must settle. A message NAKed for a retry a minute later stays
 // outstanding past that cap, so the hold runs to its end and then delivers what it holds.
 func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testing.T) {
-	// Not parallel: each row's first message must come within 700 ms of its cap.
+	// Not parallel: each row's first message must come within 700 ms of its cap. pod-b's lease
+	// reads a held clock: a lapse of its term under load ended the hold whose length is the row's
+	// subject and began it again, and the fresh message came 9 to 15 s after the subscribe.
 	for _, row := range []struct {
 		name, machineID, record string
 		how                     leaseAcquisition
@@ -318,9 +320,18 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 			client := leaveARetryOutstanding(t, uri, row.machineID, "retry")
 			handle, received := recordingHandler()
 			rig := newReceiverRig(t, uri, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+			leaseClock := &runningLeaseClock{}
+			leaseClock.hold()
+			rig.lease.now = leaseClock.now
 			putLeaseRecord(t, uri, row.machineID, row.record)
 			rig.lease.Start(context.Background(), nil)
 			rig.receiver.Start(nil)
+			if row.how == leaseTakenExpired {
+				// The record must age past the lease's TTL for pod-b to take it: the clock moves
+				// once, by that TTL, after pod-b has read the record, and is held again from then.
+				waitFor(t, "pod-b to read the dead holder's record", func() bool { return rig.lease.Status().ActiveInstance != "" })
+				leaseClock.advance(testLeaseTiming().ttl)
+			}
 			subscribed := rig.awaitState(t, receiveActive, 10*time.Second)
 			if status := rig.lease.Status(); status.How != row.how || !status.Settle {
 				t.Fatalf("pod-b's lease = %+v, want taken from a record %s, settling", status, row.how)
