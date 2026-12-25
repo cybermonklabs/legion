@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -99,9 +100,8 @@ type listenerDeliveryHandlerConfig struct {
 	// (nil spaces nothing).
 	keptPassReadsMax int
 	keptReads        *keptReadPacer
-	// keptFloorAge is how far before the stream's newest message a read by subject of a kept lane
-	// may start (0: bus.KeptReadFloorAge), and keptFloorBytes how many of the stream's newest bytes
-	// it may walk (0: bus.KeptReadFloorBytes).
+	// keptFloorAge and keptFloorBytes, where set, replace the window and the bytes of the read
+	// floor of every read by subject the listener makes (keptFloorBounds).
 	keptFloorAge   time.Duration
 	keptFloorBytes uint64
 }
@@ -134,18 +134,15 @@ func (cfg listenerDeliveryHandlerConfig) keptPassReadBound() int {
 	return roleKeepPassReads
 }
 
-func (cfg listenerDeliveryHandlerConfig) keptReadFloorAge() time.Duration {
+func (cfg listenerDeliveryHandlerConfig) keptFloorBounds() streamfloor.Bounds {
+	bounds := streamfloor.Default()
 	if cfg.keptFloorAge > 0 {
-		return cfg.keptFloorAge
+		bounds.Window = cfg.keptFloorAge
 	}
-	return bus.KeptReadFloorAge
-}
-
-func (cfg listenerDeliveryHandlerConfig) keptReadBytesBound() uint64 {
 	if cfg.keptFloorBytes > 0 {
-		return cfg.keptFloorBytes
+		bounds.Bytes = cfg.keptFloorBytes
 	}
-	return bus.KeptReadFloorBytes
+	return bounds
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {

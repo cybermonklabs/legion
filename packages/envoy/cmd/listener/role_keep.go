@@ -399,20 +399,19 @@ func (c *roleKeepLaneCursor) giveUp(ctx context.Context, lane keptLane, kept uin
 	if err != nil {
 		return kept, err
 	}
-	c.cfg.keptIndex.keepFloor(below.stream, floor, time.Now())
-	end := floor.seq
+	end := floor.Seq
 	if below.before != 0 {
 		end = min(end, below.before)
 	}
 	if kept+1 >= end {
 		return kept, nil
 	}
-	notice := bus.KeptLaneGivenUp{Stream: below.stream, Role: c.role, Cursor: c.seq, From: kept + 1, Through: end - 1, Floor: floor.seq, GivenUpAt: c.cfg.now().UnixMilli()}
+	notice := bus.KeptLaneGivenUp{Stream: below.stream, Role: c.role, Cursor: c.seq, From: kept + 1, Through: end - 1, Floor: floor.Seq, GivenUpAt: c.cfg.now().UnixMilli()}
 	if lane.keepFor > 0 {
 		notice.KeepFor = lane.keepFor.String()
 	}
-	if !floor.at.IsZero() {
-		notice.FloorAt = floor.at.UnixMilli()
+	if !floor.At.IsZero() {
+		notice.FloorAt = floor.At.UnixMilli()
 	}
 	if claim.Claiming >= notice.From && claim.Claiming <= notice.Through {
 		notice.Claiming = claim.Claiming
@@ -424,7 +423,7 @@ func (c *roleKeepLaneCursor) giveUp(ctx context.Context, lane keptLane, kept uin
 	err = c.cfg.client.PublishKeptLaneGivenUp(writeCtx, notice)
 	cancel()
 	if err != nil {
-		return kept, fmt.Errorf("store the notice of role %s's kept stretch %d-%d below the read floor %d: %w", c.role, notice.From, notice.Through, floor.seq, err)
+		return kept, fmt.Errorf("store the notice of role %s's kept stretch %d-%d below the read floor %d: %w", c.role, notice.From, notice.Through, floor.Seq, err)
 	}
 	c.cfg.roleKeptSweepFloorGaveUp.Inc()
 	c.cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain gave up a kept stretch below the read floor unread",
@@ -432,8 +431,8 @@ func (c *roleKeepLaneCursor) giveUp(ctx context.Context, lane keptLane, kept uin
 		slog.Duration("keep_for", lane.keepFor),
 		slog.Uint64("from", notice.From),
 		slog.Uint64("through", notice.Through),
-		slog.Uint64("floor", floor.seq),
-		slog.Time("floor_at", floor.at))
+		slog.Uint64("floor", floor.Seq),
+		slog.Time("floor_at", floor.At))
 	if err := c.endWith(ctx, bus.KeptRoleCursor{Kept: notice.Through, EndID: id.New(), GivenUp: notice.MsgID()}); err != nil {
 		return kept, err
 	}

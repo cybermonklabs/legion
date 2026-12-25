@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const roleKeepSweepHandovers = 16
@@ -106,7 +107,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if !ok {
 		return
 	}
-	floor, floorRead := keptPassFloor(ctx, cfg, sweep.stream)
+	floor, floorRead := keptPassFloor(ctx, cfg)
 	if !floorRead && sweep.through != 0 {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the read floor, so this pass does not walk the kept copies",
 			slog.Uint64("through", sweep.through),
@@ -117,11 +118,11 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	// through, which after an adopted record can be hours of the stream. The lanes listed instead
 	// load no block, and a held copy lies at or below through, so below the floor, where no stretch
 	// read starts: none is named twice.
-	listBelowFloor := floorRead && sweep.through != 0 && sweep.through+1 < floor.seq
+	listBelowFloor := floorRead && sweep.through != 0 && sweep.through+1 < floor.Seq
 	cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep pass started",
 		slog.Uint64("through", sweep.through),
 		slog.Uint64("end", end),
-		slog.Uint64("floor", floor.seq),
+		slog.Uint64("floor", floor.Seq),
 		slog.Bool("skipped_walk_below_floor", listBelowFloor))
 	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream))
 	var err error
@@ -415,7 +416,7 @@ var errKeptReadsSpent = errors.New("the kept-role sweep pass's read budget is sp
 // stretch below floor (readKeptLaneBySubject) and gives nothing up: a stretch that starts below the
 // floor stays as it is, unread, until a drain gives the lane up from its stored cursor
 // (roleKeepLaneCursor.giveUp) and the lane-head read past that cursor closes it.
-func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, floor keptFloor, walk *keptCopyWalk, budget *keptReadBudget) int {
+func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, floor streamfloor.Floor, walk *keptCopyWalk, budget *keptReadBudget) int {
 	lanes := slices.SortedFunc(maps.Keys(walk.open), func(a, b keptLane) int {
 		return cmp.Or(compareBools(!walk.open[a].unseen, !walk.open[b].unseen), cmp.Compare(a.role, b.role), cmp.Compare(a.keepFor, b.keepFor))
 	})
@@ -425,7 +426,7 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			break
 		}
 		open := walk.open[lane]
-		if !open.unseen && open.from < floor.seq {
+		if !open.unseen && open.from < floor.Seq {
 			continue
 		}
 		if open.unseen {
@@ -467,7 +468,7 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			}
 			open = keptOpenRange{from: max(open.from, head.cursor.Kept+1), through: stop}
 			walk.open[lane] = open
-			if open.from < floor.seq {
+			if open.from < floor.Seq {
 				continue
 			}
 		}
@@ -605,13 +606,13 @@ type keptCopyWalk struct {
 // keptWalkFarHop is how many sequences one hop of the walk may jump before the next hop waits on
 // the pacer: the share of the stream from the read floor to end that one of a pass's
 // roleKeepPassReads stretch reads may walk. Where the byte bound sets the floor, that is about
-// bus.KeptReadFloorBytes/roleKeepPassReads (1 MB) of the stream by its mean message size, a few
-// blocks at most; kept messages lie a few sequences apart, so a dense hop stays well under it.
-func keptWalkFarHop(end uint64, floor keptFloor) uint64 {
-	if floor.seq == 0 || floor.seq > end {
+// streamfloor.Bytes/roleKeepPassReads (1 MB) of the stream by its mean message size, a few blocks
+// at most; kept messages lie a few sequences apart, so a dense hop stays well under it.
+func keptWalkFarHop(end uint64, floor streamfloor.Floor) uint64 {
+	if floor.Seq == 0 || floor.Seq > end {
 		return 1
 	}
-	return max(1, (end+1-floor.seq)/roleKeepPassReads)
+	return max(1, (end+1-floor.Seq)/roleKeepPassReads)
 }
 
 // walkKeptCopies reads every kept message from from through last by the kept prefix's wildcard

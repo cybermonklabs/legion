@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
@@ -289,7 +290,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, deps Deps, force bool) err
 	if err != nil {
 		return err
 	}
-	floor, _, floored, err := deps.KeptLanes.ReadFloor(ctx, cmp.Or(deps.keptFloorAge, bus.KeptReadFloorAge), cmp.Or(deps.keptFloorBytes, bus.KeptReadFloorBytes))
+	floor, _, floored, err := deps.KeptLanes.ReadFloor(ctx, cmp.Or(deps.keptFloorAge, streamfloor.Window), cmp.Or(deps.keptFloorBytes, streamfloor.Bytes))
 	if err != nil {
 		return err
 	}

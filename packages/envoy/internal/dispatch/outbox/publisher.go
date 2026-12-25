@@ -188,7 +188,7 @@ type Deps struct {
 	// past the forward's fence or acknowledgement window while the forward waits.
 	clock func() time.Time
 	// keptFloorAge and keptFloorBytes are the read floor's bounds (bus.Client.ReadFloor) for the
-	// reads of the listeners' notices; 0 is bus.KeptReadFloorAge and bus.KeptReadFloorBytes, as
+	// reads of the listeners' notices; 0 is streamfloor.Window and streamfloor.Bytes, as
 	// cmd/dispatch leaves them. A test sets a floor it can pass in seconds.
 	keptFloorAge   time.Duration
 	keptFloorBytes uint64

@@ -6,7 +6,7 @@ body: |-
   from its start to its next match under the stream's read lock, so a cursor that stood at a notice
   hours old made every pass, every 30 seconds, walk those hours while each publish waited.
   - No read starts below the read floor (`bus.Client.ReadFloor`, the later of the stream's newest
-    4 h and newest 300 MB, now `bus.KeptReadFloorAge` and `bus.KeptReadFloorBytes`, which the
+    4 h and newest 300 MB, now `streamfloor.Window` and `streamfloor.Bytes`, which the
     listener reads too). The outbox reads the stream's identity, last sequence and floor at most
     every 30 seconds.
   - A read that finds no notice moves its cursor to the stream's last sequence as last read, so the
