@@ -1168,10 +1168,10 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 			t.Fatalf("apply the message at %d: %+v", raw.StreamSeq, r)
 		}
 	}
-	receipt := func(delivery string, epoch int64, rawSeq uint64) {
+	receipt := func(delivery, context string, epoch int64, rawSeq uint64) {
 		t.Helper()
-		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true}`,
-			sha, cievidence.CopiesStream, epoch, rawSeq)
+		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":%q,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true}`,
+			sha, context, cievidence.CopiesStream, epoch, rawSeq)
 		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.success",
 			Payload: payload, DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, testEpoch+200, seq.take())
 		raw.Stream = cievidence.ReceiptsStream
@@ -1186,10 +1186,11 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		}
 		return got
 	}
-	receipt("taken-again", replaced, 6)
-	receipt("taken-again", current, 3)
-	if got := unread(); got != "taken-again@5 taken-again@6" {
-		t.Fatalf("control: the delivery's receipts read unread as %q, want one row in each incarnation", got)
+	receipt("taken-again", "ci/x", replaced, 6)
+	receipt("taken-again", "ci/x", current, 3)
+	receipt("present", "ci/other", replaced, 7)
+	if got := unread(); got != "present@5 taken-again@5 taken-again@6" {
+		t.Fatalf("control: the receipts read unread as %q, want one row of the delivery in each incarnation and the other delivery's", got)
 	}
 	newer := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
 	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
@@ -1204,10 +1205,10 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
 			gap, ok, statusesOf(head, "ci/x"), unread())
 	}
-	receipt("other", replaced, 4)
-	receipt("later", replaced, 2)
-	if got := unread(); got != "later@5 other@5" {
-		t.Errorf("after the read settled taken-again, the unread receipts are %q; want those of the other and the later deliveries", got)
+	receipt("other", "ci/x", replaced, 4)
+	receipt("later", "ci/x", replaced, 2)
+	if got := unread(); got != "later@5 other@5 present@5" {
+		t.Errorf("after the read settled taken-again, the unread receipts are %q; want the other deliveries' and the one stored before the read", got)
 	}
 }
 

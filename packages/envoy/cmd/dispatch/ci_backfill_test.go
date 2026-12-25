@@ -851,9 +851,12 @@ func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
 // applied, reads ci_copy_not_applied, and --statuses-only reads its status list: the read's copy
 // boundary reaches the receipt, so its answer settles the receipt and the head reads whole. The run
 // reads neither an open head with no evidence at all nor one whose only evidence is a check run's
-// receipt, which no status read settles; both stay for the full run.
-// Mutant: --statuses-only lists only the heads the record holds a row of (the receipt-only head is
-// not read; fails).
+// receipt, which no status read settles; both stay for the full run. The full run still reads the
+// settled head, whose record now holds commit statuses alone: a commit status proves no check, so
+// its check runs, suites and workflow runs are read there.
+// Mutants: --statuses-only lists only the heads the record holds a row of (the receipt-only head is
+// not read; fails); the full run skipping a head of commit statuses alone (its check runs are never
+// listed; fails).
 func TestTheStatusesOnlyBackfillReadsAHeadHeldOnlyByAReceipt(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -892,5 +895,14 @@ func TestTheStatusesOnlyBackfillReadsAHeadHeldOnlyByAReceipt(t *testing.T) {
 	if !rig.known(held) || !rig.whole(held) || rig.heldStatus(held, "ci/held").state != "success" {
 		t.Errorf("after the run the receipt-only head reads known %t and whole %t with ci/held %+v; want the status read and the receipt settled",
 			rig.known(held), rig.whole(held), rig.heldStatus(held, "ci/held"))
+	}
+	rig.clock.Advance(time.Hour)
+	before = len(rig.github.seen())
+	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
+		t.Fatalf("the full backfill exited %d:\n%s", code, out)
+	}
+	listsRuns := func(r backfillRequest) bool { return strings.HasSuffix(r.path, "/check-runs") }
+	if !slices.ContainsFunc(headRequests(rig.github.seen()[before:], held), listsRuns) {
+		t.Errorf("the full run did not list the check runs of %s, whose record holds commit statuses alone", held)
 	}
 }

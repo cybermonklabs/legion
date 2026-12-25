@@ -1,3 +1,16 @@
+-- A CI receipt's answer settles its delivery, not one row of it. ci_receipt_settlements holds one
+-- row for each delivery (its GUID) and object (repository, head, kind, object id, context, attempt)
+-- an answer has settled, and ci_receipt_uncovered leaves out every receipt row of a settled
+-- delivery, so a row in a replaced copy stream incarnation no longer holds its context unread
+-- forever. The seed records the deliveries whose rows are answered already, which an answer applied
+-- before this migration left with an unread row in another incarnation.
+--
+-- ci_event_gaps.unapplied_from holds, for a gap of a copy left unworked past the stream's maximum
+-- age, the first sequence the copy durable had not acknowledged: a lost prefix measured later that
+-- holds that sequence gives the gap its extent.
+--
+-- Rollback: 20261225155831_ci_receipt_settlements.down.sql, which restores the view of
+-- 20261224000932 and drops what this adds.
 create table ci_receipt_settlements (
     delivery_guid text not null,
     repo text not null,
@@ -9,6 +22,11 @@ create table ci_receipt_settlements (
     settled_at timestamptz not null default clock_timestamp(),
     primary key (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
 );
+
+insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
+select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt
+from ci_receipt_debts where raw_seq <= answered_through
+on conflict do nothing;
 
 create or replace view ci_receipt_uncovered as
 select d.* from ci_receipt_debts d

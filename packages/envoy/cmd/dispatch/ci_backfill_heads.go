@@ -77,7 +77,7 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 	if statusesOnly {
 		return (head.Known || slices.ContainsFunc(head.Missing, heldBehindReceipt)) && !head.Whole(), nil
 	}
-	return !head.Known || !head.Whole(), nil
+	return !head.Known || head.StatusOnly || !head.Whole(), nil
 }
 
 func heldBehindReceipt(gap cievents.Gap) bool {

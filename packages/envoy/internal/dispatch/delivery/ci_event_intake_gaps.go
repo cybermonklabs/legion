@@ -304,12 +304,12 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		err := tx.QueryRow(ctx, `with prior as materialized (
 			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and unmeasured = $7
 				and ($7 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint))
-				and (not $7 or (unapplied_from is not null) = ($8::bigint is not null))
+				and (not $7 or unapplied_from is not distinct from $8::bigint)
 			order by id desc limit 1 for update
 		), extended as (
 			update ci_event_gaps set
 				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5), unapplied_from = least(unapplied_from, $8)
+				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
 			where id = (select id from prior) and (not $6 or first_seq > $2 or last_seq < $3)
 			returning id
 		)
