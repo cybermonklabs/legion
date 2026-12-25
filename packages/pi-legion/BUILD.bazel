@@ -74,8 +74,6 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
-# The rig reads only this commit's id and a clean status, never a file through git, so the commit
-# writes no blob, which would cost time in proportion to the copy.
 _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' \"$(git write-tree --missing-ok)\")\""
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
@@ -133,9 +131,6 @@ _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
-# Each controller-p0 case copies only what its run reads or lists, since the copy, its git index and
-# the rig's tree keys each cost time in proportion to its files; controller-p0-inputs.test.ts fails
-# by name on a path a case reaches that its data lacks.
 _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//:.omp-pin",

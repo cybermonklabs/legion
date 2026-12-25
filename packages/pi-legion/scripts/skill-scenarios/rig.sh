@@ -1446,9 +1446,6 @@ stop_run() {
   return "$cleanup_status"
 }
 
-# A handler returns its status and never exits: finalize_exit runs it in this shell, where it can close
-# the shell's own descriptors and wait on the shell's own children, and then reads the tree key again,
-# which an exit in the handler would skip.
 on_exit() {
   exit_handler=$1
   trap finalize_exit EXIT
@@ -1466,10 +1463,8 @@ off_exit() {
 # shellcheck disable=SC2329 # the EXIT trap runs it
 finalize_exit() {
   local status=$? handled=0 checked=0
-  # A failing step of the handler must not end the shell before the rest of its cleanup and the key's check.
   set +e
   if [ -n "${exit_handler:-}" ]; then
-    # The handler reads the shell's exiting status as its own $?, as it would as the trap itself.
     (exit "$status")
     eval "$exit_handler"
     handled=$?
@@ -1523,10 +1518,6 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-# Under SKILL_SCENARIOS_REQUIRE_PREBUILT the checkout is the test's copy, so a rig process keys its
-# tree once, at its first need, and label-texts.sh takes that key too. That key stands for the tree
-# only if nothing changes the copy while the rig runs, so a shell that keyed it reads it again as it
-# exits. A key taken in a command substitution would die with it, so a shell keys before one.
 prebuilt_tree_key() {
   [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] && [ -z "${tree_key_cached:-}" ] || return 0
   RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
@@ -1607,8 +1598,6 @@ announced() {
   exec "$@" >&"$writer" 2>&1 {writer}>&- {reader}<&-
 }
 
-# The service's output reaches the rig through a pipe whose only writer is the service, so its line
-# ends the wait, not a poll, and its exit ends it too, at any point of its start.
 start_listening() {
   local name=$1 limit=$2 what=$3 pattern=$4 into=$5 log fifo writer out line status end
   shift 5
@@ -3329,8 +3318,6 @@ run_forward() {
   seed_ts capture-forward "$R/fixture.json" "$R"
 }
 
-# //packages/daemon:rig_texts_e2e_test runs the prebuilt checkout's default tests; any other tree's
-# composer would otherwise reach its scored runs with them unrun.
 build_label_texts() {
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] ||
     { [ "$world_texts" = no ] && [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] && current_prebuilt "$co"; }; then

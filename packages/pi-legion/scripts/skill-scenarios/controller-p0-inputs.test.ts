@@ -34,8 +34,6 @@ const TSCONFIG = "Bun, the nearest tsconfig.json of each module it loads";
 const BUN_LISTS =
   "a Bun process of the case: bun test, its resolver or the test's own code, which a trace cannot tell apart";
 
-// A listing can decide what a test checks with no file read, so a listed directory keeps every file
-// directly in it; where the data names those files one by one, each is declared (LISTED_FILES).
 const LISTED: readonly string[] = [
   "bazel/bun",
   "packages/cipher-client",
@@ -87,8 +85,6 @@ const LISTED: readonly string[] = [
   "scripts",
 ];
 
-// Every copy holds the root and packages/pi-legion, which are listed too, so only these files of
-// theirs can go missing.
 const ROOT_LISTED_FILES: readonly string[] = [
   ".bazelversion",
   ".bun-version",
@@ -100,8 +96,6 @@ const PLUGIN_LISTED_FILES: readonly string[] = [
   "packages/pi-legion/README.md",
   "packages/pi-legion/test-timings.json",
 ];
-// A listing needs these files only present, so the guard walks one only where the case also
-// reaches it by an import or a named path.
 const LISTED_FILES: readonly string[] = [
   "bazel/bun/case-hook.ts",
   "bazel/bun/runner.sh",
@@ -136,8 +130,6 @@ const WORLD_TEXTS = [
   "y.md",
 ];
 
-// No literal in the case's scripts or modules names these paths: each is read by a computed path or
-// listed.
 const DECLARED: Readonly<Record<string, string>> = {
   ...Object.fromEntries(LISTED.map((directory) => [directory, BUN_LISTS])),
   "scripts/e2e/lib": `${BUN_LISTS}, and python3`,
@@ -206,8 +198,6 @@ const PLANTED_DECLARED: Readonly<Record<Case, string>> = {
   T38: "packages/daemon/internal/daemon/rig_daemon_live_test.go",
 };
 
-// bazel/bun/runner.sh keeps the case-cap preload out of the copy and passes it to Bun as --preload
-// from $TEST_SRCDIR.
 const RUNFILES: Readonly<Record<string, string>> = {
   "bazel/bun/case-caps.ts": "the runner's Bun preload, from the runfiles",
 };
@@ -223,9 +213,6 @@ const listedFilesMissing = (exists: (relative: string) => boolean): Input[] =>
     how: "declared",
   }));
 
-// The rig names these paths and reads neither on a case's path: it builds the Dispatch binary at the
-// first when no prebuilt one is given, and scripts/e2e/lib/rig.sh sources the second only for a start
-// with settings (read_exec_env), which no case makes.
 const UNREAD = new Set(["packages/envoy/dispatch-e2e", "packages/envoy/scripts/lib/exec-env.sh"]);
 
 const bunfig = Bun.TOML.parse(readFileSync(path.join(plugin, "bunfig.toml"), "utf8")) as {
@@ -312,7 +299,6 @@ test("an unresolved import of any workspace package the repository declares is m
   const probe = mkdtempSync(path.join(tmpdir(), "controller-p0-inputs-"));
   try {
     copyFileSync(path.join(root, "bun.lock"), path.join(probe, "bun.lock"));
-    // An empty node_modules keeps Bun from installing what the probe imports.
     mkdirSync(path.join(probe, "node_modules"));
     const workspaceImports = [
       "@sjawhar/pi-envoy",

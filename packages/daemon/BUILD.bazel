@@ -58,8 +58,6 @@ with_tools_test(
         "$(rlocationpath :rig_test_binaries)",
         "$(rlocationpath %s)" % _RIG_TEXTS_CASE_ADAPTER,
     ],
-    # label-texts.sh runs each test from its own package's directory, which these files put in the
-    # runfiles.
     data = _RIG_TEXTS_CAPS.data + [
         ":rig_test_binaries",
         "//packages/daemon/internal/api:rig_test_files",
@@ -75,8 +73,6 @@ with_tools_test(
         "x86_64",
     ],
     test = "rig-texts-e2e-run.sh",
-    # Each package's TestMain (fixtureenv.MustGuard) runs jj, which the test's PATH otherwise
-    # holds only as Bazel's undeclared-tool stub.
     tools = ["jj"],
 )
 

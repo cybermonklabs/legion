@@ -126,7 +126,6 @@ rpc_await() {
   done
 }
 
-# The start waits for the kept card's hold as well, so the card is read in a turn of its own.
 rpc_start_controller() {
   local id
   rpc_await "$2" "Oh My Pi exited before the kept tick's card was held; see $R/omp-stderr.txt" \
@@ -286,9 +285,6 @@ rpc_bound() {
 rpc_end() {
   local left stopped=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; }
-  # bash's wait -n can miss a child that exits as the wait starts and then wait out the whole
-  # deadline, so the wait is a read of rpc.ended, whose one write end the launcher holds until it
-  # exits: the read returns 1 at that EOF and more than 128 at the deadline.
   if [ -n "${1:-}" ]; then
     left=$(rpc_until "$1") && { read -r -t "$left" -N 1 -u "$rpc_ended" _ || [ "$?" = 1 ]; } || stopped=1
   fi
@@ -361,7 +357,6 @@ EOF
     rpc_controller_started_ms=$launched
   fi
   start_process omp bash "$R/launch-rpc.sh"
-  # From here the launcher holds the only write end of rpc.ended, so its exit is the EOF rpc_end reads.
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended
   rpc_ready

@@ -459,8 +459,6 @@ test.skipIf(skip)(
       });
       expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T38_STARTUP_TURN_CAP_MS}\n`);
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
-      // A hold is at most what is left of the start mark's cap, from a mark set before the claim's
-      // ready, so a hold past the ready plus the pane's cap is the plugin's default cap at work.
       const holds = cardWakes.flatMap((step) =>
         typeof step.heldFor === "number" && typeof step.at === "number"
           ? [step.at + step.heldFor]

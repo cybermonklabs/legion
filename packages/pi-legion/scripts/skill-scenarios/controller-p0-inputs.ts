@@ -16,8 +16,6 @@ const MODULE = /\.(?:[cm]?[jt]sx?)$/;
 const SHELL = /\.(?:sh|bash)$/;
 const BUILTIN = /^(?:node:|bun:|bun$)/;
 const LOCAL_IMPORT = /^(?:\.{1,2}\/|\/)/;
-// The rig binds root, co and checkout to the checkout it runs in. A word that runs on into a
-// variable is computed, so a declared read stands for it.
 const SHELL_PATH =
   /(?:\$\{?(here|root|co|checkout)\}?|\$\{BASH_SOURCE(?:\[0\])?%\/\*\}|\$\(dirname "\$\{BASH_SOURCE(?:\[0\])?\}"\))\/([A-Za-z0-9_.@+/-]*[A-Za-z0-9_@+-])(?![A-Za-z0-9_.@+/${-])/g;
 const LITERALS = String.raw`((?:\s*,\s*(?:"[^"$\x60]*"|'[^'$\x60]*'))*)`;
@@ -41,8 +39,6 @@ function literals(list: string): string[] {
   return [...list.matchAll(/"([^"]*)"|'([^']*)'/g)].map((part) => part[1] ?? part[2] ?? "");
 }
 
-// bun.lock names every workspace package, and each case's copy holds it where it can lack a
-// workspace's own manifest; the frozen install keeps it equal to the manifests.
 function workspacePackages(root: string): Set<string> {
   const lock = Bun.JSONC.parse(readFileSync(path.join(root, "bun.lock"), "utf8")) as {
     workspaces: Record<string, { name: string }>;
@@ -96,7 +92,6 @@ export function labelInputs(
     if (statSync(absolute).isDirectory()) continue;
     const directory = path.dirname(input.path);
     if (MODULE.test(input.path) && (input.how !== "named" || SHELL.test(input.by))) {
-      // Bun resolves a module's workspace imports through its workspace's manifest.
       const workspace = workspaces.find((directory) => input.path.startsWith(`${directory}/`));
       if (workspace !== undefined) reach(path.join(workspace, "package.json"), input.path, "named");
       const source = readFileSync(absolute, "utf8");
@@ -108,7 +103,6 @@ export function labelInputs(
       }
       let imports: { readonly path: string }[];
       try {
-        // scanImports refuses the #! line an executable module starts with.
         imports = transpiler.scanImports(source.replace(/^#![^\n]*/, ""));
       } catch (error) {
         throw new Error(
@@ -121,7 +115,6 @@ export function labelInputs(
         try {
           resolved = realpathSync(Bun.resolveSync(specifier, path.dirname(absolute)));
         } catch {
-          // A package no workspace declares is the install's, which no label's data declares.
           if (LOCAL_IMPORT.test(specifier) || packages.has(packageName(specifier)))
             missing.push({ path: specifier, by: input.path, how: "import" });
           continue;
