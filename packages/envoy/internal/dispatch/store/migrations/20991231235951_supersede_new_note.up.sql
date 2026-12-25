@@ -5,3 +5,5 @@ if exists (select 1 from information_schema.columns where table_schema = 'public
 execute 'insert into public.supersede_notes select key, supersede_old_note from public.projects where supersede_old_note is not null';
 end if;
 end $$;
+create function public.supersede_noop() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger supersede_noop before update on public.projects for each row execute function public.supersede_noop();
