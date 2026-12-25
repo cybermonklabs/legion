@@ -40,6 +40,8 @@ type phaseDrain struct {
 	mark           string
 	marked, since  string
 	drained, apart string
+	recordOnly     bool
+	rebuilds       string
 }
 
 const liveOwedDocuments = `from doc_compaction_owed o join artifacts a on a.id = o.artifact_id
@@ -69,6 +71,8 @@ type backgroundDrained struct {
 	Mark             *int64         `json:"mark,omitempty"`
 	WrittenDuring    *int64         `json:"written_during,omitempty"`
 	Skipped          string         `json:"skipped,omitempty"`
+	RebuildsStarted  *int64         `json:"rebuilds_started,omitempty"`
+	StatementsEnded  *int64         `json:"statements_ended,omitempty"`
 }
 
 type setApartRead struct {
@@ -382,8 +386,16 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if err != nil {
 		return nil, err
 	}
-	loops := make([]waiting, 0, len(phase))
+	var waited, records []phaseLoop
 	for _, l := range phase {
+		if l.drain.recordOnly {
+			records = append(records, l)
+		} else {
+			waited = append(waited, l)
+		}
+	}
+	loops := make([]waiting, 0, len(waited))
+	for _, l := range waited {
 		loops = append(loops, waiting{phaseLoop: l, result: &backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds()}})
 	}
 	start := time.Now()
@@ -394,6 +406,20 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			return fmt.Errorf("step 1 passed its bound of %s, so the phase stops: %w", total, err)
 		}
 		return err
+	}
+	recorded := make([]backgroundDrained, len(records))
+	var stepStart time.Time
+	if len(records) > 0 {
+		if err := conn.QueryRow(ctx, `select clock_timestamp()`).Scan(&stepStart); err != nil {
+			return nil, past(fmt.Errorf("read the database's clock at step 1's start: %w", err))
+		}
+	}
+	for i, l := range records {
+		n, err := l.owed(ctx, conn, js, nil, nil)
+		if err != nil {
+			return nil, past(err)
+		}
+		recorded[i] = backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds(), OwedAtStart: n, Left: n}
 	}
 	for i := range loops {
 		w := &loops[i]
@@ -512,7 +538,7 @@ polling:
 		}
 	}
 	after := lastLoops(defs)
-	out := make([]backgroundDrained, 0, len(skipped)+len(loops)+len(after))
+	out := make([]backgroundDrained, 0, len(skipped)+len(loops)+len(after)+len(records))
 	for _, l := range skipped {
 		out = append(out, backgroundDrained{Loop: l.def.name, How: l.drain.how, BoundSeconds: l.drain.bound.Seconds(), Skipped: l.def.lane.why})
 	}
@@ -557,6 +583,17 @@ polling:
 			left = append(left, fmt.Sprintf("%s (0 %s at its last read, which step 1's bound left no time to read back; %s)", l.def.name, l.def.unit, l.drain.how))
 		}
 	}
+	for i, l := range records {
+		d := recorded[i]
+		if err := l.record(ctx, conn, js, stepStart, &d); err != nil {
+			if ctx.Err() == nil {
+				return nil, err
+			}
+			d.FinalUnconfirmed = true
+		}
+		d.WaitedSeconds = time.Since(start).Seconds()
+		out = append(out, d)
+	}
 	switch {
 	case len(left) == 0:
 		return out, nil
@@ -564,6 +601,19 @@ polling:
 		return out, fmt.Errorf("step 1 passed its bound of %s before every drain was confirmed, so the phase stops: %s", total, strings.Join(left, "; "))
 	}
 	return out, fmt.Errorf("step 1 left work owed by its bound, so the phase stops: %s", strings.Join(left, "; "))
+}
+
+func (l phaseLoop) record(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, stepStart time.Time, d *backgroundDrained) error {
+	n, err := l.owed(ctx, conn, js, nil, nil)
+	if err != nil {
+		return err
+	}
+	var started, ended int64
+	if err := conn.QueryRow(ctx, l.drain.rebuilds, stepStart).Scan(&started, &ended); err != nil {
+		return fmt.Errorf("%s: count the rebuilds started and the statements ended during step 1: %w", l.def.name, err)
+	}
+	d.Left, d.RebuildsStarted, d.StatementsEnded = n, &started, &ended
+	return nil
 }
 
 func drainLast(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, l phaseLoop, poll time.Duration, sleep func(context.Context, time.Duration) bool) (backgroundDrained, bool, error) {
@@ -657,6 +707,9 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		debts = append(debts, &owing{phaseLoop: l, done: true, debt: &backgroundDebt{Loop: l.def.name, Unit: l.def.unit, Skipped: l.def.lane.why}})
 	}
 	for _, l := range loops {
+		if l.drain.recordOnly {
+			continue
+		}
 		mark, err := l.startMark(ctx, conn)
 		if err != nil {
 			return nil, err
@@ -873,6 +926,10 @@ func (d backgroundDrained) logLine() string {
 	if d.FinalUnconfirmed {
 		return fmt.Sprintf("%s: %d owed at the drain's start, final count unconfirmed: step 1's total bound left no final read; last read %d at %.3f s of its %.0f s bound (%s)%s",
 			d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))
+	}
+	if d.RebuildsStarted != nil && d.StatementsEnded != nil {
+		return fmt.Sprintf("%s: %d owed at step 1's start, %d at its end, recorded and not waited for: %d graph rebuilds started during it and still running, %d tables whose last rebuild or cleanup ended during it (%s)",
+			d.Loop, d.OwedAtStart, d.Left, *d.RebuildsStarted, *d.StatementsEnded, d.How)
 	}
 	return fmt.Sprintf("%s: %d owed at the drain's start, %d left after %.0f s of its %.0f s bound (%s)%s",
 		d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))

@@ -126,8 +126,8 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 			unbased = append(unbased, def.name)
 		}
 	}
-	if !slices.Equal(unbased, []string{"settlement resumption"}) {
-		t.Errorf("the covered loops %q have no base line; c-copy-background holds every covered loop to its base but the settlement resumption", unbased)
+	if !slices.Equal(unbased, []string{"settlement resumption", "index upkeep"}) {
+		t.Errorf("the covered loops %q have no base line; c-copy-background holds every covered loop to its base but the settlement resumption and the index upkeep", unbased)
 	}
 
 	for _, c := range []struct {
