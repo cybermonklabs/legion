@@ -48,7 +48,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 func (s *heldState) sweep() (redeliver.Report, error) {
 	sweeper := s.h.sweeper()
 	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return s.state, nil }
-	return sweeper.Sweep(context.Background(), redeliver.Options{})
+	return sweeper.Sweep(s.h.t.Context(), redeliver.Options{})
 }
 
 func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error) {
@@ -63,22 +63,22 @@ func (s *heldState) losing(t *testing.T, prefix string) (redeliver.Report, error
 		report, err := s.sweep()
 		answered <- answer{report, err}
 	}()
-	testwait.Until(t, "the hold to withhold the reply of a request on "+prefix, func() (struct{}, bool) {
-		select {
-		case <-held.Withheld():
-			return struct{}{}, true
-		case got := <-answered:
-			t.Fatalf("the sweep answered %+v (%v) before the hold withheld a reply on %s", got.report, got.err, prefix)
-		default:
-		}
-		return struct{}{}, false
-	})
+	ctx := testwait.Context(t)
+	select {
+	case <-held.Withheld():
+	case got := <-answered:
+		t.Fatalf("the sweep answered %+v (%v) without losing a held reply on %s", got.report, got.err, prefix)
+	case <-ctx.Done():
+		t.Fatalf("the hold did not withhold a reply on %s: %v", prefix, ctx.Err())
+	}
+	reconnected := s.conn.StatusChanged(natsgo.CONNECTED, natsgo.CLOSED)
+	defer s.conn.RemoveStatusListener(reconnected)
 	s.hold.Cut()
 	got := testwait.Receive(t, "the answer of the sweep whose reply on "+prefix+" the drop lost", answered)
 	s.hold.Restore()
-	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
-		return s.conn.Status().String(), s.conn.IsConnected()
-	})
+	if status := testwait.Receive(t, "the client to reconnect once the hold was restored", reconnected); status != natsgo.CONNECTED {
+		t.Fatalf("the client reached %s after the hold was restored, want CONNECTED", status)
+	}
 	return got.report, got.err
 }
 
@@ -180,7 +180,7 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			row.run(t, newHeldState(t, newHarness(t)))
+			row.run(t, newHeldState(t, newHarnessWithoutRateStore(t)))
 		})
 	}
 }

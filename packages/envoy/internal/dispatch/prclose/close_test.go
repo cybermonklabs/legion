@@ -323,16 +323,11 @@ func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) 
 
 func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	t.Parallel()
-	done := func(t *testing.T) (*rulesRig, string) {
-		t.Helper()
-		r := newRulesRig(t)
-		return r, r.seedClose(1, "done", r.now)
-	}
 
 	for _, state := range []string{"closed", "merged"} {
 		t.Run("GitHub reads it "+state+": nothing is written", func(t *testing.T) {
 			t.Parallel()
-			r, key := done(t)
+			r, key := openDoneClose(t)
 			r.github.amendPull(1, func(p *rulesPull) {
 				p.state, p.updated = state, p.updated.Add(time.Minute)
 			})
@@ -356,7 +351,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, key := done(t)
+			r, key := openDoneClose(t)
 			r.github.amendPull(1, tc.makeReadOnly)
 			r.pass()
 			r.assertGitHubState(1, "open")
@@ -371,16 +366,15 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("more locked or archived pull requests with newer entries than the read bound do not stop an older close", func(t *testing.T) {
 		t.Parallel()
-		r := newRulesRig(t)
+		r := doneReadWindow.open(t)
 		const newer = freshReadsPerPass + 1
 		for n := 1; n <= newer; n++ {
-			r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
 			r.github.amendPull(n, func(p *rulesPull) {
 				p.locked, p.baseArchived = n%2 == 0, n%2 != 0
 			})
 		}
 		older := newer + 1
-		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		key := r.seedClose(older, "done", doneReadWindow.seededAt.Add(-time.Hour))
 		r.pass()
 		r.assertPullMethods(older)
 
@@ -402,15 +396,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("more pull requests whose commit list GitHub refuses than the read bound do not stop an older close", func(t *testing.T) {
 		t.Parallel()
-		r := newRulesRig(t)
+		r := doneReadWindow.open(t)
 		const newer = freshReadsPerPass + 1
-		keys := make([]string, newer+1)
 		for n := 1; n <= newer; n++ {
-			keys[n] = r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
 			r.github.amendPull(n, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
 		}
 		older := newer + 1
-		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		key := r.seedClose(older, "done", doneReadWindow.seededAt.Add(-time.Hour))
 		r.pass()
 		r.assertPullMethods(older)
 
@@ -418,8 +410,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertGitHubState(older, "closed")
 		r.assertCloseCounts(older, key, 1, 1, 1)
 		for n := 1; n <= newer; n++ {
-			r.assertPull(n, keys[n], false)
-			r.assertCloseCounts(n, keys[n], 1, 0, 0)
+			key := fmt.Sprintf("ACME-%d", n)
+			r.assertPull(n, key, false)
+			r.assertCloseCounts(n, key, 1, 0, 0)
 		}
 		var deferred int
 		must(t, r.pool.QueryRow(r.ctx, `
@@ -432,7 +425,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a fork head is read once", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.headRepo = "contributor/widgets" })
 		r.pass()
 		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, key, testRepo)
@@ -443,10 +436,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("more refused attempts than the read bound do not stop a new close", func(t *testing.T) {
 		t.Parallel()
-		r := newRulesRig(t)
+		r := doneReadWindow.open(t)
 		const refused = freshReadsPerPass + 1
 		for n := 1; n <= refused; n++ {
-			r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
 			r.github.amendPull(n, func(p *rulesPull) { p.refuseClose = true })
 		}
 		r.pass()
@@ -506,7 +498,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("fresh read attributes it to another issue: nothing is written", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		other := r.issue("ACME", 2, nil, nil)
 		r.github.amendPull(1, func(p *rulesPull) { p.key, p.updated = other, p.updated.Add(time.Minute) })
 		r.pass()
@@ -550,7 +542,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("reopened after the close stays at later passes", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertPull(1, key, true)
 		r.now = r.now.Add(time.Minute)
@@ -565,7 +557,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("issue enters done again: closes once more", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertPull(1, key, true)
 		r.now = r.now.Add(time.Minute)
@@ -591,13 +583,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, key := done(t)
+			r, key := openDoneClose(t)
 			r.github.mu.Lock()
 			r.github.commentRefusal = tc.status
 			r.github.mu.Unlock()
 			var later string
 			if tc.status == http.StatusTooManyRequests {
-				later = r.seedClose(2, "done", r.now.Add(-time.Minute))
+				later = r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 			}
 
 			err := r.closePass()
@@ -627,8 +619,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("grant without pull_requests write: no mint, no write, the pass does not fail", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
-		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r, key := openDoneClose(t)
+		later := r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 		r.github.mu.Lock()
 		r.github.noWriteGrant = true
 		r.github.mu.Unlock()
@@ -684,8 +676,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a repository the App is not installed on costs one read a pass", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
-		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r, key := openDoneClose(t)
+		later := r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 		_, err := r.client.RepositoryToken(r.ctx, "acme", "widgets")
 		must(t, err)
 		r.github.mu.Lock()
@@ -702,8 +694,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a missing pull request does not skip its installed repository", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
-		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r, key := openDoneClose(t)
+		later := r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 		r.github.amendPull(1, func(p *rulesPull) { p.missing = true })
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet)
@@ -713,7 +705,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("close refused after the comment: the next pass posts no second comment and closes", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.patchRefusal = http.StatusForbidden
 		r.github.mu.Unlock()
@@ -730,7 +722,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.patchRefusal = http.StatusForbidden
 		r.github.mu.Unlock()
@@ -758,13 +750,15 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the close is refused, a person closes the pull request, and the next pass appends no event", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.refuseClose = true })
 		r.pass()
 		r.assertGitHubState(1, "open")
 		r.assertCloseCounts(1, key, 1, 1, 0)
 
-		r.github.personEvent(1, "closed", r.now.Add(time.Minute))
+		var commentedAt time.Time
+		must(t, r.pool.QueryRow(r.ctx, `select commented_at from pull_request_closes where number = 1`).Scan(&commentedAt))
+		r.github.personEvent(1, "closed", commentedAt.Add(time.Second))
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
 		r.assertCloseCounts(1, key, 1, 1, 0)
@@ -777,7 +771,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("an attempt whose issue left done before the close is dropped and stays open", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.refuseClose = true })
 		r.pass()
 		r.assertGitHubState(1, "open")
@@ -805,7 +799,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("comment answer lost: the marker is found and no second comment is posted", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseCommentAnswer = true
 		r.github.mu.Unlock()
@@ -832,7 +826,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the conversation is locked after a lost comment answer, then unlocked: one comment, then the close", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseCommentAnswer = true
 		r.github.mu.Unlock()
@@ -854,7 +848,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("another author's comment with the marker is not taken as Dispatch's own", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseUnstoredAnswer = true
 		r.github.mu.Unlock()
@@ -891,7 +885,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a comment created one second before the attempt is still found", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseCommentAnswer = true
 		r.github.commentCreatedAt = r.now.Add(-time.Second)
@@ -914,21 +908,22 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("an attempt inserted since the candidate list still searches for its marker", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		const commentID = 901
 		r.github.mu.Lock()
 		r.github.beforePullRead = func(int) error {
 			var id int64
+			var attemptedAt time.Time
 			err := r.pool.QueryRow(r.ctx, `
 				insert into pull_request_closes (repo, number, issue_key, rule, status, entry_event, entered_at)
 				select $1, 1, $2, 'done', 'done', id, created_at from events where issue_key = $2 and type = 'issue.closed'
-				returning id`, testRepo, key).Scan(&id)
+				returning id, attempted_at`, testRepo, key).Scan(&id, &attemptedAt)
 			if err != nil {
 				return err
 			}
 			r.github.comments[1] = []rulesComment{appComment(githubapp.IssueComment{
 				ID: commentID, Body: fmt.Sprintf("<!-- dispatch-close: %d -->", id),
-				CreatedAt: r.now, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
+				CreatedAt: attemptedAt, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
 			})}
 			r.github.comments[1][0].App = nil
 			return nil
@@ -1001,7 +996,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the comment is posted before the close", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertPull(1, key, true)
@@ -1087,7 +1082,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the GET of the pull request carries the read token, the POST and the PATCH the write token", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertCloseCounts(1, key, 1, 1, 1)
 		want := []rulesRequest{
@@ -1106,8 +1101,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {
 	t.Parallel()
-	r := newRulesRig(t)
-	key := r.seedClose(1, "done", r.now)
+	r, key := openDoneClose(t)
 	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
 	r.pass()
 	r.assertGitHubState(1, "open")

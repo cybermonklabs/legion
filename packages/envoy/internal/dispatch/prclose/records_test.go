@@ -53,8 +53,7 @@ func TestCloseAttemptAnswers(t *testing.T) {
 	} {
 		t.Run(tc.state+" / "+tc.answer, func(t *testing.T) {
 			t.Parallel()
-			r := newRulesRig(t)
-			key := r.seedClose(1, "done", r.now)
+			r, key := openDoneClose(t)
 			r.exec(`insert into pull_request_closes (repo, number, issue_key, rule, status, entry_event, entered_at,
 				comment_id, commented_at, refused_at, close_sent_at)
 				select $1, 1, $2, 'done', 'done', id, created_at,

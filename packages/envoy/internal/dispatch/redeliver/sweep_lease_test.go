@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,10 +84,15 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	testwait.Receive(t, "the other caller to take the webhook-redelivery lease", taken)
 
 	github := &countingGitHub{}
-	sweeper := &redeliver.Sweeper{GitHub: github, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	state := openState(t)
+	sweeper := &redeliver.Sweeper{
+		GitHub: github,
+		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Logger: slog.New(slog.DiscardHandler),
+	}
 	stop := startSweep(t, sweeper, time.Hour, leases)
-	testwait.Until(t, "the running sweep to report skipping the "+webhookRedeliveryLease+" lease", func() (*lockedBuffer, bool) {
-		return logs, logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease) > 0
+	line := testwait.Next(t, "the running sweep to try the "+webhookRedeliveryLease+" lease", logs.Stream(), func(line string) bool {
+		return strings.Contains(line, " lease="+webhookRedeliveryLease+" ") || strings.HasSuffix(line, " lease="+webhookRedeliveryLease)
 	})
 	stop()
 	releaseHolder()
@@ -95,6 +101,9 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	}
 	if calls := github.calls.Load(); calls != 0 {
 		t.Fatalf("the sweep made %d GitHub calls under a lease held elsewhere; want none", calls)
+	}
+	if !strings.Contains(line, `msg="dispatch duty: leased pass skipped"`) {
+		t.Fatalf("the running sweep did not report skipping the held %s lease:\n%s", webhookRedeliveryLease, logs)
 	}
 }
 
@@ -120,18 +129,6 @@ func (e *sweepEvents) list() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return slices.Clone(e.events)
-}
-
-func (e *sweepEvents) count(name string) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	n := 0
-	for _, event := range e.events {
-		if event == name {
-			n++
-		}
-	}
-	return n
 }
 
 type recordingGitHub struct{ events *sweepEvents }
@@ -303,15 +300,15 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	}
 	stop := startSweep(t, sweeper, redeliver.Interval, leases)
 	for sweep := 1; sweep <= sweeps; sweep++ {
-		testwait.Until(t, fmt.Sprintf("sweep %d to end", sweep), func() (string, bool) {
-			if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
-				t.Fatalf("sweep %d was skipped: a wait longer than the lease period should reach the next period\n%s", sweep, logs)
-			}
-			return fmt.Sprintf("events %q; lease log:\n%s; sweep log:\n%s", events.list(), logs, swept), events.count("end") >= sweep
-		})
+		due = due.Add(wait)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the running sweep to arm its wait after pass %d", sweep), due)
+		if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
+			t.Fatalf("sweep %d was skipped: a wait longer than the lease period should reach the next period\n%s", sweep, logs)
+		}
+		if completed := swept.count("webhook redelivery sweep"); completed != sweep {
+			t.Fatalf("after sweep %d, got %d completed sweeps\nlease log:\n%s\nsweep log:\n%s", sweep, completed, logs, swept)
+		}
 		if sweep < sweeps {
-			due = due.Add(wait)
-			fake.AwaitArmedAt(t, "the running sweep to arm the next wait", due)
 			fake.Advance(wait)
 		}
 	}
@@ -329,13 +326,10 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 		t.Errorf("%d sweeps were skipped, want none: a wait longer than the lease's period of 0.9 of an interval reaches the next period\n%s", skipped, logs)
 	}
 	var want []string
-	for sweep := 1; sweep <= sweeps; sweep++ {
-		if sweep > 1 {
-			want = append(want, "wait")
-		}
-		want = append(want, "list", "end")
+	for range sweeps {
+		want = append(want, "list", "end", "wait")
 	}
-	if got := events.list(); len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
-		t.Errorf("the running sweep did %q, want %q first", got, want)
+	if got := events.list(); !slices.Equal(got, want) {
+		t.Errorf("the running sweep did %q, want %q", got, want)
 	}
 }
