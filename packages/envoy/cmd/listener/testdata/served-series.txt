@@ -79,6 +79,20 @@
 # TYPE envoy_stopped_interests gauge
 # TYPE envoy_webhook_body_refused_total counter
 # TYPE envoy_webhook_ci_lane_total counter
+envoy_listener_interest_row_held_total{writer="relay restart",cause="absent"}
+envoy_listener_interest_row_held_total{writer="relay restart",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="repair after create",cause="absent"}
+envoy_listener_interest_row_held_total{writer="repair after create",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="repair after delete",cause="absent"}
+envoy_listener_interest_row_held_total{writer="repair after delete",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="repair after registration",cause="absent"}
+envoy_listener_interest_row_held_total{writer="repair after registration",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="role takeover",cause="absent"}
+envoy_listener_interest_row_held_total{writer="role takeover",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="unanswered registration",cause="absent"}
+envoy_listener_interest_row_held_total{writer="unanswered registration",cause="undecodable"}
+envoy_listener_interest_row_held_total{writer="unsubscribe",cause="absent"}
+envoy_listener_interest_row_held_total{writer="unsubscribe",cause="undecodable"}
 envoy_listener_start_time_seconds{machine="served-series"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="unread"}
