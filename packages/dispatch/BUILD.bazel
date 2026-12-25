@@ -190,6 +190,7 @@ bun_test(
         "e2e/acceptance/decode-updates.ts",
         "e2e/acceptance/production-read.ts",
         "e2e/acceptance/production-read-evidence.ts",
+        "e2e/acceptance/production-read-fence.ts",
         "e2e/pg-url.ts",
         "//packages/proof-editor:srcs",
     ],

@@ -11,6 +11,7 @@ import {
   type Control,
   checkedOutput,
   digest,
+  type ExportFence,
   type Marker,
   namesFor,
   readReceipt,
@@ -54,6 +55,7 @@ function document(path: "page" | "cli", artifactId: string, issueKey: string): S
     checks: checks.map((name) => ({ name, passed: true, observed: "observed result" })),
     rawSocket: { status: 409, sent: false, code: "EARLIER_PAGE_REFUSED" },
     updateRange: { first: "1", last: "2" },
+    writeReceipts: ["1", "2"],
     storage: "PENDING",
   };
 }
@@ -88,6 +90,23 @@ function append(doc: Y.Doc, value: string) {
 function rows(doc: ScenarioDocument, markers: Marker[] = ["A", "C"], compact = false) {
   const latest = String(markers.length);
   doc.updateRange = { first: compact ? latest : "1", last: latest };
+  doc.writeReceipts = markers.map((_, index) => String(index + 1));
+  if (compact) {
+    doc.foldedThrough = latest;
+    if (
+      !doc.checks.some(
+        ({ name }) => name === "compaction folded the stored update range into its final row"
+      )
+    ) {
+      doc.checks.push({
+        name: "compaction folded the stored update range into its final row",
+        passed: true,
+        observed: "HTTP 204",
+      });
+    }
+  } else {
+    delete doc.foldedThrough;
+  }
   const state = new Y.Doc();
   const updates: string[] = [];
   for (const [index, marker] of markers.entries()) {
@@ -111,8 +130,15 @@ function output(...lines: string[]) {
   return `kind\tartifact_id\tversion\tbytes\n${lines.length ? `${lines.join("\n")}\n` : ""}(${lines.length} ${lines.length === 1 ? "row" : "rows"})\n`;
 }
 
-function verdict(scenario: Scenario, raw: string) {
-  return decodeEvidence(readScenario(scenario), raw);
+function fixtureFence(scenario: Scenario): ExportFence {
+  const before = Object.fromEntries(
+    scenario.documents.map(({ artifactId, updateRange }) => [artifactId, updateRange])
+  );
+  return { before, after: structuredClone(before) };
+}
+
+function verdict(scenario: Scenario, raw: string, fence = fixtureFence(scenario)) {
+  return decodeEvidence(readScenario(scenario), raw, fence);
 }
 
 for (const [edge, missing] of [
@@ -124,6 +150,7 @@ for (const [edge, missing] of [
     const scenario = run();
     const [first, second] = scenario.documents;
     first.updateRange = { first: "1", last: "6" };
+    first.writeReceipts = ["1", "2", "3", "4", "5", "6"];
     const pageUpdates = [
       "unmarked first edit",
       first.texts.A,
@@ -152,6 +179,117 @@ for (const [edge, missing] of [
     expect(incomplete.documents[1]?.texts?.C).toBe(true);
   });
 }
+
+test("refuses a missing initial B row when the reported and exported ranges both say 2..6", () => {
+  const scenario = run();
+  const [first, second] = scenario.documents;
+  const markers = ["B", "A", "C", "A", "C", "A"] as const;
+  const complete = markers.map((marker, index) => {
+    const state = new Y.Doc();
+    append(state, first.texts[marker]);
+    const line = row(page, index + 1, Y.encodeStateAsUpdate(state));
+    state.destroy();
+    return line;
+  });
+  const unchanged = rows(second);
+  Object.assign(first, {
+    writeReceipts: ["1", "2", "3", "4", "5", "6"],
+    updateRange: { first: "1", last: "6" },
+  });
+  expect(verdict(scenario, output(...complete, ...unchanged)).verdict).toBe("FAIL");
+  first.updateRange = { first: "2", last: "6" };
+  const truncated = verdict(scenario, output(...complete.slice(1), ...unchanged));
+  expect(truncated.verdict).toBe("UNKNOWN");
+  expect(truncated.documents[1]?.texts?.C).toBe(true);
+});
+
+test("refuses a fold made between the run's observation and the range read", () => {
+  const scenario = run();
+  const [first, second] = scenario.documents;
+  const folded = rows(first, ["A", "C"], true);
+  delete first.foldedThrough;
+  expect(verdict(scenario, output(...folded, ...rows(second))).verdict).toBe("UNKNOWN");
+});
+
+test("refuses an unowned append before the range read even when clean text remains", () => {
+  const scenario = run();
+  const [first, second] = scenario.documents;
+  const own = rows(first);
+  Object.assign(first, {
+    writeReceipts: ["1", "2"],
+    updateRange: { first: "1", last: "3" },
+  });
+  const anotherActor = new Y.Doc();
+  append(anotherActor, "not one of the run's writes");
+  const foreign = row(page, 3, Y.encodeStateAsUpdate(anotherActor));
+  anotherActor.destroy();
+  expect(verdict(scenario, output(...own, foreign, ...rows(second))).verdict).toBe("UNKNOWN");
+});
+
+test("refuses a read when its range changes across the export", () => {
+  const scenario = run();
+  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const good = { [page]: { first: "1", last: "2" }, [cli]: { first: "1", last: "2" } };
+  for (const changed of [
+    { first: "2", last: "2" },
+    { first: "1", last: "3" },
+  ]) {
+    const result = verdict(scenario, raw, {
+      before: good,
+      after: { ...good, [page]: changed },
+    });
+    expect(result.verdict).toBe("UNKNOWN");
+    expect(result.documents[1]?.texts?.C).toBe(true);
+  }
+});
+
+test("refuses a gap in owned write receipts even with a complete export", () => {
+  const scenario = run();
+  const [first, second] = scenario.documents;
+  const raw = output(...rows(first, ["A", "A", "C"]), ...rows(second));
+  first.writeReceipts = ["1", "3"];
+  const result = verdict(scenario, raw);
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.documents[1]?.texts?.C).toBe(true);
+});
+
+test("refuses B stored at an intermediate version even when later text looks clean", () => {
+  const scenario = run();
+  const [first, second] = scenario.documents;
+  const state = new Y.Doc({ gc: false });
+  const updates: string[] = [];
+  const store = (action: () => void) => {
+    const prior = Y.encodeStateVector(state);
+    action();
+    updates.push(row(page, updates.length + 1, Y.encodeStateAsUpdate(state, prior)));
+  };
+  store(() => append(state, first.texts.A));
+  store(() => append(state, first.texts.C));
+  const paragraph = new Y.XmlElement("paragraph");
+  const forbidden = new Y.XmlText();
+  store(() => {
+    forbidden.insert(0, first.texts.B);
+    paragraph.insert(0, [forbidden]);
+    state.getXmlFragment(FRAGMENT_NAME).insert(2, [paragraph]);
+  });
+  store(() => {
+    const pivot = Math.floor(first.texts.B.length / 2);
+    forbidden.insert(pivot, "the later text splits the old text here");
+    forbidden.delete(
+      pivot + "the later text splits the old text here".length,
+      first.texts.B.length - pivot
+    );
+    forbidden.delete(0, pivot);
+  });
+  Object.assign(first, {
+    writeReceipts: ["1", "2", "3", "4"],
+    updateRange: { first: "1", last: "4" },
+  });
+  const result = verdict(scenario, output(...updates, ...rows(second)));
+  expect(result.verdict).toBe("FAIL");
+  expect(result.documents[0]?.texts?.B).toBe(true);
+  state.destroy();
+});
 
 test("cannot infer the missing server observation from the update rows", () => {
   const scenario = run();
@@ -330,6 +468,7 @@ test("proves actual XML content, not a marker kept in a Yjs map", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
   first.updateRange = { first: "1", last: "1" };
+  first.writeReceipts = ["1"];
   first.texts.A = "only-in-metadata";
   const doc = new Y.Doc();
   append(doc, first.texts.C);
@@ -347,7 +486,7 @@ for (const compact of [false, true]) {
   test(`refuses stored B after a later deletion (${compact ? "folded" : "separate updates"})`, () => {
     const scenario = run();
     const [first, second] = scenario.documents;
-    first.updateRange = { first: compact ? "2" : "1", last: "2" };
+    rows(first, ["A", "C"], compact);
     const doc = new Y.Doc({ gc: false });
     try {
       append(doc, first.texts.A);
@@ -378,6 +517,7 @@ test("a Yjs edit parked behind a missing predecessor is UNKNOWN", () => {
   const parked = row(page, 3, Y.encodeStateAsUpdate(independent, before));
   const firstRows = rows(first);
   first.updateRange = { first: "1", last: "3" };
+  first.writeReceipts = ["1", "2", "3"];
   const result = verdict(scenario, output(...firstRows, parked, ...rows(second)));
   expect(result.verdict).toBe("UNKNOWN");
   expect(result.documents[0]?.texts).toBeNull();
@@ -523,6 +663,7 @@ function decodeStagingFleet(scenario: Scenario) {
           psqlStatus: 0,
           stdoutBytes: raw.length,
           stdoutSha256: digest(raw),
+          exportFence: fixtureFence(scenario),
           retry: null,
         },
       })
@@ -657,6 +798,7 @@ test("reads authentic stdout but refuses a different query, origin, output or ps
     psqlStatus: 0,
     stdoutBytes: raw.length,
     stdoutSha256: digest(raw),
+    exportFence: fixtureFence(scenario),
     retry: null,
   };
   const complete = readReceipt(metadata, request, 1);
@@ -667,6 +809,8 @@ test("reads authentic stdout but refuses a different query, origin, output or ps
     { ...metadata, outputRef: `${names.outputRef}-another` },
     { ...metadata, requestRef: `${names.requestRef}-another` },
     { ...metadata, psqlStatus: undefined },
+    { ...metadata, exportFence: undefined },
+    { ...metadata, exportFence: null },
   ]) {
     expect(() => readReceipt(wrong, request, 1)).toThrow();
   }
@@ -687,6 +831,8 @@ test("wait and decode use the saved request without a slug and refuse invalid ha
   const finalPath = join(directory, "final.json");
   const scenario = run();
   const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const fence = fixtureFence(scenario);
+  const framed = `safe_delete_before\n${JSON.stringify(fence.before)}\n(1 row)\n${raw}safe_delete_after\n${JSON.stringify(fence.after)}\n(1 row)\n`;
   const env = {
     ...process.env,
     DISPATCH_CHECK_DIR: directory,
@@ -727,7 +873,7 @@ test("wait and decode use the saved request without a slug and refuse invalid ha
         "#!/bin/sh",
         'while IFS= read -r line; do printf "%s\\n" "$line"; done > "$TRIPWIRE"',
         `test -z "\${DISPATCH_CHECK_BEARER+set}\${DISPATCH_TOKEN+set}\${DISPATCH_TOKEN_FILE+set}\${DISPATCH_CHECK_DATABASE_URL+set}\${DATABASE_URL+set}" || exit 7`,
-        `printf '%s' '${raw}'`,
+        `printf '%s' '${framed}'`,
         "",
       ].join("\n"),
       { mode: 0o700 }
@@ -771,7 +917,14 @@ order by artifact_id, kind, version;\n`
 
     const waited = wait();
     expect(waited.status, waited.stderr).toBe(0);
-    expect(readFileSync(tripwire, "utf8")).toBe(expectedSql);
+    const submitted = readFileSync(tripwire, "utf8");
+    const beforeAt = submitted.indexOf("safe_delete_before");
+    const exportAt = submitted.indexOf(expectedSql);
+    const afterAt = submitted.indexOf("safe_delete_after");
+    expect(beforeAt).toBeGreaterThanOrEqual(0);
+    expect(exportAt).toBeGreaterThan(beforeAt);
+    expect(submitted.lastIndexOf(expectedSql)).toBe(exportAt);
+    expect(afterAt).toBeGreaterThanOrEqual(exportAt + expectedSql.length);
     const stdoutPath = join(directory, `${slug}.stdout`);
     expect(readFileSync(stdoutPath, "utf8")).toBe(raw);
     refuseDecode("the output slug does not belong", `${slug}-wrong`);
@@ -787,7 +940,7 @@ order by artifact_id, kind, version;\n`
     expect(decoded.stdout.trim()).toBe("PASS");
     expect(JSON.parse(readFileSync(finalPath, "utf8"))).toMatchObject({
       verdict: "PASS",
-      evidence: { outputRef: slug, sqlSha256: digest(expectedSql) },
+      evidence: { outputRef: slug, sqlSha256: digest(expectedSql), exportFence: fence },
       documents: [
         { artifactId: page, texts: expected },
         { artifactId: cli, texts: expected },

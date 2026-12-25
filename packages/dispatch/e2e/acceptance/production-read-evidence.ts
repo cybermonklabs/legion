@@ -17,10 +17,15 @@ interface SocketEvidence {
   code?: string;
   receipt?: number;
   closeCode?: number;
+  writeReceipts?: string[];
 }
 export interface UpdateRange {
   first: string;
   last: string;
+}
+export interface ExportFence {
+  before: Record<string, UpdateRange | null>;
+  after: Record<string, UpdateRange | null>;
 }
 
 export interface ScenarioDocument {
@@ -32,6 +37,8 @@ export interface ScenarioDocument {
   rawSocket: SocketEvidence;
   bReplay?: SocketEvidence;
   updateRange: UpdateRange | null;
+  writeReceipts: string[];
+  foldedThrough?: string;
   storage: "PENDING";
 }
 export interface Scenario {
@@ -149,6 +156,14 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
     value.updateRange === null || updateRange !== null,
     `the ${path} document has no valid update-range observation`
   );
+  const { writeReceipts, foldedThrough } = value;
+  requireEvidence(
+    Array.isArray(writeReceipts) &&
+      writeReceipts.length <= 4096 &&
+      writeReceipts.every(isUpdateVersion) &&
+      (foldedThrough === undefined || isUpdateVersion(foldedThrough)),
+    `the ${path} document has invalid write receipts`
+  );
   const named = new Set(observations.map(({ name }) => name));
   requireEvidence(
     named.size === observations.length && checks.every((name) => named.has(name)),
@@ -165,26 +180,53 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
       ? {}
       : { bReplay: readSocket(value.bReplay, `the ${path} B replay observation is invalid`) }),
     updateRange,
+    writeReceipts,
+    ...(foldedThrough === undefined ? {} : { foldedThrough }),
     storage: "PENDING",
   };
+}
+
+export function isUpdateVersion(value: unknown): value is string {
+  return matches(value, /^[1-9][0-9]{0,18}$/u) && BigInt(value) <= 9223372036854775807n;
 }
 
 export function readUpdateRange(value: unknown): UpdateRange | null {
   if (
     !record(value) ||
-    !matches(value.first, /^[1-9][0-9]{0,18}$/u) ||
-    !matches(value.last, /^[1-9][0-9]{0,18}$/u) ||
-    BigInt(value.first) > BigInt(value.last) ||
-    BigInt(value.last) > 9223372036854775807n
+    !isUpdateVersion(value.first) ||
+    !isUpdateVersion(value.last) ||
+    BigInt(value.first) > BigInt(value.last)
   ) {
     return null;
   }
   return { first: value.first, last: value.last };
 }
 
+export function readExportFence(value: unknown): ExportFence {
+  requireEvidence(
+    record(value) && record(value.before) && record(value.after),
+    "the database receipt has no complete export fence"
+  );
+  const bounds = (raw: Record<string, unknown>) => {
+    const pairs = Object.entries(raw);
+    requireEvidence(pairs.length === 2, "the export fence does not name two artifacts");
+    return Object.fromEntries(
+      pairs.map(([artifactId, observation]) => {
+        const range = readUpdateRange(observation);
+        requireEvidence(
+          uuid.test(artifactId) && (observation === null || range !== null),
+          "the export fence has an invalid artifact or update range"
+        );
+        return [artifactId, range];
+      })
+    );
+  };
+  return { before: bounds(value.before), after: bounds(value.after) };
+}
+
 function readSocket(value: unknown, reason: string): SocketEvidence {
   requireEvidence(record(value), reason);
-  const { status, scope, sent, code, receipt, closeCode } = value;
+  const { status, scope, sent, code, receipt, closeCode, writeReceipts } = value;
   requireEvidence(
     typeof status === "number" &&
       Number.isInteger(status) &&
@@ -194,6 +236,10 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
       (!sent || (status === 101 && scope === "read-write")) &&
       (code === undefined || matches(code, /^[A-Z][A-Z0-9_]*$/u)) &&
       (receipt === undefined || receipt === 0 || receipt === 1) &&
+      (writeReceipts === undefined ||
+        (Array.isArray(writeReceipts) &&
+          writeReceipts.every(isUpdateVersion) &&
+          (writeReceipts.length === 0 || sent))) &&
       (closeCode === undefined ||
         (typeof closeCode === "number" &&
           Number.isInteger(closeCode) &&
@@ -207,6 +253,7 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
     ...(scope === undefined ? {} : { scope }),
     ...(code === undefined ? {} : { code }),
     ...(receipt === undefined ? {} : { receipt }),
+    ...(writeReceipts === undefined ? {} : { writeReceipts }),
     ...(closeCode === undefined ? {} : { closeCode }),
   };
 }
@@ -452,6 +499,7 @@ export interface Receipt {
   psqlStatus: number;
   stdoutBytes: number;
   stdoutSha256: string;
+  exportFence: ExportFence | null;
   retry: "connection_limit" | "statement_timeout" | null;
 }
 
@@ -482,6 +530,8 @@ export function readReceipt(value: unknown, request: Request, attempt: number): 
         (psqlStatus !== 0 && (retry === "connection_limit" || retry === "statement_timeout"))),
     "the database output has invalid status, length or digest metadata"
   );
+  const exportFence =
+    psqlStatus !== 0 && value.exportFence === null ? null : readExportFence(value.exportFence);
   return {
     schema,
     runId: request.runId,
@@ -492,6 +542,7 @@ export function readReceipt(value: unknown, request: Request, attempt: number): 
     psqlStatus,
     stdoutBytes,
     stdoutSha256,
+    exportFence,
     retry,
   };
 }

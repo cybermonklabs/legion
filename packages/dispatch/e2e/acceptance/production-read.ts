@@ -24,11 +24,16 @@ import {
   sqlFor,
   UnknownEvidence,
 } from "./production-read-evidence";
+import {
+  controllerReadRecipe,
+  exportPsqlArgs,
+  psqlEnvelope,
+  splitPsqlOutput,
+} from "./production-read-fence";
 
 const waitMs = 15 * 60_000;
 const callMs = 25_000;
 const maxArtifactBytes = Math.ceil(maxEvidenceBytes / 3) * 4 + 16_384;
-const psqlFlags = ["-A", "-F", "\t", "-P", "footer=on", "-P", "null=NULL", "-P", "pager=off"];
 
 interface Captured {
   receipt: Receipt;
@@ -98,6 +103,7 @@ async function send(
   config: Coordination,
   directory: string,
   request: Request,
+  scenario: Scenario,
   attempt: number,
   timeout = callMs
 ) {
@@ -107,13 +113,19 @@ async function send(
   );
   const body = `${config.issue}: read the stored safe-delete test documents from the database serving ${request.readOrigin}, not the database serving the coordination issue unless it is also the database for this origin.
 
-The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Its SHA-256 is ${request.sqlSha256}. Read version 1, extract the SQL file bytes, and confirm this digest before running it. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”, with the verified database connection serving ${request.readOrigin}; if no approved connection serves that origin, do not run the query against another database. Execute the file's one SELECT verbatim. Add these psql output flags to the guide's invocation: -A -F $'\\t' -P footer=on -P null=NULL -P pager=off. Set LC_ALL=C. Save standard output and standard error separately, without piping or trimming the psql output, and capture the wrapper exit status immediately.
+The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Use only the approved connection serving ${request.readOrigin}; if that origin has no approved connection, do not run the query against another database. Set connection to the verified connection string from the guide.
+
+Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the SQL file's SHA-256, executes its SELECT unchanged between two reads of the same documents' update bounds, and separates the raw SELECT output from the bounds. Run the whole block once for this request. Never copy output or bounds from another attempt.
+
+\`\`\`bash
+${controllerReadRecipe(scenario, request.sqlSha256)}
+\`\`\`
 
 Upload ${outputName} as a new file on ${config.issue} on ${config.origin} using dispatch artifact --issue ${config.issue} --name ${outputName} --path <receipt-file>. Do not force or replace a version. The JSON file must have these fields:
 
 ${JSON.stringify({ schema, runId: request.runId, readOrigin: request.readOrigin, requestRef, outputRef, sqlSha256: request.sqlSha256 }, null, 2)}
 
-Add psqlStatus (integer from the read wrapper), stdoutBytes (byte count from wc -c), stdoutSha256 (SHA-256 of the unmodified stdout), stdoutBase64 (base64 -w0 of the unmodified stdout), and retry (null, or connection_limit / statement_timeout only when a nonzero psql exit explicitly names that cause). Use jq --rawfile to put the base64 file in stdoutBase64; do not put large base64 on the command line. Never attach credentials or stderr. An absent or wrong database is not a successful read. The output reference must be ${outputRef}.`;
+Add psqlStatus from psql_status. Use $d/stdout for stdoutBytes (wc -c), stdoutSha256 (sha256sum), and stdoutBase64 (base64 -w0 into a separate file). Put $d/fence.json into exportFence as JSON (use jq --slurpfile fence "$d/fence.json" and $fence[0]). Use jq --rawfile to load the base64 file, not a command-line argument. If psql fails or the output cannot be separated, the block leaves stdout empty and exportFence null without changing psqlStatus. Set retry to null unless a nonzero psql exit explicitly names the connection limit (connection_limit) or statement timeout (statement_timeout) in $d/stderr. Upload before the wrapper removes its private directory. Never attach credentials, the combined psql output, or stderr. The output reference must be ${outputRef}.`;
   const path = join(directory, `controller-request-${attempt}.txt`);
   const held = await readPrivateFile(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
@@ -140,6 +152,7 @@ async function publish(
   config: Coordination,
   directory: string,
   request: Request,
+  scenario: Scenario,
   sql: string,
   attempt: number,
   timeout = callMs
@@ -171,10 +184,10 @@ async function publish(
       ),
     "Dispatch did not confirm version 1 of the requested SQL artifact"
   );
-  await send(config, directory, request, attempt, timeout);
+  await send(config, directory, request, scenario, attempt, timeout);
 }
 
-async function readLocal(request: Request, sql: string): Promise<Captured> {
+async function readLocal(request: Request, scenario: Scenario, sql: string): Promise<Captured> {
   const url = process.env.DISPATCH_CHECK_DATABASE_URL ?? "";
   const parsed = /^postgres(?:ql)?:\/\/[^/?#]*\/[a-zA-Z0-9_]+(?:\?([^#]*))?$/u.exec(url);
   requireEvidence(parsed, "a local PostgreSQL URL with a database name is required");
@@ -214,21 +227,19 @@ async function readLocal(request: Request, sql: string): Promise<Captured> {
         ].includes(key)
     )
   );
-  const run = spawnSync(
-    "psql",
-    ["-X", "-q", "-w", "-v", "ON_ERROR_STOP=1", ...psqlFlags, "-f", "-", "-d", clean.url],
-    {
-      env: { ...env, LC_ALL: "C", PGPASSWORD: clean.password, PGCONNECT_TIMEOUT: "5" },
-      stdio: ["pipe", "pipe", "pipe"],
-      input: sql,
-      timeout: 35_000,
-      maxBuffer: maxEvidenceBytes,
-    }
-  );
+  const run = spawnSync("psql", [...exportPsqlArgs, "-d", clean.url], {
+    env: { ...env, LC_ALL: "C", PGPASSWORD: clean.password, PGCONNECT_TIMEOUT: "5" },
+    stdio: ["pipe", "pipe", "pipe"],
+    input: psqlEnvelope(scenario, sql),
+    timeout: 35_000,
+    maxBuffer: maxEvidenceBytes + 4096,
+  });
   requireEvidence(!run.error && run.status !== null, "the local PostgreSQL read did not complete");
+  const { raw, exportFence } =
+    run.status === 0 ? splitPsqlOutput(run.stdout) : { raw: Buffer.alloc(0), exportFence: null };
   const { requestRef, outputRef } = namesFor(request, 1);
   return {
-    raw: run.stdout,
+    raw,
     artifactSha256: null,
     receipt: {
       schema,
@@ -238,8 +249,9 @@ async function readLocal(request: Request, sql: string): Promise<Captured> {
       outputRef,
       sqlSha256: request.sqlSha256,
       psqlStatus: run.status,
-      stdoutBytes: run.stdout.length,
-      stdoutSha256: digest(run.stdout),
+      stdoutBytes: raw.length,
+      stdoutSha256: digest(raw),
+      exportFence,
       retry: null,
     },
   };
@@ -315,7 +327,13 @@ function remoteOutput(
   return { receipt, raw, artifactSha256: hash };
 }
 
-async function waitRemote(config: Coordination, directory: string, request: Request, sql: string) {
+async function waitRemote(
+  config: Coordination,
+  directory: string,
+  request: Request,
+  scenario: Scenario,
+  sql: string
+) {
   const start = performance.now();
   let resent = false;
   let attempt = 1;
@@ -328,9 +346,9 @@ async function waitRemote(config: Coordination, directory: string, request: Requ
       console.error(
         `psql reported ${captured.receipt.retry}; requesting another read (${attempt} of 3 retries)`
       );
-      await publish(config, directory, request, sql, ++attempt);
+      await publish(config, directory, request, scenario, sql, ++attempt);
     } else if (!resent && remaining <= waitMs / 2 && remaining > callMs) {
-      await send(config, directory, request, attempt);
+      await send(config, directory, request, scenario, attempt);
       resent = true;
     }
     const delay = Math.min(5_000, waitMs - (performance.now() - start));
@@ -361,7 +379,7 @@ async function main() {
     const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
     const sql = sqlFor(scenario);
     await writeFile(join(directory, "doc-updates-read.sql"), sql, { flag: "wx", mode: 0o600 });
-    if (config !== undefined) await publish(config, directory, request, sql, 1);
+    if (config !== undefined) await publish(config, directory, request, scenario, sql, 1);
     await putJson(join(directory, "read-request.json"), {
       ...request,
       coordinationOrigin: config?.origin ?? null,
@@ -382,8 +400,8 @@ async function main() {
   );
   const { captured, attempt } =
     config === undefined
-      ? { captured: await readLocal(request, sql), attempt: 1 }
-      : await waitRemote(config, directory, request, sql);
+      ? { captured: await readLocal(request, scenario, sql), attempt: 1 }
+      : await waitRemote(config, directory, request, scenario, sql);
   const receipt = readReceipt(captured.receipt, request, attempt);
   await writeFile(join(directory, `${outputSlug}.stdout`), captured.raw, {
     flag: "wx",

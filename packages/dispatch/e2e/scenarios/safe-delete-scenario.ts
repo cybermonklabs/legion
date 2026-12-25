@@ -5,11 +5,18 @@ import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { type Browser, expect, type Page } from "@playwright/test";
+import { isUpdateVersion } from "../acceptance/production-read-evidence";
 import { openBearerContext } from "../bearer-browser";
 import { documentFrame } from "../document-frames";
 import { connectedDot, documentEditor } from "../editor";
 import { keptEditsPanel, storedRows } from "../kept-edits";
-import { type RawSocketEvidence, rawDocumentSocket } from "../tools/raw-document-socket";
+import {
+  type RawSocketEvidence,
+  rawDocumentSocket,
+  updateReceiptHeader,
+  updateReceiptsHeader,
+  versionReceipt,
+} from "../tools/raw-document-socket";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const limit = 15_000;
@@ -26,7 +33,7 @@ export type SafeDeleteScenarioContext = {
   directory: string;
 };
 
-type HttpAnswer<T> = { status: number; code?: string; body?: T };
+type HttpAnswer<T> = { status: number; code?: string; body?: T; writeReceipts?: string[] };
 type LiveText = {
   markdown: string;
   unsettled: boolean;
@@ -36,7 +43,14 @@ type LiveText = {
 type VersionText = { markdown: string };
 type Check = { name: string; passed: boolean; observed: string };
 type Texts = { A: string; B: string; C: string; D: string; E: string };
-type Target = { artifactId: string; issueKey: string; slug: string; name: string; address: string };
+type Target = {
+  artifactId: string;
+  issueKey: string;
+  slug: string;
+  name: string;
+  address: string;
+  createdVersion: string;
+};
 type DocumentEvidence = {
   path: "page" | "cli";
   artifactId: string;
@@ -45,6 +59,7 @@ type DocumentEvidence = {
   checks: Check[];
   rawSocket: RawSocketEvidence;
   bReplay: RawSocketEvidence;
+  writeReceipts: string[];
   storage: "PENDING";
 };
 
@@ -69,7 +84,13 @@ async function http<T>(
     const body = (await response.json().catch(() => undefined)) as
       | (T & { code?: unknown })
       | undefined;
-    return { status: response.status, code: responseCode(body), body };
+    const wrote = response.headers.get(updateReceiptHeader)?.split(",");
+    return {
+      status: response.status,
+      code: responseCode(body),
+      body,
+      ...(wrote?.every(isUpdateVersion) ? { writeReceipts: wrote } : {}),
+    };
   } catch {
     return { status: 0 };
   }
@@ -82,7 +103,7 @@ function answerLine(answer: { status: number; code?: string }): string {
 }
 
 function authorized(bearer: string): Record<string, string> {
-  return { Authorization: `Bearer ${bearer}` };
+  return { Authorization: `Bearer ${bearer}`, [updateReceiptsHeader]: "1" };
 }
 
 function jsonWrite(method: string, headers: Record<string, string>, body: object): RequestInit {
@@ -141,9 +162,15 @@ async function prepare(site: SafeDeleteScenarioContext, name: string): Promise<T
   ) {
     throw new ScenarioSetupError(`New scratch document: ${answerLine(made)}`);
   }
+  if (made.writeReceipts?.length !== 1 || made.writeReceipts[0] !== "1") {
+    throw new ScenarioSetupError(
+      "New scratch document did not acknowledge its first stored update"
+    );
+  }
   const { id, slug } = artifact;
   return {
     artifactId: id,
+    createdVersion: made.writeReceipts[0],
     issueKey,
     slug,
     name,
@@ -164,7 +191,11 @@ async function cli(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.origin !== site.origin) throw new Error("CLI requested another origin");
-      const response = await fetch(input, { ...init, redirect: "manual" });
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined)
+      );
+      if (command === "doc-edit") headers.set(updateReceiptsHeader, "1");
+      const response = await fetch(input, { ...init, headers, redirect: "manual" });
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
       const isRead = command === "doc-read" && method === "GET" && url.pathname === `${path}/text`;
       const isWrite =
@@ -176,7 +207,12 @@ async function cli(
               .json()
               .catch(() => undefined)) as { code?: unknown } | undefined)
           : undefined;
-        answer = { status: response.status, code: responseCode(body) };
+        const wrote = response.headers.get(updateReceiptHeader)?.split(",");
+        answer = {
+          status: response.status,
+          code: responseCode(body),
+          ...(wrote?.every(isUpdateVersion) ? { writeReceipts: wrote } : {}),
+        };
       }
       return response;
     },
@@ -251,6 +287,7 @@ async function drive<T>(action: () => Promise<T>): Promise<T | undefined> {
 
 function trackWrites(page: Page, id: string) {
   const receipts: { text: string; status: number }[] = [];
+  const writeReceipts: string[] = [];
   const addresses: URL[] = [];
   page.on("websocket", (socket) => {
     const address = new URL(socket.url());
@@ -262,7 +299,11 @@ function trackWrites(page: Page, id: string) {
       if (frame.update !== undefined) replies.push(textInUpdate(frame.update));
     });
     socket.on("framereceived", ({ payload }) => {
-      const status = documentFrame(payload, "server", 0, 0).status;
+      const frame = documentFrame(payload, "server", 0, 0);
+      if (frame.document !== id) return;
+      const version = versionReceipt(frame.stateless);
+      if (version !== undefined) writeReceipts.push(version);
+      const { status } = frame;
       if (status === undefined) return;
       const text = replies.shift();
       if (text !== undefined) receipts.push({ text, status });
@@ -270,6 +311,7 @@ function trackWrites(page: Page, id: string) {
   });
   return {
     addresses,
+    writeReceipts,
     receipt(marker: string): boolean {
       return receipts.some(({ text, status }) => status === 1 && text.includes(marker));
     },
@@ -443,11 +485,13 @@ async function runSurface(
   const writer = await openBearerContext(browser, {
     origin: site.origin,
     bearer: site.bearer,
+    updateReceipts: true,
   });
   try {
     const returning = await openBearerContext(browser, {
       origin: site.origin,
       bearer: site.bearer,
+      updateReceipts: true,
     });
     try {
       const first = await writer.newPage();
@@ -597,13 +641,16 @@ async function runSurface(
         markerLine(restoredText.body?.markdown, texts)
       );
 
+      const afterReceipts: string[] = [];
       const cReceipt = await drive(async () => {
         const after = await writer.newPage();
         try {
           const written = trackWrites(after, artifactId);
           await openEditor(after, address, seed);
           await typeMarker(after, texts.C);
-          return await waitFor(async () => written.receipt(texts.C), Boolean);
+          const received = await waitFor(async () => written.receipt(texts.C), Boolean);
+          afterReceipts.push(...written.writeReceipts);
+          return received;
         } finally {
           await after.close();
         }
@@ -639,7 +686,7 @@ async function runSurface(
         kept === true ? "the unsent edits panel shows B" : "B not visible in the unsent edits panel"
       );
 
-      const missingSocket: RawSocketEvidence = { status: 0, sent: false };
+      const missingSocket: RawSocketEvidence = { status: 0, sent: false, writeReceipts: [] };
       const bReplay =
         bUpdates.length === 0
           ? missingSocket
@@ -716,7 +763,26 @@ async function runSurface(
         latest.status === 200 && onlyAC(latest.body?.markdown),
         `version ${latest.version}; ${answerLine(latest)}; ${markerLine(latest.body?.markdown, texts)}`
       );
-      return { path, artifactId, issueKey, texts, checks, rawSocket, bReplay, storage: "PENDING" };
+      const writeReceipts = [
+        target.createdVersion,
+        ...opened.writeReceipts,
+        ...secondOpened.writeReceipts,
+        ...afterReceipts,
+        ...bReplay.writeReceipts,
+        ...rawSocket.writeReceipts,
+        ...(stale?.answer.writeReceipts ?? []),
+      ].sort((a, b) => a.length - b.length || a.localeCompare(b));
+      return {
+        path,
+        artifactId,
+        issueKey,
+        texts,
+        checks,
+        rawSocket,
+        bReplay,
+        writeReceipts,
+        storage: "PENDING",
+      };
     } finally {
       await returning.close();
     }
@@ -725,9 +791,11 @@ async function runSurface(
   }
 }
 
-export async function runSafeDeleteScenario(
+export async function runSafeDeleteScenario<T>(
   browser: Browser,
-  site: SafeDeleteScenarioContext
-): Promise<DocumentEvidence[]> {
-  return [await runSurface(browser, site, "page"), await runSurface(browser, site, "cli")];
+  site: SafeDeleteScenarioContext,
+  observe: (document: DocumentEvidence) => Promise<T>
+): Promise<[T, T]> {
+  const page = await observe(await runSurface(browser, site, "page"));
+  return [page, await observe(await runSurface(browser, site, "cli"))];
 }

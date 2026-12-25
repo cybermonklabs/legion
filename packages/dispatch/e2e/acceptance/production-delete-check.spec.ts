@@ -11,7 +11,8 @@ async function witnessUpdates(
   origin: string,
   bearer: string,
   artifactId: string,
-  compact: boolean
+  compact: boolean,
+  lastWriteReceipt: string | undefined
 ) {
   const artifact = `/api/v1/artifacts/${artifactId}`;
   const request = (path: string, method: "GET" | "POST") => {
@@ -36,7 +37,7 @@ async function witnessUpdates(
   const before = await range();
   if (!compact) return { updateRange: before, compaction: undefined };
   const folded =
-    before && before.first !== before.last
+    before?.first === "1" && before.first !== before.last && before.last === lastWriteReceipt
       ? await request(`${artifact}/_test/compact`, "POST")
       : undefined;
   const after = folded?.status === 204 ? await range() : null;
@@ -44,6 +45,7 @@ async function witnessUpdates(
     before !== null && after !== null && after.first === before.last && after.last === before.last;
   return {
     updateRange: passed ? after : null,
+    foldedThrough: passed ? after?.last : undefined,
     compaction: {
       name: "compaction folded the stored update range into its final row",
       passed,
@@ -81,20 +83,17 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
       directory
     );
     let revoked: number | undefined;
-    const documents = await (async () => {
-      const observed = [];
-      for (const document of await runSafeDeleteScenario(browser, context)) {
-        const { updateRange, compaction } = await witnessUpdates(
-          context.origin,
-          context.bearer,
-          document.artifactId,
-          compact
-        );
-        if (compaction) document.checks.push(compaction);
-        observed.push({ ...document, updateRange });
-      }
-      return observed;
-    })().finally(async () => {
+    const documents = await runSafeDeleteScenario(browser, context, async (document) => {
+      const { updateRange, compaction, foldedThrough } = await witnessUpdates(
+        context.origin,
+        context.bearer,
+        document.artifactId,
+        compact,
+        document.writeReceipts.at(-1)
+      );
+      if (compaction) document.checks.push(compaction);
+      return { ...document, updateRange, ...(foldedThrough ? { foldedThrough } : {}) };
+    }).finally(async () => {
       revoked = await revoke?.();
     });
     if (revoked !== undefined) {

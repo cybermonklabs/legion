@@ -6,8 +6,9 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 `e2e/acceptance/production-delete-check.sh` types in two new documents of a scratch project.
 It deletes and restores the first through Chromium and the second using the `dispatch` command line.
-The first command waits for the newest document versions and records the stored update range that the server reports for each document.
-The remaining commands read both documents' stored Yjs updates from PostgreSQL and check the result against those ranges.
+The first command records the stored update versions acknowledged on the run's own requests.
+After checking each document, it reads that document's stored update range.
+The database reader checks the range just before and just after the export in one read-only session.
 Only the decoded PostgreSQL read can finish the check.
 
 Run the test stack with `bazel test //packages/dispatch:e2e_production_safe_delete`.
@@ -42,11 +43,13 @@ test "$status" -eq 4 && bash e2e/acceptance/production-read-request.sh &&
 The first command does not run a database query itself.
 Exit 4 means the scenario finished and the PostgreSQL read is pending.
 Exit 2 means setup or the scenario failed; do not run the other commands.
-The request sends the controller a read-only query for only those two documents.
-It reads a checkpoint's position, never its contents.
-The last command reports unknown if a document has no rows, a checkpoint exists, or the rows do not cover the complete range the server reported.
-If PostgreSQL compacts the history after the first command records its range, the last command also reports unknown.
-Start a new check with fresh scratch documents and a new evidence directory; do not reuse the old document IDs.
+The request sends the controller the export query for only those two documents, plus the range queries that bracket it.
+The export reads a checkpoint's position, never its contents.
+The decoder requires every version between document creation and the run's last acknowledged write, with no extra versions.
+It checks B, D and E after each stored update and A and C at the end.
+It reports unknown if any range disagrees, a history is empty, or a checkpoint exists.
+Only the test-stack compaction case accepts a folded first row: the run calls the test hook and records the result before the export.
+If Dispatch folds the history during a deployment check, start a new check with fresh scratch documents and a new evidence directory.
 
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI

@@ -3,6 +3,7 @@ import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
   checkedOutput,
+  type ExportFence,
   lifecycleChecks,
   type Marker,
   markerNames,
@@ -93,7 +94,7 @@ function deletedXMLText(parent: Y.XmlFragment, texts: string[], deleted = false)
   }
 }
 
-export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
+export function decodeEvidence(scenario: Scenario, stdout: string, fence: ExportFence): Reading {
   const documents = readingsOf(scenario);
   const stored = new Map(
     documents.map((result) => [
@@ -172,6 +173,19 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
   }
 
   const reasons: string[] = [];
+  const expectedIds = scenario.documents.map(({ artifactId }) => artifactId);
+  if (
+    [fence.before, fence.after].some(
+      (bounds) =>
+        Object.keys(bounds).length !== 2 || !expectedIds.every((id) => Object.hasOwn(bounds, id))
+    )
+  ) {
+    return {
+      verdict: "UNKNOWN",
+      documents,
+      reasons: ["the export fence names another artifact population"],
+    };
+  }
   for (const scenarioDocument of scenario.documents) {
     const entry = stored.get(scenarioDocument.artifactId);
     if (!entry) continue;
@@ -183,6 +197,47 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
     const expected = scenarioDocument.updateRange;
     if (expected === null) {
       reasons.push(`${result.path}: the server did not report the stored update range`);
+      continue;
+    }
+    const before = fence.before[result.artifactId];
+    const after = fence.after[result.artifactId];
+    if (!before || !after || before.first !== after.first || before.last !== after.last) {
+      reasons.push(`${result.path}: the stored update range changed across the export`);
+      continue;
+    }
+    if (before.first !== expected.first || before.last !== expected.last) {
+      reasons.push(
+        `${result.path}: the export range differs from the observation after the scenario`
+      );
+      continue;
+    }
+    const { writeReceipts, foldedThrough } = scenarioDocument;
+    const finalReceipt = writeReceipts.at(-1);
+    if (
+      !finalReceipt ||
+      writeReceipts.some((version, index) => BigInt(version) !== BigInt(index + 1))
+    ) {
+      reasons.push(
+        `${result.path}: the run's write receipts do not cover consecutive versions from creation`
+      );
+      continue;
+    }
+    const observedFold =
+      scenario.mode === "test" &&
+      scenario.control === "none" &&
+      foldedThrough === finalReceipt &&
+      scenarioDocument.checks.some(
+        ({ name, passed }) =>
+          name === "compaction folded the stored update range into its final row" && passed
+      );
+    if (expected.first !== (observedFold ? finalReceipt : "1")) {
+      reasons.push(
+        `${result.path}: the export does not start at creation or the witnessed test fold`
+      );
+      continue;
+    }
+    if (expected.last !== finalReceipt) {
+      reasons.push(`${result.path}: the export does not end at the run's last write receipt`);
       continue;
     }
     if (
@@ -198,25 +253,29 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
 
     const document = new Y.Doc({ gc: false });
     try {
-      for (const update of updates) Y.applyUpdate(document, update);
+      const fragment = document.getXmlFragment(FRAGMENT_NAME);
+      const texts: string[] = [];
+      const forbidden = { B: false, D: false, E: false };
+      for (const update of updates) {
+        Y.applyUpdate(document, update);
+        texts.length = 0;
+        xmlText(fragment, texts);
+        deletedXMLText(fragment, texts);
+        for (const marker of ["B", "D", "E"] as const) {
+          forbidden[marker] ||= texts.some((text) => text.includes(scenarioDocument.texts[marker]));
+        }
+      }
       requireEvidence(
         document.store.pendingStructs === null && document.store.pendingDs === null,
         "Yjs still has updates waiting for missing history"
       );
-      const texts: string[] = [];
-      const fragment = document.getXmlFragment(FRAGMENT_NAME);
+      texts.length = 0;
       xmlText(fragment, texts);
-      const history: string[] = [];
-      deletedXMLText(fragment, history);
-      result.texts = Object.fromEntries(
-        markerNames.map((marker) => [
-          marker,
-          texts.some((text) => text.includes(scenarioDocument.texts[marker])) ||
-            (marker !== "A" &&
-              marker !== "C" &&
-              history.some((text) => text.includes(scenarioDocument.texts[marker]))),
-        ])
-      ) as Record<Marker, boolean>;
+      result.texts = {
+        A: texts.some((text) => text.includes(scenarioDocument.texts.A)),
+        ...forbidden,
+        C: texts.some((text) => text.includes(scenarioDocument.texts.C)),
+      };
       for (const marker of markerNames) {
         const expected = marker === "A" || marker === "C";
         if (result.texts[marker] !== expected) {
@@ -335,10 +394,9 @@ async function main() {
       "the output does not match the selected read route"
     );
     evidence = { ...receipt, attempt: output.attempt, artifactSha256, coordinationOrigin };
-    result = decodeEvidence(
-      scenario,
-      checkedOutput(receipt, await readPrivateFile(join(directory, `${slug}.stdout`)))
-    );
+    const stdout = checkedOutput(receipt, await readPrivateFile(join(directory, `${slug}.stdout`)));
+    requireEvidence(receipt.exportFence, "the database receipt has no export fence");
+    result = decodeEvidence(scenario, stdout, receipt.exportFence);
   } catch (error) {
     result = {
       verdict: "UNKNOWN",

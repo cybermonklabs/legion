@@ -8,6 +8,7 @@ import {
   writeVarUint,
   writeVarUint8Array,
 } from "lib0/encoding";
+import { isUpdateVersion } from "../acceptance/production-read-evidence";
 import { documentFrame, SYNC_UPDATE } from "../document-frames";
 
 export interface RawSocketEvidence {
@@ -17,6 +18,7 @@ export interface RawSocketEvidence {
   readonly code?: "EARLIER_PAGE_REFUSED";
   readonly closeCode?: number;
   readonly receipt?: number;
+  readonly writeReceipts: string[];
 }
 
 interface WireSocket {
@@ -33,6 +35,15 @@ interface WireSocket {
 }
 
 const timeout = 15_000;
+export const updateReceiptsHeader = "Dispatch-Update-Receipts";
+export const updateReceiptHeader = "Dispatch-Update-Receipt";
+const storedUpdatePrefix = "dispatch-stored-update:";
+
+export function versionReceipt(message: string | undefined): string | undefined {
+  if (!message?.startsWith(storedUpdatePrefix)) return undefined;
+  const version = message.slice(storedUpdatePrefix.length);
+  return isUpdateVersion(version) ? version : undefined;
+}
 
 export async function rawDocumentSocket(
   origin: string,
@@ -62,15 +73,21 @@ export async function rawDocumentSocket(
   ) => WireSocket;
   const socket = new Socket(address.href, {
     followRedirects: false,
-    headers: { Authorization: `Bearer ${bearer}`, Origin: origin },
+    headers: {
+      Authorization: `Bearer ${bearer}`,
+      Origin: origin,
+      [updateReceiptsHeader]: "1",
+    },
   });
   const result = Promise.withResolvers<RawSocketEvidence>();
   let status = 0;
   let sent = false;
   let scope: RawSocketEvidence["scope"];
+  const writeReceipts: string[] = [];
   const evidence = (more: Partial<RawSocketEvidence> = {}): RawSocketEvidence => ({
     status,
     sent,
+    writeReceipts,
     ...(scope === undefined ? {} : { scope }),
     ...more,
   });
@@ -114,6 +131,8 @@ export async function rawDocumentSocket(
   socket.on("message", (data) => {
     const answer = documentFrame(Buffer.from(data), "server", 0, 0);
     if (answer.document !== artifactId) return;
+    const version = versionReceipt(answer.stateless);
+    if (sent && version !== undefined) writeReceipts.push(version);
     if (answer.auth?.kind === 1) result.resolve(evidence());
     if (answer.auth?.kind === 2 && !sent) {
       if (answer.auth.scope === "readonly") {
