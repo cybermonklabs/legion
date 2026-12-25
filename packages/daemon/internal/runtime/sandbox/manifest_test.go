@@ -3426,9 +3426,15 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
+func TestOhMyPiUsesExclusiveSessionsForAssignedIDsAndResumes(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignedOptions := goldenOptions()
+	dispatchBroker("")(&assignedOptions)
+	assigned, err := configure(assignedOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3437,18 +3443,20 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 	controllerResumed := controllerSpec(t)
 	controllerResumed.Generation, controllerResumed.BootToken, controllerResumed.ResumeSessionFile = 2, "boot-g2", controllerSession
 	for name, tc := range map[string]struct {
+		rt   *Runtime
 		spec runtime.SpawnSpec
 		want []string
 	}{
-		"a resumed Oh My Pi worker":    {resumed, []string{"1"}},
-		"the resumed controller":       {controllerResumed, []string{"1"}},
-		"a fresh Oh My Pi worker":      {workerSpec(t), nil},
-		"the fresh controller":         {controllerSpec(t), nil},
-		"a resumed Claude Code worker": {claudeResumeSpec(t), nil},
+		"a fresh Oh My Pi worker with an assigned ID":    {assigned, workerSpec(t), []string{"1"}},
+		"a resumed Oh My Pi worker":                      {r, resumed, []string{"1"}},
+		"the resumed controller":                         {r, controllerResumed, []string{"1"}},
+		"a fresh Oh My Pi worker without an assigned ID": {r, workerSpec(t), nil},
+		"the fresh controller without an assigned ID":    {r, controllerSpec(t), nil},
+		"a resumed Claude Code worker":                   {r, claudeResumeSpec(t), nil},
 	} {
-		l := launchOf(t, r, tc.spec)
+		l := launchOf(t, tc.rt, tc.spec)
 		var values []string
-		for _, entry := range launcherCommand(l, r).Env {
+		for _, entry := range launcherCommand(l, tc.rt).Env {
 			if variable, value, _ := strings.Cut(entry, "="); variable == "OMP_SESSION_EXCLUSIVE" {
 				values = append(values, value)
 			}
@@ -3456,7 +3464,7 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 		if !slices.Equal(values, tc.want) {
 			t.Errorf("%s's start command sets OMP_SESSION_EXCLUSIVE to %q, want %q", name, values, tc.want)
 		}
-		pod := r.podTemplate(l).Spec
+		pod := tc.rt.podTemplate(l).Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			for _, v := range c.Env {
 				if v.Name == "OMP_SESSION_EXCLUSIVE" {
