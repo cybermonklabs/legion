@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -230,8 +229,7 @@ func (f *backgroundCensusFixture) observeLockWait(holder pgx.Tx, done <-chan str
 		var waiter backgroundLockWait
 		err := f.database.Pool.QueryRow(observing, `
 			select a.pid, a.query from pg_stat_activity a
-			where a.datname = current_database() and a.wait_event_type = 'Lock'
-			  and $1 = any(pg_blocking_pids(a.pid))
+			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
 		`, holderPID).Scan(&waiter.pid, &waiter.sql)
 		if err != nil && err != pgx.ErrNoRows {
 			f.t.Fatalf("read the statement waiting on the fixture's lock: %v", err)
@@ -711,8 +709,6 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 	return connections
 }
 
-var backgroundApplicationNameSetting = regexp.MustCompile(`^select (pg_catalog\.)?set_config\s*\(\s*'application_name'\s*,\s*\$1\s*,\s*false\s*\)$`)
-
 func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int, senderName string) {
 	t.Helper()
 	type phase int
@@ -734,7 +730,7 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			t.Errorf("cannot identify the PostgreSQL connection for %q", sql)
 			continue
 		}
-		if open[conn] == outside && !statement.Failed && backgroundApplicationNameSetting.MatchString(sql) {
+		if open[conn] == outside && !statement.Failed && sql == store.DedicatedApplicationNameQuery {
 			application, _ := statement.Text(0)
 			if application == senderName && conn.PgConn().ParameterStatus("application_name") == senderName {
 				continue

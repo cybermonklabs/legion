@@ -167,7 +167,7 @@ observe:
 		err := database.Pool.QueryRow(probe, `
 			select coalesce(a.state, 'absent'), coalesce(a.query, ''), a.xact_start is not null,
 			       exists (select from pg_locks where pid = $1),
-			       coalesce(a.wait_event_type = 'Lock' and $2 = any(pg_blocking_pids(a.pid)), false),
+			       coalesce($2 = any(pg_blocking_pids(a.pid)), false),
 			       exists (select from pg_locks where pid = $2 and granted
 			               and (locktype = 'advisory' or mode = 'AccessExclusiveLock'))
 			from (select 1) probe left join pg_stat_activity a on a.pid = $1`, pid, holderPID).

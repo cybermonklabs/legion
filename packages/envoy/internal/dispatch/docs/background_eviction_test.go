@@ -108,7 +108,6 @@ func testBackgroundRoomEviction(t *testing.T, start func(*testing.T, *Service, s
 	}
 
 	const attemptBound, slack = 5 * time.Second, 500 * time.Millisecond
-	// One reference means the first attempt left; the test still holds the gate.
 	if !testwait.Holds(time.Until(first.Add(attemptBound+slack)), testwait.Poll, func() bool { return gateRefs() == 1 }) {
 		t.Errorf("first close attempt did not leave the held gate by the five-second bound plus %s: %d gate references, %d further attempts", slack, gateRefs(), len(awaiting))
 	} else {
@@ -184,7 +183,6 @@ func TestAColdSocketRetriesAfterItsRoomsBackgroundClose(t *testing.T) {
 				}, func(err error) error { return service.forgetEvicted(room, nil, err) })
 			}()
 			testwait.Receive(t, "the close to select the original room", closing)
-			// The provider's idle eviction can remove the room after the close selects it.
 			if err := service.srv.Server.CloseRoomContext(ctx, room, true); err != nil {
 				t.Fatalf("remove the selected provider room before the service closes it: %v", err)
 			}

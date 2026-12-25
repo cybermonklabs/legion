@@ -153,7 +153,6 @@ func TestABackgroundShareReturnsMergedUpdatesWhenItsTurnIsCanceled(t *testing.T)
 	const first = "Bob's first unappended paragraph."
 	const second = "Bob's second unappended paragraph."
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, first+"\n"))
-	// Leave the second update in the log for the share to drain after its context check.
 	finishEdit := holdPeerEdit(t, service, room, &service.beforeObserveUpdate, appendBlocks(t, second+"\n"))
 	defer finishEdit()
 

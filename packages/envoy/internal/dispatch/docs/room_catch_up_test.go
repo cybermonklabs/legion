@@ -232,7 +232,6 @@ func TestACatchUpCanceledDuringApplyStillReachesTheBrowser(t *testing.T) {
 	if service.srv.GetDoc(room) != live {
 		t.Fatal("the room was replaced rather than caught up")
 	}
-	// Requesting another sync would hide a missing broadcast.
 	testwait.Until(t, "the browser to receive the catch-up broadcast", func() (string, bool) {
 		select {
 		case <-browser.Ended:
