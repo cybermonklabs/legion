@@ -22,6 +22,7 @@ go_library(
 
 go_analysis_test(
     name = "storesites_test",
+    size = "small",
     srcs = ["storesites_test.go"],
     data = glob(["testdata/**"]),
     embed = [":storesites"],

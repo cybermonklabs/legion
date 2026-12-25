@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "siterecord_test",
+    size = "small",
     srcs = [
         "confirmation_storeaudit_test.go",
         "siterecord_storeaudit_test.go",
