@@ -222,6 +222,12 @@ type Case struct {
 	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
 	// (guardPrediction).
 	Shape Shape
+	// EveryCopyOnMemoryFilesystem starts the servers of the case's every-copy trials before the
+	// second writer's reads, and after them in a BeforeLanding case, with their stores on a memory
+	// filesystem on Linux (testnats.StartClusterOnMemoryFilesystem), which removes their waits on
+	// the disk's journal. The stores are still files, so the fault makes the same block files
+	// unreadable.
+	EveryCopyOnMemoryFilesystem bool
 	// NoRead says why the case's second writer makes no read of a message get by subject before
 	// its write, the read the faulted-read control fails; "" where it makes one, which that
 	// control must then meet.

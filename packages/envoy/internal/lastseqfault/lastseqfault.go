@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,7 @@ import (
 // case its expectations refuse (Case.expectations). It skips t where no report is named
 // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
 // set, it runs no trial: it fails t unless exactly one of the slices it names holds each trial of
-// c, and each of them that names t's test holds one (census).
+// c, and each slice that names t's test holds a trial (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -156,7 +157,7 @@ func (r *Rig) ContenderURL(contender int) string {
 }
 
 // start starts a run's three servers and installs the hooks. It skips t as root.
-func start(t *testing.T) *Rig {
+func start(t *testing.T, memoryStore bool) *Rig {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
@@ -164,14 +165,21 @@ func start(t *testing.T) *Rig {
 	if natsserver.VERSION != "2.15.4" {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
-	cluster := testnats.StartCluster(t, 3)
+	var cluster *testnats.Cluster
+	if memoryStore && runtime.GOOS == "linux" {
+		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
+	} else {
+		cluster = testnats.StartCluster(t, 3)
+	}
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
-	rig := start(t)
+	memoryStore := c.EveryCopyOnMemoryFilesystem && run.Fault == EveryCopy &&
+		(run.Placement == BeforeReads || c.Shape == BeforeLanding)
+	rig := start(t, memoryStore)
 	c.Provision(t, rig)
 	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)

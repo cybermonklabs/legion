@@ -82,6 +82,7 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 				}
 			}
 		},
+		EveryCopyOnMemoryFilesystem: true,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			first, firstRegistry := claimant(t, rig, 1, "session-a")
 			second, secondRegistry := claimant(t, rig, 2, "session-b")

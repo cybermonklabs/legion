@@ -39,9 +39,9 @@ def lastseqfault_tests(name, binaries, package, data, cases):
     """One target per slice of a case's trials, and `<name>_census_test`.
 
     A slice target runs `forced-order.sh -tests <case>/<slice>`; it is named for the case, without
-    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_test`.
-    The census target runs every case with LASTSEQFAULT_SLICES naming every slice, so a trial that
-    no slice holds, or two hold, fails it.
+    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_envoy_test`.
+    The census target runs every case with LASTSEQFAULT_SLICES naming every slice.
+    It fails unless exactly one slice holds each trial.
 
     Args:
       name: the prefix of the targets' names.
@@ -51,7 +51,7 @@ def lastseqfault_tests(name, binaries, package, data, cases):
       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
     """
-    slices = {}
+    slices = []
     for case, paths in cases.items():
         for path in paths:
             target = "%s_%s_%s_test" % (
@@ -59,14 +59,14 @@ def lastseqfault_tests(name, binaries, package, data, cases):
                 _words(case.removeprefix("TestLastSeqFault").removeprefix("The")),
                 path.replace("-", "_").replace("/", "_"),
             )
-            slices[target] = case + "/" + path
+            slices.append((target, case + "/" + path))
     _fault_test(
         name + "_census_test",
         binaries,
         package,
         data,
         "TestLastSeqFault",
-        {"LASTSEQFAULT_SLICES": " ".join(slices.values())},
+        {"LASTSEQFAULT_SLICES": " ".join([tests for _, tests in slices])},
     )
-    for target, tests in slices.items():
+    for target, tests in slices:
         _fault_test(target, binaries, package, data, tests, {"LASTSEQFAULT_REQUIRE": "1"})
