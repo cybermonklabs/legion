@@ -17,17 +17,23 @@ import (
 )
 
 func (r *outbox) waitRetainedTaskNotice(ctx context.Context, row record.OutboxRow) error {
-	var imported bool
-	err := r.pool.QueryRow(ctx, `select imported_at is not null from task_workflow_imports
-		where issue = $1 and coalesce(legacy->'outbox', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('id', $2::bigint, 'kind', 'notice'))`,
-		row.Issue, row.ID).Scan(&imported)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	imported, err := store.ReadOnly(ctx, r.pool, "read whether a retained notice waits for its task import", func(ctx context.Context, tx pgx.Tx) (*bool, error) {
+		var imported bool
+		err := tx.QueryRow(ctx, `select imported_at is not null from task_workflow_imports
+			where issue = $1 and coalesce(legacy->'outbox', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('id', $2::bigint, 'kind', 'notice'))`,
+			row.Issue, row.ID).Scan(&imported)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return &imported, err
+	})
+	if err != nil {
+		return err
 	}
-	if err == nil && !imported {
+	if imported != nil && !*imported {
 		return wait.Errorf("retained notice %d waits for the task import of %s", row.ID, row.Issue)
 	}
-	return err
+	return nil
 }
 
 func (r *outbox) retainedTaskWaitDue(ctx context.Context, row record.OutboxRow, due record.WaitDue) (bool, error) {
@@ -68,11 +74,13 @@ func (r *outbox) retainedTaskWaitDue(ctx context.Context, row record.OutboxRow, 
 }
 
 func (r *outbox) retainedTaskWaitOpen(ctx context.Context, issue, id, session string) (bool, error) {
-	var standing bool
-	err := r.pool.QueryRow(ctx, `select exists (select 1 from step_starts
-		where issue = $1 and declared_wait->>'id' = $2 and declared_wait->>'session' = $3
-		and not (declared_wait ? 'endedAt'))`, issue, id, session).Scan(&standing)
-	return standing, err
+	return store.ReadOnly(ctx, r.pool, "read whether a retained task wait stands", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var standing bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from step_starts
+			where issue = $1 and declared_wait->>'id' = $2 and declared_wait->>'session' = $3
+			and not (declared_wait ? 'endedAt'))`, issue, id, session).Scan(&standing)
+		return standing, err
+	})
 }
 
 func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxRow, converted dispatch.TaskWorkflowImport, held dispatch.TaskImportWait) error {
@@ -105,9 +113,13 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 			return err
 		}
 		if eligible {
-			var paused bool
-			if err := r.pool.QueryRow(ctx, `select exists (
-				select 1 from project_pauses where project = $1 and ended_at is null)`, r.dispatchProject).Scan(&paused); err != nil {
+			paused, err := store.ReadOnly(ctx, r.pool, "read whether the project is paused", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				var paused bool
+				err := tx.QueryRow(ctx, `select exists (
+					select 1 from project_pauses where project = $1 and ended_at is null)`, r.dispatchProject).Scan(&paused)
+				return paused, err
+			})
+			if err != nil {
 				return err
 			}
 			if paused {
@@ -117,7 +129,7 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 				return fmt.Errorf("cannot deliver retained wait %s without a session sender", held.ID)
 			}
 			text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", held.ID, held.WaitingOn)
-			err := r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+			err = r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 				Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true})
 			if err != nil {
 				return err

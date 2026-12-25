@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -424,12 +425,16 @@ func TestATaskOfARoleThePlanDefinesLaunchesWithThePlansPromptAndModel(t *testing
 func TestATaskWhoseRoleNothingDefinesFailsOnlyItsLaunchAndTheArchitectIsTold(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		prompt  string
-		refused bool
+		name   string
+		role   string
+		prompt string
+		model  string
+		reason string
 	}{
-		{name: "a role nothing defines", refused: true},
-		{name: "control: the plan defines the role", prompt: "Probe the change."},
+		{name: "a role nothing defines", role: "ghost", reason: `task role "ghost" is undefined for `},
+		{name: "a role the plan defines on a model the deployment does not list", role: "prober", prompt: "Probe the change.",
+			model: "unlisted-model", reason: `task role "prober" uses unavailable model "unlisted-model"`},
+		{name: "control: the plan defines the role", role: "prober", prompt: "Probe the change."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -438,34 +443,49 @@ func TestATaskWhoseRoleNothingDefinesFailsOnlyItsLaunchAndTheArchitectIsTold(t *
 			issue := r.key(6)
 			seedSelectionIssue(r, issue)
 			build := selectionTask{id: "build", block: "block-build", role: "implementer", typ: "implementation"}
-			ghost := selectionTask{id: "probe", block: "block-probe", role: "ghost", typ: "testing", prompt: row.prompt}
-			board, revision := approvedSelection(t, r, issue, build, ghost)
+			probe := selectionTask{id: "probe", block: "block-probe", role: row.role, typ: "testing", prompt: row.prompt, model: row.model}
+			board, revision := approvedSelection(t, r, issue, build, probe)
 			r.boot()
 			r.publish(r.issueUpdated(issue, "in_progress", revision))
 			testwait.Eventually(t, "both tasks taken and the implementer launched", func() bool {
-				return board.took(build.block) > 0 && board.took(ghost.block) > 0 && len(spawnsOf(r, issue, claim.RoleImplementer)) > 0
+				return board.took(build.block) > 0 && board.took(probe.block) > 0 && len(spawnsOf(r, issue, claim.RoleImplementer)) > 0
 			})
-			told := func() int {
-				var n int
-				if err := r.st.Pool().QueryRow(context.Background(),
-					`select count(*) from processed_events where source = 'task-launch-failed'`).Scan(&n); err != nil {
-					t.Fatalf("read the launch-failure notices: %v", err)
-				}
-				return n
+			architect, err := claim.NewToken(r.project, issue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !row.refused {
-				testwait.Eventually(t, "the defined role's launch", func() bool { return len(spawnsOf(r, issue, "ghost")) > 0 })
-				if n := told(); n != 0 {
-					t.Fatalf("a launch of a role the plan defines queued %d launch-failure notices, want none", n)
+			told := func() []record.Notice {
+				var notices []record.Notice
+				for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
+					var notice record.Notice
+					if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
+						t.Fatalf("decode the notice %q on the architect's topic: %v", published.Payload, err)
+					}
+					if notice.Kind == "worker-died" && notice.Role == claim.Role(row.role) {
+						notices = append(notices, notice)
+					}
+				}
+				return notices
+			}
+			if row.reason == "" {
+				testwait.Eventually(t, "the defined role's launch", func() bool { return len(spawnsOf(r, issue, claim.Role(row.role))) > 0 })
+				if notices := told(); len(notices) != 0 {
+					t.Fatalf("a launch of a role the plan defines told the architect %+v, want nothing", notices)
 				}
 				return
 			}
+			var notices []record.Notice
 			testwait.Eventually(t, "the architect's notice of the failed launch", func() bool {
 				r.publish(r.issueUpdated(issue, "in_progress", board.set(func() {})))
-				return told() > 0
+				notices = told()
+				return len(notices) > 0
 			})
-			if spawned := spawnsOf(r, issue, "ghost"); len(spawned) != 0 {
-				t.Fatalf("a role nothing defines started %d processes", len(spawned))
+			notice := notices[0]
+			if notice.Failure == nil || !strings.Contains(notice.Failure.Detail, row.reason) || !strings.HasPrefix(notice.Reason, "Task "+probe.block+",") {
+				t.Fatalf("the architect was told %+v with failure %+v, want task %s's failed launch naming %q", notice, notice.Failure, probe.block, row.reason)
+			}
+			if spawned := spawnsOf(r, issue, claim.Role(row.role)); len(spawned) != 0 {
+				t.Fatalf("a task whose launch fails on its role started %d processes", len(spawned))
 			}
 		})
 	}
