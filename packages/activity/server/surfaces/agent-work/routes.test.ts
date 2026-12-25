@@ -1,5 +1,7 @@
 import type { SQLQueryBindings } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { createHandler } from "../../http";
 import { type Model, migrate, openModel } from "../../model";
 import { withSelection } from "../../selection";
@@ -19,6 +21,7 @@ import {
 } from "./summary-snapshot";
 import { quarterHourMs } from "./window";
 
+const directories = temporaryDirectories("activity-agent-work-routes");
 const start = Date.UTC(2026, 0, 2);
 const minute = 60_000;
 const q = (n: number) => start + n * quarterHourMs;
@@ -1260,7 +1263,9 @@ test("reassigns an ended issue's project cells without dirty sessions or a fact 
       });
     }
   };
-  const model = registerSurfaces([agentWork], reader).openWriter(":memory:");
+  const model = registerSurfaces([agentWork], reader).openWriter(
+    join(directories(), "activity.sqlite")
+  );
   try {
     const signal = new AbortController().signal;
     const cellRows = model.db.query(`SELECT * FROM agent_work_summary_cells
