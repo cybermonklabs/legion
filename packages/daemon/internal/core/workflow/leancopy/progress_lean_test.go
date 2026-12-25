@@ -1012,6 +1012,7 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.stale_children_excluded",
 	"Workflow.Progress.Holds.holds_stalls",
 	"Workflow.Progress.Holds.holds_refutes",
+	"Workflow.Progress.Holds.staged_linger_refutes_run",
 	"Workflow.Progress.Holds.reviewHandler_unheld",
 	"Workflow.Progress.Holds.roundSettle_unheld",
 	"Workflow.Progress.Holds.review_holds_none")
@@ -1082,6 +1083,10 @@ func TestLean_Progress_Holds_holds_stalls(t *testing.T) {
 
 func TestLean_Progress_Holds_holds_refutes(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.holds_refutes")
+}
+
+func TestLean_Progress_Holds_staged_linger_refutes_run(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.staged_linger_refutes_run")
 }
 
 func TestLean_Progress_Holds_reviewHandler_unheld(t *testing.T) {

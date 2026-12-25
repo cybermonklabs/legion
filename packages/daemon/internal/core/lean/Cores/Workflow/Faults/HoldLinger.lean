@@ -69,4 +69,18 @@ theorem staged_report_outcome (flag : Bool) :
         out.owed.any (fun o => o.task == "a" && o.place == 2 && o.role == Implementer) = true := by
   cases flag <;> unfold StagedLinger <;> decide +kernel
 
+/-- After the root leaves, the store keeps the planner entry but closes its open run before
+the next fact loads it. The late report still spends its key and refuses without creating a
+start. The control and the flag-clearing boundaries are in `staged_report_outcome`.
+`TestRootLingerEndsNonExemptMemberRunsBeforeTheNextFact` exercises the same outcome on the
+real engine (Job `daemon-go-8hgzf`); skipping the run-end rule fails its loader check
+(Job `daemon-go-lwf62`). -/
+theorem staged_late_report_after_leave :
+    let s := { lingering with openRuns := [] }
+    let (out, effects) := step s report
+    StagedLinger out ∧ vetoed (out, effects) = true ∧
+      out.tasks = s.tasks ∧ out.runs = s.runs ∧ out.owed = [] ∧ out.openRuns = [] := by
+  unfold StagedLinger
+  decide +kernel
+
 end Workflow.Faults.HoldLinger

@@ -53,10 +53,20 @@ def ContractL (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
-hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
+/-- Between committed facts, a lingering tree has no open run whose end rule has already
+fired. `workflow/linger.go:1137–1140` writes the linger with the root leave; its same fact
+settles the members (`workflow/run_end.go:186,269–292,584–608`). The loader reads open runs
+only (`corerun/workflowcore/settle_inputs.go:29–46`). Open non-phase retro and landable
+merge runs remain subject to `runOver`'s existing exemptions. The real-engine test is
+`TestRootLingerEndsNonExemptMemberRunsBeforeTheNextFact`. -/
+def LingerLoadClosed (s : State) : Prop :=
+  s.lingers = true → ∀ r ∈ s.openRuns, runOver s r none = false
+
+/-- The loader's contract and the between-facts linger boundary. Where no hold stands,
+the running steps stand; where no hold or readmission gap stands, each task has its history. -/
 def InvL (s : State) : Prop :=
-  ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
+  ContractL s ∧ LingerLoadClosed s ∧
+    (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
 /-- The contract on a list of acts as the statement reads it: `ActsOK` (`Progress.lean`) whose write clause asks of the
 state a write leaves `ContractL`, and the running steps where no hold stands; no `NoHolds` or `OwesApart`. -/
@@ -104,11 +114,15 @@ theorem contractL_of {s : State} (h : Contract s) : ContractL s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10⟩ := h
   exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩
 
-theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨contractL_of h.1, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
+theorem invL_of {s : State} (h : Inv s) : InvL s := by
+  refine ⟨contractL_of h.1, ?_, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
+  intro hl
+  rw [h.2.1.1] at hl
+  cases hl
 
 theorem inv_of_L {s : State} (h : InvL s) (hn : NoHolds s) (hr : ¬ Writes.ReadmitStalls s) (ha : OwesApart s) :
     Inv s :=
-  ⟨contract_of_L h.1 ha, hn, (h.2 hn).2 hr, (h.2 hn).1⟩
+  ⟨contract_of_L h.1 ha, hn, (h.2.2 hn).2 hr, (h.2.2 hn).1⟩
 
 /-- `ActsL`, where every write leaves no hold and no owe beside a run of another place or generation, is `ActsOK`. -/
 theorem actsOK_of_actsL {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}

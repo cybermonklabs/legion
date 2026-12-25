@@ -644,20 +644,38 @@ theorem stale_children_excluded :
 
 /-! ## The control of the statement's hold split -/
 
-/-- **The hold split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; p-core-holds): `lingering` meets
-the statement's premises, the loader's contract `InvL` and `Kept` (no evidence), the planner's completion meets
-`FactActsL`, a hold stands (the tree lingers), and the fact leaves task `a` open with no next move: guarantee 1 is false
-there, so its branch is a `sorry`. -/
+/-- The root's leave ends the planner run in the earlier fact. A later planner report
+still finds the saved entry, but there is no open run or start owed for it. -/
+def lingeringAfterLeave : State :=
+  { lingering with openRuns := [], owed := [], runningAgents := [] }
+
+/-- The real between-facts linger boundary does not remove the stall: the report still
+leaves the task planning without an open planner run or a new implementer start. -/
 theorem holds_stalls :
-    InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
-  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+    InvL lingeringAfterLeave ∧ Kept lingeringAfterLeave ∧
+    FactActsL step 300 [] [] lingeringAfterLeave [] plannedFact ∧ ¬ NoHolds lingeringAfterLeave ∧
+      ∀ reaches, ¬ Progressing reaches (factOf step lingeringAfterLeave plannedFact 300 [] []) := by
+  refine ⟨⟨?_, by unfold LingerLoadClosed lingeringAfterLeave; decide +kernel,
+    fun h => by have h0 := h.1; change true = false at h0; cases h0⟩, kept_empty rfl, ?_, by decide +kernel, fun reaches => ?_⟩
+  · unfold ContractL
+    refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> (try unfold NoMergeWaits) <;> decide +kernel
+  · simp only [plannedFact, FactActsL, ActsL, CloseOKL]
+    decide +kernel
+  · exact not_progressing (by decide +kernel) (by decide +kernel)
+      (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)
+        (by decide +kernel) (by decide +kernel))
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
   obtain ⟨hI, hK, hF, -, hP⟩ := holds_stalls
   exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
+
+/-- A run containing only the same admitted late completion has the same stalled state. -/
+theorem staged_linger_refutes_run : ¬ RunKeepsProgress step := fun h => by
+  obtain ⟨hI, hK, hF, -, hP⟩ := holds_stalls
+  have facts : FactsOKL step lingeringAfterLeave [(plannedFact, 300, [], [])] := ⟨hF, trivial⟩
+  exact hP (fun _ => True) (h (fun _ => True) lingeringAfterLeave [(plannedFact, 300, [], [])] hI hK facts
+    1 (by decide) (by decide) (fun _ _ _ => trivial))
 
 /-! ## The axioms check -/
 

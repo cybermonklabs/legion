@@ -252,6 +252,11 @@
       "test": "TestLean_Faults_HoldLinger_staged_report_outcome"
     },
     {
+      "name": "Workflow.Faults.HoldLinger.staged_late_report_after_leave",
+      "module": "Cores.Workflow.Faults.HoldLinger",
+      "test": "TestLean_Faults_HoldLinger_staged_late_report_after_leave"
+    },
+    {
       "name": "Workflow.Faults.HoldCutover.unrelated_terminal_child_refuted",
       "module": "Cores.Workflow.Faults.HoldCutover",
       "test": "TestLean_Faults_HoldCutover_unrelated_terminal_child_refuted"
@@ -8555,6 +8560,11 @@
       "name": "Workflow.Progress.Holds.holds_refutes",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_holds_refutes"
+    },
+    {
+      "name": "Workflow.Progress.Holds.staged_linger_refutes_run",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_staged_linger_refutes_run"
     },
     {
       "name": "Workflow.Progress.kept_empty",
