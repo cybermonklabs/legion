@@ -3,7 +3,12 @@ import { getEventListeners } from "node:events";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
-import { createReader, type StoreReader, StoreUnavailableError } from "./store";
+import {
+  createReader,
+  StoreIncompleteError,
+  type StoreReader,
+  StoreUnavailableError,
+} from "./store";
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
@@ -497,5 +502,89 @@ test("a request whose store read fails after rows came back answers 500, not a p
   } finally {
     errors.mockRestore();
     door.stop(true);
+  }
+});
+
+/** A store whose answer is status 200 with `body`, and `summary` as its X-ClickHouse-Summary. */
+async function answering(body: string, summary?: string) {
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(body, {
+        headers: summary === undefined ? {} : { "X-ClickHouse-Summary": summary },
+      }),
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href }, { retry: { delaysMs: [1] } });
+  const rows: { value: number }[] = [];
+  try {
+    for await (const row of read("SELECT value", {}, decode, new AbortController().signal))
+      rows.push(row);
+    return { rows: rows.length, error: null };
+  } catch (error) {
+    return { rows: rows.length, error };
+  } finally {
+    await store.stop(true);
+  }
+}
+const lines = (n: number) =>
+  Array.from({ length: n }, (_, value) => `${JSON.stringify({ value })}\n`).join("");
+const summary = (rows: number) =>
+  JSON.stringify({ read_rows: "1000", result_rows: String(rows), result_bytes: "1" });
+
+test("an answer that ends cleanly before the server's row count fails, and a complete one does not", async () => {
+  // As the door sends it: the server's count of the answer's rows in X-ClickHouse-Summary.
+  expect(await answering(lines(1000), summary(1000))).toEqual({ rows: 1000, error: null });
+  const short = await answering(lines(500), summary(1000));
+  expect(short.rows).toBe(500);
+  expect(short.error).toBeInstanceOf(StoreIncompleteError);
+  expect(String(short.error)).toContain("ended after 500 of 1000 rows");
+  // A store that sends no count, as a test fixture does, is read as before.
+  expect(await answering(lines(3))).toEqual({ rows: 3, error: null });
+  // An empty answer that the server counted as empty is complete.
+  expect(await answering("", summary(0))).toEqual({ rows: 0, error: null });
+});
+
+test("an answer whose body ends in the server's exception text fails as invalid", async () => {
+  const text = `${lines(500)}Code: 241. DB::Exception: Memory limit (for query) exceeded. (MEMORY_LIMIT_EXCEEDED)\n`;
+  const failed = await answering(text, summary(1000));
+  expect(failed.rows).toBe(500);
+  expect(String(failed.error)).toContain("invalid JSON");
+  const row = `${lines(500)}${JSON.stringify({ exception: "Code: 241. DB::Exception: Memory limit" })}\n`;
+  expect((await answering(row, summary(1000))).error).toBeInstanceOf(Error);
+});
+
+test("an answer whose connection closes before its last chunk fails, after the rows already read", async () => {
+  const body = lines(500);
+  const raw = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket) {
+        socket.write(
+          "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" +
+            `X-ClickHouse-Summary: ${summary(1000)}\r\n\r\n` +
+            `${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n`
+        );
+        setTimeout(() => socket.end(), 20);
+      },
+      // The test needs no other socket events.
+      open() {},
+    },
+  });
+  try {
+    const read = createReader({ TRANSCRIPT_STORE_URL: `http://127.0.0.1:${raw.port}/` });
+    const rows: unknown[] = [];
+    let error: unknown = null;
+    try {
+      for await (const row of read("SELECT value", {}, decode, new AbortController().signal))
+        rows.push(row);
+    } catch (cause) {
+      error = cause;
+    }
+    expect(rows).toHaveLength(500);
+    expect(error).toBeInstanceOf(Error);
+  } finally {
+    raw.stop(true);
   }
 });
