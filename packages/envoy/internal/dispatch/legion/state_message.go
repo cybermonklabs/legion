@@ -332,8 +332,7 @@ func (e *stateEvent) observe() error {
 	case eventBoot:
 		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(e.Settings)}}
 	case eventFlow:
-		// Nothing: the pass's flow entries belong to no field Dispatch observes, and the
-		// admission block stands as the admission event of the same transaction left it.
+		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(e.Admission)}}
 	}
 	return nil
 }
