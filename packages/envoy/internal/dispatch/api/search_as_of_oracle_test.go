@@ -345,7 +345,9 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	mark := cutCaseProfile(t, "reader")
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	mark("fixture-and-clone")
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -401,14 +403,19 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
+	mark("pre-change-oracles-and-servers")
 	cutReadsCaseChanges(t, database, c)
+	mark("replay")
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
 		sampler = holdCutPlannerInputs(t, database)
 	}
+	mark("planner-fence")
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
+		mark := cutCaseProfile(t, "scoped-proof")
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+		mark("routed-results-and-ordered-rows")
 		switch {
 		case controls && crossing:
 			message := arms["message"]
@@ -428,13 +435,16 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
 			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
+		mark("result-controls")
 		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
+		mark("buffer-reads")
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
 			cutControlReadsExtraScan(t, sampler, scoped.live, mainReads, label)
 		}
 		cutControlReadsDoubledCheck(t, sampler, scoped.live, headReads, label)
+		mark("buffer-controls")
 	}
 	if crossing {
 		holdScoped(t)
@@ -447,8 +457,10 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	for _, other := range others {
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
+			mark := cutCaseProfile(t, "other-proof")
 			caseLabel := label + " " + other.name
 			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
+			mark("routed-results-and-ordered-rows")
 			statusFiltered := other.query.Get("status") != ""
 			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
@@ -456,10 +468,12 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			if controls && statusFiltered {
 				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
 			}
+			mark("result-controls")
 			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
 			if statusFiltered {
 				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
 			}
+			mark("buffer-reads-and-comparison")
 		})
 	}
 }
@@ -472,6 +486,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
+			mark := cutCaseProfile(t, "scenario")
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -485,6 +500,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			}
 			stop()
 			recordCutScenario(t, database, written)
+			mark("real-scenario-writes-and-shutdown")
 			return nil
 		}}
 }
