@@ -207,6 +207,52 @@ func (r *approvalHoldRig) keeps(what string, held approvalStartRow) {
 	}
 }
 
+func (r *approvalHoldRig) holdForRelease(id int64) {
+	r.t.Helper()
+	r.runner.holdForRelease(r.ctx, record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Issue: approvalHoldIssue})
+}
+
+func TestAStartTheProjectReleaseHoldsIsNotExpeditedByAnApprovalWake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		released  bool
+		expedited bool
+	}{
+		{name: "the project release holds the start the approval held before it", released: true},
+		{name: "control: the approval's hold is the one that stands", expedited: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalHoldRig(t, implementationStart, approvalRequired(false, 3))
+
+			r.pass()
+			held := r.heldOnce("Dispatch requires approval of the cited documents and shows none")
+			if name := r.heldFor(held.id); name != approvalHoldName {
+				t.Fatalf("the held row names the hold %q, want %q", name, approvalHoldName)
+			}
+			if tc.released {
+				r.holdForRelease(held.id)
+				if name := r.heldFor(held.id); name != "" {
+					t.Fatalf("the row the project release holds names the hold %q, want none: the approval no longer holds it", name)
+				}
+			}
+
+			r.board.says(approvalRequired(true, 4))
+			r.wake()
+
+			rows := r.starts()
+			if len(rows) != 1 {
+				t.Fatalf("start rows after the wake = %+v, want the one row", rows)
+			}
+			if expedited := !rows[0].nextAt.After(r.clock); expedited != tc.expedited {
+				t.Fatalf("the wake left the row due at %s with the clock at %s (expedited %t), want expedited %t",
+					rows[0].nextAt, r.clock, expedited, tc.expedited)
+			}
+		})
+	}
+}
+
 func TestAnImplementationStartWaitsForTheApprovalDispatchRequiresUntilItsWake(t *testing.T) {
 	t.Parallel()
 	r := newApprovalHoldRig(t, implementationStart, approvalRequired(false, 3))

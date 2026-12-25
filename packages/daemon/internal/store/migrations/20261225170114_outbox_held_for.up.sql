@@ -1,14 +1,18 @@
 -- 20261225170114_outbox_held_for.up.sql — a start the daemon holds for a fact it must read again
 -- records what holds it in a column of its own, so the wake that releases it reads no message.
 --
--- outbox.held_for is the name of the hold a row's last try ended in (record.Store.HoldOutbox,
--- whose caller passes it), empty on every row that no such hold holds. Today one name is written,
--- `approval`: the hold that waits for Dispatch's approval fact before an implementation starts
--- (daemon's approvalHoldsStart). The wake that the task engine runs when an approval stands finds
--- the held rows by that name (releaseApprovalHolds), where it read the words of last_error before,
--- so a reworded message costs no wake. Every other write that ends a try, and every write that
--- resets a row's attempts or its last_error, clears it. The text of last_error stays as the outbox
--- writes it, for the people who read it, and no reader decides on it.
+-- outbox.held_for is the name of the hold a row's last try ended in, empty on every row that no
+-- such hold holds. The retry of a try that ended in a named hold writes it: record.Store.RetryOutbox
+-- clears the column, and record.Store.MarkOutboxHeldFor names the hold in the same transaction
+-- (daemon's retryAt, for a cause that carries a hold name). Today one name is written, `approval`:
+-- the hold that waits for Dispatch's approval fact before an implementation starts (daemon's
+-- approvalHoldsStart). The wake that the task engine runs when an approval stands finds the held
+-- rows by that name (releaseApprovalHolds), where it read the words of last_error before, so a
+-- reworded message costs no wake. Every other write that ends a try clears the column and names no
+-- hold: the retry above, the hold that spaces a row out while a project release stands
+-- (record.Store.HoldOutbox), and the re-queue of a row queued again while it ran
+-- (record.Store.FinishOutbox). The text of last_error stays as the outbox writes it, for the people
+-- who read it, and no reader decides on it.
 --
 -- The release before this one names each column of outbox it reads and writes (record's
 -- outboxColumns and its statements), so it neither reads nor writes this one.

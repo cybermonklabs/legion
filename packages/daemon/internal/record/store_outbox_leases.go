@@ -91,7 +91,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null
+		first_publish = null, held_for = ''
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -202,7 +202,7 @@ func (s *Postgres) MarkOutboxHeldFor(ctx context.Context, tx pgx.Tx, id int64, h
 }
 
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
-	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
+	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4, held_for = '',
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
 		return fmt.Errorf("hold outbox row %d: %w", id, err)
 	}
