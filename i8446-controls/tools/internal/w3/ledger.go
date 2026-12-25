@@ -29,6 +29,10 @@ var controlTreesRE = regexp.MustCompile("base `[0-9a-f]{12}` \\([^)]*\\); head-b
 // spec v36 lets a row's line cite though no control is owed for it.
 var citedRecordRE = regexp.MustCompile("earlier control record cited, none owed: dispatch://[^\\s;,)]+")
 
+// acceptedEndRE is a row line's citation of INFRA-7852's acceptance of a row's end on main, which
+// flake-rules-md section 7 has INFRA-7852 record beside the end comment the line's evidence links.
+var acceptedEndRE = regexp.MustCompile("ended on `main`, accepted by INFRA-7852 in dispatch://[^\\s;,)]+")
+
 // subjectClauseRE is a row line's statement that a real-clock span is the row's subject, which the
 // spec's Design wants said where the test's comment no longer says it.
 var subjectClauseRE = regexp.MustCompile("[^;]*real-clock deadline is the row's subject[^;]*")
@@ -155,6 +159,10 @@ func groupKeys(carried Table) ([]string, map[string][]Record) {
 type LedgerExtra struct {
 	CleanupCommit string
 	CIOwed        map[string]string
+	// ControlsText, when set, is the Controls section's text in place of the manifest's arms: the
+	// controls the head owes under flake-rules-md section 4, which the manifest of earlier heads
+	// does not list.
+	ControlsText string
 }
 
 // rangeHunks maps each hunk ("pr|file|hunk") that holds a comment item ended by R3's fifth end with
@@ -274,6 +282,9 @@ func GenerateLedger(carried, rows, findings, manifest Table, specTests []SpecTes
 			fmt.Fprintf(&b, "; evidence owed (%s)", waitText[row["wait"]])
 		}
 		if clause := citedRecordRE.FindString(row["ledger_text"]); clause != "" {
+			fmt.Fprintf(&b, "; %s", clause)
+		}
+		if clause := acceptedEndRE.FindString(row["ledger_text"]); clause != "" {
 			fmt.Fprintf(&b, "; %s", clause)
 		}
 		if clause := mainDeletedRE.FindString(row["ledger_text"]); clause != "" {
@@ -400,37 +411,10 @@ func GenerateLedger(carried, rows, findings, manifest Table, specTests []SpecTes
 		endSentence(&b)
 	}
 	b.WriteString("\n### Controls\n\n")
-	arms := map[string][]Record{}
-	var ids []string
-	for _, row := range manifest.Rows {
-		if _, ok := arms[row["id"]]; !ok {
-			ids = append(ids, row["id"])
-		}
-		arms[row["id"]] = append(arms[row["id"]], row)
-	}
-	common := commonTree(manifest)
-	if common != "" {
-		fmt.Fprintf(&b, "An arm's tree is `%s` and its package `%s` unless its line names another.\n\n", short(common), listenerPackage)
-	}
-	for _, id := range ids {
-		first := arms[id][0]
-		if first["package"] == listenerPackage {
-			fmt.Fprintf(&b, "- `%s` (`%s`):", id, first["test"])
-		} else {
-			fmt.Fprintf(&b, "- `%s` (`%s`, `%s`):", id, first["test"], first["package"])
-		}
-		for i, arm := range arms[id] {
-			sep := " "
-			if i > 0 {
-				sep = "; "
-			}
-			if arm["tree"] == common {
-				fmt.Fprintf(&b, "%s%s exit %s", sep, arm["arm"], arm["want"])
-			} else {
-				fmt.Fprintf(&b, "%s%s `%s` exit %s", sep, arm["arm"], short(arm["tree"]), arm["want"])
-			}
-		}
-		fmt.Fprintf(&b, "; text `%s`.\n", first["text"])
+	if extra.ControlsText != "" {
+		b.WriteString(strings.TrimRight(extra.ControlsText, "\n") + "\n")
+	} else {
+		writeManifestControls(&b, manifest)
 	}
 	b.WriteString("\n### State cells of the rows this pull request ends\n\n")
 	for _, row := range rows.Rows {
@@ -444,6 +428,43 @@ func GenerateLedger(carried, rows, findings, manifest Table, specTests []SpecTes
 		return ledger, fmt.Errorf("generated ledger has %d characters, exceeds 65536", utf8.RuneCountInString(ledger))
 	}
 	return ledger, nil
+}
+
+// writeManifestControls lists each control of manifest with its arms, naming the tree most arms run
+// on once.
+func writeManifestControls(b *strings.Builder, manifest Table) {
+	arms := map[string][]Record{}
+	var ids []string
+	for _, row := range manifest.Rows {
+		if _, ok := arms[row["id"]]; !ok {
+			ids = append(ids, row["id"])
+		}
+		arms[row["id"]] = append(arms[row["id"]], row)
+	}
+	common := commonTree(manifest)
+	if common != "" {
+		fmt.Fprintf(b, "An arm's tree is `%s` and its package `%s` unless its line names another.\n\n", short(common), listenerPackage)
+	}
+	for _, id := range ids {
+		first := arms[id][0]
+		if first["package"] == listenerPackage {
+			fmt.Fprintf(b, "- `%s` (`%s`):", id, first["test"])
+		} else {
+			fmt.Fprintf(b, "- `%s` (`%s`, `%s`):", id, first["test"], first["package"])
+		}
+		for i, arm := range arms[id] {
+			sep := " "
+			if i > 0 {
+				sep = "; "
+			}
+			if arm["tree"] == common {
+				fmt.Fprintf(b, "%s%s exit %s", sep, arm["arm"], arm["want"])
+			} else {
+				fmt.Fprintf(b, "%s%s `%s` exit %s", sep, arm["arm"], short(arm["tree"]), arm["want"])
+			}
+		}
+		fmt.Fprintf(b, "; text `%s`.\n", first["text"])
+	}
 }
 
 // endSentence ends the line being written with one period, so a last clause that already ends

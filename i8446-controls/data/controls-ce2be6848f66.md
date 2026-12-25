@@ -1,0 +1,17 @@
+The controls this head owes, under flake-rules-md v8, section 4 (dispatch://INFRA-7852/artifact/flake-rules-md). Each is one forcing whose bytes are the same at both sides. The base, `main` `3f670058875b` without the fix, fails 3 of 3 at the named check, and the head `ce2be6848f66` passes 3 of 3. Someone who did not write the fix makes the runs or reads their logs, and reads from the source why the head passes. Each kit applies unchanged at both commits (`git apply --check`). The counted runs are not made yet: each base run named here is one unrecorded run that shows the kit reaches its check. Lines are at the base.
+
+- Row 126's start guard: `c126-start/forcing.patch` (sha256 `84e4e9d0bfae`), tag `preserve/INFRA-8446/controls-cca23618b302-8`, `TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window`: the base fails at `stream_replicas_test.go:56`, the start's hang guard after 36 s (one run at `00940de753ea`).
+- Row 584's part (b): four kits in `r584b/`, tag `preserve/INFRA-8446/controls-cca23618b302-9`, `TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace`, one run each at `00940de753ea`, which matches `3f670058875b` in every file they touch: `broker.patch` fails at `relay_socket_test.go:791`, `stop.patch` at `:730` and `:791`, `pump.patch` at `:796`, `ping.patch` at `:766`. Cause (a') has no forcing: the head's `AwaitArmedAt` checks (`:728` and `:734` at the head) are read from source.
+- Ways 1 to 9 and #5200's consumer reads: kits in `kinds/`, whose README gives each kit's hold, sha256 and the head's wait. Tags `preserve/INFRA-8446/controls-ce2be6848f66-1` (ways 1, 2, 3, 5 and 9), `-2` (ways 4, 6, 7 and 8), `-3` (#5200) and `-4` (each base run's log, `kinds/<kit>-base-3f670058875b*.txt`). One base run each at `3f670058875b`:
+  - way 1, `w1-k2.patch`, `TestARelaySocketCarriesEveryValueOfAHeaderInOrder`: `relay_socket_test.go:1340`;
+  - way 2, `w2-k6.patch`, `TestARelaySocketClosesOnABinaryFrame`: `:1086`;
+  - way 3, `w3-k12.patch`, `TestANonEdgeListenerServesNoRelaySocket`: `:1376`;
+  - way 4, `w4-k15.patch`, `TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession`: `relay_socket_caller_test.go:186`;
+  - way 5, `w5-k19.patch`, `TestARelaySocketWhoseSubscriptionFallsBehindClosesSlowConsumer`: `:845`;
+  - way 6, `w6-k26b.patch`, `TestAKeptRoleCopyIsForwardedOrReturned`'s `f_a_claim` subtests: `role_keep_hour_test.go:829`;
+  - way 7, `w7-k22v2.patch`, `TestAnOpenSocketClosesWhenItsPersonIsHeld` (`natslive`): `relay_socket_live_test.go:686`;
+  - ways 8 and 9, `w8-k17.patch` and `w9-k20.patch`, `TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace`: `:740`;
+  - #5200's hunks 3 and 10, `p5200.patch`, `TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt`: three runs, each failing at one of `main`'s immediate consumer reads (`session_relay_reply_session_test.go:176`, `:195`, `:203`), any of which is the check (INFRA-7852 ddf25c9e).
+- Row 132: control C-132, an overlay never committed, on `TestTheRigsStopTheWatchersOfTheStoresTheyOpen`, whose base must fail with `left the watcher in the`. Its fresh series runs at `ce2be6848f66` against `3f670058875b` (the tester's carry notes).
+
+The hunk groups' controls `5200-notfound`, `132` and `c-window-deadline` are earlier heads' arms, recorded at `cca23618b302` and listed in `i8446-controls/manifest.tsv`; W3 reads them for the carried items.

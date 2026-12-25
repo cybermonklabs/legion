@@ -21,6 +21,7 @@ func run() error {
 	specTestsPath := flag.String("spec-tests", "", "w2tests' listing of the tests the spec names, at the head")
 	cleanup := flag.String("cleanup", "", "comment cleanup commit that adapts the hunks the line-range comment ends")
 	ciOwedPath := flag.String("ci-owed", "", "TSV of id and why, for each row this pull request ends whose CI clause is owed")
+	controlsPath := flag.String("controls", "", "Markdown text of the Controls section, written in place of the manifest's arms")
 	var runs []w3.Run
 	flag.Func("runs", "runs file whose lines the items' runs name, for the evidence; repeatable", func(value string) error {
 		read, err := w3.ReadRuns(value)
@@ -29,7 +30,7 @@ func run() error {
 	})
 	flag.Parse()
 	if flag.NArg() != 0 || (*body != "" && *bodyOut == "") {
-		return fmt.Errorf("usage: w3ledger [-data DIR] [-out FILE] [-body FILE -body-out FILE] [-evidence LINK] [-evidence-out FILE] [-spec-tests FILE] [-cleanup SHA] [-ci-owed TSV] [-runs FILE ...]")
+		return fmt.Errorf("usage: w3ledger [-data DIR] [-out FILE] [-body FILE -body-out FILE] [-evidence LINK] [-evidence-out FILE] [-spec-tests FILE] [-cleanup SHA] [-ci-owed TSV] [-controls FILE] [-runs FILE ...]")
 	}
 	var specTests []w3.SpecTest
 	if *specTestsPath != "" {
@@ -63,6 +64,13 @@ func run() error {
 		for _, row := range owed.Rows {
 			extra.CIOwed[row["id"]] = row["why"]
 		}
+	}
+	if *controlsPath != "" {
+		text, e := os.ReadFile(*controlsPath)
+		if e != nil {
+			return e
+		}
+		extra.ControlsText = string(text)
 	}
 	text, e := w3.GenerateLedger(carried, rows, findings, manifest, specTests, *evidence, extra)
 	if e != nil {
