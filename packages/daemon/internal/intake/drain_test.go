@@ -62,24 +62,6 @@ func (*transactions) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQ
 
 func (*transactions) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-type drainEvent struct {
-	subject string
-	data    []byte
-	id      string
-	legion  bool
-	kept    bool
-}
-
-const drainSubjectPrefix = "notifications.github.acme.widgets"
-
-func drainWebhookEnvelope(delivery, subject, summary string, payload map[string]string) drainEvent {
-	return drainEvent{subject: subject, id: "github." + delivery, data: drainJSON(map[string]any{
-		"event_id": delivery + "-event", "source": "github", "source_event_id": delivery, "topic": subject,
-		"dedupe_key": "github." + delivery, "issued_at": int64(1_790_124_795_391), "payload_summary": summary,
-		"payload": string(drainJSON(payload)), "trace_id": delivery + "-trace",
-	})}
-}
-
 func drainJSON(value any) []byte {
 	data, err := json.Marshal(value)
 	if err != nil {

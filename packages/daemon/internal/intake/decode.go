@@ -99,7 +99,7 @@ func decodeMessage(subject, project string, data []byte, rankWatch func(string, 
 	if err != nil {
 		return decodedMessage{}, err
 	}
-	eventID := envelope.factID()
+	eventID := envelope.EventID
 	if _, rank := fact.(ProjectUpdated); rank {
 		eventID = rankEventID(project, eventID)
 	}
@@ -133,13 +133,6 @@ func (e envoyEnvelope) valid() error {
 		return fmt.Errorf("Envoy envelope payload is not JSON")
 	}
 	return nil
-}
-
-func (e envoyEnvelope) factID() string {
-	if e.Source == "github" && e.DedupeKey == "github."+e.SourceEventID {
-		return e.DedupeKey
-	}
-	return e.EventID
 }
 
 const legionWakeSubject = "notifications.legion.wake"
@@ -293,7 +286,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 	if err != nil || event.fact == nil {
 		return decoded
 	}
-	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.factID())
+	decoded.Source, decoded.EventID = envelope.Source, rankEventID(daemon, envelope.EventID)
 	decoded.Fact, decoded.IssueKey, decoded.ClaimedSeq = event.fact, key, event.seq
 	return decoded
 }
