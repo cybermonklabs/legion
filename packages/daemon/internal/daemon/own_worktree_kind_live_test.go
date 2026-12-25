@@ -69,10 +69,10 @@ var ownWorktreeArms = map[string]ownWorktreeArm{
 	"placed":               {},
 }
 
-// Each task that runs at the same time as another holds a pod slot of its own; c takes s's slot
-// once s has reported, and j never starts in the case.
+// Each task that runs at the same time as another holds a pod slot of its own, of the slots an
+// issue pod has for its roles; j, which shares a's, never starts in the case.
 var ownWorktreeSlots = map[string]string{
-	"s": "planner", "a": "implementer", "t": "tester", "r": "reviewer", "b": "merger", "c": "planner", "d": "architect", "j": "implementer",
+	"a": "implementer", "t": "tester", "r": "reviewer", "b": "merger", "c": "planner", "d": "architect", "j": "implementer",
 }
 
 type ownWorktreeProcess struct {
@@ -140,7 +140,11 @@ func runOwnWorktreeArm(t *testing.T, env map[string]string, name string, arm own
 		t.Fatalf("make the %s arm's evidence directory: %v", name, err)
 	}
 	t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
-	r := startFirstMessageRig(t, ownWorktreeKindScript, "Own working copy proof", nil)
+	// Dispatch reads the default branch's head of a worktree or pod task's repository through its
+	// GitHub App client; this stand-in answers it for the public repository the pods clone.
+	github := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{repository: strings.ToLower(firstMessagePodRepository.name),
+		base: firstMessagePodRepository.base})
+	r := startFirstMessageRig(t, ownWorktreeKindScript, "Own working copy proof", func(o *rigOptions) { o.dispatchGitHub = github.url })
 	repo := firstMessagePodRepository
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": repo.name}, nil)
 	issue := firstMessageIssue(t, r, "Own working copy proof", false)
@@ -242,13 +246,13 @@ func mountOwnWorktreeTrace(t *testing.T, r *rig, client *kubernetes.Clientset) {
 		corev1.VolumeMount{Name: "own-worktree-trace", MountPath: ownWorktreeTraceDir})
 }
 
-// ownWorktreePlan is v-own-worktree's plan. #13801 binds a worktree or pod task with no input
-// to no revision, so b, d and the checks take s's reported commit as their input revision.
+// ownWorktreePlan is v-own-worktree's plan. Dispatch binds b and d, which have no input, to the
+// head of the repository's default branch.
 func (p *ownWorktreeRun) ownWorktreePlan(bInIssue bool) []dispatch.WorkflowTask {
 	roles := stepplan.BuiltinRoles()
 	task := func(id, role, workspace string, needs ...string) dispatch.WorkflowTask {
 		w := dispatch.WorkflowTask{ID: id, Role: role, Type: string(roles[role].Type), Agent: ownWorktreeSlots[id], Needs: append([]string{}, needs...), Merges: new(false)}
-		if role != "implementer" || id == "b" || id == "d" {
+		if role != "implementer" {
 			w.Attests = slices.Clone(needs)
 		}
 		if workspace != "" {
@@ -269,9 +273,8 @@ func (p *ownWorktreeRun) ownWorktreePlan(bInIssue bool) []dispatch.WorkflowTask 
 	joiner := dispatch.WorkflowTask{ID: "j", Role: "joiner", Type: "joining", Agent: ownWorktreeSlots["j"],
 		Needs: []string{"a", "t", "r", "b", "c", "d"}, Workspace: new("issue"), Merges: new(true)}
 	return []dispatch.WorkflowTask{
-		task("s", "implementer", ""), task("a", "implementer", ""),
-		task("t", "tester", t, "s"), task("r", "reviewer", "issue", "s"),
-		task("b", "implementer", b, "s"), task("c", "reviewer", "issue", "b"), task("d", "implementer", d, "s"),
+		task("a", "implementer", ""), task("t", "tester", t), task("r", "reviewer", "issue"),
+		task("b", "implementer", b), task("c", "reviewer", "issue", "b"), task("d", "implementer", d),
 		joiner,
 	}
 }
@@ -304,7 +307,7 @@ func ownWorktreeWhereStep(id string) issueCreateStep {
 // own turn until the driver ends them, then starts a background writer and ends its turn.
 func (p *ownWorktreeRun) scriptTasks() {
 	marks := `"$LEGION_WORKSPACE/` + ownWorktreeMarks + `"`
-	for _, id := range []string{"s", "t", "r", "b", "d"} {
+	for _, id := range []string{"t", "r", "b", "d"} {
 		p.standin.script(p.token(id), id, "", []issueCreateStep{ownWorktreeWhereStep("where-1")})
 	}
 	p.standin.script(p.token("a"), "a", "", []issueCreateStep{
@@ -599,14 +602,6 @@ func (p *ownWorktreeRun) report(id string, facts report.Facts) {
 
 func (p *ownWorktreeRun) run(out string) {
 	t, r := p.t, p.r
-	s := p.where("s", "where-1")
-	if s.head == "" {
-		t.Fatalf("task s's session printed no HEAD of %s", s.workspace)
-	}
-	p.revision = s.head
-	p.report("s", report.Facts{Summary: "The revision the placed tasks start at.", Commit: p.revision,
-		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
-
 	a := p.observe("a", "where-1")
 	p.issueCopy, p.issuePod, p.issuePodName = a.Workspace, a.Pod, a.PodName
 	if p.issueCopy == "" {
@@ -622,6 +617,7 @@ func (p *ownWorktreeRun) run(out string) {
 
 	p.growing("a-fg")
 	foreground, attaches := p.attach("a-fg", "where-2", rows, "t", "r")
+	p.revision = foreground.Before.Head
 	aRow := p.alive("a", a)
 	foreground.A = &aRow
 
@@ -642,8 +638,7 @@ func (p *ownWorktreeRun) run(out string) {
 	again := p.relaunched("b", first, "where-2")
 
 	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-3")})
-	p.report("b", report.Facts{Summary: "b's first attempt is done.", Verdict: "pass", Commit: p.revision,
-		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
+	p.report("b", report.Facts{Summary: "b's first attempt is done.", Commit: p.revision, Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
 	p.report("c", report.Facts{Summary: "b's first attempt fails on purpose.", Verdict: "fail", FailedTasks: []string{"b"},
 		Body: "The case fails b's first attempt so that b gets its next attempt."})
 	var next ownWorktreeProcess

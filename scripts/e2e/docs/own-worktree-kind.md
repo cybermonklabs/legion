@@ -22,18 +22,17 @@ The proof runs in a container of that image on the kind network, beside the run'
 
 | Task | Role | Place | Pod slot |
 | --- | --- | --- | --- |
-| `s` | implementer | absent | `planner` |
 | `a` | implementer | absent | `implementer` |
-| `t` | tester of `s` | `issue` | `tester` |
-| `r` | reviewer of `s` | `issue` | `reviewer` |
-| `b` | implementer, checks `s` | `worktree` | `merger` |
-| `c` | reviewer of `b` | `issue` | `planner`, after `s` |
-| `d` | implementer, checks `s` | `pod` | `architect` |
+| `t` | tester | `issue` | `tester` |
+| `r` | reviewer | `issue` | `reviewer` |
+| `b` | implementer | `worktree` | `merger` |
+| `c` | reviewer of `b` | `issue` | `planner` |
+| `d` | implementer | `pod` | `architect` |
 | `j` | joiner of all, merges | `issue` | never starts |
 
-Dispatch binds a `worktree` or `pod` task with no input to no revision.
-So `s` reports the issue copy's `HEAD` first, and the tasks that check `s` start at that revision.
 The repository is the public `octocat/Hello-World`.
+Dispatch binds `b` and `d`, which have no input, to the head of the repository's default branch.
+It reads that head through its GitHub App client, which the driver points at a GitHub stand-in that answers it for this repository.
 
 ## What the driver does
 
@@ -43,7 +42,7 @@ The repository is the public `octocat/Hello-World`.
 3. The driver ends `a`'s turn; `a` starts a background writer and its turn ends.
    The driver relaunches `t` again while the background writer writes.
 4. The driver selects a second plan generation that moves `b` to `issue`, ends `b`'s process, and records the relaunch of that attempt.
-5. `b` reports, `c` fails `b`, and the driver records where `b`'s next attempt runs.
+5. The driver submits `b`'s report and `c`'s failing report of `b` through the daemon's Dispatch client, and records where `b`'s next attempt runs.
 
 Each session prints its own working directory (`pwd -P`), `LEGION_WORKSPACE`, its pod's name and `POD_UID`.
 The driver reads the copies beside the issue copy and the issue's running pods.
