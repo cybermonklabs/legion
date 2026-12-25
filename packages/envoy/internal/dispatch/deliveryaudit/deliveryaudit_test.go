@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,30 +18,20 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
-func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
-	os.Exit(storetest.MainEager(m))
-}
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // commentColumns is comments.sql's output contract, in order.
 var commentColumns = []string{
@@ -113,163 +100,243 @@ func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
 
 func (heldRoles) LastSeen(string) int64 { return 0 }
 
-// heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
+// heardEnvelope is the envelope id relay's listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"
 
-// rig is a Dispatch API server on its own database, with a stand-in Envoy listener that knows two
-// live sessions: s-mention, every send to which it refuses, and s-heard, every send to which it
-// accepts under heardEnvelope. s-heard holds the role lead.
+// alice is the person of the history: she wrote each of its issues and each comment the audit lists.
+var alice = model.Actor{Kind: "user", ID: "alice"}
+
+func sessionActor(id string) model.Actor { return model.Actor{Kind: "session", ID: id} }
+
+// rig is a Dispatch database whose rows its methods write as the API's handlers commit them, cut
+// to the columns that the two scripts and the outbox read and that the tables require. Its events
+// go through the real broker, with the API's payload types.
 type rig struct {
-	handler  http.Handler
 	database *store.Store
 	broker   *events.Broker
 	sent     *recorder
-	// relay is the API server's relay of the delivery intents its writes commit
-	// (api.Background.RelayIntent, dispatch://INFRA-7343), which this rig's outbox is given as
-	// cmd/dispatch gives it: a comment's mention is a destination of its event, and the event is
-	// published only once the relay has settled it.
-	relay model.RelayFunc
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	const mentioned = `{"session_id":"s-mention","title":"mentioned","capabilities":["btw","steer"]}`
-	const heard = `{"session_id":"s-heard","title":"heard","capabilities":["btw","steer"]}`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-mention":
-			_, _ = w.Write([]byte(mentioned))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s-heard":
-			_, _ = w.Write([]byte(heard))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/lead":
-			_, _ = w.Write([]byte(`{"role":"lead","holder":"s-heard","title":"heard","capabilities":["btw","steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + mentioned + "," + heard + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err == nil && send.TargetSession == "s-heard" {
-				_, _ = w.Write([]byte(`{"event_id":"` + heardEnvelope + `","recipient":"s-heard","duplicate":false}`))
-				return
-			}
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"the session's pane is gone"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session"}`))
-		}
-	}))
-	t.Cleanup(listener.Close)
-
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
-			t.Errorf("shut down the document service: %v", err)
-		}
-	})
-	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
-	if err := people.Record(context.Background(), "alice"); err != nil {
-		t.Fatalf("record alice: %v", err)
+	r := &rig{
+		database: storetest.Open(t), broker: events.NewBroker(),
+		sent: &recorder{topics: map[string][]string{}},
 	}
-	tokens, err := auth.ParseSharedAgentTokens("agent-token")
-	if err != nil {
-		t.Fatalf("parse agent token: %v", err)
+	if _, err := r.database.Pool.Exec(context.Background(),
+		`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`); err != nil {
+		t.Fatalf("write the project: %v", err)
 	}
-	// Dispatch presents an identity of its own to the listener, as a deployment does: without one
-	// it refuses every send (envoy.ErrNoListenerIdentity), and this rig's mentions are sends. The
-	// stand-in listener checks no bearer.
-	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write Dispatch's test account token: %v", err)
-	}
-	deps, err := api.NewDeps(api.DepsInput{
-		Store:                 database,
-		Identity:              identity.HeaderIdentity{People: people},
-		AgentTokens:           tokens,
-		ServerURL:             "https://dispatch.example",
-		EnvoyURL:              listener.URL,
-		EnvoyAccountTokenFile: accountToken,
-		Docs:                  documents,
-		Events:                broker,
-		// A clock whose timers never fire, whose Now is the wall clock's: each listener lookup a
-		// comment's creation makes is answered as the stand-in answers it, however loaded the
-		// machine. On the real clock a lookup still unanswered at its bound (250 ms) leaves the
-		// mention unresolved, and comment_mentions then names no resolved session.
-		Clock: clocktest.Held(),
-		// A take-over's backoff is a timer on that clock, so a send that waited one would wait for
-		// good: a window shorter than the first backoff (250 ms) starts no retry, and a send that
-		// fails in a way a later try could outlast settles at once, so the test fails on its row
-		// rather than at its binary's timeout.
-		ListenerTakeoverWindow: time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("API dependencies: %v", err)
-	}
-	mux := http.NewServeMux()
-	// t.Context, the server's lifetime, is cancelled before cleanups run, so Wait returns once the
-	// keyed handlers, detached deliveries, sockets and relay it started have ended, before the
-	// database closes under them.
-	background := api.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
-	return &rig{
-		handler: mux, database: database, broker: broker,
-		sent:  &recorder{topics: map[string][]string{}},
-		relay: background.RelayIntent,
-	}
+	return r
 }
 
-// call sends one request: as the person login names when it is not empty, else as the session actor
-// names (an agent bearer, the actor in the body). It fails the test unless the answer is want, and
-// decodes a JSON answer into a map.
-func (r *rig) call(t *testing.T, method, target, login string, actor string, body map[string]any, want int) map[string]any {
+// request runs write in one transaction, as the API runs each request that writes: comments.sql
+// tells a reply that reopened its thread, and trace.sql the events of a comment's own write, by
+// the created_at that the rows of one transaction share and those of two do not.
+func (r *rig) request(t *testing.T, write func(tx pgx.Tx) error) {
 	t.Helper()
-	var reader *bytes.Reader
-	if actor != "" {
-		if body == nil {
-			body = map[string]any{}
-		}
-		body["actor"] = map[string]any{"kind": "session", "id": actor}
+	if err := pgx.BeginFunc(context.Background(), r.database.Pool, write); err != nil {
+		t.Fatalf("write a request's rows: %v", err)
 	}
-	if body == nil {
-		reader = bytes.NewReader(nil)
-	} else {
-		data, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("encode %s %s: %v", method, target, err)
-		}
-		reader = bytes.NewReader(data)
-	}
-	request := httptest.NewRequest(method, target, reader)
-	request.Header.Set("Content-Type", "application/json")
-	if login != "" {
-		request.Header.Set("X-Dispatch-User", login)
-	} else {
-		request.Header.Set("Authorization", "Bearer agent-token")
-	}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
-	if response.Code != want {
-		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-	}
-	decoded := map[string]any{}
-	if response.Body.Len() > 0 {
-		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
-			t.Fatalf("decode %s %s: %v (%s)", method, target, err, response.Body.String())
-		}
-	}
-	return decoded
 }
 
-// comment posts body to target (an owner's comments route) and returns the comment's id.
-func (r *rig) comment(t *testing.T, target, login, actor string, body map[string]any) string {
+// issue writes an issue with no route and no claim.
+func (r *rig) issue(t *testing.T) model.Issue {
 	t.Helper()
-	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
+	var issue model.Issue
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'An issue', $1::jsonb, 'U' from (select count(*) + 1 as n from issues) next
+		returning key
+	`, alice).Scan(&issue.Key); err != nil {
+		t.Fatalf("write an issue: %v", err)
+	}
+	r.changeIssue(t, "issue.created", alice, issue)
+	return issue
 }
 
-// publishAll runs the real outbox until every event is published.
+// changeIssue writes issue's route, claim and close to its row, with the event the API appends for
+// the change. The event of a claim or a release carries the claim and no route.
+func (r *rig) changeIssue(t *testing.T, eventType string, actor model.Actor, issue model.Issue) {
+	t.Helper()
+	var claimant *model.Actor
+	if issue.Claim != nil {
+		claimant = &issue.Claim.Actor
+	}
+	var payload any = model.IssueEventPayload{Issue: issue}
+	if eventType == "issue.claimed" || eventType == "issue.released" {
+		payload = model.IssueClaimEventPayload{Key: issue.Key, Claim: issue.Claim}
+	}
+	r.request(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), `
+			update issues set route = $2, closed_at = $3, claimed_by = $4::jsonb,
+				claimed_at = case when $4::jsonb is not null then now() end
+			where key = $1
+		`, issue.Key, issue.Route, issue.ClosedAt, claimant); err != nil {
+			return err
+		}
+		_, err := r.broker.Append(context.Background(), tx,
+			model.Event{IssueKey: &issue.Key, Type: eventType, Actor: actor, Payload: payload})
+		return err
+	})
+}
+
+// claim makes session the claimant of issue.
+func (r *rig) claim(t *testing.T, issue *model.Issue, session string) {
+	t.Helper()
+	issue.Claim = &model.IssueClaim{Actor: sessionActor(session)}
+	r.changeIssue(t, "issue.claimed", sessionActor(session), *issue)
+}
+
+// document writes a document author created, on the issue key issue or, where that is nil, on the
+// project, and returns its id.
+func (r *rig) document(t *testing.T, issue *string, slug string, author model.Actor) string {
+	t.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'ACME', $2, $2, 'doc', $3)
+		returning id::text
+	`, issue, slug, author).Scan(&id); err != nil {
+		t.Fatalf("write the document %s: %v", slug, err)
+	}
+	return id
+}
+
+// ask writes an ask of session's on the issue key, which session follows, and returns its id.
+func (r *rig) ask(t *testing.T, key, session string) string {
+	t.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		with asked as (
+			insert into asks (issue_key, author, question) values ($1, $2, 'Which region?') returning id
+		)
+		insert into ask_followers (ask_id, session_id) select id, $3 from asked returning ask_id::text
+	`, key, sessionActor(session), session).Scan(&id); err != nil {
+		t.Fatalf("write %s's ask: %v", session, err)
+	}
+	return id
+}
+
+// follow makes session a follower of an ask on the issue key, as a person adds one.
+func (r *rig) follow(t *testing.T, key, ask, session string) {
+	t.Helper()
+	r.changeFollower(t, "ask.follower_added", key, ask, session,
+		`insert into ask_followers (ask_id, session_id) values ($1, $2)`)
+}
+
+// unfollow takes session off the followers of an ask on the issue key, as a person removes one.
+func (r *rig) unfollow(t *testing.T, key, ask, session string) {
+	t.Helper()
+	r.changeFollower(t, "ask.follower_removed", key, ask, session,
+		`delete from ask_followers where ask_id = $1 and session_id = $2`)
+}
+
+func (r *rig) changeFollower(t *testing.T, eventType, key, ask, session, change string) {
+	t.Helper()
+	r.request(t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), change, ask, session); err != nil {
+			return err
+		}
+		_, err := r.broker.Append(context.Background(), tx, model.Event{
+			IssueKey: &key, Type: eventType, Actor: alice,
+			Payload: model.AskFollowerEventPayload{AskID: ask, SessionID: session, By: alice},
+		})
+		return err
+	})
+}
+
+// comment writes comment with its comment.created event and the first attempt of each of its
+// mentions, and returns its id. before is the events the same request appends ahead of that one.
+func (r *rig) comment(t *testing.T, comment model.Comment, before ...model.Event) string {
+	t.Helper()
+	r.request(t, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(context.Background(), `
+			insert into comments (issue_key, artifact_id, author, body, anchor, reply_to, ask_id)
+			values ($1, $2, $3, $4, $5, $6, $7)
+			returning id::text
+		`, comment.IssueKey, comment.ArtifactID, comment.Author, comment.Body, comment.Anchor,
+			comment.ReplyTo, comment.AskID).Scan(&comment.ID); err != nil {
+			return err
+		}
+		for _, event := range append(before, model.Event{
+			IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, Type: "comment.created",
+			Actor: comment.Author, Payload: model.CommentEventPayload{Comment: comment},
+		}) {
+			if _, err := r.broker.Append(context.Background(), tx, event); err != nil {
+				return err
+			}
+		}
+		for _, mention := range comment.Mentions {
+			if _, err := tx.Exec(context.Background(), `
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, $3, $4)
+			`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+				return err
+			}
+			if err := writeAttempt(tx, comment.ID, mention, 1, mention.Delivery); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return comment.ID
+}
+
+// writeAttempt writes a pending attempt, in mode, of a mention of the comment commentID, with the
+// delivery intent the outbox relays it by.
+func writeAttempt(tx pgx.Tx, commentID string, mention model.Mention, attempt int, mode string) error {
+	if _, err := tx.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, $2, $3, $4, 'pending')
+	`, commentID, mention.Target, attempt, mode); err != nil {
+		return err
+	}
+	_, err := tx.Exec(context.Background(), `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, dedupe_id)
+		select 'comment', $1::uuid, $2::text, $3::bigint, id, 'issue:' || issue_key, seq,
+			split_part($2::text, ':', 2), 'mention', $4::text, $5::text
+		from events where type = 'comment.created' and payload ->> 'id' = $1::uuid::text
+	`, commentID, mention.Target, attempt, mode,
+		model.CommentMentionIdempotencyKey(commentID, mention.Target, mention.Delivery))
+	return err
+}
+
+// relay is the outbox's relay of a mention (outbox.Deps.Intents). It settles the mention's intent
+// and attempt as the API server's relay does on the answers of a listener that takes every send to
+// s-heard, which holds every role, under heardEnvelope, and refuses every send to s-mention.
+func (r *rig) relay(
+	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+) (model.IntentOutcome, error) {
+	if err := turn.Await(ctx); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	state, session := model.DeliveryStateSent, "s-heard"
+	envelope, failure := new(heardEnvelope), (*string)(nil)
+	if intent.Target == agent("s-mention") {
+		state, session = model.DeliveryStateFailed, "s-mention"
+		envelope, failure = nil, new("the session's pane is gone")
+	}
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			with settled as (
+				update delivery_intents set state = $2, settled_at = now() where id = $1
+				returning post_id, target, attempt
+			)
+			update comment_deliveries d set state = $2, session_id = $3, envelope_id = $4, error = $5
+			from settled s
+			where d.comment_id = s.post_id and d.target = s.target and d.attempt = s.attempt
+		`, intent.ID, state, session, envelope, failure); err != nil {
+			return err
+		}
+		return fence.Lock(ctx, tx)
+	}); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	return model.IntentOutcome{Settled: true, State: state}, nil
+}
+
+// publishAll runs the real outbox until every event is published and every mention is relayed.
 func (r *rig) publishAll(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -288,18 +355,18 @@ func (r *rig) publishAll(t *testing.T) {
 	}()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		var unpublished int
+		var owed int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
-			where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'
-		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
+			select (select count(*) from events where published_at is null)
+			     + (select count(*) from delivery_intents where state = 'pending')
+		`).Scan(&owed); err != nil {
+			t.Fatalf("count the events and delivery intents the outbox owes: %v", err)
 		}
-		if unpublished == 0 {
+		if owed == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d events unpublished", unpublished)
+			t.Fatalf("the outbox left %d events and delivery intents unsettled", owed)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -417,19 +484,6 @@ func (r *rig) eventSeq(t *testing.T, issue, eventType string) int {
 	return seq
 }
 
-func createIssue(t *testing.T, r *rig, project, title, spec string) (string, string) {
-	t.Helper()
-	created := r.call(t, http.MethodPost, "/api/v1/issues", "alice", "", map[string]any{
-		"project": project, "title": title, "spec": spec,
-	}, http.StatusCreated)
-	return created["key"].(string), created["primary_artifact_id"].(string)
-}
-
-func claim(t *testing.T, r *rig, key, session string) {
-	t.Helper()
-	r.call(t, http.MethodPost, "/api/v1/issues/"+key+"/claim", "", session, nil, http.StatusOK)
-}
-
 // rowsFor returns the audit rows of one comment.
 func rowsFor(rows []map[string]string, commentID string) []map[string]string {
 	var found []map[string]string
@@ -469,10 +523,10 @@ func expect(t *testing.T, row map[string]string, want map[string]string) {
 // expectAddressedAsRecorded checks that the row's addressed column says whether its target's
 // subject is a destination the outbox recorded on the comment's event, and that every topic the
 // outbox sent the event to is recorded and every destination it recorded was reached. Two of
-// them are reached without a publish (dispatch://INFRA-7343): a delivery intent, recorded under
-// its `intent:<id>` subject, which the relay sends through the Envoy listener, and the subject
-// of a session one of the comment's mentions delivered the comment to, whose copy of the event
-// D4's mention rule skips (decidePostIntentCopy in internal/dispatch/outbox).
+// them are reached without a publish: a delivery intent, recorded under its `intent:<id>`
+// subject, which the relay settles, and the subject of a session one of the comment's mentions
+// delivered the comment to, whose copy of the event the outbox's mention rule skips
+// (decidePostIntentCopy in internal/dispatch/outbox).
 func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
@@ -567,114 +621,127 @@ type history struct {
 	keptMention string
 }
 
-// seedHistory writes the delivery history both scripts are read over, through the real API
-// handlers, and publishes it through the real outbox but for one comment.
+// seedHistory writes the delivery history both scripts are read over, one request after another
+// (rig.request), and publishes it through the real outbox but for one comment.
 func seedHistory(t *testing.T) (*rig, history) {
 	t.Helper()
 	r := newRig(t)
 	h := history{from: time.Now().Add(-time.Minute)}
-	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 
 	// (a) The reported case's shape: a session claims an unrouted issue; a person comments on a
-	// passage of its spec; the session replies and resolves the thread; the person replies, which
-	// reopens it.
-	var spec string
-	h.threadIssue, spec = createIssue(t, r, "ACME", "Spec thread", "We ship the design on Friday.\n")
-	claim(t, r, h.threadIssue, "s-claimant")
-	h.root = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{
-		"body": "Why Friday?", "anchor": map[string]any{"artifact": spec, "quote": "on Friday"},
+	// passage of its spec; the session replies; the person's reply reopens the thread, which the
+	// session had resolved.
+	thread := r.issue(t)
+	spec := r.document(t, &thread.Key, "spec", alice)
+	r.claim(t, &thread, "s-claimant")
+	h.threadIssue = thread.Key
+	h.root = r.comment(t, model.Comment{
+		IssueKey: &thread.Key, Author: alice, Body: "Why Friday?",
+		Anchor: &model.Anchor{ArtifactID: spec, Quote: "on Friday"},
 	})
-	h.sessionReply = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "", "s-claimant", map[string]any{
-		"body": "The review lands on Thursday.", "reply_to": h.root,
+	h.sessionReply = r.comment(t, model.Comment{
+		IssueKey: &thread.Key, Author: sessionActor("s-claimant"), Body: "The review lands on Thursday.", ReplyTo: &h.root,
 	})
-	r.call(t, http.MethodPost, "/api/v1/comments/"+h.root+"/resolve", "", "s-claimant", nil, http.StatusOK)
-	h.personReply = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{
-		"body": "Not convinced; which review?", "reply_to": h.sessionReply,
+	h.personReply = r.comment(t, model.Comment{
+		IssueKey: &thread.Key, Author: alice, Body: "Not convinced; which review?", ReplyTo: &h.root,
+	}, model.Event{
+		IssueKey: &thread.Key, Type: "comment.reopened", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: h.root}},
 	})
 
 	// (b) A mention of a live session whose delivery the listener refuses.
-	mentionIssue, _ := createIssue(t, r, "ACME", "Mention", "A mention.\n")
-	h.mention = r.comment(t, "/api/v1/issues/"+mentionIssue+"/comments", "alice", "", map[string]any{
-		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s-mention"}},
+	mentionIssue := r.issue(t)
+	refused := model.Mention{Target: "session:s-mention", Delivery: "steer", SessionID: new("s-mention")}
+	h.mention = r.comment(t, model.Comment{
+		IssueKey: &mentionIssue.Key, Author: alice, Body: "Can you look?", Mentions: []model.Mention{refused},
 	})
 
 	// (c) A person's reply on an ask's thread: the asker, a session that followed and stayed, and a
 	// session that followed and left before the reply.
-	askIssue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
-	ask := r.call(t, http.MethodPost, "/api/v1/issues/"+askIssue+"/asks", "", "s-asker", map[string]any{
-		"question": "Which region?",
-	}, http.StatusCreated)["id"].(string)
-	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-stay", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodDelete, "/api/v1/asks/"+ask+"/followers/s-gone", "alice", "", nil, http.StatusNoContent)
-	h.askReply = r.comment(t, "/api/v1/issues/"+askIssue+"/comments", "alice", "", map[string]any{
-		"body": "Which regions are on the table?", "ask_id": ask,
+	askIssue := r.issue(t)
+	ask := r.ask(t, askIssue.Key, "s-asker")
+	r.follow(t, askIssue.Key, ask, "s-stay")
+	r.follow(t, askIssue.Key, ask, "s-gone")
+	r.unfollow(t, askIssue.Key, ask, "s-gone")
+	h.askReply = r.comment(t, model.Comment{
+		IssueKey: &askIssue.Key, Author: alice, Body: "Which regions are on the table?", AskID: &ask,
 	})
 
 	// (d) A routed issue whose claimant is another session.
-	h.routedIssue, _ = createIssue(t, r, "ACME", "Routed", "A routed issue.\n")
-	claim(t, r, h.routedIssue, "s-worker")
-	r.call(t, http.MethodPatch, "/api/v1/issues/"+h.routedIssue, "alice", "", map[string]any{"route": "role:reviewer"}, http.StatusOK)
-	h.routed = r.comment(t, "/api/v1/issues/"+h.routedIssue+"/comments", "alice", "", map[string]any{"body": "Ready for review?"})
+	routed := r.issue(t)
+	r.claim(t, &routed, "s-worker")
+	routed.Route = new("role:reviewer")
+	r.changeIssue(t, "issue.updated", alice, routed)
+	h.routedIssue = routed.Key
+	h.routed = r.comment(t, model.Comment{IssueKey: &routed.Key, Author: alice, Body: "Ready for review?"})
 
 	// (e) An unrouted issue whose claim was released before the comment; it is closed later.
-	h.releasedIssue, _ = createIssue(t, r, "ACME", "Released", "A released issue.\n")
-	claim(t, r, h.releasedIssue, "s-old")
-	r.call(t, http.MethodDelete, "/api/v1/issues/"+h.releasedIssue+"/claim", "alice", "", nil, http.StatusOK)
-	h.released = r.comment(t, "/api/v1/issues/"+h.releasedIssue+"/comments", "alice", "", map[string]any{"body": "Anyone?"})
+	released := r.issue(t)
+	r.claim(t, &released, "s-old")
+	released.Claim = nil
+	r.changeIssue(t, "issue.released", alice, released)
+	h.releasedIssue = released.Key
+	h.released = r.comment(t, model.Comment{IssueKey: &released.Key, Author: alice, Body: "Anyone?"})
 
 	// (f) A comment on a project document a session wrote.
-	h.document = r.call(t, http.MethodPost, "/api/v1/projects/ACME/artifacts", "", "s-writer", map[string]any{
-		"name": "plan.md", "content": "The plan ships on Friday.\n",
-	}, http.StatusCreated)["artifact"].(map[string]any)["id"].(string)
-	h.documentComment = r.comment(t, "/api/v1/artifacts/"+h.document+"/comments", "alice", "", map[string]any{
-		"body": "Which Friday?", "anchor": map[string]any{"artifact": h.document, "quote": "on Friday"},
+	h.document = r.document(t, nil, "plan-md", sessionActor("s-writer"))
+	h.documentComment = r.comment(t, model.Comment{
+		ArtifactID: &h.document, Author: alice, Body: "Which Friday?",
+		Anchor: &model.Anchor{ArtifactID: h.document, Quote: "on Friday"},
 	})
 
 	// (h) A person's reply on an ask's thread that mentions a live session by BTW, which the
 	// listener accepts.
-	heardIssue, _ := createIssue(t, r, "ACME", "Heard", "A heard mention.\n")
-	heardAsk := r.call(t, http.MethodPost, "/api/v1/issues/"+heardIssue+"/asks", "", "s-heard-asker", map[string]any{
-		"question": "Which zone?",
-	}, http.StatusCreated)["id"].(string)
-	h.heardReply = r.comment(t, "/api/v1/issues/"+heardIssue+"/comments", "alice", "", map[string]any{
-		"body": "Ask s-heard.", "ask_id": heardAsk,
-		"mentions": []map[string]any{{"target": "session:s-heard"}}, "delivery": "btw",
+	heardIssue := r.issue(t)
+	heardAsk := r.ask(t, heardIssue.Key, "s-heard-asker")
+	h.heardReply = r.comment(t, model.Comment{
+		IssueKey: &heardIssue.Key, Author: alice, Body: "Ask s-heard.", AskID: &heardAsk,
+		Mentions: []model.Mention{{Target: "session:s-heard", Delivery: "btw", SessionID: new("s-heard")}},
 	})
 
 	// (i) A mention of a role, which resolves to its holder s-heard, and the listener accepts.
-	roleIssue, _ := createIssue(t, r, "ACME", "Lead", "A note for the lead.\n")
-	h.roleMention = r.comment(t, "/api/v1/issues/"+roleIssue+"/comments", "alice", "", map[string]any{
-		"body": "Lead, take a look.", "mentions": []map[string]any{{"target": "role:lead"}},
+	roleIssue := r.issue(t)
+	h.roleMention = r.comment(t, model.Comment{
+		IssueKey: &roleIssue.Key, Author: alice, Body: "Lead, take a look.",
+		Mentions: []model.Mention{{Target: "role:lead", Delivery: "steer"}},
 	})
 
 	// (j) A comment that mentions the issue's claimant: one session, owed twice.
-	claimedIssue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
-	claim(t, r, claimedIssue, "s-heard")
-	h.claimantMention = r.comment(t, "/api/v1/issues/"+claimedIssue+"/comments", "alice", "", map[string]any{
-		"body": "You again.", "mentions": []map[string]any{{"target": "session:s-heard"}},
+	claimed := r.issue(t)
+	r.claim(t, &claimed, "s-heard")
+	h.claimantMention = r.comment(t, model.Comment{
+		IssueKey: &claimed.Key, Author: alice, Body: "You again.",
+		Mentions: []model.Mention{{Target: "session:s-heard", Delivery: "steer", SessionID: new("s-heard")}},
 	})
 
 	// (k) A mention of a role, which resolves to its holder s-heard and the listener accepts; after
 	// the publish, a second attempt is kept for the role's first holder and names no session.
-	keptIssue, _ := createIssue(t, r, "ACME", "Kept", "A note kept for the lead.\n")
-	h.keptMention = r.comment(t, "/api/v1/issues/"+keptIssue+"/comments", "alice", "", map[string]any{
-		"body": "Lead, when you are back.", "mentions": []map[string]any{{"target": "role:lead"}},
+	keptIssue := r.issue(t)
+	h.keptMention = r.comment(t, model.Comment{
+		IssueKey: &keptIssue.Key, Author: alice, Body: "Lead, when you are back.",
+		Mentions: []model.Mention{{Target: "role:lead", Delivery: "steer"}},
 	})
 
 	// (b) again: the person retries the refused mention by BTW, which the listener refuses too.
-	r.call(t, http.MethodPost, "/api/v1/comments/"+h.mention+"/deliveries", "alice", "", map[string]any{"delivery": "btw"}, http.StatusCreated)
+	r.request(t, func(tx pgx.Tx) error { return writeAttempt(tx, h.mention, refused, 2, "btw") })
 
 	r.publishAll(t)
 
 	// After the publish: a follower who joins the ask now was not following when the reply went
 	// out, and closing the released issue changes nothing about a comment published before.
-	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-late", "alice", "", nil, http.StatusNoContent)
-	r.call(t, http.MethodPatch, "/api/v1/issues/"+h.releasedIssue, "alice", "", map[string]any{"status": "done"}, http.StatusOK)
+	r.follow(t, askIssue.Key, ask, "s-late")
+	released.ClosedAt = new(time.Now())
+	r.changeIssue(t, "issue.closed", alice, released)
 	// s-heard answers the BTW mention of (h); a side turn posts its answer as a reply.
-	r.call(t, http.MethodPost, "/api/v1/comments/"+h.heardReply+"/reply", "", "s-heard", map[string]any{
-		"attempt": 1, "body": "Zone b.",
-	}, http.StatusCreated)
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		with answer as (
+			insert into comments (issue_key, author, body, ask_id) values ($1, $2, 'Zone b.', $3)
+			returning id
+		)
+		update comment_deliveries set reply_id = answer.id from answer where comment_id = $4
+	`, heardIssue.Key, sessionActor("s-heard"), heardAsk, h.heardReply); err != nil {
+		t.Fatalf("answer the heard mention: %v", err)
+	}
 
 	// (k) again: Dispatch keeps the mention's second attempt for the role's first holder, so it
 	// names no session.
@@ -686,7 +753,7 @@ func seedHistory(t *testing.T) (*rig, history) {
 	}
 
 	// (g) A comment the outbox has not published.
-	h.unpublished = r.comment(t, "/api/v1/issues/"+h.threadIssue+"/comments", "alice", "", map[string]any{"body": "Still waiting."})
+	h.unpublished = r.comment(t, model.Comment{IssueKey: &thread.Key, Author: alice, Body: "Still waiting."})
 	return r, h
 }
 
@@ -975,23 +1042,22 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 	})
 }
 
-// TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads
-// mention_session_id from the latest comment_deliveries attempt when comment_mentions.resolved_session_id
-// is null (a role mention written without a pre-commit listener lookup, dispatch://INFRA-7343 W3).
+// comments.sql reads mention_session_id from the newest attempt that names a session where
+// comment_mentions.resolved_session_id is null, as it is for a role mention, whose write asks the
+// listener for no holder.
 func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
-	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ROLE", "name": "Role"}, http.StatusCreated)
-	issue, _ := createIssue(t, r, "ROLE", "Role fallback", "A role mention.\n")
-	commentID := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{
-		"body":     "Lead, take a look.",
-		"mentions": []map[string]any{{"target": "role:lead"}},
+	issue := r.issue(t)
+	commentID := r.comment(t, model.Comment{
+		IssueKey: &issue.Key, Author: alice, Body: "Lead, take a look.",
+		Mentions: []model.Mention{{Target: "role:lead", Delivery: "steer"}},
 	})
 	// Settle attempt 1 as the relay settles a role mention: resolved_session_id on comment_mentions
 	// stays null, and the attempt row records the holder that received it.
 	if _, err := r.database.Pool.Exec(context.Background(), `
 		update comment_deliveries
-		set session_id = 's-heard', envelope_id = $2, state = 'sent', claimed_at = null
+		set session_id = 's-heard', envelope_id = $2, state = 'sent'
 		where comment_id = $1 and target = 'role:lead' and attempt = 1
 	`, commentID, heardEnvelope); err != nil {
 		t.Fatalf("settle role mention attempt 1: %v", err)
