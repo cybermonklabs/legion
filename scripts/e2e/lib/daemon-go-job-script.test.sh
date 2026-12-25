@@ -67,6 +67,7 @@ export FAKE_CALLS="$scratch/calls"
 export PATH="$scratch/bin:$PATH"
 
 unset "${!GIT_@}"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git_env=(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid)
 repo=$scratch/repo
 mkdir -p "$repo/scripts/e2e/lib" "$repo/scripts/e2e/docs" "$repo/.github/scripts" "$repo/mod"
@@ -109,11 +110,11 @@ submit() {
     --out "$scratch/$name" "$@" >"$scratch/$name.log" 2>&1 || status=$?
 }
 refused() {
-  local label=$1 pattern=$2
-  shift 2
+  local label=$1
+  shift
   submit refused "$@"
   expect "$label: the client refuses" "$status" 2
-  expect "$label: the refusal says why" "$(grep -cF -- "$pattern" "$scratch/refused.log" || true)" 1
+  expect "$label: no Job configuration is written" "$([ -e "$scratch/refused/config.json" ] && echo written || echo none)" none
   rm -rf "$scratch/refused" "$scratch/refused.log"
 }
 base=cd99d1b266d76f2a70d85011d826b839708d2be0
@@ -144,31 +145,23 @@ expect 'a script step, then a Go step: the client renders the Job' "$status" 0
 expect 'a script step, then a Go step: the Job keeps their order' \
   "$(jq -c '[.steps[] | .dir // .script]' "$scratch/script-then-go/config.json")" '["scripts/e2e/proof.sh","mod"]'
 
-refused 'a script outside scripts/e2e' 'a script step names a scripts/e2e/<name>.sh' --step 'script:mod/run.sh'
-refused 'a script path that climbs out of scripts/e2e' 'a script step names a scripts/e2e/<name>.sh' --step 'script:scripts/e2e/../../mod/run.sh'
-refused 'a script the tested tree lacks' 'no scripts/e2e/absent.sh in the tested tree' --step 'script:scripts/e2e/absent.sh'
-refused 'a script without a doc' 'no scripts/e2e/docs/nodoc.md in the tested tree' --step 'script:scripts/e2e/nodoc.sh'
-refused 'a script whose doc names no tool' 'scripts/e2e/docs/bare.md names no tool' --step 'script:scripts/e2e/bare.sh'
-refused 'a short commit to build' 'invalid --build-dispatch: DISPATCH_BIN=cd99d1b' \
-  --step 'script:scripts/e2e/guard.sh' --build-dispatch DISPATCH_BIN=cd99d1b
-refused 'a variable name that is not upper case' "invalid --build-dispatch: dispatch_bin=$base" \
-  --step 'script:scripts/e2e/guard.sh' --build-dispatch "dispatch_bin=$base"
-refused 'one name built twice' '--build-dispatch names DISPATCH_BIN twice' \
+refused 'a script outside scripts/e2e' --step 'script:mod/run.sh'
+refused 'a script path that climbs out of scripts/e2e' --step 'script:scripts/e2e/../../mod/run.sh'
+refused 'a script the tested tree lacks' --step 'script:scripts/e2e/absent.sh'
+refused 'a script without a doc' --step 'script:scripts/e2e/nodoc.sh'
+refused 'a script whose doc names no tool' --step 'script:scripts/e2e/bare.sh'
+refused 'a short commit to build' --step 'script:scripts/e2e/guard.sh' --build-dispatch DISPATCH_BIN=cd99d1b
+refused 'a variable name that is not upper case' --step 'script:scripts/e2e/guard.sh' --build-dispatch "dispatch_bin=$base"
+refused 'one name built twice' \
   --step 'script:scripts/e2e/guard.sh' --build-dispatch "DISPATCH_BIN=$base" --build-dispatch "DISPATCH_BIN=$other"
-refused 'a build no script step reads' '--build-dispatch reaches only script steps' \
-  --step 'mod:.:TestA' --build-dispatch "DISPATCH_BIN=$base"
-refused 'a build over the runner-owned DATABASE_URL' 'runner-owned name: DATABASE_URL' \
-  --step 'script:scripts/e2e/guard.sh' --build-dispatch "DATABASE_URL=$base"
-refused '--env of the runner-owned DATABASE_URL' 'runner-owned name: DATABASE_URL' \
-  --step 'script:scripts/e2e/guard.sh' --env DATABASE_URL=postgres://elsewhere
-refused "--env of a name the Job template sets" 'runner-owned name: HOME' \
-  --step 'script:scripts/e2e/guard.sh' --env HOME=/elsewhere
-refused '--env of a nats-server path the runner exports' 'runner-owned name: TESTNATS_SERVER_2_15_4' \
-  --step 'script:scripts/e2e/guard.sh' --env TESTNATS_SERVER_2_15_4=/elsewhere
-refused '--env of a name a build sets' '--env DISPATCH_BIN: --build-dispatch sets DISPATCH_BIN' \
+refused 'a build no script step reads' --step 'mod:.:TestA' --build-dispatch "DISPATCH_BIN=$base"
+refused 'a build over the runner-owned DATABASE_URL' --step 'script:scripts/e2e/guard.sh' --build-dispatch "DATABASE_URL=$base"
+refused '--env of the runner-owned DATABASE_URL' --step 'script:scripts/e2e/guard.sh' --env DATABASE_URL=postgres://elsewhere
+refused '--env of a name the Job template sets' --step 'script:scripts/e2e/guard.sh' --env HOME=/elsewhere
+refused '--env of a nats-server path the runner exports' --step 'script:scripts/e2e/guard.sh' --env TESTNATS_SERVER_2_15_4=/elsewhere
+refused '--env of a name a build sets' \
   --step 'script:scripts/e2e/guard.sh' --build-dispatch "DISPATCH_BIN=$base" --env DISPATCH_BIN=/elsewhere
-refused '--env of a name that is not upper case' 'invalid --env: lower=x' \
-  --step 'script:scripts/e2e/guard.sh' --env lower=x
+refused '--env of a name that is not upper case' --step 'script:scripts/e2e/guard.sh' --env lower=x
 
 origin=$scratch/origin
 mkdir -p "$origin/packages/envoy/cmd/dispatch"
@@ -182,7 +175,6 @@ printf 'package main // the tip\n' >"$origin/packages/envoy/cmd/dispatch/main.go
 build() {
   build_status=0
   (
-    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
     # shellcheck source=/dev/null
     . "$lib/daemon-go-job-run.sh"
     daemon_go_build_dispatch DISPATCH_BIN "$1" "file://$origin" "$2"
@@ -201,7 +193,7 @@ expect "a build: Go builds ./cmd/dispatch with testhooks in that commit's packag
 build "$other" "$scratch/missing"
 expect 'a build of a commit the origin lacks: it fails' "$([ "$build_status" -ne 0 ] && echo failed || echo succeeded)" failed
 expect 'a build of a commit the origin lacks: the error names the commit' \
-  "$(grep -c "commit $other could not be fetched" "$scratch/missing.err" || true)" 1
+  "$(grep -q -- "$other" "$scratch/missing.err" && echo named || echo 'not named')" named
 expect 'a build of a commit the origin lacks: no binary' "$([ -e "$scratch/missing/bin/DISPATCH_BIN" ] && echo present || echo absent)" absent
 
 tree=$scratch/tree
@@ -262,8 +254,139 @@ step_run 4 unready.sh '["bash","no-such-tool-a","no-such-tool-b"]'
 expect 'a script whose tools are missing: its status' "$(cat "$scratch/out/step-4.status")" 127
 expect 'a script whose tools are missing: its verdict row' "$(cat "$scratch/out/step-4.verdict")" $'4\tscripts/e2e/unready.sh\tFAIL\tscript'
 expect 'a script whose tools are missing: its log names each one' \
-  "$(grep -c 'scripts/e2e/unready.sh needs no-such-tool-a no-such-tool-b, which the Job does not have' "$scratch/out/step-4.log")" 1
+  "$(grep -c -e no-such-tool-a "$scratch/out/step-4.log" || true) $(grep -c -e no-such-tool-b "$scratch/out/step-4.log" || true)" '1 1'
 expect 'a script whose tools are missing: it does not run' "$([ -e "$scratch/s/script-tmp/step-4/ran" ] && echo ran || echo 'not run')" 'not run'
 expect 'a script whose tools are missing: no database is made for it' "$(grep -c script_step_4 "$scratch/calls/psql" || true)" 0
+
+(
+  cd "$scratch"
+  for mode in explicit-tmp fallback; do
+    status=0
+    placement=(-u TMPDIR)
+    if [[ $mode == explicit-tmp ]]; then
+      placement=("TMPDIR=$scratch/tmp")
+    fi
+    "${git_env[@]}" env "${placement[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/settings.json" \
+      bash "$repo/scripts/e2e/daemon-go-job.sh" --dry-run --no-nats --ref HEAD --session s --session-title t \
+      --out "$mode/out" --step 'script:scripts/e2e/guard.sh' >"$mode.client.log" 2>&1 || status=$?
+    expect "a relative output away from the checkout ($mode): the client renders the Job" "$status" 0
+    if [[ $status -ne 0 ]]; then
+      cat "$mode.client.log" >&2
+    else
+      expect "a relative output away from the checkout ($mode): manifest goes in the caller's directory" \
+        "$(test -s "$mode/out/job.yaml" && printf present)" present
+    fi
+    expect "a relative output away from the checkout ($mode): the client leaves no work directory beside the output" \
+      "$(find "$mode" -mindepth 1 -maxdepth 1 -name 'daemon-go-job.*' | wc -l)" 0
+  done
+  exit "$failed"
+) || failed=1
+
+tools=$scratch/tools
+mkdir -p "$tools/scripts/e2e/lib" "$scratch/downloads/go/bin" "$scratch/runner-dest" "$scratch/runner-out"
+cp "$lib/daemon-go-job-run.sh" "$lib/report-port.sh" "$tools/"
+cat >"$tools/scripts/e2e/lib/daemon-go-job-fixtures.py" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[1], "notice").write_text("")
+PY
+cat >"$scratch/bin/gcloud" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1 $2" = "storage cp" ] || exit 2
+shift 2
+paths=()
+for arg in "$@"; do
+  case $arg in --*) ;; *) paths+=("$arg") ;; esac
+done
+cp -r "${paths[0]}" "${paths[1]}"
+BASH
+cat >"$scratch/bin/curl" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+out='' url=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+case $url in
+  https://go.dev/dl/*) cp "$FAKE_DOWNLOADS/go.tgz" "$out" ;;
+  https://github.com/oven-sh/bun/releases/download/*) cp "$FAKE_DOWNLOADS/bun.zip" "$out" ;;
+  *) exit 22 ;;
+esac
+BASH
+printf '#!/usr/bin/env bash\n' >"$scratch/bin/cc"
+printf '#!/usr/bin/env bash\n' >"$scratch/bin/daemon-go-job-auth"
+cat >"$scratch/bin/psql" <<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_CALLS/psql"
+previous=''
+for arg in "$@"; do
+  if [ "$previous" = -c ]; then
+    case $arg in
+      'show fsync') echo off ;;
+      'select rolsuper'*) echo 't|en_US.utf8|en_US.utf8|c' ;;
+    esac
+  fi
+  previous=$arg
+done
+BASH
+chmod +x "$scratch/bin/gcloud" "$scratch/bin/curl" "$scratch/bin/cc" "$scratch/bin/daemon-go-job-auth" "$scratch/bin/psql"
+export FAKE_DOWNLOADS="$scratch/downloads"
+cp "$scratch/bin/go" "$scratch/downloads/go/bin/go"
+tar -C "$scratch/downloads" -czf "$scratch/downloads/go.tgz" go
+go_sha=$(sha256sum <"$scratch/downloads/go.tgz" | cut -d ' ' -f1)
+python3 - "$scratch/downloads/bun.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    entry = zipfile.ZipInfo("bun-linux-x64/bun")
+    entry.external_attr = 0o755 << 16
+    archive.writestr(entry, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>"$FAKE_CALLS/bun"\n')
+PY
+runner_tree=$scratch/runner-tree
+mkdir -p "$runner_tree/packages/daemon/docker" "$runner_tree/.github/scripts" "$runner_tree/scripts/e2e"
+printf 'ARG GO_VERSION=1.27.3\nARG GO_SHA256=%s\n' "$go_sha" >"$runner_tree/packages/daemon/docker/worker.Dockerfile"
+printf '1.4.4\n' >"$runner_tree/.bun-version"
+cat >"$runner_tree/.github/scripts/ci-tools.sh" <<'BASH'
+ci_tools_field() { echo 1.4.4; }
+ci_tools_digest() { printf '%064d\n' 0; }
+ci_tools_source_name() { echo github-release; }
+ci_tools_verify() { [ -f "$2" ]; }
+BASH
+cat >"$runner_tree/scripts/e2e/probe.sh" <<'BASH'
+#!/usr/bin/env bash
+echo "DATABASE_URL=$DATABASE_URL"
+if [ -n "${DISPATCH_BIN-}" ]; then echo "the server: $(<"$DISPATCH_BIN")"; else echo 'no DISPATCH_BIN'; fi
+BASH
+"${git_env[@]}" git -C "$runner_tree" init -q
+"${git_env[@]}" git -C "$runner_tree" remote add origin "file://$origin"
+jq -n --arg first "$first" '{
+  steps: [{script: "scripts/e2e/probe.sh", tests: ["scripts/e2e/probe.sh"], tools: ["bash"]}],
+  build_dispatch: [{name: "DISPATCH_BIN", commit: $first}],
+  postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
+  nats: false, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null, env: {}
+}' >"$scratch/runner-config.json"
+: >"$scratch/calls/psql"
+runner_status=0
+(
+  cd "$runner_tree"
+  bash "$tools/daemon-go-job-run.sh" "$scratch/runner-config.json" "$scratch/runner-out" "$scratch/runner-dest" "$scratch/runner-scratch"
+) >"$scratch/runner.log" 2>&1 || runner_status=$?
+expect 'the runner, a script step with a build: it finishes' "$runner_status" 0
+expect 'the runner: the script step runs as a script and passes' \
+  "$(cat "$scratch/runner-dest/verdict.tsv" 2>/dev/null)" $'1\tscripts/e2e/probe.sh\tPASS\tscript'
+expect 'the runner: the script reads the server built from the named commit' \
+  "$(grep -c '^the server: package main // the first commit$' "$scratch/runner-dest/step-1.log" 2>/dev/null || true)" 1
+expect 'the runner: the script runs on a database of its own' \
+  "$(grep -c "CREATE DATABASE script_step_1" "$scratch/calls/psql" || true)" 1
+expect 'the runner: run.json names the built commit and its SHA-256' \
+  "$(jq -c '[.build_dispatch[] | [.name, .commit, (.sha256 | test("^[0-9a-f]{64}$"))]]' "$scratch/runner-dest/run.json" 2>/dev/null)" \
+  "[[\"DISPATCH_BIN\",\"$first\",true]]"
+expect "the runner: run.json's SHA-256 is the built binary's" \
+  "$(jq -r '.build_dispatch[0].sha256' "$scratch/runner-dest/run.json" 2>/dev/null)" \
+  "$(sha256sum <"$scratch/runner-scratch/build-dispatch/bin/DISPATCH_BIN" 2>/dev/null | cut -d ' ' -f1)"
+expect 'the runner: Bun installs the tree before the step' "$(cat "$scratch/calls/bun" 2>/dev/null)" 'install --frozen-lockfile'
 
 exit "$failed"

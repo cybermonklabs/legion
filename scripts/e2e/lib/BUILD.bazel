@@ -83,6 +83,7 @@ tool_harness_test(
     data = [
         "daemon-go-job-bazel.py",
         "daemon-go-job-run.sh",
+        "report-port.sh",
         "//scripts:e2e/daemon-go-job.sh",
         "//scripts:e2e/daemon-go-job.yaml",
     ],

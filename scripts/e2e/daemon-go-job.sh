@@ -60,6 +60,7 @@ done
 here=$(cd "$(dirname "$0")" && pwd)
 image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-job.yaml")}
 [ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step are required'
+out=$(realpath -ms -- "$out")
 [[ $image =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || refuse '--image must be a digest'
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse '--deadline must be seconds'
 [[ $wait_slack =~ ^(0|[1-9][0-9]*)$ ]] || refuse 'LEGION_DAEMON_GO_JOB_WAIT_SLACK must be nonnegative decimal seconds without leading zeroes'
@@ -101,7 +102,7 @@ daemon_go_tools_tar() {
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
-work_root=${TMPDIR:-$(dirname -- "$out")}
+work_root=$(realpath -ms -- "${TMPDIR:-$(dirname -- "$out")}")
 mkdir -p "$work_root"
 work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
