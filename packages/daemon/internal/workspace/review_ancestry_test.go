@@ -699,6 +699,12 @@ func TestReviewPreparationStopsWhenItReachesTheRecordedBase(t *testing.T) {
 	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
 		t.Fatalf("prepare review with a verified path to the base and an unrelated hole: %v", err)
 	}
+	for _, pair := range [][2]string{{base, head}, {head, base}} {
+		diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, pair[0], pair[1], "")
+		if err != nil || diff.From != base {
+			t.Errorf("review diff for %s and %s uses base %q, error %v, want %s", pair[0], pair[1], diff.From, err, base)
+		}
+	}
 }
 
 func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.T) {
