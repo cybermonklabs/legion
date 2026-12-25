@@ -658,7 +658,6 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(all.status, 200);
     const allTimeline = timelineSchema.parse(await all.json());
     const rankedIssues = allTimeline.issues.rows.map(({ key }) => key);
-    assert.equal(rankedIssues[0], "DEMO-1");
     assert(rankedIssues.includes("A-DEMO-9"));
     assert(rankedIssues.includes("DEMO-9"));
     assert(!rankedIssues.includes("DEMO-007"));

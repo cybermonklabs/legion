@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { workTimeParts } from "../../../shared/timeline";
 import { belongingPeriods } from "../../model/session-spans";
 import { workHourMs as H, type Work, workWithin } from "../../model/work-sums";
 
@@ -227,4 +228,83 @@ export function targetWork(
       compare(a.state, b.state) ||
       compare(a.classifier ?? "", b.classifier ?? "")
   );
+}
+
+/** Rolling windows whose ranking is stored at publish, in hours: the last day and 7 days. */
+export const rankedWindowHours = [24, 168] as const;
+
+/** Active effort (model and tools) of each row key in `work`, in whole milliseconds. */
+export function effortByKey(work: readonly Work[]): Map<string, number> {
+  const byKey = new Map<string, Work[]>();
+  for (const row of work) {
+    const entries = byKey.get(row.rowKey);
+    if (entries) entries.push(row);
+    else byKey.set(row.rowKey, [row]);
+  }
+  return new Map(
+    [...byKey].map(([key, entries]) => [key, Math.round(workTimeParts(entries)?.work ?? 0)])
+  );
+}
+
+/**
+ * Stores each issue's and experiment's active effort in each rolling window that ends at `to`,
+ * clipped to the generation's start as a rolling selection is, and stamped with the generation,
+ * after `publishTargetWork` stamped the target sums.
+ */
+export function publishTargetRanks(db: Database, generation: string, start: number, to: number) {
+  db.run("DELETE FROM timeline_target_ranks");
+  db.run("DELETE FROM timeline_rank_windows");
+  const insert = db.query("INSERT INTO timeline_target_ranks VALUES (?, ?, ?, ?, ?)");
+  const windows = new Set(
+    rankedWindowHours.map((hours) => Math.max(start, to - hours * 3_600_000))
+  );
+  for (const from of windows) {
+    for (const kind of ["issue", "experiment"] as const) {
+      const targets = db
+        .query<{ target: string }, [string]>(
+          "SELECT DISTINCT target FROM timeline_ties WHERE kind = ?"
+        )
+        .all(kind)
+        .map(({ target }) => target);
+      const work = targetWork(db, generation, kind, targets, from, to) ?? [];
+      for (const [target, ms] of effortByKey(work))
+        if (ms > 0) insert.run(from, to, kind, target, ms);
+    }
+    db.run("INSERT INTO timeline_rank_windows VALUES (?, ?, ?)", [from, to, generation]);
+  }
+}
+
+/**
+ * The stored effort of `targets` in [from, to), zero for a target with none, or undefined when
+ * no ranking of this generation covers exactly that window.
+ */
+export function storedEffort(
+  db: Database,
+  generation: string,
+  kind: "issue" | "experiment",
+  targets: readonly string[],
+  from: number,
+  to: number
+): Map<string, number> | undefined {
+  const tables = db
+    .query<{ n: number }, []>(
+      "SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = 'timeline_rank_windows'"
+    )
+    .get();
+  if (!tables?.n) return undefined;
+  const covered = db
+    .query<{ n: number }, [number, number, string]>(
+      "SELECT count(*) AS n FROM timeline_rank_windows WHERE from_at = ? AND to_at = ? AND generation_id = ?"
+    )
+    .get(from, to, generation);
+  if (!covered?.n) return undefined;
+  const effort = new Map(targets.map((target) => [target, 0]));
+  for (const { target, work_ms } of db
+    .query<{ target: string; work_ms: number }, [number, number, string, string]>(
+      `SELECT target, work_ms FROM timeline_target_ranks
+      WHERE from_at = ? AND to_at = ? AND kind = ? AND target IN (SELECT value FROM json_each(?))`
+    )
+    .all(from, to, kind, JSON.stringify(targets)))
+    effort.set(target, work_ms);
+  return effort;
 }

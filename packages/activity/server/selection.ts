@@ -3,7 +3,7 @@ import type { Receipt, Scope, Selection } from "../shared/contract";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
-import type { ReadModel, SurfacePreparation } from "./model";
+import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
 import { belongingPeriods } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
@@ -55,10 +55,32 @@ const uncountedWork = [
 type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
 
 /**
+ * A host is idle when its newest record and its import time are both this much older than the
+ * window's end: its imports run and find nothing newer. The store keeps no record of an import
+ * that loaded nothing, so this is inferred. A host whose import time is recent still imports,
+ * even if none of its new records is linked to an issue, so it is not idle. The margin is larger
+ * than the lag between a file's newest record and its import on a busy host.
+ */
+export const idleHostMs = 12 * 60 * 60_000;
+
+const utc = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+/** The sentence that lists an idle host apart, its newest record at `newest`. */
+export function idleHostDetail(newest: number) {
+  return `No new records since ${utc.format(newest)} UTC; this host's imports find nothing newer, so its time is not in "measured through".`;
+}
+
+/**
  * Reads transcript and interval receipts for every host of the receipt's member sessions, and
  * counts the members whose work is not counted. `members.sql` selects the sessions that belong
  * to the selection in the window as `host, session_id` rows and may begin with WITH. The window
- * binds `$from` and `$to`.
+ * binds `$from` and `$to`. A transcript receipt of an idle host says so (`idleHostMs`).
  */
 export function readHostCoverage(
   db: Database,
@@ -66,7 +88,7 @@ export function readHostCoverage(
   members: { sql: string; bindings: Bindings }
 ): Coverage[] {
   return db
-    .query<CoverageRow & UncountedWork & { known: number }, Bindings>(`
+    .query<CoverageRow & UncountedWork & { known: number; newest: number | null }, Bindings>(`
     WITH member_hosts AS MATERIALIZED (
       SELECT DISTINCT m.host, u.session_id FROM (${members.sql}) m
       LEFT JOIN uncounted_work u USING (host, session_id)
@@ -86,7 +108,11 @@ export function readHostCoverage(
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
       coalesce(u.recovery_unavailable, 0) AS recovery_unavailable,
-      s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known
+      s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known,
+      -- Only a host whose import is older than idleHostMs before the window's end can be idle,
+      -- so only such a host's records are read for its newest one.
+      CASE WHEN s.source = 'transcripts' AND c.complete_through < $to - ${idleHostMs}
+        THEN (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = h.host) END AS newest
     FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
     LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
     LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
@@ -94,8 +120,22 @@ export function readHostCoverage(
     ORDER BY s.source, h.host
   `)
     .all({ ...members.bindings, from: window.from, to: window.to })
-    .map(({ waiting, refused, unmeasured, recovery_unavailable, known, ...row }) => {
+    .map(({ waiting, refused, unmeasured, recovery_unavailable, known, newest, ...row }) => {
       const coverage = coverageAt(row, window.to);
+      if (
+        row.source === "transcripts" &&
+        newest !== null &&
+        row.complete_through !== null &&
+        newest < window.to - idleHostMs &&
+        row.complete_through < window.to - idleHostMs
+      )
+        return {
+          ...coverage,
+          detail: [
+            idleHostDetail(newest),
+            ...(coverage.detail === null ? [] : [coverage.detail]),
+          ].join(" "),
+        };
       const counts: UncountedWork = { waiting, refused, unmeasured, recovery_unavailable };
       const named =
         known === 1
@@ -186,6 +226,40 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
   };
 }
 
+/**
+ * Keeps a project's "stage marks" note only in a selection that can hold that project's issues:
+ * that project, an issue scope with an issue of it, or all projects. (Experiment scopes show no
+ * such note.) The note's project is its `stage_marks_missing` row whose note start
+ * (`stageMarksMissingStart`) begins the note, so the note is never parsed. A note that matches no
+ * row is kept, so an unexpected note is shown rather than hidden. Without a note, nothing more
+ * is read; a read model older than that table has no such note.
+ */
+function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): CoverageRow[] {
+  if (
+    (scope.kind !== "project" && scope.kind !== "roots") ||
+    !rows.some(({ source }) => source === "stage marks")
+  )
+    return rows;
+  const missing = db
+    .query<{ project: string; since: number }, []>("SELECT project, since FROM stage_marks_missing")
+    .all()
+    .map(({ project, since }) => ({ project, start: stageMarksMissingStart(project, since) }));
+  // The projects of the selection's issues: the scope's own project, or its roots and their
+  // descendants.
+  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" });
+  const held = new Set(
+    db
+      .query<{ project: string }, Bindings>(`SELECT DISTINCT project FROM issues WHERE ${sql}`)
+      .all(bindings)
+      .map(({ project }) => project)
+  );
+  return rows.filter(({ source, detail }) => {
+    if (source !== "stage marks" || detail === null) return true;
+    const note = missing.find(({ start }) => detail.startsWith(start));
+    return note === undefined || held.has(note.project);
+  });
+}
+
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
@@ -257,7 +331,7 @@ function resolveSelection(
       `The read model covers ${iso(generation.from)} to ${iso(generation.to)}.`
     );
   }
-  const coverage = model.db
+  const rows = model.db
     .query<CoverageRow, [number]>(`
     SELECT *, NULL AS versions FROM coverage
     WHERE CASE
@@ -268,8 +342,8 @@ function resolveSelection(
     END
     ORDER BY source, host
   `)
-    .all(scope.kind === "experiments" ? 1 : 0)
-    .map((row) => coverageAt(row, to));
+    .all(scope.kind === "experiments" ? 1 : 0);
+  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => coverageAt(row, to));
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({
