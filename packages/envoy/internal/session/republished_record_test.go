@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -372,7 +373,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())), bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())))
 	now := clocktest.New(time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC))
 	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	other := openBindingRegistry(t, client, WithSessionClock(now.Now))
