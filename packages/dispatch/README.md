@@ -28,9 +28,9 @@ While a reading view hides the list, a pointer left over the old list row does n
 Expanded earlier replies in the Inbox show their text before they need to read reference previews.
 As replies come into view, their reference reads share requests; resolving a link does not replace unchanged tables.
 
-The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
-Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
-conversation and the Activity tab holds the issue's whole event history. The Spec document
+The desktop shell has a sidebar, issue content, and review margin. Conversation lists one card per
+conversation, Threads lets you browse and open individual threads, and Activity holds the issue's
+whole event history. The Spec document
 renders and edits through `@legion/proof-editor`, with Yjs presence and margin-linked marks. The
 margin holds Comments and Pinned. Each issue-owned anchored comment thread is one card with flat
 replies, inline reply and author-edit controls, mark-aligned cross-hover, and resolved history
