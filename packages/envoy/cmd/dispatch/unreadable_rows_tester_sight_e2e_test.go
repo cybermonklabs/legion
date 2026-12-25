@@ -5,12 +5,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +31,10 @@ type unreadableDeclaration struct {
 	method, pattern                  string
 	auth, sight, scope, idKind       string
 	adminsReach, accessAccountsReach bool
+	successor, bodyKind, source      string
+	bodyArms                         []string
+	row, testHook                    bool
+	inventoryErr                     error
 }
 
 var (
@@ -113,6 +119,107 @@ func unreadableDeclarationOf(t *testing.T, route unreadableRoute) unreadableDecl
 	return declaration
 }
 
+func unreadableCheckRouteInventory(actual map[string][]string) error {
+	declarations, err := unreadableReadDeclarations(unreadableRouteSource)
+	if err != nil {
+		return fmt.Errorf("read unreadable-row route declarations: %w", err)
+	}
+	design := []string{
+		"PATCH /api/v1/comments/{id}",
+		"DELETE /api/v1/comments/{id}",
+		"POST /api/v1/comments/{id}/resolve",
+		"POST /api/v1/comments/{id}/accept",
+		"POST /api/v1/comments/{id}/reject",
+		"POST /api/v1/comments/{id}/reopen",
+		"PATCH /api/v1/messages/{id}",
+		"DELETE /api/v1/messages/{id}",
+		"POST /api/v1/results/{id}/retract",
+		"PATCH /api/v1/asks/{id}",
+		"POST /api/v1/asks/{id}/resolve",
+		"POST /api/v1/asks/{id}/answer",
+		"POST /api/v1/asks/{id}/decline",
+		"PUT /api/v1/asks/{id}/asked-of",
+	}
+	required := map[string][]string{
+		"PUT /api/v2/comments/{id}/body": nil,
+	}
+	for _, name := range design {
+		declaration, ok := declarations[name]
+		if !ok {
+			return fmt.Errorf("Design route %s has no mounted declaration", name)
+		}
+		if declaration.successor == "" {
+			return fmt.Errorf("Design route %s has no supported declared successor: %v", name, declaration.inventoryErr)
+		}
+		required[name] = nil
+		required[declaration.successor] = nil
+	}
+	for name := range required {
+		declaration, ok := declarations[name]
+		if !ok {
+			return fmt.Errorf("required unreadable-row route %s has no mounted declaration", name)
+		}
+		if declaration.inventoryErr != nil {
+			return fmt.Errorf("required unreadable-row route %s at %s: %w", name, declaration.source, declaration.inventoryErr)
+		}
+		if declaration.testHook {
+			return fmt.Errorf("required unreadable-row route %s is a test hook", name)
+		}
+		switch {
+		case name == "POST /api/v1/asks/{id}/resolve":
+			required[name] = []string{"resolved", "retracted"}
+		case strings.HasPrefix(declaration.pattern, "/api/v1/"):
+			required[name] = []string{""}
+		case !declaration.row:
+			return fmt.Errorf("required unreadable-row successor %s is not a mounted routeRow", name)
+		case declaration.bodyKind == "bodyStateUnion":
+			required[name] = declaration.bodyArms
+		case declaration.bodyKind != "bodyJSON":
+			return fmt.Errorf("required unreadable-row route %s has unsupported body kind %q", name, declaration.bodyKind)
+		case name == "PATCH /api/v2/asks/{id}":
+			required[name] = []string{"question", "asked_of"}
+		default:
+			required[name] = []string{""}
+		}
+	}
+	var differences []string
+	for name, arms := range required {
+		selected, ok := actual[name]
+		if !ok {
+			differences = append(differences, "missing required route "+name)
+			continue
+		}
+		if len(selected) == 0 {
+			differences = append(differences, "empty body-arm selection for "+name)
+			continue
+		}
+		distinct := map[string]bool{}
+		for _, arm := range selected {
+			distinct[arm] = true
+		}
+		for _, arm := range arms {
+			if !distinct[arm] {
+				differences = append(differences, fmt.Sprintf("missing body arm %q for %s", arm, name))
+			}
+		}
+		for arm := range distinct {
+			if !slices.Contains(arms, arm) {
+				differences = append(differences, fmt.Sprintf("unexpected body arm %q for %s", arm, name))
+			}
+		}
+	}
+	for name := range actual {
+		if _, ok := required[name]; !ok {
+			differences = append(differences, "unexpected route "+name)
+		}
+	}
+	slices.Sort(differences)
+	if len(differences) > 0 {
+		return errors.New(strings.Join(differences, "\n"))
+	}
+	return nil
+}
+
 func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, error) {
 	files := token.NewFileSet()
 	names, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -153,7 +260,9 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 			if !ok || (typeName.Name != "routeDecl" && typeName.Name != "routeRow") {
 				return true
 			}
-			var declaration unreadableDeclaration
+			declaration := unreadableDeclaration{
+				row: typeName.Name == "routeRow", source: files.Position(literal.Pos()).String(),
+			}
 			onlyV2 := false
 			for _, element := range literal.Elts {
 				field, ok := element.(*ast.KeyValueExpr)
@@ -169,6 +278,16 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 					declaration.method = unreadableHTTPMethod(field.Value)
 				case "Pattern":
 					declaration.pattern = unreadableString(field.Value)
+				case "Successor":
+					var err error
+					declaration.successor, err = unreadableSuccessor(field.Value)
+					declaration.inventoryErr = errors.Join(declaration.inventoryErr, err)
+				case "Body":
+					var err error
+					declaration.bodyKind, declaration.bodyArms, err = unreadableBodyArms(field.Value)
+					declaration.inventoryErr = errors.Join(declaration.inventoryErr, err)
+				case "TestHook":
+					declaration.testHook = unreadableIdent(field.Value) == "true"
 				case "Auth":
 					declaration.auth = unreadableIdent(field.Value)
 				case "Sight":
@@ -176,7 +295,11 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 				case "Scope", "WriteClass":
 					declaration.scope = unreadableIdent(field.Value)
 				case "Versions":
-					onlyV2 = unreadableIdent(field.Value) == "onlyV2"
+					version := unreadableIdent(field.Value)
+					onlyV2 = version == "onlyV2"
+					if version != "onlyV2" {
+						declaration.inventoryErr = errors.Join(declaration.inventoryErr, errors.New("unsupported Versions declaration"))
+					}
 				case "AdminsReach":
 					declaration.adminsReach = unreadableIdent(field.Value) == "true"
 				case "AccessAccountsReach":
@@ -204,12 +327,90 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 			for _, pattern := range patterns {
 				mounted := declaration
 				mounted.pattern = pattern
-				declarations[mounted.method+" "+mounted.pattern] = mounted
+				if declaration.row && strings.HasPrefix(pattern, "/api/v1/") {
+					mounted.successor = declaration.method + " /api/v2" + declaration.pattern
+				}
+				name := mounted.method + " " + mounted.pattern
+				if previous, ok := declarations[name]; ok {
+					mounted.inventoryErr = errors.Join(previous.inventoryErr, mounted.inventoryErr,
+						fmt.Errorf("ambiguous mounted declaration, also declared at %s", previous.source))
+				}
+				declarations[name] = mounted
 			}
 			return false
 		})
 	}
 	return declarations, errors.Join(unparsed...)
+}
+
+func unreadableSuccessor(node ast.Expr) (string, error) {
+	call, ok := node.(*ast.CallExpr)
+	if !ok || unreadableIdent(call.Fun) != "successorIs" || len(call.Args) != 2 || call.Ellipsis.IsValid() {
+		return "", errors.New("unsupported Successor declaration")
+	}
+	method, pattern := unreadableHTTPMethod(call.Args[0]), unreadableString(call.Args[1])
+	switch method {
+	case http.MethodPatch, http.MethodDelete, http.MethodPost, http.MethodPut:
+	default:
+		return "", fmt.Errorf("unsupported successor method %q", method)
+	}
+	if !strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "/api/") || strings.ContainsAny(pattern, "?#") {
+		return "", fmt.Errorf("unsupported successor pattern %q", pattern)
+	}
+	return method + " /api/v2" + pattern, nil
+}
+
+func unreadableBodyArms(node ast.Expr) (string, []string, error) {
+	body, ok := node.(*ast.CompositeLit)
+	if !ok || unreadableIdent(body.Type) != "requestBody" {
+		return "", nil, errors.New("unsupported Body declaration")
+	}
+	var kind string
+	var arms ast.Expr
+	for _, element := range body.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return "", nil, errors.New("unsupported unkeyed Body declaration")
+		}
+		switch unreadableIdent(field.Key) {
+		case "Kind":
+			kind = unreadableIdent(field.Value)
+		case "Arms":
+			arms = field.Value
+		}
+	}
+	switch kind {
+	case "bodyJSON":
+		if arms != nil {
+			return "", nil, errors.New("bodyJSON unexpectedly declares Arms")
+		}
+		return kind, nil, nil
+	case "bodyStateUnion":
+	default:
+		return "", nil, fmt.Errorf("unsupported Body.Kind %q", kind)
+	}
+	union, ok := arms.(*ast.CompositeLit)
+	if !ok {
+		return "", nil, errors.New("Body.Arms is not a literal map")
+	}
+	mapType, ok := union.Type.(*ast.MapType)
+	if !ok || unreadableIdent(mapType.Key) != "string" || len(union.Elts) == 0 {
+		return "", nil, errors.New("Body.Arms is not a nonempty string-keyed map")
+	}
+	names := make([]string, 0, len(union.Elts))
+	for _, element := range union.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return "", nil, errors.New("Body.Arms contains an unsupported entry")
+		}
+		name := unreadableString(field.Key)
+		if name == "" || slices.Contains(names, name) {
+			return "", nil, fmt.Errorf("Body.Arms contains an empty or duplicate arm %q", name)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return kind, names, nil
 }
 
 func unreadableIDKind(node ast.Node) (kind string, found bool) {

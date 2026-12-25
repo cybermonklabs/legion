@@ -55,6 +55,28 @@ func (route unreadableRoute) path(id string) string {
 	return strings.Replace(route.pattern, "{id}", id, 1)
 }
 
+func unreadableTesterInventory(t *testing.T) {
+	t.Helper()
+	actual := map[string][]string{}
+	for _, route := range unreadableRoutes {
+		arm, _ := route.body["state"].(string)
+		switch {
+		case route.pattern == "/api/v1/asks/{id}/resolve":
+			arm, _ = route.body["kind"].(string)
+		case route.method == http.MethodPatch && route.pattern == "/api/v2/asks/{id}":
+			arm = "question"
+			if _, handedOn := route.body["asked_of"]; handedOn {
+				arm = "asked_of"
+			}
+		}
+		name := route.method + " " + route.pattern
+		actual[name] = append(actual[name], arm)
+	}
+	if err := unreadableCheckRouteInventory(actual); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (route unreadableRoute) missingAnswer(caller unreadableCaller) (int, string) {
 	switch {
 	case caller.delegated:
@@ -169,6 +191,8 @@ var unreadableRoutes = []unreadableRoute{
 		body: map[string]any{"asked_of": e2ePerson}, refused: `{"asked_of":7}`},
 	{label: "v1-ask-resolve", method: http.MethodPost, pattern: "/api/v1/asks/{id}/resolve", seed: unreadableAsk,
 		body: map[string]any{"kind": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: `{"kind":7,"reason":7}`},
+	{label: "v1-ask-retract", method: http.MethodPost, pattern: "/api/v1/asks/{id}/resolve", arm: "retracted", seed: unreadableAsk,
+		body: map[string]any{"kind": "retracted", "reason": "The proof withdraws the ask."}, actor: true, refused: `{"kind":7,"reason":7}`},
 	{label: "v2-ask-resolved", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "resolved", seed: unreadableAsk,
 		body: map[string]any{"state": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: unreadableNoState, approve: true},
 	{label: "v2-ask-retracted", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "retracted", seed: unreadableAsk,

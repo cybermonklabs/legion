@@ -132,7 +132,16 @@ live() {
 }
 
 stage="the head's tests"
-live head "$root" "$dispatch_bin" "^(TestUnreadableRowsLive|$tester)\$" TestUnreadableRowsLive "$tester"
+live head "$root" "$dispatch_bin" "^(TestUnreadableRowsLive|$tester)\$" \
+  TestUnreadableRowsLive "$tester" \
+  TestUnreadableRowsLive/conversation-rule \
+  TestUnreadableRowsLive/hidden-rows \
+  TestUnreadableRowsLive/admitted-rows \
+  TestUnreadableRowsLive/readable-rows \
+  TestUnreadableRowsLive/v1-index \
+  TestUnreadableRowsLive/delegated-resolutions \
+  TestUnreadableRowsLive/restricted-retractions \
+  TestUnreadableRowsLive/conversation-retractions
 
 readers_run="^$tester\$/^($(IFS='|'; echo "${readers[*]}"))\$"
 stage='the readers at the head'

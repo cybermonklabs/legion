@@ -17,14 +17,20 @@ An issue of SRV holds a comment, an issue message, a question and an approval re
 Rows of no project: two conversations, each a direct message SRV's owner sends a session and a comment and a question of that session on a file of its own conversation, one of a session that no proved write ties to anybody and one of a session whose credential names SRV alone and acts for SRV's owner, which uploads its file on that credential; a thread between SRV's owner and another person; and a message whose parties are absent.
 No route writes a comment or an ask on a conversation's file, a message between two people or one whose node names no party, so the test writes those in the database as an older build left them.
 
-Its `conversation-rule` subtest runs first: the head's capability route, which writes nothing, must judge the browser's, the personal token's and the restricted member's edit of each conversation row as it judges the edit of an id that no row holds, at-call `TARGET_NOT_READABLE`.
-It also records how the head's conversation rule judges each of those callers for the message whose parties are absent.
+Before it starts a server, the test holds its route list to the route declarations in `packages/envoy/internal/dispatch/api`: the `/api/v1` routes of the rule, each one's declared `/api/v2` successor, PUT `/api/v2/comments/{id}/body`, and each state and body form those routes take.
+A route, a state or a body form that the list lacks, or holds beyond them, fails it.
+
+Its `conversation-rule` subtest runs first.
+It asks the head's read check with each caller's own credential, through a test hook that a third process of the head's build serves on the head's database, since the two servers that answer the pairs run without test hooks.
+The read check must refuse every caller each row of both conversations, and must admit a row of the readable issue to exactly the callers the test sends a readable row.
+It also records whether the read check admits each caller to the thread between two people and to the message whose parties are absent.
 If it fails, no other subtest runs.
 
 Its `hidden-rows` subtest sends each route to the head as each caller, once for an id that no row holds and once for each row of the route's kind that the caller may not read, each naming its row by its full id.
-The routes are PATCH and DELETE `/api/v1/comments/{id}`, its resolve, accept, reject and reopen, PATCH and DELETE `/api/v1/messages/{id}`, POST `/api/v1/results/{id}/retract`, PATCH `/api/v1/asks/{id}`, its resolve, answer and decline, PUT `/api/v1/asks/{id}/asked-of`, and the `/api/v2` routes that share their workers: PATCH and DELETE `/api/v2/comments/{id}`, PUT `/api/v2/comments/{id}/body`, each state of PUT `/api/v2/comments/{id}/state`, PATCH and DELETE `/api/v2/messages/{id}`, PUT `/api/v2/results/{id}/state`, PATCH `/api/v2/asks/{id}` with a question and with `asked_of`, and each state of PUT `/api/v2/asks/{id}/state`.
+The routes are PATCH and DELETE `/api/v1/comments/{id}`, its resolve, accept, reject and reopen, PATCH and DELETE `/api/v1/messages/{id}`, POST `/api/v1/results/{id}/retract`, PATCH `/api/v1/asks/{id}`, its resolve with each of its two kinds, answer and decline, PUT `/api/v1/asks/{id}/asked-of`, and the `/api/v2` routes that share their workers: PATCH and DELETE `/api/v2/comments/{id}`, PUT `/api/v2/comments/{id}/body`, each state of PUT `/api/v2/comments/{id}/state`, PATCH and DELETE `/api/v2/messages/{id}`, PUT `/api/v2/results/{id}/state`, PATCH `/api/v2/asks/{id}` with a question and with `asked_of`, and each state of PUT `/api/v2/asks/{id}/state`.
 Each ask route sends the question and the approval request apart.
-The approve-only token is sent POST `/api/v1/asks/{id}/answer` and PUT `/api/v2/asks/{id}/state` answered alone, each with an `Idempotency-Key`.
+The approve-only token is sent POST `/api/v1/asks/{id}/answer` and each state of PUT `/api/v2/asks/{id}/state` alone, each with an `Idempotency-Key`.
+Any state but `answered` answers it 403 APPROVE_ONLY_TOKEN, whatever its id names.
 Every caller is sent SRV's rows and both conversations' rows; the restricted member's tokens are sent PUB's rows too; the restricted member's tokens, the token held to SRV and the delegation are sent the thread between two people; and each caller is sent the message whose parties are absent where the head's rule refuses it.
 The two tokens held to a project and the delegation send each pair a second time with a body the route's decoder refuses.
 Each pair must answer one status, code and body, with the request's own id written `{id}` in the body.
@@ -33,13 +39,27 @@ On `/api/v1` the answer with the route's own body must also be the base's answer
 A `/api/v1` route that needs the person scope refuses a token held to a project 403 OAUTH_SCOPE_REQUIRED before the project check, whatever its id names.
 A failed pair names the route, its version, the caller, the body and both answers, and says so where the answer names the row's author or the ask's kind.
 
-Its `admitted-rows` subtest sends each message route as the browser and the personal token, whose person is a full member and no party, to the thread between two people, and to the message whose parties are absent where the head's rule admits it, at both builds.
-The head must answer the base's status, a refusal's code and, on `/api/v1`, a refusal's body: today's 403 NOT_AUTHOR.
+Its `admitted-rows` subtest sends each message route to both builds as each caller the head's read check admits to the thread between two people or to the message whose parties are absent.
+The head must answer the base's status, a refusal's code and, on `/api/v1`, a refusal's body: today's 403 NOT_AUTHOR for the browser and the personal token, whose person is a full member and no party, and 403 PROJECT_SCOPE for the token held to SRV, which names no project the thread belongs to.
 
-Its `readable-rows` subtest sends each route to both builds as the browser, the personal token, the token held to SRV and, on its two routes, the approve-only token, each time for a PUB row made for that request alone on each, so no request meets a row an earlier one changed.
+Its `readable-rows` subtest sends each route to both builds as the browser, the personal token, the token held to SRV and the delegation, and on the two ask routes as the approve-only token, each time for a PUB row made for that request alone on each, so no request meets a row an earlier one changed.
 The head must answer the base's status, a refusal's code and, on `/api/v1`, a refusal's body.
 
 Its `v1-index` subtest holds the head's `GET /api/v1` to the base's bytes.
+
+Its `delegated-resolutions` subtest gives the person access to SRV, then resolves a new comment of SRV as the delegation, on POST `/api/v1/comments/{id}/resolve` and on PUT `/api/v2/comments/{id}/state` with `resolved`.
+Both builds must answer 200 and store the comment resolved: these are the only two writes of this route list whose delegated bodies the policy admits.
+
+Its `restricted-retractions` subtest gives the restricted member access to PUB, then sends POST `/api/v1/asks/{id}/resolve` with `kind: retracted` for a fresh question and approval request as the restricted member's project-scoped token, on both builds, and removes both grants at the end.
+
+Its `conversation-retractions` subtest compares v1 `kind: retracted` answers on a person-scoped session's conversation-file ask and block ask, first as a full member and then as a restricted member who is a participant.
+The ordinary ask is open; the block ask retains the resolved state of the legacy fixture.
+The read check must admit the actual credential.
+Both builds must give the same status, refusal code and v1 refusal body.
+An equal `500 INTERNAL` proves only that the response is preserved, not that the mutation succeeded.
+
+Each of `hidden-rows`, `admitted-rows`, `readable-rows`, `delegated-resolutions`, `restricted-retractions` and `conversation-retractions` lists its cases before it sends a request, and fails when a listed case was not compared, was compared twice, or was not listed.
+Each compared case prints one `unreadable-native-terminal` line with the case's name and both answers.
 A setting the test reads that is missing fails it, never skips it.
 
 `TestUnreadableRowsLiveTester` holds the same rule on the head's Dispatch alone, for more callers and more rows.
@@ -65,7 +85,7 @@ It needs Go, Python 3, libpq, Git and tar.
 
 It never runs on push or on a pull request and is not a required check.
 
-A pass prints `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
+A pass prints `--- PASS: TestUnreadableRowsLive` with its eight named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows`, `v1-index`, `delegated-resolutions`, `restricted-retractions` and `conversation-retractions`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
 Its last line is `dispatch unreadable rows e2e: PASS in <n>s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the merge base's`.
 A failing local run names the failing step and prints the directory that holds its logs and its answer files.
 

@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"regexp"
@@ -112,6 +113,47 @@ const (
 	unreadableKeyNever
 	unreadableKeyKept
 )
+
+type unreadableCaseID struct {
+	method, pattern, arm string
+	caller, relationship string
+	rowKind, bodyForm    string
+	idForm, comparison   string
+	keyMode              unreadableKeyMode
+}
+
+func (id unreadableCaseID) String() string {
+	return fmt.Sprintf("method=%q path=%q arm=%q caller=%q relationship=%q row=%q body=%q id=%q key=%d comparison=%q",
+		id.method, id.pattern, id.arm, id.caller, id.relationship, id.rowKind, id.bodyForm, id.idForm, id.keyMode, id.comparison)
+}
+
+func unreadableCasesComplete(required []unreadableCaseID, observed map[unreadableCaseID]int) error {
+	if len(required) == 0 {
+		return fmt.Errorf("unreadable rows: no required cases")
+	}
+	expected := make(map[unreadableCaseID]struct{}, len(required))
+	for _, id := range required {
+		if _, duplicate := expected[id]; duplicate {
+			return fmt.Errorf("unreadable rows: duplicate required case %s", id)
+		}
+		expected[id] = struct{}{}
+	}
+	for _, id := range required {
+		count := observed[id]
+		if count <= 0 {
+			return fmt.Errorf("unreadable rows: required case %s has no terminal observation (count %d)", id, count)
+		}
+		if count > 1 {
+			return fmt.Errorf("unreadable rows: duplicate terminal observations for case %s (count %d, want 1)", id, count)
+		}
+	}
+	for id, count := range observed {
+		if _, required := expected[id]; !required {
+			return fmt.Errorf("unreadable rows: unexpected observed case %s (terminal count %d)", id, count)
+		}
+	}
+	return nil
+}
 
 func (p *unreadableProof) pair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) {
 	t.Helper()

@@ -109,6 +109,7 @@ func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, sett
 }
 
 func TestUnreadableRowsLiveTester(t *testing.T) {
+	unreadableTesterInventory(t)
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
@@ -245,7 +246,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 						missing := proof.write(t, route, caller, unreadableMissingID, row.etag, key+"-missing")
 						unseen := proof.write(t, route, caller, row.id, row.etag, key+"-row")
 						requireUnreadablePair(t, route, caller, "a valid body", missing, unseen, row.id)
-						if !caller.scoped && !caller.delegated {
+						if !caller.scoped && !caller.delegated || route.label == "v1-ask-retract" {
 							continue
 						}
 						missing = proof.writeBody(t, route, caller, unreadableMissingID, row.etag, key+"-refused-missing", route.refused)
