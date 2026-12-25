@@ -176,10 +176,16 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 		if err := s.checkChargedStore(ctx, subject); err != nil {
 			return err
 		}
+		if !staged {
+			err = s.hooks.conditional(ctx, fencedKind(key), subject, headRevision)
+		}
 		if staged {
 			_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindStagedPart, func(ctx context.Context, expected uint64) (uint64, error) {
 				s.hooks.bucketWrites(ctx, subject)
 				if err := s.beforeBucketSend(ctx, subject, false); err != nil {
+					return 0, err
+				}
+				if err := s.hooks.conditional(ctx, kindStagedPart, subject, expected); err != nil {
 					return 0, err
 				}
 				write := bus.SubjectWrite{Subject: subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: value}
@@ -188,7 +194,7 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 					return err
 				})
 			})
-		} else {
+		} else if err == nil {
 			s.hooks.bucketWrites(ctx, subject)
 			if err = s.beforeBucketSend(ctx, subject, false); err == nil {
 				err = s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context) error {
@@ -239,7 +245,9 @@ func (s *Service) storeAgain(ctx context.Context, conn *bus.Client, sid, cid, ke
 		s.hooks.bucketWrites(ctx, subject)
 		if err = s.beforeBucketSend(ctx, subject, false); err == nil {
 			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-			_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, data, headKey, headRevision)
+			if err = s.hooks.conditional(attempt, fencedKind(key), subject, headRevision); err == nil {
+				_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, data, headKey, headRevision)
+			}
 			cancel()
 		}
 		unlock()
@@ -343,6 +351,12 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 		}
 		for _, msg := range batch {
 			s.hooks.bucketWrites(ctx, msg.Subject)
+		}
+		if refused := s.fencedBatchRefused(ctx, batch, keys[0].subject, headRevision); refused != nil {
+			if errors.Is(refused, bus.ErrBatchConflict) || errors.Is(refused, bus.ErrBatchBusy) {
+				continue
+			}
+			return s.fullBucket(fmt.Errorf("store the text of %s with its index keys: %w", topic, refused))
 		}
 		if err := s.beforeBucketSend(ctx, batch[0].Subject, true); err != nil {
 			if errors.Is(err, bus.ErrBatchBusy) || errors.Is(err, bus.ErrSubjectInFlight) {

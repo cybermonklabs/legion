@@ -117,11 +117,7 @@ func (s *Service) writeContextBudget(ctx context.Context, conn *bus.Client, subj
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
-		writeKind := kind
-		if expected == 0 {
-			writeKind = kindBudgetFirst
-		}
-		if err := s.hooks.conditional(attempt, writeKind, subject, expected); err != nil {
+		if err := s.hooks.conditional(attempt, writeKindAt(revision, kindBudgetFirst, kind), subject, expected); err != nil {
 			return 0, s.budgetWriteRefusal(subject, err)
 		}
 		if err := attempt.Err(); err != nil {
