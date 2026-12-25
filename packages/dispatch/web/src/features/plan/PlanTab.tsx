@@ -2,8 +2,8 @@ import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock } from "../../api/types";
+import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
+import type { Artifact, ArtifactBlock, ReferenceTarget } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -11,39 +11,56 @@ import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
+import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
+import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 
-/** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that
- *  carries none and for a value the server would refuse, which no stored block holds. A pointer
- *  value is text; only a `minutes` attribute's value is a number. */
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
   return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
 }
 
-/** A block a pointer names, drawn as its own words once the graph answers them and as the
- *  reference's short form until then; a pointer that names nothing shows as the text it is. The
- *  words are the label every link to a reference shows (`useReferenceLabel`), so an empty block
- *  never draws an empty link. A pointer is the block's address. Every block here is a
- *  document's - the task's own, and what its pointers name, which is never a block of a comment
- *  or a message (`parseBlockPointerValue`) - so no link here prints a post. */
-function BlockLink({ reference }: { reference: string }): ReactNode {
+function BlockLink({
+  reference,
+  target,
+}: {
+  reference: string;
+  target: ReferenceTarget | undefined;
+}): ReactNode {
   const route = parseNodeReference(reference);
-  const { text } = useReferenceLabel(route, useReferenceTarget(route, { text: false }), true);
+  const pinned = route !== undefined && "block" in route && route.block?.pin !== undefined;
+  const present = target?.gone ? undefined : target;
+  const headline = useReferenceHeadline(
+    route,
+    pinned ? target?.pin?.text_tree : present?.text_tree,
+    pinned ? target?.pin?.text : present?.name
+  );
+  const { text } = useReferenceLabel(
+    route,
+    {
+      cited: undefined,
+      deleted: postDeletion(target),
+      edited: target?.edited_at ?? null,
+      missing: target?.gone ?? false,
+      refused: false,
+      title: headline?.text,
+    },
+    true
+  );
   return <ReferenceLink label={text} reference={reference} />;
 }
 
-/** One side of a task's pointers: the requirements it serves, or the tasks it needs. */
 function Pointers({
   label,
   references,
+  targets,
   testId,
 }: {
   label: string;
   references: readonly string[];
+  targets: ReadonlyMap<string, ReferenceTarget>;
   testId: string;
 }): ReactNode {
   return (
@@ -52,27 +69,36 @@ function Pointers({
       {references.length === 0 ? (
         <span className={`text-sm ${textMutedOnSurface}`}>none</span>
       ) : (
-        references.map((reference) => <BlockLink key={reference} reference={reference} />)
+        references.map((reference) => (
+          <BlockLink key={reference} reference={reference} target={targets.get(reference)} />
+        ))
       )}
     </div>
   );
 }
 
-/** One task of the plan: its own link, what it serves, what it needs, and what points at it. */
-function Task({ task }: { task: PlanTask }): ReactNode {
+function Task({
+  task,
+  targets,
+}: {
+  task: PlanTask;
+  targets: ReadonlyMap<string, ReferenceTarget>;
+}): ReactNode {
   return (
     <li className={`space-y-2 rounded-lg p-3 ${card}`} data-testid="plan-task">
-      <BlockLink reference={task.reference} />
-      <Pointers label="Serves" references={task.serves} testId="plan-task-serves" />
-      <Pointers label="Needs" references={task.needs} testId="plan-task-needs" />
+      <BlockLink reference={task.reference} target={targets.get(task.reference)} />
+      <Pointers
+        label="Serves"
+        references={task.serves}
+        targets={targets}
+        testId="plan-task-serves"
+      />
+      <Pointers label="Needs" references={task.needs} targets={targets} testId="plan-task-needs" />
       <BlockReferences reference={task.reference} />
     </li>
   );
 }
 
-/** One `plan_task` of the plan as the list draws it: its reference and its two pointer sets,
- *  each parsed once per read of the blocks rather than on every render of the tab, which stays
- *  mounted and re-renders on every live event of the issue. */
 interface PlanTask {
   readonly id: string;
   readonly reference: string;
@@ -81,8 +107,6 @@ interface PlanTask {
 }
 
 function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean }): ReactNode {
-  // The same key the document's own block read uses, so a tab opened after the document is
-  // already answered.
   const blocks = useQuery(artifactBlocksQuery(artifact.id));
   const data = blocks.data;
   const tasks = useMemo<readonly PlanTask[]>(() => {
@@ -106,6 +130,16 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
             ];
       });
   }, [artifact, data]);
+  const names = useMemo(() => {
+    const refs: string[] = [];
+    for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
+    return referenceTargetsQuery(refs);
+  }, [tasks]);
+  const named = useQuery({ ...names, ...EVENT_FRESH }).data;
+  const targets = useMemo(
+    () => new Map(named?.targets.map((target) => [target.ref, target])),
+    [named]
+  );
 
   if (blocks.isPending) {
     return (
@@ -125,10 +159,7 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
     return (
       <div data-testid="plan-no-tasks">
         <EmptyState
-          // The tab's first screen is the plan document's first words; a plan with none paints
-          // this line in their place (`lib/first-load.ts`).
           elementTiming={markEmpty ? "issue-panel-empty" : undefined}
-          // Drawn anew once marked: Element Timing reports only a mark present at the paint.
           key={markEmpty ? "marked" : "unmarked"}
           label="Plan tasks empty state"
           message="This plan marks no tasks."
@@ -140,17 +171,12 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
   return (
     <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
       {tasks.map((task) => (
-        <Task key={task.id} task={task} />
+        <Task key={task.id} task={task} targets={targets} />
       ))}
     </ul>
   );
 }
 
-/**
- * The issue's plan document whole - `children`, which the page renders - with the plan review's
- * approval beside it and, under it, each `plan_task` of the plan with the requirements it serves
- * and the tasks it needs. An issue with no plan document shows the command that makes one.
- */
 export function PlanTab({
   artifact,
   children,

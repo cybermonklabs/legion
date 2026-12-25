@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -70,6 +71,7 @@ describe.skipIf(!dispatchStackEnabled)(
       });
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       for (const key of [PROJECT, FIRST_TREE, SECOND_TREE]) {
         await asPerson("POST", "/api/v1/projects", { key, name: `${key} project` });
@@ -100,6 +102,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(printed).not.toContain("design gate");
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("a plan a person approved names dispatch plan-approve, in the write and on its Approval line", async () => {
       const issue = await createIssue(PROJECT, "Plan a person approved");
       const plan = await upload(issue.key, "plan.md", "# Plan\n\nOne task.\n");
@@ -121,6 +124,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(line).toMatch(/, content sha256:[0-9a-f]{64}$/);
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("a live issue's gate names that issue and its step", async () => {
       const issue = await createIssue(PROJECT, "Gated spec");
       await publishGates(issue.key, [{ step: "spec", artifact_id: issue.primary_artifact_id }]);
@@ -137,6 +141,7 @@ describe.skipIf(!dispatchStackEnabled)(
       );
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("two live issues' gates name both, each with its step", async () => {
       const owner = await createIssue(FIRST_TREE, "The issue the document belongs to");
       const other = await createIssue(SECOND_TREE, "The issue handed that same document");

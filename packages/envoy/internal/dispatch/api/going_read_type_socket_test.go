@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// Spell the wire value independently of the server's constant.
 const readTypeSocketKind = "read_type"
 
 func TestAgentSocketReadTypeMatchesTheRegistry(t *testing.T) {
@@ -95,6 +94,9 @@ func TestAgentSocketReadTypeMatchesTheRegistry(t *testing.T) {
 	original := entry.Arguments
 	testcleanup.Add(t, func() { entry.Arguments = original })
 	entry.Arguments = append(slices.Clone(original), toolspec.ToolField{Name: planted, Kind: toolspec.ToolFieldNumber, Required: true})
+	if _, err := served.deps.Store.Pool.Exec(t.Context(), "select 1"); err != nil {
+		t.Fatal(err)
+	}
 	changed, _ := readTypeOverSocket(t, client, claim, "issue")
 	if want := (goingTypeTestField{Name: planted, Type: string(toolspec.ToolFieldNumber), Required: true}); !slices.Contains(changed.Fields, want) {
 		t.Errorf("live issue answer = %+v, want newly installed field %+v", changed.Fields, want)
@@ -147,7 +149,7 @@ func TestAgentSocketReadTypeGrantsNothing(t *testing.T) {
 		write := agentwire.CallRequest{Run: bob.ID, LeaseToken: bob.LeaseToken, Kind: agentwire.KindRoute,
 			Tool: "dispatch_issue_update", Step: 1, Call: 1,
 			Arguments: readTypeSocketArgs(t, map[string]string{"issue": issue.Key, "title": attemptedTitle})}
-		readTypeSocketRefusal(t, client, write, agentwire.CodeUnknownTool)
+		readTypeSocketRefusal(t, client, write, agentwire.CodeWriteNotApproved)
 		write.Row = &agentwire.PlanRow{Plan: 1, Row: 0}
 		readTypeSocketRefusal(t, client, write, agentwire.CodeWriteNotApproved)
 		var unchanged string
@@ -253,7 +255,6 @@ func TestAgentSocketReadTypeRefusesInvalidAuthority(t *testing.T) {
 	seedExec(t, db, "expire Bob's lease", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, bob.ID)
 	readTypeSocketRefusal(t, client, readTypeSocketRequest(bob, req.Arguments), agentwire.CodeStaleLease)
 
-	// The same listener answers the same arguments while the caller's authority is live.
 	seedExec(t, db, "restore Alice's grant", `insert into going_run_grants (run_id, kind, login) values ($1, 'header', 'alice')`, alice.ID)
 	schema, _ := readTypeOverSocket(t, client, alice, "issue")
 	if schema.Type != "issue" || len(schema.Fields) == 0 {
@@ -316,8 +317,6 @@ func readTypeOverSocket(t *testing.T, client agentwire.Client, claim *agentwire.
 	return schema, answer.Body
 }
 
-// Client.Call discards the body of a refusal. Inspect the actual envelope so a
-// server that attaches schema or domain bytes to an error cannot pass this test.
 func readTypeSocketRefusal(t *testing.T, client agentwire.Client, req agentwire.CallRequest, code string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

@@ -9,24 +9,30 @@ go_library(
         "delegation.go",
         "exchange.go",
         "introspect.go",
+        "introspect_batch.go",
+        "issuer_keys.go",
         "minted.go",
+        "pane_sessions.go",
         "provider.go",
         "result_grant.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauth",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/projectaccess",
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
@@ -38,31 +44,37 @@ go_library(
         "@com_authelia_provider_oauth2//token/jose",
         "@com_authelia_provider_oauth2//token/jwt",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
 go_test(
     name = "oauth_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "approve_grant_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
         "claims_fixture_test.go",
+        "compact_test.go",
         "decide_carry_test.go",
+        "delegation_actor_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
         "enrolled_key_test.go",
         "exchange_keys_deadline_test.go",
         "exchange_test.go",
+        "export_test.go",
         "grant_refusal_test.go",
         "held_deadline_test.go",
         "held_name_hint_test.go",
         "held_test.go",
         "identity_registry_test.go",
         "introspect_account_test.go",
+        "introspect_batch_test.go",
         "introspect_forged_test.go",
         "introspect_session_test.go",
+        "introspect_test.go",
         "introspect_valid_for_test.go",
         "issuers_test.go",
         "k3_dispatch_states_test.go",
@@ -73,6 +85,7 @@ go_test(
         "minted_test.go",
         "narrowing_test.go",
         "natsprobe_pod_test.go",
+        "pane_sessions_test.go",
         "person_pod_test.go",
         "person_signin_test.go",
         "pod_session_key_test.go",
@@ -83,26 +96,18 @@ go_test(
         "refusal_hint_test.go",
         "restricted_machine_test.go",
         "result_grant_test.go",
+        "rotation_test.go",
         "second_signin_test.go",
         "session_admit_test.go",
         "testmain_test.go",
         "unreadable_key_set_test.go",
         "valid_for_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/natsprobe",  # keep
-        "//packages/envoy/internal/cipher/api:all_files",  # keep
-        "//packages/envoy/internal/cipher/exchange:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
-        "//packages/envoy/internal/cipher/machine:all_files",  # keep
-        "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
     ],
     embed = [":oauth"],
-    # The probe is built by Bazel rather than by the host Go tool in this test.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "natsprobe",
         "binaries": [{
@@ -110,9 +115,10 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/cmd/natsprobe)",
         }],
     })},  # keep
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -125,6 +131,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -144,9 +151,8 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -164,11 +170,12 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

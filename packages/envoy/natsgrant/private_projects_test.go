@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// privateProjectsReads are the subjects of the calls a listener reads the private-projects bucket
-// with, written out literally: the stream's info, its leader read of a key, its watch's consumer
-// create and delete, and their flow-control replies.
 var privateProjectsReads = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
@@ -19,15 +16,12 @@ var privateProjectsReads = []string{
 	"$JS.FC.KV_envoy_private_projects.>",
 }
 
-// privateProjectsWrites are the stream changes and key write a listener must not publish.
 var privateProjectsWrites = []string{
 	"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
 	"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 	"$KV.envoy_private_projects.PRIV",
 }
 
-// The listener's read has five calls and no stream or key write. The writer's key grant is the
-// control for the key-write collision.
 func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
 	t.Parallel()
 	read := natsgrant.PrivateProjectsRead()
@@ -48,7 +42,6 @@ func TestThePrivateProjectsReadIsItsFiveReadsAndNoWrite(t *testing.T) {
 	})
 }
 
-// Dispatch can read and write keys, but cannot create or update the bucket's stream.
 func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *testing.T) {
 	t.Parallel()
 	write := natsgrant.PrivateProjectsWrite()
@@ -66,8 +59,6 @@ func TestThePrivateProjectsWriteHoldsReadsAndKeyWritesButNoStreamChanges(t *test
 	require.Empty(t, collisions(natsgrant.Permissions{Publish: write}, privateProjectsWrites[:2]), "Dispatch must not create or update the stream")
 }
 
-// Static serving grants do not reach the bucket. The topology service may configure its stream,
-// and broad inspection or operator grants reach the calls named below, but none reads a key.
 func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	subjects := append(append([]string{}, privateProjectsReads...), privateProjectsWrites...)

@@ -41,7 +41,7 @@ type liveWrite struct {
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
 	actor              *model.Actor
-	creditSeq          uint64
+	edited             bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
@@ -175,6 +175,9 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
+		return nil, err
+	}
 	if s.afterForkRead != nil {
 		s.afterForkRead(write.artifactID)
 	}
@@ -261,6 +264,9 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
+	if s.afterForkAuthorsTake != nil {
+		s.afterForkAuthorsTake(write.artifactID)
+	}
 	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
 	if err != nil {
 		return nil, err
@@ -447,7 +453,11 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	write.creditedBy[key] = write.versions[len(write.versions)-1]
 	write.actor = new(actor)
 	if write.state != nil {
-		write.creditSeq = write.state.creditSeq.Add(1)
+		// The operation moves the room's credit sequence, the change token a close compares
+		// (recordClosedAt), though the write keeps no number of it; creditSeq is atomic, so that
+		// needs no room lock.
+		write.state.creditSeq.Add(1)
+		write.edited = true
 	}
 }
 

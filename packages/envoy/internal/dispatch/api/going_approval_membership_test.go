@@ -44,8 +44,6 @@ func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer)
 	if err != nil || signedIn.RefreshToken == "" {
 		t.Fatalf("fixture: exchange for an issuer refresh token: %v", err)
 	}
-	// Replace the generic fixture sign-in with a domain sign-in. The subject
-	// change revokes the fixture cookie, so issue a cookie for the new generation.
 	person := w.server.deps.Identity.(identity.CookieIdentity)
 	rule := identity.DomainRule{Domain: domain}
 	person.Membership.SignIn, person.Membership.Rule = flow, rule
@@ -79,8 +77,6 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
 		{name: "token_started_claim", tokenStarted: true, lapseAtClaim: true},
-		// Claim while the confirmation is fresh so a refusal at claim cannot hide
-		// the separate failure when a worker calls an already delivered row.
 		{name: "token_started_call", tokenStarted: true},
 		{name: "issuer_unavailable_at_claim", tokenStarted: true, lapseAtClaim: true, outage: "claim"},
 		{name: "issuer_unavailable_at_call", tokenStarted: true, outage: "call"},
@@ -182,7 +178,6 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				if got := issuer.Refreshes(); got != refreshes {
 					t.Fatalf("%s: issuer got %d attempts before recovery, want %d", stage, got, refreshes)
 				}
-				// Refreshes counts the refused attempt as well as the later recovery.
 				refreshes++
 				requireMembership(stage, true)
 				w.unchanged(t, before)
@@ -207,8 +202,6 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				t.Fatalf("after claim: issuer got %d refreshes, want %d", got, refreshes)
 			}
 			if tc.endBeforeCall {
-				// Revoke only the browser cookie. The run's original personal token
-				// is still live, so it cannot substitute for the ended approver.
 				if err := person.Sessions.RevokeSessions(ctx, session.Login); err != nil {
 					t.Fatalf("fixture: end the approver's session: %v", err)
 				}
@@ -313,8 +306,6 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 				requireRun("working", call.LeaseToken)
 			}
 
-			// This database belongs only to this fixture. Make the approval read
-			// fail without changing any records, the lease, or the token grant.
 			seedExec(t, w.db, "hide the approval generation column",
 				`alter table going_plans rename column approver_generation to approver_generation_unreadable`)
 			var generation int64
