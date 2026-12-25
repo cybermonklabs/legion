@@ -288,15 +288,21 @@ def _rlocation(label):
 
 def _lean_model_faults_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".json")
-    faults = ctx.attr.go_faults + [fault[LakeFaultInfo].fault for fault in ctx.attr.lean_faults]
-    ctx.actions.write(out, json.encode({"model": ctx.attr.model, "faults": sorted(faults)}) + "\n")
+    report = {
+        "model": ctx.attr.model,
+        "legs": sorted(ctx.attr.legs),
+        "lean_faults": sorted([fault[LakeFaultInfo].fault for fault in ctx.attr.lean_faults]),
+        "go_faults": sorted(ctx.attr.go_faults),
+    }
+    ctx.actions.write(out, json.encode(report) + "\n")
     return [DefaultInfo(files = depset([out]))]
 
 _lean_model_faults = rule(
     implementation = _lean_model_faults_impl,
-    doc = "The fault names of a Lean model's Bazel fault targets, which `models validate` holds to the manifest's faults.",
+    doc = "The legs and the fault names of a Lean model's Bazel targets, which `models validate` holds to the manifest.",
     attrs = {
         "model": attr.string(mandatory = True),
+        "legs": attr.string_list(mandatory = True),
         "go_faults": attr.string_list(),
         "lean_faults": attr.label_list(providers = [LakeFaultInfo]),
     },
@@ -307,8 +313,8 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
     `tests/models/matrix-leg.sh run <models> <model>/<leg> ci` with MODELS_DECLARED, which names
     the build graph's Lean verdicts and Go test binaries, so the run compiles nothing and runs no
     lake. Every leg gets every declared verdict and binary; the manifest's leg decides what it runs.
-    `<name>_faults` writes `<name>_faults.json`, the names of the fault targets, for
-    //tests/models:formal_models_validate to hold to the manifest's faults (MODELS_BAZEL_FAULTS).
+    `<name>_faults` writes `<name>_faults.json`, the legs and the fault names of its targets, for
+    //tests/models:formal_models_validate to hold to the manifest (MODELS_BAZEL_FAULTS).
 
     Args:
       name: the prefix of the tests.
@@ -329,14 +335,16 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
       data: what the run reads besides: the catalog's reads and the model's files.
       tags: added to each test's tags.
     """
+    verdict = name + "_library_verdict"
+    native.filegroup(name = verdict, srcs = [library], output_group = "verdict", testonly = True)
     declared = {
         "model": model,
-        "lean_verdicts": [_rlocation(library)] + [_rlocation(fault) for fault in lean_faults],
+        "lean_verdicts": [_rlocation(":" + verdict)] + [_rlocation(fault) for fault in lean_faults],
         "test2json": _rlocation("//bazel/go:test2json"),
         "go_tests": {test: {"binary": _rlocation(binary), "import_path": import_path} for test, binary in go_tests.items()},
         "go_faults": {},
     }
-    declared_data = [library, "//bazel/go:test2json"] + lean_faults + go_tests.values()
+    declared_data = [":" + verdict, "//bazel/go:test2json"] + lean_faults + go_tests.values()
     for fault, given in go_faults.items():
         if type(given) == "string":
             declared["go_faults"][fault] = {"binary": _rlocation(given)}
@@ -351,6 +359,7 @@ def lean_model_tests(name, model, legs, library, import_path, lean_faults = [], 
         name = name + "_faults",
         go_faults = go_faults.keys(),
         lean_faults = lean_faults,
+        legs = legs,
         model = model,
         visibility = ["//tests/models:__pkg__"],
     )

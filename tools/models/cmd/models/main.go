@@ -129,14 +129,15 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		declared, every := os.LookupEnv(bazelFaultsKey)
 		var lists []string
-		for _, path := range strings.Fields(os.Getenv(bazelFaultsKey)) {
+		for _, path := range strings.Fields(declared) {
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
 			}
 			lists = append(lists, path)
 		}
-		if err := m.CheckBazelFaults(lists); err != nil {
+		if err := m.CheckBazelFaults(lists, every); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(stdout, "manifest: valid (%d models)\n", m.Len())
