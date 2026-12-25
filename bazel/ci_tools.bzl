@@ -30,7 +30,9 @@ def ci_tools_row(text, name):
     and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
     below it, as the manifest's first row, which opens with a comment, has it. Starlark has no YAML
     reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
-    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
+    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too. ci_tools_line_reader in
+    .github/scripts/ci-tools.sh is its Python copy, //:jj_pin_attestation decides pin moves with
+    it, and the two change together.
     """
     rows = []
     in_tools = False
@@ -61,7 +63,9 @@ def ci_tools_registry(text):
     """The value of the top-level `registry:` line of .github/ci-tools.yaml, or None.
 
     The manifest names the package every ghcr-mirror copy lives in once for all its rows
-    (ghcr.io/cybermonklabs/legion/ci).
+    (ghcr.io/cybermonklabs/legion/ci). ci_tools_line_reader in .github/scripts/ci-tools.sh is its
+    Python copy, //:jj_pin_attestation compares the base's and the head's with it, and the two
+    change together.
     """
     for line in text.splitlines():
         if line.startswith("registry:"):

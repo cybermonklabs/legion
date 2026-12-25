@@ -171,6 +171,17 @@
 #                                         third party fetches: setup-bun fetches Bun's zip, so
 #                                         there is no primary here to try.
 #
+# THE PUBLIC VARIABLE.
+#
+#   ci_tools_line_reader                  Python for `exec` that imports nothing outside the
+#                                         standard library: bazel_rows(text) is each row under
+#                                         `tools:` as (its first line's number, {field: value}),
+#                                         and bazel_registry(text) the `registry:` value, as
+#                                         ci_tools_row and ci_tools_registry in
+#                                         bazel/ci_tools.bzl read them, over the file's bytes as
+#                                         Latin-1 characters; as_written(value) is such a value
+#                                         as the file writes it.
+#
 # THE FIELDS OF A ROW THOSE FETCHES READ, beyond the `digest` and the `max_time` every row
 # carries:
 #
