@@ -1487,6 +1487,96 @@ func TestPauseRegistrationsWaitsForRecordingAndResumesDueKeepalives(t *testing.T
 	}
 }
 
+// A session whose registration the listener did not accept registers again after the plugin's retry
+// pause, with the topics it follows then, until one is accepted. From then on its interval paces it
+// again: an hour, so no other registration comes. A 404 for the session is the system's only for a
+// call that overlaps the time it had no accepted registration.
+func TestARefusedRegistrationIsTriedAgainUntilOneIsAccepted(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	arrived := make(chan []string, 64)
+	var calls atomic.Int64
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/interests/subscribe" {
+			_, _ = w.Write([]byte(`{"deleted":true}`))
+			return
+		}
+		var body listenerwire.SubscribeRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("a registration does not read: %v", err)
+			return
+		}
+		if n := calls.Add(1); n == 2 || n == 3 {
+			http.Error(w, "refused", http.StatusServiceUnavailable)
+		} else {
+			_, _ = w.Write([]byte(`{}`))
+		}
+		arrived <- body.Topics
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      59, observed: true, registrationRetry: func() time.Duration { return 50 * time.Millisecond },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Abandon)
+	ctx := testwait.Context(t)
+	const id = "ses_retry"
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "a", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the start's registration", arrived)
+	before := time.Now()
+	followed := []string{"notifications.team.a"}
+	if err := driver.FollowTopics(ctx, id, followed); err == nil {
+		t.Fatal("the refused topic change returned no error")
+	}
+	testwait.Receive(t, "the refused topic change", arrived)
+	if now := time.Now(); !driver.unregistered(id, now, now) || driver.unregistered(id, before.Add(-time.Second), before.Add(-time.Millisecond)) {
+		t.Error("the session counts as registered after the refusal, or as unregistered before it")
+	}
+	for _, what := range []string{"the first retry", "the second retry"} {
+		if got := testwait.Receive(t, what, arrived); !slices.Equal(got, followed) {
+			t.Errorf("%s names %v, want the followed %v", what, got, followed)
+		}
+	}
+	registrations := testwait.Until(t, "the accepted retry recorded", func() ([]RegistrationTranscript, bool) {
+		all := driver.Registrations()
+		return all, len(all) == 4
+	})
+	for i, want := range []struct {
+		status    int
+		keepAlive bool
+	}{{200, false}, {503, false}, {503, true}, {200, true}} {
+		if got := registrations[i]; got.Status != want.status || got.KeepAlive != want.keepAlive {
+			t.Errorf("registration %d has status %d and keep-alive %t, want %+v", i, got.Status, got.KeepAlive, want)
+		}
+	}
+	if accepted := registrations[3].At; driver.unregistered(id, accepted.Add(time.Millisecond), accepted.Add(time.Second)) || !driver.unregistered(id, before, accepted.Add(time.Second)) {
+		t.Error("the session counts as unregistered after the accepted retry, or a call that began before it does not overlap")
+	}
+	testwait.Quiet(t, "a registration after the accepted one", arrived, 200*time.Millisecond, "the session's interval is an hour")
+}
+
+// The pause before a retry is the plugin's: 20 to 40 seconds.
+func TestARegistrationRetryWaitsAsThePluginDoes(t *testing.T) {
+	t.Parallel()
+	drawn := map[time.Duration]bool{}
+	for range 50 {
+		pause := registrationRetry()
+		if pause < 20*time.Second || pause > 40*time.Second {
+			t.Fatalf("a retry waits %s, want 20 to 40 s", pause)
+		}
+		drawn[pause] = true
+	}
+	if len(drawn) == 1 {
+		t.Error("every retry waits the same time, so refused sessions would register together again")
+	}
+}
+
 // A session's keep-alive and its topic change never reach the listener at once: each waits for
 // the other's answer, as the plugin makes its registrations one at a time. So the listener takes
 // them in the order the session made them, and a keep-alive names the topics of the session's last

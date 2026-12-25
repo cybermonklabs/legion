@@ -585,6 +585,8 @@ Each session's own registration is a keep-alive, sent only after 1.5 of its sche
 That holds while 1.5 intervals are at most the listener's live window less one plugin heartbeat, 300 − 90 = 210 seconds, both read from `internal/contracts` (`SessionLiveWindow`, which the listener's `ENVOY_SESSION_LIVE_WINDOW` default is, and `SessionHeartbeat`, generated from the plugin's `SESSION_HEARTBEAT_MS`).
 Past that bound, as in a phase that multiplies `live_sessions` alone, the session sends the plugin's heartbeat every 90 seconds instead, as a real session does, and stays live through a missed one.
 So the one-times profile's keep-alive, about 148 seconds, stays, and the two-times and ten-times `live_sessions` phases send the heartbeat.
+A session whose registration the listener did not accept registers again 20 to 40 seconds later, and again until one is accepted, as the plugin does after a refused heartbeat; each of those is a keep-alive in the record.
+Without it a session would lapse after two or three refusals in a row, where a real one lapses only after refusals that last the whole live window.
 A keep-alive names the topics the session follows when it is sent, as the plugin's heartbeat does, so it changes no consumer filter.
 A session's keep-alive and its topic change take turns, as the plugin's registrations do: each waits for the other's answer, so the listener takes them in the order the session made them, and a keep-alive never names topics the listener has not taken or ones a topic change has replaced.
 Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_s`, apart from `registrations_per_s` ("The axes and their measures").
@@ -626,9 +628,10 @@ Each phase's record says in `load` how its step kept the schedule:
 
 **A refusal by the system is a result, so a run goes on after it.**
 A load action that got no answer in time, lost its connection, found no responder or was answered a 5xx is counted in `refused`, and its `load_error` line keeps its status, its times and the event that explains it, if one does.
+A 404 for a message to a session, or to the role it holds, counts the same where the system refused each registration the session made at that time: the session lapsed because of those refusals.
 The step runs its whole time, does its reads, and the next step starts.
 A consumer sample the cluster did not answer whole within its bound, and a step's read that was late or missing, are recorded in the same way: the sample in `consumer_reads.missed`, the read in the step's `failures`, with its server and how long it took.
-A run still ends where the harness is at fault: a 4xx the run did not plan, an answer it cannot read, an action it cannot make, or evidence it cannot store.
+A run still ends where the harness is at fault: any other 4xx the run did not plan, an answer it cannot read, an action it cannot make, or evidence it cannot store.
 
 The checks are as strict as if the run had ended there.
 Outside the stepped schedule each check has a `refusals` clause, which fails on one refusal that no event explains, one missed sample or one step whose reads were not whole.

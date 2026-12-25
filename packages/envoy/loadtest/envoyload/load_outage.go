@@ -160,9 +160,10 @@ func (o *outages) open(event string, record int, now, until time.Time, explains 
 }
 
 // keep keeps err, the error of the call failed names, and answers whether the step goes on: where
-// an event explains it, or the system refused the call. An event explains a call that overlaps its
-// window: one that began before the window closed and ended after it opened.
-func (o *outages) keep(failed LoadError, err error) (LoadError, bool) {
+// an event explains it, or the system refused the call, or the call was for a session that lapsed
+// because the system refused its registrations. An event explains a call that overlaps its window:
+// one that began before the window closed and ended after it opened.
+func (o *outages) keep(failed LoadError, err error, lapsed bool) (LoadError, bool) {
 	failed.Status, failed.Error = loadErrorStatus(err), err.Error()
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -179,7 +180,7 @@ func (o *outages) keep(failed LoadError, err error) (LoadError, bool) {
 		counts[failed.Action][failed.Status]++
 		return failed, true
 	}
-	if !systemRefused(failed) {
+	if !systemRefused(failed) && !lapsed {
 		return failed, false
 	}
 	o.errors = append(o.errors, failed)

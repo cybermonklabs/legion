@@ -112,6 +112,9 @@ type ListenerSessionsConfig struct {
 	Now            func() time.Time
 	RecordArrivals bool
 	observed       bool
+	// registrationRetry draws the pause before a session registers again after a registration the
+	// listener did not accept: registrationRetry where nil.
+	registrationRetry func() time.Duration
 }
 
 var _ Sessions = (*ListenerSessions)(nil)
@@ -134,16 +137,23 @@ type listenerSession struct {
 	mu             sync.Mutex
 	interval       time.Duration
 	lastRegistered time.Time
-	rng            *rand.Rand
-	policy         AnswerPolicy
-	topics         []string
-	roles          []string
-	streamID       string
-	written        uint64
-	lastAnswer     time.Time
-	gaps           GapTracker
-	disconnected   bool
-	frameReads     sync.WaitGroup
+	// retryAt is when the session registers again after a registration that was not accepted, zero
+	// after one that was.
+	retryAt time.Time
+	// refusedFrom and refusedUntil bound the newest time in which the system refused each of the
+	// session's registrations: from the first one's request to the answer that accepted one, zero
+	// until then.
+	refusedFrom, refusedUntil time.Time
+	rng                       *rand.Rand
+	policy                    AnswerPolicy
+	topics                    []string
+	roles                     []string
+	streamID                  string
+	written                   uint64
+	lastAnswer                time.Time
+	gaps                      GapTracker
+	disconnected              bool
+	frameReads                sync.WaitGroup
 }
 
 // NewListenerSessions returns a driver with no session running. It refuses a config with no
@@ -171,8 +181,9 @@ func NewListenerSessions(cfg ListenerSessionsConfig) (*ListenerSessions, error) 
 }
 
 // StartSession starts spec's session: it connects, subscribes its relay subject, registers, and
-// registers again whenever its interval passes with no registration, until it stops. A
-// registration the listener refuses fails the start, and the session is not left running.
+// registers again whenever its interval passes with no registration, and sooner after one the
+// listener did not accept (registrationRetry), until it stops. A registration the listener refuses
+// fails the start, and the session is not left running.
 func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) error {
 	if _, ok := bus.SessionConsumerName(spec.ID); !ok {
 		return fmt.Errorf("sessions: %q is no id a session's consumer can be named after", spec.ID)
@@ -372,25 +383,24 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 	timer := time.NewTimer(sess.interval)
 	sess.mu.Unlock()
 	defer timer.Stop()
-	var again time.Time
 	for {
 		var woke time.Time
 		select {
 		case <-ctx.Done():
 			return
 		case <-sess.wake:
-			woke, again = time.Now(), time.Time{}
+			woke = time.Now()
 		case <-timer.C:
 		}
 		if sess.takeTurn(ctx) != nil {
 			return
 		}
 		sess.mu.Lock()
-		interval, due := sess.interval, sess.lastRegistered.Add(sess.interval)
-		sess.mu.Unlock()
-		if again.After(due) {
-			due = again
+		due := sess.lastRegistered.Add(sess.interval)
+		if !sess.retryAt.IsZero() {
+			due = sess.retryAt
 		}
+		sess.mu.Unlock()
 		if wait := time.Until(due); wait > 0 {
 			<-sess.turn
 			timer.Reset(wait)
@@ -401,9 +411,40 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 		}
 		_ = s.sendRegistration(ctx, sess, due)
 		<-sess.turn
-		again = time.Now().Add(interval)
-		timer.Reset(interval)
+		timer.Reset(0)
 	}
+}
+
+// wakeRegistrations has the session's registration loop read again when it is due.
+func (sess *listenerSession) wakeRegistrations() {
+	select {
+	case sess.wake <- struct{}{}:
+	default:
+	}
+}
+
+// A session registers again this long after a registration the listener did not accept, as the
+// plugin's heartbeat does (HEARTBEAT_RETRY_MIN_MS and HEARTBEAT_RETRY_MAX_MS of
+// packages/envoy-client/src/envoy-settings.ts).
+const (
+	registrationRetryMin = 20 * time.Second
+	registrationRetryMax = 40 * time.Second
+)
+
+func registrationRetry() time.Duration {
+	return registrationRetryMin + rand.N(registrationRetryMax-registrationRetryMin+1)
+}
+
+// unregistered is whether a call from started to ended overlaps a time in which the system refused
+// each registration of the session, so that the listener can have no live session for it.
+func (s *ListenerSessions) unregistered(sessionID string, started, ended time.Time) bool {
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return !sess.refusedFrom.IsZero() && !ended.Before(sess.refusedFrom) && (sess.refusedUntil.IsZero() || !started.After(sess.refusedUntil))
 }
 
 func (sess *listenerSession) takeTurn(ctx context.Context) error {
@@ -469,11 +510,24 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 			}
 		}
 		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
-		sess.lastRegistered = time.Now()
-	case rec.Status != 0:
-		sess.lastRegistered = time.Now()
+		sess.lastRegistered, sess.retryAt = time.Now(), time.Time{}
+		if !sess.refusedFrom.IsZero() && sess.refusedUntil.IsZero() {
+			sess.refusedUntil = rec.At
+		}
+	default:
+		retry := registrationRetry
+		if s.cfg.registrationRetry != nil {
+			retry = s.cfg.registrationRetry
+		}
+		sess.retryAt = time.Now().Add(min(sess.interval, retry()))
+		if systemRefused(LoadError{Status: loadErrorStatus(err)}) && (sess.refusedFrom.IsZero() || !sess.refusedUntil.IsZero()) {
+			sess.refusedFrom, sess.refusedUntil = rec.SentAt, time.Time{}
+		}
 	}
 	sess.mu.Unlock()
+	if err != nil && !rec.KeepAlive {
+		sess.wakeRegistrations()
+	}
 	s.mu.Lock()
 	s.registrations = append(s.registrations, rec)
 	s.ledger.registered(rec)
@@ -684,7 +738,8 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 		id: old.id, listener: listener, client: client, epoch: old.epoch, instance: old.instance,
 		plugin: old.plugin, pluginVersion: old.pluginVersion,
 		cancel: cancel, ended: runCtx.Done(), done: make(chan struct{}), wake: make(chan struct{}, 1), turn: make(chan struct{}, 1),
-		interval: old.interval, lastRegistered: old.lastRegistered,
+		interval: old.interval, lastRegistered: old.lastRegistered, retryAt: old.retryAt,
+		refusedFrom: old.refusedFrom, refusedUntil: old.refusedUntil,
 		rng: old.rng, policy: old.policy, topics: slices.Clone(old.topics), roles: slices.Clone(old.roles),
 		streamID: old.streamID, written: old.written, lastAnswer: old.lastAnswer, gaps: old.gaps,
 	}
@@ -1065,10 +1120,7 @@ func (s *ListenerSessions) SetRegistrationInterval(sessionID string, d time.Dura
 	sess.mu.Lock()
 	sess.interval = d
 	sess.mu.Unlock()
-	select {
-	case sess.wake <- struct{}{}:
-	default:
-	}
+	sess.wakeRegistrations()
 	return nil
 }
 

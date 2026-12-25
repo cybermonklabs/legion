@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // eventLoad is what a step's events and its load share while they run beside each other: the turns
@@ -171,11 +174,35 @@ func (e *EventContext) refused(ctx context.Context, kind, session string, began 
 	if session != "" {
 		failed.SessionID = &session
 	}
-	failed, goesOn := e.load.outages.keep(failed, err)
+	failed, goesOn := e.load.outages.keep(failed, err, e.lapsed(failed, err))
 	if outcome, _ := ctx.Value(loadOutcomeKey{}).(*loadOutcome); goesOn && outcome != nil {
 		outcome.refuse(loadRefusal{status: failed.Status, explained: failed.Event != nil}, lost)
 	}
 	return goesOn
+}
+
+// registeredSessions is a sessions driver that knows when the system refused each registration of a
+// session.
+type registeredSessions interface {
+	unregistered(id string, started, ended time.Time) bool
+}
+
+// A sendError is the error of a send, with the sessions it was from, for, or for the role of.
+type sendError struct {
+	error
+	sessions []string
+}
+
+func (e *sendError) Unwrap() error { return e.error }
+
+// lapsed is whether err is a listener's 404 for a session that has no live registration because the
+// system refused each one the session made.
+func (e *EventContext) lapsed(failed LoadError, err error) bool {
+	var refusal *listenerclient.Refusal
+	var send *sendError
+	driver, ok := e.Sessions.(registeredSessions)
+	return ok && errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && errors.As(err, &send) &&
+		slices.ContainsFunc(send.sessions, func(id string) bool { return driver.unregistered(id, failed.StartedAt, failed.EndedAt) })
 }
 
 // sending runs send while none of the sessions ids names can be stopped, waiting first for one
@@ -191,7 +218,10 @@ func (e *EventContext) sending(ctx context.Context, send func(context.Context) e
 		}
 		defer leave()
 	}
-	return send(ctx)
+	if err := send(ctx); err != nil {
+		return &sendError{error: err, sessions: ids}
+	}
+	return nil
 }
 
 // churn stops a session and starts it again, with its sends waiting meanwhile. Where the step goes

@@ -75,13 +75,15 @@ type workloadTestRig struct {
 	withhold        bool
 	loadBefore      bool
 	refuseWebhook   func() int
-	metrics         []byte
-	countAtSend     bool
-	sessionHosts    map[string]string
-	relayed         map[string]int64
-	replyInboxes    map[string]string
-	roleSets        []workloadTestRoleSet
-	rolePublishes   []workloadTestRolePublish
+	// refuseRegistration answers a session's registration 503, and lapsed a send to it 404.
+	refuseRegistration, lapsed func(session string) bool
+	metrics                    []byte
+	countAtSend                bool
+	sessionHosts               map[string]string
+	relayed                    map[string]int64
+	replyInboxes               map[string]string
+	roleSets                   []workloadTestRoleSet
+	rolePublishes              []workloadTestRolePublish
 }
 
 type workloadTestRoleSet struct {
@@ -161,6 +163,10 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				http.Error(w, err.Error(), 400)
 				return
 			}
+			if r.refuseRegistration != nil && r.refuseRegistration(body.SessionID) {
+				http.Error(w, `{"error":"the session consumer could not be read or created","reason":"consumer_error"}`, http.StatusServiceUnavailable)
+				return
+			}
 			if r.beforeSubscribe != nil {
 				if err := r.beforeSubscribe(req, body); err != nil {
 					http.Error(w, err.Error(), http.StatusRequestTimeout)
@@ -228,6 +234,10 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				http.Error(w, err.Error(), 400)
 				return
 			}
+			if r.lapsed != nil && r.lapsed(body.TargetSession) {
+				http.Error(w, `{"error":"no live session `+body.TargetSession+`","state":"unresponsive"}`, http.StatusNotFound)
+				return
+			}
 			subject := "notifications.agent." + body.TargetSession
 			if err := r.deliver(subject, subject, "", body.SourceSession, body.Message, r.replyInboxes[req.Host], []string{body.TargetSession}); err != nil {
 				http.Error(w, err.Error(), 500)
@@ -251,6 +261,11 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				if !held {
 					r.mu.Unlock()
 					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				if r.lapsed != nil && r.lapsed(holder) {
+					r.mu.Unlock()
+					http.Error(w, `{"error":"role `+role+` holder `+holder+` lapsed; claim retained","reason":"holder_lapsed","holder":"`+holder+`"}`, http.StatusNotFound)
 					return
 				}
 				recipients = append(recipients, holder)
@@ -2454,6 +2469,54 @@ func TestARunGoesOnPastARefusalAndEndsOnTheHarnesssOwnFault(t *testing.T) {
 	}
 }
 
+// A listener that refuses a session's registrations ends up with no live session, and then answers
+// 404 to a message for it and for the role it holds. That is the refusal's result, so it is
+// recorded and the run goes on. The control is a listener that accepted each registration and
+// still answers 404, which the run did not plan.
+func TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{true, false} {
+		t.Run(fmt.Sprintf("registration refused %t", refused), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			run.effective.Phases[0].StepDuration = 2 * time.Second
+			var registrations atomic.Int64
+			run.rig.refuseRegistration = func(string) bool { return registrations.Add(1) > 1 && refused }
+			run.rig.lapsed = func(string) bool { return registrations.Load() > 1 }
+			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+				return Schedule{Seed: seed, Duration: 2 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
+					Roles:         []ProfileRole{{ID: 0, Session: 0}},
+					Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 1}},
+					Messages: []ProfileMessage{{At: 1500 * time.Millisecond, Family: "github",
+						Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}, {Kind: RecipientRole, IDs: []int{0}}}}},
+				}, nil
+			}
+			end := run.run(ctx, t, fmt.Sprintf("load-lapsed-%t", refused))
+			if !refused {
+				if end.Status != StatusIncomplete || len(end.Failures) == 0 || !strings.Contains(end.Failures[0].Detail, "404") {
+					t.Fatalf("end: status=%s failures=%+v, want it ended by the 404", end.Status, end.Failures)
+				}
+				return
+			}
+			if end.Status != StatusComplete {
+				t.Fatalf("end: status=%s failures=%+v, want a complete run", end.Status, end.Failures)
+			}
+			var phases []struct {
+				Load StepLoad `json:"load"`
+			}
+			if err := json.Unmarshal(end.Phases, &phases); err != nil || len(phases) != 1 {
+				t.Fatalf("the run holds %d phases (%v), want 1", len(phases), err)
+			}
+			got := phases[0].Load.Refused
+			if got["registrations_per_s"].Unexplained["503"] != 1 || got["recipients_per_message_by_kind/session"].Unexplained["404"] != 1 || got["recipients_per_message_by_kind/role"].Unexplained["404"] != 1 {
+				t.Errorf("the step records %+v refused, want the registration and both sends", got)
+			}
+		})
+	}
+}
+
 func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -3350,7 +3413,7 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			events.load.event = ScheduledEvent{Name: "revoke_credential"}
 			explained := func(action string, status int, body string) bool {
 				failed, _ := events.load.outages.keep(LoadError{Action: action, StartedAt: time.Now(), EndedAt: time.Now()},
-					&listenerclient.Refusal{Status: status, Body: []byte(body)})
+					&listenerclient.Refusal{Status: status, Body: []byte(body)}, false)
 				return failed.Event != nil
 			}
 			roleSend := func(status int, body string) bool { return explained(actionRoleSend, status, body) }
