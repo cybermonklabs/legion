@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -91,27 +92,54 @@ func openDoneClose(t *testing.T) (*rulesRig, string) {
 	return doneClose.open(t), doneClose.pulls[0].key
 }
 
-// The cases run serially on this pool. Each gets fresh issue and attempt IDs;
-// removing its head makes both candidate queries ignore its rows in later cases.
-func serialDoneCases(parent *testing.T) func(*testing.T) (*rulesRig, int, string) {
+// The cases run serially on this pool and use distinct row keys. Removing each
+// case's heads keeps its retained rows out of both candidate queries.
+func serialCloseRigs(parent *testing.T) func(*testing.T) *rulesRig {
 	parent.Helper()
 	pool := storetest.Open(parent).Pool
 	ctx := parent.Context()
+	return func(t *testing.T) *rulesRig {
+		t.Helper()
+		r := newCloseRigOn(t, pool)
+		t.Cleanup(func() {
+			r.github.mu.Lock()
+			want := len(r.github.pulls)
+			r.github.mu.Unlock()
+			tag, err := pool.Exec(ctx, `delete from pull_request_heads`)
+			must(t, err)
+			if tag.RowsAffected() != int64(want) {
+				t.Fatalf("withdrew %d pull request heads before the next case, want %d", tag.RowsAffected(), want)
+			}
+		})
+		return r
+	}
+}
+
+func serialDoneCases(parent *testing.T) func(*testing.T) (*rulesRig, int, string) {
+	parent.Helper()
+	open := serialCloseRigs(parent)
 	number := 0
 	return func(t *testing.T) (*rulesRig, int, string) {
 		t.Helper()
 		number++
-		pr := number
-		r := newCloseRigOn(t, pool)
-		var key string
-		t.Cleanup(func() {
-			tag, err := pool.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, testRepo, pr)
-			must(t, err)
-			if key != "" && tag.RowsAffected() != 1 {
-				t.Fatalf("withdraw pull request %d before the next case: deleted %d heads, want 1", pr, tag.RowsAffected())
-			}
-		})
-		key = r.seedClose(pr, "done", r.now)
-		return r, pr, key
+		r := open(t)
+		return r, number, r.seedClose(number, "done", r.now)
 	}
+}
+
+func (r *rulesRig) seedCasePriority(id string, gone bool, keys ...string) {
+	r.t.Helper()
+	tx, err := r.pool.Begin(r.ctx)
+	must(r.t, err)
+	defer tx.Rollback(r.ctx)
+	must(r.t, prioritystore.Create(r.ctx, tx, id, prioritystore.Attributes{Title: "Ship widgets"}, fixtureActor, r.now))
+	for _, key := range keys {
+		if key != "" {
+			must(r.t, prioritystore.Advance(r.ctx, tx, key, id, fixtureActor, r.now))
+		}
+	}
+	if gone {
+		must(r.t, prioritystore.SetState(r.ctx, tx, id, prioritystore.StateGone, fixtureActor, r.now))
+	}
+	must(r.t, tx.Commit(r.ctx))
 }

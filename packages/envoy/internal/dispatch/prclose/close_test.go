@@ -37,7 +37,8 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		old     = 8 * 24 * time.Hour
 	)
 	implementing := func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "implementing") }
-	for _, tc := range []struct {
+	open := serialCloseRigs(t)
+	for i, tc := range []struct {
 		name, status                   string
 		entryAge                       time.Duration
 		unrecorded, editedInBacklog    bool
@@ -87,13 +88,15 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		{name: "fork head stays", status: done, fork: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRulesRig(t)
+			r := open(t)
+			suffix := fmt.Sprintf("%c%c", 'A'+i/26, 'A'+i%26)
+			project := "ACME" + suffix
+			pr := 2*i + 1
 			var parent *string
 			if tc.parentStatus != "" || tc.ancestorSetup != nil {
-				project := tc.ancestorProject
-				if project == "" {
-					project = "ACME"
+				parentProject := project
+				if tc.ancestorProject != "" {
+					parentProject = tc.ancestorProject + suffix
 				}
 				status := tc.parentStatus
 				if status == "" {
@@ -107,25 +110,26 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 					}
 					labels = []string{label}
 				}
-				key := r.issue(project, 99, nil, labels)
+				key := r.issue(parentProject, 99, nil, labels)
 				r.move(key, status, r.now.Add(-2*time.Hour), true)
 				parent = &key
 				if tc.ancestorSetup != nil {
 					tc.ancestorSetup(r, key)
 				}
 			}
-			key := r.issue("ACME", 1, parent, nil)
+			key := r.issue(project, 1, parent, nil)
 			if !tc.unrecorded {
 				r.move(key, tc.status, r.now.Add(-tc.entryAge), true)
 			}
 			if tc.editedInBacklog {
 				r.move(key, backlog, r.now.Add(-time.Minute), true)
 			}
+			var priorityIssue string
 			switch tc.priority {
 			case "own", "gone":
-				r.priority(key, tc.priority == "gone")
+				priorityIssue = key
 			case "inherited":
-				r.priority(*parent, false)
+				priorityIssue = *parent
 			}
 			if tc.issueSetup != nil {
 				tc.issueSetup(r, key)
@@ -146,21 +150,23 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 			if tc.fork {
 				head = "contributor/widgets"
 			}
-			r.pull(1, key, r.now.Add(-tc.storedAge), r.now.Add(-githubAge), head)
+			r.pull(pr, key, r.now.Add(-tc.storedAge), r.now.Add(-githubAge), head)
 			if tc.unrecorded {
 				r.move(key, tc.status, r.now.Add(-tc.entryAge), false)
 			}
 			var later string
 			if tc.sessionState == "unavailable" {
-				later = r.issue("ACME", 2, nil, nil)
-				r.priority(later, false)
+				later = r.issue(project, 2, nil, nil)
 				older := r.now.Add(-old - time.Hour)
-				r.pull(2, later, older, older, testRepo)
+				r.pull(pr+1, later, older, older, testRepo)
+			}
+			if priorityIssue != "" || later != "" {
+				r.seedCasePriority("ship-widgets-"+strings.ToLower(project), tc.priority == "gone", priorityIssue, later)
 			}
 			r.pass()
-			r.assertPull(1, key, tc.closes)
+			r.assertPull(pr, key, tc.closes)
 			if later != "" {
-				r.assertPull(2, later, false)
+				r.assertPull(pr+1, later, false)
 			}
 		})
 	}
@@ -324,18 +330,18 @@ func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) 
 func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	t.Parallel()
 
+	open := serialDoneCases(t)
 	for _, state := range []string{"closed", "merged"} {
 		t.Run("GitHub reads it "+state+": nothing is written", func(t *testing.T) {
-			t.Parallel()
-			r, key := openDoneClose(t)
-			r.github.amendPull(1, func(p *rulesPull) {
+			r, pr, key := open(t)
+			r.github.amendPull(pr, func(p *rulesPull) {
 				p.state, p.updated = state, p.updated.Add(time.Minute)
 			})
 			r.pass()
-			r.assertPullMethods(1, http.MethodGet)
-			r.assertCloseCounts(1, key, 0, 0, 0)
+			r.assertPullMethods(pr, http.MethodGet)
+			r.assertCloseCounts(pr, key, 0, 0, 0)
 			var stored string
-			must(t, r.pool.QueryRow(r.ctx, `select state from pull_request_heads where repo = $1 and number = 1`, testRepo).Scan(&stored))
+			must(t, r.pool.QueryRow(r.ctx, `select state from pull_request_heads where repo = $1 and number = $2`, testRepo, pr).Scan(&stored))
 			if stored != state {
 				t.Errorf("fresh head state = %q, want %q", stored, state)
 			}
@@ -350,17 +356,16 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		{"a pull request of an archived repository waits", func(p *rulesPull) { p.baseArchived = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r, key := openDoneClose(t)
-			r.github.amendPull(1, tc.makeReadOnly)
+			r, pr, key := open(t)
+			r.github.amendPull(pr, tc.makeReadOnly)
 			r.pass()
-			r.assertGitHubState(1, "open")
-			r.assertPullMethods(1, http.MethodGet)
-			r.assertCloseCounts(1, key, 1, 0, 0)
-			r.github.amendPull(1, func(p *rulesPull) { p.locked, p.baseArchived = false, false })
+			r.assertGitHubState(pr, "open")
+			r.assertPullMethods(pr, http.MethodGet)
+			r.assertCloseCounts(pr, key, 1, 0, 0)
+			r.github.amendPull(pr, func(p *rulesPull) { p.locked, p.baseArchived = false, false })
 			r.pass()
-			r.assertGitHubState(1, "closed")
-			r.assertCloseCounts(1, key, 1, 1, 1)
+			r.assertGitHubState(pr, "closed")
+			r.assertCloseCounts(pr, key, 1, 1, 1)
 		})
 	}
 
