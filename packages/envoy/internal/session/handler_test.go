@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -22,7 +23,11 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	t.Parallel()
 	client := session.GivenUpClient(t)
-	sessions := session.GivenUpRegistry(t, client)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, slices.Delete(session.GivenUpRegistryOptions(t), 1, 2)...)
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
 		t.Fatalf("register ses_recorded: %v", err)
 	}
