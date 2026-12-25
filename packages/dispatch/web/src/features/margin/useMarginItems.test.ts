@@ -1622,3 +1622,46 @@ test("the margin beside the conversation keeps no asks of the issue the reader l
     for (const spy of [threadList, pages, myState]) spy.mockRestore();
   }
 });
+
+// Needs you holds an issue's open asks that no document anchors. This row says where they come from
+// when the margin draws beside the conversation.
+test("the margin beside the conversation keeps an unanchored open ask under Needs you", async () => {
+  const threaded = (id: string, anchor: ReturnType<typeof anchorOn> | null) => ({
+    ...issueAskRow(id, { anchor, issue_key: "CORE-1" }),
+    thread: { answers: [], edits: [], followers: [], replies: [] },
+  });
+  const threadList = spyOn(api, "listIssueAskThreads").mockResolvedValue([
+    threaded("ask-anchored", anchorOn(artifact.id)),
+    threaded("ask-unanchored", null),
+  ] as never);
+  const scopedAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const pages = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
+  const myState = spyOn(api, "getMyState").mockResolvedValue({});
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const out = { asks: [] as AskWithTrees[] };
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(ConversationMargin, { out })
+      )
+    )
+  );
+  try {
+    await waitFor(() => expect(out.asks.length).toBeGreaterThan(0));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      out.asks.map((ask) => ask.id).sort(),
+      "the margin lost an open ask that no document anchors"
+    ).toEqual(["ask-anchored", "ask-unanchored"]);
+    expect(scopedAsks).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    for (const spy of [threadList, scopedAsks, pages, myState]) spy.mockRestore();
+  }
+});
