@@ -8,6 +8,7 @@ import {
   BODY,
   commentA,
   endAsAReload,
+  everyTurnMounted,
   goneIn,
   goneLead,
   HELD,
@@ -148,10 +149,13 @@ async function listed(): Promise<void> {
   await waitFor(() =>
     expect(document.querySelector('[data-turn="message:message-2"]')).not.toBe(null)
   );
+  await everyTurnMounted();
 }
 
 function turn(id: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+  const element = document.querySelector<HTMLElement>(
+    `[data-turn="message:${id}"]:not([data-turn-deferred])`
+  );
   if (element === null) throw new Error(`expected ${id}'s turn`);
   return element;
 }
