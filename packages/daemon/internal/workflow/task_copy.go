@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -70,9 +69,6 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 		if pr != nil {
 			begun.StartFirst = false
 			return e.startWith(ctx, tx, s, role, begun, marks, decidedPull(pr))
-		}
-		if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
-			return err
 		}
 	}
 	return e.startWaited(ctx, tx, s, role, begun, marks)
@@ -154,20 +150,6 @@ func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, t
 			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(found.Repo, found.Number))
 	}
 	return row, nil
-}
-
-func (e *Engine) stopUnjoined(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
-	from, task := s.standsAt(), s.walk.Task
-	why := fmt.Sprintf("task %s of %s was stopped before its step %d, which was to start on input commits that nobody joined into the task's branch: "+
-		"this release of Legion joins no branch itself, and of the plan's roles only the implementer prepares a branch and opens its pull request. "+
-		"Give a later version of the plan that puts the implementer before step %d.",
-		task, s.issue.Key, s.walk.Place.Position, plan.PreparationAt(s.plan.Steps[task], planStepOf))
-	s.walk.Wait = record.StepWaitJoin
-	refusal, err := e.stopTask(ctx, tx, s, why, why, stepStopped, false)
-	if err != nil || refusal != nil {
-		return false, err
-	}
-	return true, e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: from, Reason: why})
 }
 
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {

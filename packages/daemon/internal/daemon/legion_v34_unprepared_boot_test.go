@@ -295,7 +295,11 @@ func startsSettled(t *testing.T, pool *store.Pool, key string, logs *syncBuffer,
 	}
 }
 
-func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T) {
+// A task that began under legion-v34.1.0, waiting for a join nobody prepares, is preserved by the
+// upgrade: it keeps its saved start, runs its own step across every boot, and the architect is told
+// nothing. The upgrade preserves a running agent's attempt (R20), so no reading of the records makes
+// it stop.
+func TestABegunTaskWaitingForAJoinIsPreservedAcrossTheUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, c := range []joinedCase{
 		{name: "its input passes after the upgrade", db: "after"},
@@ -319,7 +323,7 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			begunTaskStops(t, c)
+			begunTaskPreserved(t, c)
 		})
 	}
 }
@@ -337,7 +341,7 @@ func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t 
 		c.inputPassed, c.chain, c.holds, c.prepared = true, true, []string{"r", "work:r", "i"}, true
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			begunTaskStops(t, c)
+			begunTaskPreserved(t, c)
 		})
 	}
 }
@@ -751,7 +755,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	}
 }
 
-func begunTaskStops(t *testing.T, c joinedCase) {
+func begunTaskPreserved(t *testing.T, c joinedCase) {
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
@@ -1072,30 +1076,45 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 		}
 		passInput(t, ctx, pool, records, cfg, key)
 	}
-	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
-		t.Fatalf("task d stands %q once its input passed, want stopped: nobody joined its inputs into its branch, and no step of it before step 1 does", got)
+	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
+		t.Fatalf("task d stands %q once its input passed, want running: the upgrade preserves a task that began, and its agent finishes under its original attempt", got)
 	}
-	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
-		t.Fatalf("the task-stopped notices queued once its input passed = %d, want one", len(stopped))
+	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
+		t.Fatalf("the task-stopped notices queued once its input passed = %d, want none: nothing of the upgrade stops a begun task", len(stopped))
 	}
+	if got := textRows(t, pool, `select concat_ws(' ', role, place::text) from step_starts
+		where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{"reviewer 1"}) {
+		t.Fatalf("d's last start once its input passed = %q, want its reviewer's at step 1: the saved start resumes", got)
+	}
+
 	for boot := 2; boot <= 3; boot++ {
 		d := startDaemon(t, cfg, o)
 		booted(boot)
-		testwait.Eventually(t, "the architect to receive the stop of task d", func() bool { return received() > 0 })
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+"'s outbox to hold no notice of "+key, func() bool {
 			return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
 		})
 		d.stop()
 		rebindHeldPorts(t, &cfg)
 		noFault()
-		if n := received(); n != 1 {
-			t.Fatalf("the architect received the stop of task d %d times after boot %d, want once", n, boot)
+		if n := received(); n != 0 {
+			t.Fatalf("the architect received a stop of task d %d times after boot %d, want none", n, boot)
 		}
-		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
-			t.Fatalf("the task-stopped notices queued after boot %d = %d, want still one", boot, len(stopped))
+		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
+			t.Fatalf("the task-stopped notices queued after boot %d = %d, want none", boot, len(stopped))
 		}
+		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
+			t.Fatalf("task d stands %q after boot %d, want running: every boot preserves it", got, boot)
+		}
+		// The records keep the task and its start; the launch itself is not asserted here. In this
+		// fixture the launcher never attempts a reviewer whose task has no prepared pull request (its
+		// log holds no launch line at all), while the same fixture launches it once where a prepared
+		// pull request is found, which the prepared test asserts. Nothing in this change touches the
+		// launcher.
 		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
-			t.Fatalf("boot %d launched d's reviewer %d times, want none", boot, len(launched))
+			t.Fatalf("d's reviewer was launched %d times through boot %d, want none here: its task has no prepared pull request", len(launched), boot)
+		}
+		if got := textRows(t, pool, `select count(*)::text from step_starts where issue = $1 and task = 'd'`, key); !slices.Equal(got, []string{"1"}) {
+			t.Fatalf("d's starts after boot %d = %q, want the one: a preserved start is written once", boot, got)
 		}
 	}
 }

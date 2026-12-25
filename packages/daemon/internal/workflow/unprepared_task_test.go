@@ -121,7 +121,10 @@ func TestAPlanGivenBeforeItsIssueIsRecordedTellsTheArchitectOnceTheIssueRuns(t *
 	}
 }
 
-func TestATaskWaitingForAJoinThatNoStepPreparesStopsAndTellsItsArchitectOnce(t *testing.T) {
+// A task that began under the earlier release, waiting for a join no step of its plan prepares,
+// keeps its saved start across the upgrade: the upgrade preserves a begun task and its attempt, so
+// the task runs its own step with the brief it saved, and nothing tells the architect it stopped.
+func TestABegunTaskWaitingForAJoinNoStepPreparesKeepsItsStartAcrossTheUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -161,25 +164,28 @@ func TestATaskWaitingForAJoinThatNoStepPreparesStopsAndTellsItsArchitectOnce(t *
 					t.Fatalf("apply boot %d: %v", boot+1, err)
 				}
 				settleOnce(t, f.pool, f.engine, key)
-				assertTask(t, tasksOf(t, f.pool, f.engine, key), "d", record.TaskStopped, stepPlace(1))
-				if starts := startsOfTask(t, f.pool, key, claim.RoleReviewer, "d"); len(starts) != 0 {
-					t.Fatalf("after boot %d d's reviewer starts = %+v, want none: nobody joined its input into its branch", boot+1, starts)
+				assertTask(t, tasksOf(t, f.pool, f.engine, key), "d", record.TaskRunning, stepPlace(1))
+				if starts := startsOfTask(t, f.pool, key, claim.RoleReviewer, "d"); len(starts) != 1 {
+					t.Fatalf("after boot %d d's reviewer starts = %+v, want the one its saved start resumes: the upgrade preserves a begun task", boot+1, starts)
 				}
 				if got := stepRowsOf(t, f.pool, key, gen, "d"); !slices.Equal(got, steps) {
 					t.Fatalf("after boot %d d's steps = %q, want them as they were, %q: a task that began is not renumbered", boot+1, got, steps)
 				}
-				stopped := noticesOf(t, f.pool, key, "task-stopped")
-				if len(stopped) != 1 || stopped[0].Role != claim.RoleArchitect ||
-					!strings.Contains(stopped[0].Reason, "task d of "+key+" was stopped before its step 1") ||
-					!strings.Contains(stopped[0].Reason, "puts the implementer before step 1") {
-					t.Fatalf("after boot %d the task-stopped notices = %+v, want one to the architect saying what to add", boot+1, stopped)
+				if stopped := noticesOf(t, f.pool, key, "task-stopped"); len(stopped) != 0 {
+					t.Fatalf("after boot %d the task-stopped notices = %+v, want none: a begun task finishes under its original attempt", boot+1, stopped)
 				}
 				if added := noticesOf(t, f.pool, key, "plan-not-taken"); len(added) != 0 {
 					t.Fatalf("after boot %d the plan-not-taken notices = %+v, want none", boot+1, added)
 				}
 			}
-			if got := runRowsOf(t, f.pool, key, gen, "d"); !slices.Equal(got, runs) {
-				t.Fatalf("d's runs after the boots = %q, want them as they were, %q: each keeps its place and its id", got, runs)
+			// Every run that stood before the boots stands unchanged, and the resumed start adds the one
+			// run it opens: a preserved task keeps its own history and takes the next run of its step.
+			got := runRowsOf(t, f.pool, key, gen, "d")
+			if len(got) != len(runs)+1 || !slices.Equal(got[:len(runs)], runs) {
+				t.Fatalf("d's runs after the boots = %q, want the earlier ones unchanged (%q) and one more, the resumed start's", got, runs)
+			}
+			if !strings.Contains(got[len(got)-1], ",open,") {
+				t.Fatalf("d's newest run = %q, want it open: the saved start resumed", got[len(got)-1])
 			}
 		})
 	}

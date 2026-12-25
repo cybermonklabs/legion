@@ -110,7 +110,9 @@ func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 }
 
-func TestALegacyAttesterWaitWithNoImplementerStopsAtItsLaterStep(t *testing.T) {
+// A legacy join wait at a later step, with no implementer before it, keeps its saved start when its
+// input completes: the upgrade preserves a begun task, so its own step runs with the brief it saved.
+func TestALegacyAttesterWaitWithNoImplementerKeepsItsStartAtItsLaterStep(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -139,17 +141,15 @@ func TestALegacyAttesterWaitWithNoImplementerStopsAtItsLaterStep(t *testing.T) {
 	assertNothingStarted(t, f.pool, key, "c", stepPlace(2))
 
 	mustTake(t, "A's completed implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-	assertTask(t, tasksOf(t, f.pool, f.engine, key), "c", record.TaskStopped, stepPlace(2))
-	if starts := taskStarts(t, f.pool, key, "c"); len(starts) != 0 {
-		t.Fatalf("C's starts = %+v; want none: nobody joined A's head into its branch, and its tester cannot", starts)
+	assertTask(t, tasksOf(t, f.pool, f.engine, key), "c", record.TaskRunning, stepPlace(2))
+	if starts := taskStarts(t, f.pool, key, "c"); len(starts) != 1 {
+		t.Fatalf("C's starts = %+v; want the one its saved start resumes: the upgrade preserves a task that began", starts)
 	}
-	stopped := noticesOf(t, f.pool, key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != claim.RoleArchitect || !strings.Contains(stopped[0].Reason, "task c of "+key+" was stopped before its step 2") ||
-		!strings.Contains(stopped[0].Reason, "puts the implementer before step 2") {
-		t.Fatalf("the task-stopped notices = %+v; want one telling the architect to put the implementer before step 2", stopped)
+	if stopped := noticesOf(t, f.pool, key, "task-stopped"); len(stopped) != 0 {
+		t.Fatalf("the task-stopped notices = %+v; want none: a begun task finishes under its original attempt", stopped)
 	}
 	if rows := joinRowsOf(t, f.pool, key); len(rows) != 0 {
-		t.Fatalf("stopping C queued branch preparation: %v", rows)
+		t.Fatalf("starting C queued branch preparation: %v", rows)
 	}
 }
 
