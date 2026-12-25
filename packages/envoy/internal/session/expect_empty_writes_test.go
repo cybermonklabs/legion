@@ -202,12 +202,11 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 
 		ctx := testwait.Context(t)
-		err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Title: "guarded"}, nil)
-		if !errors.Is(err, bus.ErrUnreadableSubject) || bus.IsCASConflict(err) {
-			t.Fatalf("a known-session record over a subject the leader lists and cannot read answered %v, want ErrUnreadableSubject and no conflict", err)
+		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Title: "guarded"}, nil); err != nil {
+			t.Fatalf("a record without an admission, of a session whose record the leader reads none of, answered %v, want nothing written and no error", err)
 		}
-		if count := guardSeries(t, registry, knownStream, "known_session_record"); count != 1 {
-			t.Fatalf("after the record's write the series of the known-session record's writer reads %d, want 1", count)
+		if count := guardSeries(t, registry, knownStream, "known_session_record"); count != 0 {
+			t.Fatalf("after a record that writes nothing the series of the known-session record's writer reads %d, want 0", count)
 		}
 		admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
 		if err != nil || admission.Revision() != 0 {
@@ -217,8 +216,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, bus.ErrUnreadableSubject) {
 			t.Fatalf("a registration's record over a subject the leader lists and cannot read answered %v, want ErrPrincipalUnrecorded from an unreadable subject", err)
 		}
-		if count := guardSeries(t, registry, knownStream, "known_session_record"); count != 2 {
-			t.Fatalf("after the registration's write the series of the known-session record's writer reads %d, want 2", count)
+		if count := guardSeries(t, registry, knownStream, "known_session_record"); count != 1 {
+			t.Fatalf("after the registration's write the series of the known-session record's writer reads %d, want 1", count)
 		}
 		kv, _ := known.watch().Handle()
 		newest, err := kv.ReadFromLeader(ctx, sessionID)
