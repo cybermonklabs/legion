@@ -969,6 +969,8 @@ func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, rep
 // it from failed to sent under the first session and puts the item back in that list. So the reply
 // commits the attempt's sent receipt, an event that names the post: the first session's after
 // read from a cursor between the two callbacks names the item once, and the read after it nothing.
+// That receipt names the attempt's session, the first one, and a message's receipt names it by
+// the first session's stored title, never by the title of the session that replied.
 func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixtureWith(t, nil, nil, func(w http.ResponseWriter, r *http.Request) bool {
@@ -978,6 +980,14 @@ func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *tes
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": answersSession, "successors": []string{answersOther}})
 		return true
 	})
+	const failedTitle, successorTitle = "Migration runner", "Migration runner's successor"
+	for session, title := range map[string]string{answersSession: failedTitle, answersOther: successorTitle} {
+		if _, err := f.database.Pool.Exec(context.Background(),
+			`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, session, title,
+		); err != nil {
+			t.Fatalf("record %s's title: %v", session, err)
+		}
+	}
 	for _, kind := range []string{model.SessionAnswerKindComment, model.SessionAnswerKindMessage} {
 		t.Run(kind, func(t *testing.T) {
 			var id, reply string
@@ -1003,7 +1013,20 @@ func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *tes
 
 			answer := maps.Clone(attempt)
 			answer["body"] = "Ran it: 2 passed."
-			f.write(t, http.MethodPost, reply, answer, answersOther)
+			answered := f.write(t, http.MethodPost, reply, answer, answersOther)
+			relayed := replyReceipt{state: model.DeliveryStateSent, sessionID: answersSession, actor: "user:alice"}
+			sent := replyReceipt{
+				state: model.DeliveryStateSent, sessionID: answersSession, actor: "user:alice", inReplyCommit: true,
+			}
+			if kind == model.SessionAnswerKindComment {
+				sent.replyID = answered
+			} else {
+				relayed.title, sent.title = "Answers", failedTitle
+			}
+			requireReplyReceipts(t, f.database, kind, id, answered, relayed,
+				replyReceipt{state: model.DeliveryStateFailed, sessionID: answersSession, actor: "session:" + answersSession},
+				sent,
+			)
 			f.publishOutbox(t)
 			f.catchUpAnswers(t)
 			changes := f.changesAfter(t, answersSession, failed.Cursor)

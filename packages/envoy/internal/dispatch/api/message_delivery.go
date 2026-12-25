@@ -904,16 +904,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		receipted := pinnedKept || !model.DeliveryTaken(attempt.State)
 		title := ""
 		if receipted {
-			if actor.Origin != nil {
+			if actor.Origin != nil && actor.ID == attempt.SessionID {
 				title = actor.Origin.SessionTitle
 			}
-			if title == "" {
-				titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{actor.ID})
+			if title == "" && attempt.SessionID != "" {
+				titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{attempt.SessionID})
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				title = titles[actor.ID]
+				title = titles[attempt.SessionID]
 			}
 		}
 		events = append(events, answered)
