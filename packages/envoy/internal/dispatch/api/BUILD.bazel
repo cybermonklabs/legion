@@ -465,6 +465,22 @@ _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
 go_test_part(
+    name = "api_search_default_test",
+    size = "small",
+    of = "api_test",
+    args = [
+        "-test.run",
+        "^TestSearchWithoutRerankerMatchesBaseline$",
+        "-test.v",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_access_plan_test",
     size = "medium",
     timeout = "moderate",
