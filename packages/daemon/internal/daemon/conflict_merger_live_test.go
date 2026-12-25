@@ -110,10 +110,10 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	r.note("drove a push onto %s, after which GitHub answers %s CONFLICTING", conflictBase, mergerAcceptedHead)
 	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Bounded(t, time.Minute, time.Second))
 	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
+	r.bringConfirmationDue()
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
-	r.note("read back: the second read ran %s after the first was logged: GitHub answered %v for head %v",
-		second.at.Sub(first.at).Round(time.Second), second.Attrs["mergeable"], second.Attrs["readHead"])
+	r.note("read back: the second read found %v at head %v", second.Attrs["mergeable"], second.Attrs["readHead"])
 	if second.Attrs["mergeable"] != string(record.MergeabilityConflicting) || second.Attrs["readHead"] != mergerAcceptedHead {
 		t.Fatalf("second read = %+v, want CONFLICTING at %s", second.Attrs, mergerAcceptedHead)
 	}
@@ -190,7 +190,6 @@ func (r *conflictMergerLive) startMergerOnConflict() {
 	task := r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
-	time.Sleep(liveSettle)
 	notices := r.architectNoticesSince()
 	for _, notice := range notices {
 		if notice.Kind == "checks-red" {
@@ -252,7 +251,6 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
 	}
 	r.published(r.key)
-	time.Sleep(liveSettle)
 	want := maps.Clone(r.heard)
 	want[claim.RoleMerger]++
 	want[claim.RoleArchitect]++
@@ -268,7 +266,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	}); len(lines) != 0 {
 		t.Fatalf("the daemon logged %q for the implementer's role, want no role message to it in merging", lines[0].Message)
 	}
-	r.note("read back over %s: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", liveSettle)
+	r.note("read back after the settlement's outbox messages finished: the implementer's role topic took nothing, and none refused a publish")
 	if got := r.issue(r.key); got.Phase != phase.Merging {
 		t.Fatalf("%s is in %s after the red settlement, want merging: a CI result moves no issue", r.key, got.Phase)
 	}

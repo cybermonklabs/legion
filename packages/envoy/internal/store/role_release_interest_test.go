@@ -43,7 +43,7 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 
 			if tc.frees {
 				assertRoleHolder(t, reg, role, "")
-				assertInterestMissing(t, reg, holder)
+				assertInterestTopicsForSession(t, reg, holder)
 				assertRemovedTopics(t, removal.Removed, roleTopic, releaseKeptTopic)
 				return
 			}

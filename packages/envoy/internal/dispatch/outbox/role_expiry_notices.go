@@ -185,7 +185,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 				}
 				appended = receipts
 			case bus.KeptCopyOutbox:
-				routed, err := routedToRole(ctx, tx, eventID, body.Role)
+				eventType, routed, err := routedEventToRole(ctx, tx, eventID, body.Role)
 				if err != nil {
 					return nil, err
 				}
@@ -196,7 +196,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 				if err := markKeptExpiry(ctx, tx, notice.DeliveryID); err != nil {
 					return nil, err
 				}
-				if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, body)); err != nil {
+				if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, body, eventType == model.ControllerFeedEventType)); err != nil {
 					return nil, err
 				}
 			}
@@ -421,16 +421,21 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
 
-func routedToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (bool, error) {
-	var routed bool
-	err := tx.QueryRow(ctx, `
-		select exists (select 1 from events where id = $1 and published_destinations && $2::text[])
-		    or exists (select 1 from comment_fallback_copies where event_id = $1 and destination = any($2::text[]))
-	`, eventID, subjectnames.RoleForms(role)).Scan(&routed)
-	return routed, err
+func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
+	err = tx.QueryRow(ctx, `
+		select type,
+			published_destinations && $2::text[] or exists (
+				select 1 from comment_fallback_copies where event_id = $1 and destination = any($2::text[])
+			)
+		from events where id = $1
+	`, eventID, subjectnames.RoleForms(role)).Scan(&eventType, &routed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return
 }
 
-func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry) (*model.Event, error) {
+func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (*model.Event, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
@@ -451,7 +456,7 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		slog.Info("dispatch outbox: an expiry notice names an event already recorded undelivered to the role; nothing is kept again", attempts)
 		return nil, nil
 	}
-	undelivered := attempt >= maxRoleKeeps
+	undelivered := !controllerFeed && attempt >= maxRoleKeeps
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
