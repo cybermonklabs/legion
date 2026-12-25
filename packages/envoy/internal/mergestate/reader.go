@@ -42,7 +42,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if resolve == nil {
 			resolve = r.NewResolver()
 		}
-		canonicals, err := resolve(withFreshListing(ctx, rec.InstallationRetries == eventRetries), rec.PullRequest)
+		canonicals, err := resolve(withFreshToken(ctx, rec.InstallationRetries == eventRetries), rec.PullRequest)
 		if err == nil && len(canonicals) == 0 {
 			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
 		}
@@ -55,7 +55,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 							current.Owe("")
 						}
 						current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
-						current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
+						current.InstallationRetries = max(current.InstallationRetries, spentFreshRead(rec.InstallationRetries))
 						for _, session := range rec.Observed {
 							if !slices.Contains(current.Observed, session) {
 								current.Observed = append(current.Observed, session)
@@ -142,14 +142,16 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	defer cancel()
 	claims := map[string]Claim{}
 	var numbers []string
+	fresh := false
 	for _, p := range chunk {
-		claim, ok, err := take(b, p, r.now())
+		claim, firstAfterEvent, ok, err := take(b, p, r.now())
 		if err != nil {
 			return err
 		}
 		if ok {
 			claims[p.Number] = claim
 			numbers = append(numbers, p.Number)
+			fresh = fresh || firstAfterEvent
 		}
 	}
 	if len(numbers) == 0 {
@@ -162,7 +164,7 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	answers, readErr := r.GitHub.MergeStates(ctx, owner, repo, numbers)
+	answers, readErr := r.GitHub.MergeStates(withFreshToken(ctx, fresh), owner, repo, numbers)
 	var errs []error
 	if readErr != nil {
 		errs = append(errs, readErr)
@@ -186,16 +188,28 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	return errors.Join(errs...)
 }
 
-func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
+func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, bool, error) {
 	var claim Claim
+	var firstAfterEvent bool
 	_, taken, err := update(b, p, false, func(r *Record) error {
 		if !r.Due(now) {
 			return ErrUnchanged
 		}
 		claim = r.Take(now)
+		firstAfterEvent = r.InstallationRetries == eventRetries
 		return nil
 	})
-	return claim, taken, err
+	return claim, firstAfterEvent, taken, err
+}
+
+// spentFreshRead is the installation retries a resolution's canonical record inherits: the
+// resolution was the first read after its installation event and listed with a fresh token, which
+// the client keeps for the installation, so the canonical read does not mint another.
+func spentFreshRead(retries int) int {
+	if retries == eventRetries {
+		return retries - 1
+	}
+	return retries
 }
 
 func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {

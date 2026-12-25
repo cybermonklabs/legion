@@ -35,21 +35,21 @@ type RepositoryCatalog interface {
 	ReadInstallationRepositoriesByID(context.Context, int64) ([]string, error)
 }
 
-type freshListingKey struct{}
+type freshTokenKey struct{}
 
-func withFreshListing(ctx context.Context, fresh bool) context.Context {
+func withFreshToken(ctx context.Context, fresh bool) context.Context {
 	if !fresh {
 		return ctx
 	}
-	return context.WithValue(ctx, freshListingKey{}, true)
+	return context.WithValue(ctx, freshTokenKey{}, true)
 }
 
-// FreshListing reports whether a RepositoryCatalog's ReadInstallationRepositoriesByID should list
-// an installation's repositories with a token minted for the read: the reader asks for it on the
-// first resolution after an installation event, since a token minted before repositories were added
-// to an installation may not list them.
-func FreshListing(ctx context.Context) bool {
-	fresh, _ := ctx.Value(freshListingKey{}).(bool)
+// FreshToken reports whether a RepositoryCatalog's ReadInstallationRepositoriesByID or a GitHub's
+// MergeStates should read with a token minted for the read: the reader asks for it on the first
+// resolution or read after an installation event, since a token minted before repositories were
+// added to an installation may not see them.
+func FreshToken(ctx context.Context) bool {
+	fresh, _ := ctx.Value(freshTokenKey{}).(bool)
 	return fresh
 }
 
@@ -80,7 +80,7 @@ func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation
 }
 
 func (s *catalogSnapshot) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	listing := catalogListing{id: id, fresh: FreshListing(ctx)}
+	listing := catalogListing{id: id, fresh: FreshToken(ctx)}
 	if result, ok := s.repositories[catalogListing{id: id, fresh: true}]; ok {
 		return result.names, result.err
 	}

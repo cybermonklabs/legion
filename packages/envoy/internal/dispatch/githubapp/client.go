@@ -981,8 +981,9 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 
 // RepositoryToken returns a live installation token for owner/repo. With an App key, it
 // caches the repository's installation and forgets it if the mint fails. A repository reader
-// obtains its token from the configured source instead.
-func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (string, error) {
+// obtains its token from the configured source instead. With FreshToken an App key mints the
+// installation's token afresh and caches the new one.
+func (c *Client) RepositoryToken(ctx context.Context, owner, repo string, read ...TokenRead) (string, error) {
 	if c != nil && c.repositoryTokens != nil {
 		token, installation, expiry, err := c.repositoryTokens(ctx, owner, repo)
 		if err != nil {
@@ -997,6 +998,16 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 		}
 		c.mu.Unlock()
 		return token, nil
+	}
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	if slices.Contains(read, FreshToken) {
+		installationID, err := c.installationID(ctx, owner, repo)
+		if err != nil {
+			return "", err
+		}
+		c.forgetToken(installationID)
 	}
 	token, _, err := c.RepositoryTokenWithStatuses(ctx, owner, repo)
 	return token, err
@@ -1073,26 +1084,24 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 	})
 }
 
-// RepositoriesRead is an option of ReadInstallationRepositoriesByID.
-type RepositoriesRead int
+// TokenRead is an option of RepositoryToken and ReadInstallationRepositoriesByID.
+type TokenRead int
 
-// FreshToken lists with a token minted for the read, past the client's cached token: a token
-// minted before repositories were added to an installation may not list them.
-const FreshToken RepositoriesRead = 1
+// FreshToken reads with a token minted for the read, past the client's cached token: a token
+// minted before repositories were added to an installation may not see them.
+const FreshToken TokenRead = 1
 
 // ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
 // read past the repository cache and leaving that cache as it was. The merge-state reader resolves
 // a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
 // list taken before a repository was installed or renamed would resolve that trigger without it.
 // With FreshToken it mints the installation's token afresh and caches the new one.
-func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64, read ...RepositoriesRead) ([]string, error) {
+func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64, read ...TokenRead) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
 	if slices.Contains(read, FreshToken) {
-		c.mu.Lock()
-		delete(c.tokens, installationID)
-		c.mu.Unlock()
+		c.forgetToken(installationID)
 	}
 	token, err := c.Token(ctx, installationID)
 	if err != nil {
@@ -1468,6 +1477,12 @@ type TokenRefusedError struct {
 }
 
 func (e *TokenRefusedError) Error() string { return e.text }
+
+func (c *Client) forgetToken(installationID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.tokens, installationID)
+}
 
 func (c *Client) dropToken(installationID int64, token string) {
 	c.mu.Lock()
