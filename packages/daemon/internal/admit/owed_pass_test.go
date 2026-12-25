@@ -920,6 +920,7 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 				putIssue(t, pool, *tc.recorded)
 			}
 			seedWaiting(t, pool, root, "A")
+			seedOrder(t, pool, testProject, 1, root, moved)
 			reads.live = 0
 
 			applyUnsettled(t, pool, "dispatch", "the-event", tc.fact, engineStub{}, admission)

@@ -203,6 +203,7 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 	seedOpenTree(t, pool, tree)
 	putIssue(t, pool, queuedRoot(middle, tree, "B", 2))
 	putIssue(t, pool, queuedRoot(leaf, middle, "C", 2))
+	seedOrder(t, pool, testProject, 1, middle, leaf)
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	for _, key := range []string{middle, leaf} {
@@ -304,7 +305,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			confirmNeverMerged(t, pool, old)
 			applyMirrored(t, pool, admission, "old-readmitted", intake.DispatchIssue{Key: old, ResolvedRepo: "acme/widgets", Seq: 3,
-				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed}, admission.engine)
+				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed, Unmet: []string{}, UnmetKnown: true}, admission.engine)
 			if got := issue(t, pool, child); !reflect.DeepEqual(got, left) {
 				t.Fatalf("%s after %s's re-admission = %#v, want it untouched as %#v", child, old, got, left)
 			}
@@ -492,6 +493,7 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
+	seedOrder(t, pool, testProject, 1, child, held)
 	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
