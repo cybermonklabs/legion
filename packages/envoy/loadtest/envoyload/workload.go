@@ -725,6 +725,9 @@ func (w *loadWorkload) connectSession(id string) (*nats.Conn, error) {
 	w.programMu.RLock()
 	user, ok := w.auth.User("session-" + id)
 	w.programMu.RUnlock()
+	if !ok && w.broker != nil && w.broker.Revoked(id) {
+		return nil, errCredentialRevoked
+	}
 	if !ok {
 		return nil, fmt.Errorf("load workload: no authorization for session %s", id)
 	}
@@ -1805,6 +1808,48 @@ type consumerDirectReadRecord struct {
 	Error   string     `json:"error,omitempty"`
 }
 
+// sampleReplies stores the replies of one consumer sample beside each other. A sample at ten times
+// the profile holds about 90, and the next sample waits until the last is stored, so one after
+// another they would break the samples' ten-second cadence.
+type sampleReplies struct {
+	w       *loadWorkload
+	ctx     context.Context
+	writing sync.WaitGroup
+	mu      sync.Mutex
+	err     error
+	slots   chan struct{}
+}
+
+const sampleReplyWriters = 16
+
+// store stores raw and gives done its reference, or why it was not stored.
+func (r *sampleReplies) store(server, request, path string, raw []byte, done func(ref *ObjectRef, failure string)) {
+	if r.slots == nil {
+		r.slots = make(chan struct{}, sampleReplyWriters)
+	}
+	r.slots <- struct{}{}
+	r.writing.Go(func() {
+		defer func() { <-r.slots }()
+		ref, err := r.w.storeRead(r.ctx, server, path, raw)
+		if err != nil {
+			r.mu.Lock()
+			r.err = errors.Join(r.err, fmt.Errorf("store %s reply: %w", request, err))
+			r.mu.Unlock()
+			done(nil, err.Error())
+			return
+		}
+		done(&ref, "")
+	})
+}
+
+// stored waits for the replies store was given since the last call, and answers what failed.
+func (r *sampleReplies) stored() error {
+	r.writing.Wait()
+	err := r.err
+	r.err = nil
+	return err
+}
+
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
 	window, opens := w.currentKillWindow()
 	if window == nil {
@@ -1851,23 +1896,16 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	record := consumerSampleRecord{ConsumerReadRecord: ConsumerReadRecord{At: at, Values: read.values, StartedAt: start.UTC(),
 		DurationMS: &durationMS, Requests: read.requests}, Source: "api", Pages: make([]consumerPageRecord, 0, len(read.pages)),
 		DirectReads: make([]consumerDirectReadRecord, 0, len(read.directReads))}
-	var storageErr error
-	store := func(server, request, path string, raw []byte) (*ObjectRef, string) {
-		ref, err := w.storeRead(ctx, server, path, raw)
-		if err != nil {
-			storageErr = errors.Join(storageErr, fmt.Errorf("store %s reply: %w", request, err))
-			return nil, err.Error()
-		}
-		return &ref, ""
-	}
+	replies := sampleReplies{w: w, ctx: ctx}
 	for i := range read.requests {
 		request := &read.requests[i]
 		for j := range request.SendRecords {
 			if send := &request.SendRecords[j]; send.reply != nil {
-				send.Raw, send.Error = store("cluster", request.Name, request.object, send.reply)
+				replies.store("cluster", request.Name, request.object, send.reply, func(ref *ObjectRef, failure string) { send.Raw, send.Error = ref, failure })
 			}
 		}
 	}
+	storageErr := replies.stored()
 	used := func(slot int) (*ObjectRef, string) {
 		send := read.requests[slot].SendRecords[read.requests[slot].used]
 		return send.Raw, send.Error
@@ -1895,26 +1933,22 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 				text := answer.err.Error()
 				evidence.Error = &text
 			}
-			for _, page := range answer.pages {
-				if page.raw != nil {
-					var failure string
-					if page.read.Object, failure = store(answer.server, answer.server+" "+page.read.Path, page.read.Path, page.raw); failure != "" {
-						page.read.Error = &failure
-					}
-				}
+			for i, page := range answer.pages {
 				evidence.Pages = append(evidence.Pages, page.read)
+				if page.raw != nil {
+					replies.store(answer.server, answer.server+" "+page.read.Path, page.read.Path, page.raw, evidence.Pages[i].stored)
+				}
 			}
 			record.JszReads = append(record.JszReads, evidence)
 		}
-		for _, restart := range survivors.restarts {
+		record.RestartReads = make([]consumerRestartRead, len(survivors.restarts))
+		for i, restart := range survivors.restarts {
+			record.RestartReads[i] = consumerRestartRead{Server: restart.server, Read: restart.read}
 			if restart.raw != nil {
-				var failure string
-				if restart.read.Object, failure = store(restart.server, restart.server+" /varz", "/varz", restart.raw); failure != "" {
-					restart.read.Error = &failure
-				}
+				replies.store(restart.server, restart.server+" /varz", "/varz", restart.raw, record.RestartReads[i].Read.stored)
 			}
-			record.RestartReads = append(record.RestartReads, consumerRestartRead{Server: restart.server, Read: restart.read})
 		}
+		storageErr = errors.Join(storageErr, replies.stored())
 	}
 	if err != nil {
 		record.Error = err.Error()
@@ -3299,7 +3333,7 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 			return err
 		}
 	}
-	spec.Topics = current.Topics
+	spec.Topics, spec.Revoked = current.Topics, current.Revoked
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
 	s.step.Carried++
@@ -3499,12 +3533,23 @@ func (s *workloadSessions) spec(id string) (SessionSpec, bool) {
 	return spec, ok
 }
 
+func (s *workloadSessions) revoked(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if spec, ok := s.specs[id]; ok {
+		spec.Revoked = true
+		s.specs[id] = spec
+	}
+}
+
+// absentSessions are the running sessions that read nothing: those an event made absent, and those
+// whose credential one revoked.
 func (s *workloadSessions) absentSessions() map[string]bool {
 	absent := map[string]bool{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, spec := range s.specs {
-		if spec.Policy.Absent {
+		if spec.Policy.Absent || spec.Revoked {
 			absent[id] = true
 		}
 	}
@@ -3707,8 +3752,14 @@ func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Clien
 		return err
 	}
 	defer response.Body.Close()
-	_, err = io.Copy(io.Discard, response.Body)
-	return err
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode/100 != 2 {
+		return &listenerclient.Refusal{URL: req.URL.String(), Status: response.StatusCode, Body: body}
+	}
+	return nil
 }
 
 func webhookPayload(hook ProfileWebhook, id string, seq uint64, at time.Time) ([]byte, error) {
@@ -4039,7 +4090,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if err := w.applyAuth(ctx, eventContext, next); err != nil {
 			return nil, err
 		}
+		sessions.revoked(id)
 		return []EventEvidence{{Kind: "credential_revoked", At: time.Now().UTC(), Detail: id}}, nil
+	}
+	eventContext.SendOnPaths = func(ctx context.Context, id string) (map[string]StoredMessage, error) {
+		return w.sendOnPaths(ctx, sessions, id)
 	}
 	eventContext.StoreMessages = func(ctx context.Context, ids []string, count int) ([]MovedMessage, error) {
 		result := make([]MovedMessage, 0, count)
@@ -4530,6 +4585,60 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.stepSettle = settle
 	}
 	return err
+}
+
+// sendOnPaths sends session id a marked message on each path: to the session, to a role it holds
+// and to a topic it follows. The role and the topic are its own, so no other session receives them.
+func (w *loadWorkload) sendOnPaths(ctx context.Context, sessions *workloadSessions, id string) (map[string]StoredMessage, error) {
+	spec, ok := sessions.spec(id)
+	if !ok {
+		return nil, fmt.Errorf("load workload: session %s is absent", id)
+	}
+	role, topic := "load-paths-"+id, "notifications.team.load-paths."+id
+	if err := w.bindRole(ctx, sessions, role, id); err != nil {
+		return nil, err
+	}
+	if !slices.Contains(spec.Topics, topic) {
+		if err := sessions.FollowTopics(ctx, id, append(slices.Clone(spec.Topics), topic)); err != nil {
+			return nil, err
+		}
+	}
+	client, toSession := w.clients[spec.Listener], func(subject string) bool { return onAgentSubject(subject, id) }
+	publish := func(topic string) func(listenerwire.MessageBody) error {
+		return func(body listenerwire.MessageBody) error {
+			return client.Publish(ctx, listenerwire.PublishRequest{MessageBody: body, Topic: topic})
+		}
+	}
+	sent := make(map[string]StoredMessage, 3)
+	for _, path := range []struct {
+		name string
+		send func(listenerwire.MessageBody) error
+		on   func(subject string) bool
+	}{
+		{"direct", func(body listenerwire.MessageBody) error {
+			return client.Send(ctx, listenerwire.SendRequest{MessageBody: body, TargetSession: id})
+		}, toSession},
+		{"role", publish(contracts.RoleTopicPrefix + role), toSession},
+		{"topic", publish(topic), func(subject string) bool { return subject == topic }},
+	} {
+		fence, err := w.drainStream(ctx)
+		if err != nil {
+			return sent, err
+		}
+		marker := w.eventMarker("the " + path.name + " path")
+		if err := path.send(listenerwire.MessageBody{Source: "agent", Message: marker}); err != nil {
+			return sent, fmt.Errorf("the %s path: %w", path.name, err)
+		}
+		stored, err := w.markedStored(ctx, fence, marker, path.on)
+		if err != nil {
+			return sent, err
+		}
+		if len(stored) != 1 {
+			return sent, fmt.Errorf("the %s path: the stream holds %d copies of the message, want one", path.name, len(stored))
+		}
+		sent[path.name] = stored[0]
+	}
+	return sent, nil
 }
 
 func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions, role, id string) error {
@@ -5940,7 +6049,7 @@ func (s *workloadSessions) otherSession(except ...string) string {
 	defer s.mu.Unlock()
 	var first string
 	for id, spec := range s.specs {
-		if id != "" && !slices.Contains(except, id) && !spec.Policy.Absent && (first == "" || id < first) {
+		if id != "" && !slices.Contains(except, id) && !spec.Policy.Absent && !spec.Revoked && (first == "" || id < first) {
 			first = id
 		}
 	}

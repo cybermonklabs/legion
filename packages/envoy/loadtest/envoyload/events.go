@@ -9,7 +9,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -356,13 +355,16 @@ type EventContext struct {
 	PreSIGTERMHooks   []PreSIGTERMHook
 	BracketHooks      []EventBracketHook
 	StoreMessages     func(context.Context, []string, int) ([]MovedMessage, error)
-	RevokeCredential  func(context.Context, string) ([]EventEvidence, error)
-	SendNoJSRequests  func(context.Context, float64) (NoJSRequests, error)
-	Faults            *FaultContext
-	Probe             ProbeControl
-	retired           map[string]bool
-	nextSession       int
-	load              eventLoad
+	// SendOnPaths sends a running session one message on each path by which a message reaches a
+	// session, direct, role and topic, and answers each path's message as the stream stored it.
+	SendOnPaths      func(ctx context.Context, id string) (map[string]StoredMessage, error)
+	RevokeCredential func(context.Context, string) ([]EventEvidence, error)
+	SendNoJSRequests func(context.Context, float64) (NoJSRequests, error)
+	Faults           *FaultContext
+	Probe            ProbeControl
+	retired          map[string]bool
+	nextSession      int
+	load             eventLoad
 }
 
 func (e *EventContext) now() time.Time {
@@ -601,7 +603,7 @@ var sideAEvents = []namedWaits{
 		sampleLockWait, FixedWait(defaultNodeLostAfter), SettleWait, SettleWait,
 	}},
 	{"kill_nats_server", []EventWait{sampleLockWait, ParamWait("down_for"), sampleLockWait}},
-	{"revoke_credential", []EventWait{EachSession(authLockWait)}},
+	{"revoke_credential", []EventWait{SettleWait, EachSession(authLockWait), FixedWait(revokedWatch)}},
 	{"nojs_requests", []EventWait{}},
 	{"run_end_stop", []EventWait{EachListener(sampleLockWait), EachListener(FixedWait(defaultNodeLostAfter))}},
 }
@@ -754,7 +756,9 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if event.Name == "slow_recipients" {
 			record.Fields["receipt_interval_s"] = SlowRecipientInterval.Seconds()
 		}
-	case "clean_stop", "new_delivery_epoch", "reconnect", "revoke_credential":
+	case "revoke_credential":
+		err = e.revokeCredentials(ctx, event, &record, own)
+	case "clean_stop", "new_delivery_epoch", "reconnect":
 		var count int
 		count, err = eventCount(event.Params, "sessions", 1)
 		if err != nil {
@@ -769,44 +773,10 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		}
 		defer held.release()
 		selected := slices.Clone(e.SessionSpecs[:count])
-		revoked := make([]map[string]any, 0, count)
 		for _, spec := range selected {
 			own[spec.ID] = true
 		}
-		if event.Name == "revoke_credential" {
-			defer e.away(credentialRevoked(own))()
-		}
 		for _, spec := range selected {
-			if event.Name == "revoke_credential" {
-				if e.RevokeCredential == nil {
-					return record, errors.New("no credential revoker")
-				}
-				var evidence []EventEvidence
-				evidence, err = e.RevokeCredential(ctx, spec.ID)
-				record.Evidence = append(record.Evidence, evidence...)
-				if err != nil {
-					return record, err
-				}
-				last := map[string]*time.Time{"direct": nil, "role": nil, "topic": nil}
-				for _, frame := range e.Sessions.Transcripts() {
-					if frame.SessionID != spec.ID {
-						continue
-					}
-					path := "topic"
-					if strings.Contains(frame.Subject, ".agent.") {
-						path = "direct"
-					}
-					if strings.Contains(frame.Subject, ".role.") {
-						path = "role"
-					}
-					at := frame.ReceivedAt
-					if last[path] == nil || at.After(*last[path]) {
-						last[path] = &at
-					}
-				}
-				revoked = append(revoked, map[string]any{"session_id": spec.ID, "revoked_at": e.now(), "last_message_by_path": last})
-				continue
-			}
 			if event.Name == "reconnect" {
 				connections, ok := e.Sessions.(SessionConnections)
 				if !ok {
@@ -824,11 +794,7 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if event.Name == "clean_stop" {
 			e.setSpecs(e.SessionSpecs[count:])
 		}
-		if event.Name == "revoke_credential" {
-			record.Fields["sessions"] = revoked
-		} else {
-			record.Fields["sessions"] = count
-		}
+		record.Fields["sessions"] = count
 	case "kill_nats_server":
 		server := eventString(event.Params, "server")
 		record.Fields["server"] = server
@@ -949,6 +915,122 @@ func (e *EventContext) recordWait(ctx context.Context, replica ReplicaProcess, r
 	if !wait.StdoutEOF || !wait.StderrEOF {
 		return fmt.Errorf("process %s exited without both output EOFs", replica.InstanceID)
 	}
+	return nil
+}
+
+// prompt are those of specs whose client reads and answers each message at once: none that an
+// earlier event made slow or absent, and none whose credential it revoked.
+func prompt(specs []SessionSpec) []SessionSpec {
+	return slices.DeleteFunc(slices.Clone(specs), func(s SessionSpec) bool {
+		return s.Revoked || s.Policy.Absent || s.Policy.SlowInterval > 0
+	})
+}
+
+// revokedWatch is how long revoke_credential watches for a message it sent a session after the
+// session's credential was revoked.
+const revokedWatch = 2 * time.Second
+
+// revokeCredentials revokes sessions that read their messages at once, since only these show when
+// the last one came. Each is sent a message on each path before its revocation, which it must
+// receive, and one after them all, which it must not: a last message with nothing sent after it
+// would say nothing of the revocation.
+func (e *EventContext) revokeCredentials(ctx context.Context, event ScheduledEvent, record *EventRecord, own map[string]bool) error {
+	count, err := eventCount(event.Params, "sessions", 1)
+	if err != nil {
+		return err
+	}
+	if e.RevokeCredential == nil || e.SendOnPaths == nil {
+		return errors.New("no credential revoker")
+	}
+	chosen := prompt(e.SessionSpecs)
+	if count > len(chosen) {
+		return fmt.Errorf("event names %d sessions, and %d read their messages at once", count, len(chosen))
+	}
+	held, err := e.holdSpecs(ctx, chosen[:count])
+	if err != nil {
+		return err
+	}
+	defer held.release()
+	type revocation struct {
+		id    string
+		at    time.Time
+		paths map[uint64]string
+		last  map[string]*time.Time
+	}
+	revoked := make([]*revocation, count)
+	bySession := make(map[string]*revocation, count)
+	for i, spec := range chosen[:count] {
+		own[spec.ID] = true
+		revoked[i] = &revocation{id: spec.ID, paths: map[uint64]string{}, last: map[string]*time.Time{"direct": nil, "role": nil, "topic": nil}}
+		bySession[spec.ID] = revoked[i]
+	}
+	defer e.away(credentialRevoked(own))()
+	send := func(step string) error {
+		for _, r := range revoked {
+			sent, err := e.SendOnPaths(ctx, r.id)
+			e.evidence(record, "sent_"+step, sent)
+			if err != nil {
+				return fmt.Errorf("send %s on each path: %w", r.id, err)
+			}
+			for path, message := range sent {
+				r.paths[message.StreamSeq] = path
+			}
+		}
+		return nil
+	}
+	read := 0
+	receive := func() (int, []float64) {
+		frames := e.Sessions.Transcripts()
+		for _, frame := range frames[read:] {
+			r := bySession[frame.SessionID]
+			if r == nil {
+				continue
+			}
+			if path, ok := r.paths[frame.StreamSeq]; ok && (r.last[path] == nil || frame.ReceivedAt.After(*r.last[path])) {
+				r.last[path] = new(frame.ReceivedAt)
+			}
+		}
+		read = len(frames)
+		missing := 0
+		for _, r := range revoked {
+			for _, at := range r.last {
+				if at == nil {
+					missing++
+				}
+			}
+		}
+		return missing, nil
+	}
+	if err := send("before"); err != nil {
+		return err
+	}
+	if _, _, err := e.awaitChecks(ctx, e.now().Add(e.bound()), "messages before a revocation have no delivery", receive); err != nil {
+		return err
+	}
+	for _, r := range revoked {
+		evidence, err := e.RevokeCredential(ctx, r.id)
+		record.Evidence = append(record.Evidence, evidence...)
+		if err != nil {
+			return err
+		}
+		r.at = e.now()
+		i := e.specIndex(r.id)
+		spec := e.SessionSpecs[i]
+		spec.Revoked = true
+		e.setSpec(i, spec)
+	}
+	if err := send("after"); err != nil {
+		return err
+	}
+	if err := e.sleep(ctx, revokedWatch); err != nil {
+		return err
+	}
+	receive()
+	sessions := make([]map[string]any, count)
+	for i, r := range revoked {
+		sessions[i] = map[string]any{"session_id": r.id, "revoked_at": r.at, "last_message_by_path": r.last}
+	}
+	record.Fields["sessions"] = sessions
 	return nil
 }
 
@@ -1099,7 +1181,15 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		if len(ids) == 0 || e.StoreMessages == nil {
 			return errors.New("post-move messages need recipients and an independent stream observer")
 		}
-		stored, err := e.StoreMessages(ctx, ids, messages)
+		readers := prompt(moved)
+		if len(readers) == 0 {
+			return errors.New("post-move messages need a moved session that reads its messages at once")
+		}
+		to := make([]string, len(readers))
+		for i, spec := range readers {
+			to[i] = spec.ID
+		}
+		stored, err := e.StoreMessages(ctx, to, messages)
 		e.evidence(record, "post_move_stored", stored)
 		if err != nil {
 			return err

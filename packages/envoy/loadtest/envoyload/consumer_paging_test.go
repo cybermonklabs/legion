@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -420,7 +421,8 @@ func TestConsumerPagingRetainsAnInvalidAcceptedReply(t *testing.T) {
 
 // Each answered send, STREAM.INFO's, the page's and the direct read's, is stored after the timed
 // sample, outside its duration and under the caller's context, and the record validates against
-// the schema.
+// the schema. They are stored beside each other: the next sample waits for the last of them, and a
+// sample of a large run holds too many to store in turn within its interval.
 func TestConsumerPagingStoresRawPagesAfterTheTimedSample(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -431,24 +433,29 @@ func TestConsumerPagingStoresRawPagesAfterTheTimedSample(t *testing.T) {
 		}}
 		w, store := consumerSampler(t, server)
 		defer w.conn.Close()
+		var mu sync.Mutex
 		writes := 0
 		w.oc.Recorder.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
 			if strings.HasPrefix(object, "reads/") {
+				mu.Lock()
 				requireReloadLockFree(t, w)
-				if made := server.sentRequests(); len(made) != 3 {
-					t.Fatalf("raw storage began after sends %+v, want every NATS read finished first", made)
+				server.mu.Lock()
+				if len(server.made) != 3 {
+					t.Errorf("raw storage began after sends %+v, want every NATS read finished first", server.made)
 				}
+				server.mu.Unlock()
 				writes++
+				mu.Unlock()
 				time.Sleep(11 * time.Second)
 				if err := ctx.Err(); err != nil {
-					t.Fatalf("raw storage inherited the timed sample's ended context: %v", err)
+					t.Errorf("raw storage inherited the timed sample's ended context: %v", err)
 				}
 			}
 			return store.InsertOnce(ctx, object, contentType, data)
 		})
 		start, err := w.sampleConsumers(t.Context(), time.Time{})
 		record := sampledRecords(t, store, 1)[0]
-		if err != nil || writes != 3 || time.Since(start) != 33*time.Second || record.DurationMS == nil || *record.DurationMS != 0 || !record.At.Equal(start) || w.consumerReads.Missed != 0 {
+		if err != nil || writes != 3 || time.Since(start) != 11*time.Second || record.DurationMS == nil || *record.DurationMS != 0 || !record.At.Equal(start) || w.consumerReads.Missed != 0 {
 			t.Fatalf("sample = %v, writes %d, elapsed %v, record %+v; want raw uploads outside the successful zero-duration sample", err, writes, time.Since(start), record)
 		}
 		if !slices.Equal(sampledNames(record), []string{"a", "b"}) || len(record.Pages) != 1 || record.Pages[0].Raw == nil || len(record.DirectReads) != 1 || record.DirectReads[0].Raw == nil {
@@ -478,18 +485,18 @@ func TestConsumerPagingPreservesMetadataWhenRawStorageFails(t *testing.T) {
 		w, store := consumerSampler(t, server)
 		defer w.conn.Close()
 		failed := errors.New("raw evidence storage failed")
-		writes := 0
+		var writes atomic.Int64
 		w.oc.Recorder.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
 			if strings.HasPrefix(object, "reads/") {
-				writes++
+				writes.Add(1)
 				return ObjectRef{}, failed
 			}
 			return store.InsertOnce(ctx, object, contentType, data)
 		})
 		_, err := w.sampleConsumers(t.Context(), time.Time{})
 		record := sampledRecords(t, store, 1)[0]
-		if !errors.Is(err, failed) || writes != 2 || len(record.Pages) != 1 || len(record.Values) != 1 || w.consumerReads.Missed != 0 {
-			t.Fatalf("sample = %v, writes %d, record %+v, reads %+v; want the failed uploads of STREAM.INFO's and the page's answers without losing the timed read", err, writes, record, w.consumerReads)
+		if !errors.Is(err, failed) || writes.Load() != 2 || len(record.Pages) != 1 || len(record.Values) != 1 || w.consumerReads.Missed != 0 {
+			t.Fatalf("sample = %v, writes %d, record %+v, reads %+v; want the failed uploads of STREAM.INFO's and the page's answers without losing the timed read", err, writes.Load(), record, w.consumerReads)
 		}
 		if page := record.Pages[0]; page.Raw != nil || page.Error != failed.Error() || page.Total != 1 || page.Offset != 0 || page.Limit != 256 || page.ConsumerInfos != 1 {
 			t.Fatalf("page evidence = %+v, want retained metadata and the explicit missing-raw error", page)

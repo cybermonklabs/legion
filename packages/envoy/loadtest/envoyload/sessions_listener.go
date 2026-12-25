@@ -234,16 +234,33 @@ func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	s.mu.Unlock()
 	if err != nil {
 		cancel()
-		if sess.conn != nil {
-			sess.conn.Close()
-		}
+		sess.closeConnection()
 		return err
 	}
 	go s.registerEvery(runCtx, sess)
 	return nil
 }
 
+// errCredentialRevoked is Connect's answer for a session whose credential the run revoked.
+var errCredentialRevoked = errors.New("the session's credential is revoked")
+
 func (s *ListenerSessions) open(ctx context.Context, sess *listenerSession) error {
+	if err := s.connect(sess); err != nil && !errors.Is(err, errCredentialRevoked) {
+		return err
+	}
+	if err := s.register(ctx, sess); err != nil {
+		return fmt.Errorf("sessions: register %s with %s: %w", sess.id, sess.listener, err)
+	}
+	return nil
+}
+
+func (sess *listenerSession) closeConnection() {
+	if sess.conn != nil {
+		sess.conn.Close()
+	}
+}
+
+func (s *ListenerSessions) connect(sess *listenerSession) error {
 	conn, err := s.cfg.Connect(sess.id)
 	if err != nil {
 		return fmt.Errorf("sessions: connect %s: %w", sess.id, err)
@@ -264,9 +281,6 @@ func (s *ListenerSessions) open(ctx context.Context, sess *listenerSession) erro
 	}
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("sessions: %s subscribe %s: %w", sess.id, relay, err)
-	}
-	if err := s.register(ctx, sess); err != nil {
-		return fmt.Errorf("sessions: register %s with %s: %w", sess.id, sess.listener, err)
 	}
 	return nil
 }
@@ -620,7 +634,7 @@ func (s *ListenerSessions) DisconnectSession(ctx context.Context, sessionID stri
 	sess.mu.Unlock()
 	sess.cancel()
 	<-sess.done
-	sess.conn.Close()
+	sess.closeConnection()
 	sess.frameReads.Wait()
 	return nil
 }
@@ -677,16 +691,14 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 	old.mu.Unlock()
 	if err := s.open(ctx, next); err != nil {
 		cancel()
-		if next.conn != nil {
-			next.conn.Close()
-		}
+		next.closeConnection()
 		return err
 	}
 	s.mu.Lock()
 	if s.closed || s.sessions[sessionID] != old {
 		s.mu.Unlock()
 		cancel()
-		next.conn.Close()
+		next.closeConnection()
 		return errors.New("sessions: driver or session closed during move")
 	}
 	s.sessions[sessionID] = next
@@ -792,7 +804,7 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 	if err != nil {
 		errs = append(errs, fmt.Errorf("sessions: delete %s: %w", sess.id, err))
 	}
-	sess.conn.Close()
+	sess.closeConnection()
 	s.keepNotices(sess)
 	s.mu.Lock()
 	s.stops = append(s.stops, rec)
@@ -1195,7 +1207,7 @@ func (s *ListenerSessions) Abandon() {
 		sess.mu.Lock()
 		sess.disconnected = true
 		sess.mu.Unlock()
-		sess.conn.Close()
+		sess.closeConnection()
 		sess.frameReads.Wait()
 		s.keepNotices(sess)
 	}

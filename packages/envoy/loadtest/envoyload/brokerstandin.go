@@ -118,6 +118,13 @@ func (b *BrokerStandIn) Revoke(token string) {
 	b.revoked[token] = true
 }
 
+// Revoked says whether the stand-in answers token as revoked.
+func (b *BrokerStandIn) Revoked(token string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.revoked[token]
+}
+
 // SetOutage starts (on) or ends the broker's outage: while it lasts, every request is answered 503.
 func (b *BrokerStandIn) SetOutage(on bool) {
 	b.mu.Lock()

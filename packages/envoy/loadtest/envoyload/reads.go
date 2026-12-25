@@ -49,6 +49,14 @@ func (r *TimedRead) finish(at time.Time, err error) {
 	r.CompletedAt = &at
 }
 
+// stored keeps where the read's reply was stored, or why it was not.
+func (r *TimedRead) stored(ref *ObjectRef, failure string) {
+	r.Object = ref
+	if failure != "" {
+		r.Error = &failure
+	}
+}
+
 type AdvisorySubscriberRead struct {
 	Account       string    `json:"account"`
 	Subscriptions *int      `json:"subscriptions"`

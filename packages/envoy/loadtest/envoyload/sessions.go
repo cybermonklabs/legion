@@ -106,6 +106,9 @@ type SessionSpec struct {
 	RegistrationInterval time.Duration
 	Plugin               string
 	PluginVersion        string
+	// Revoked says that the run revoked the session's credential, which it does not get back: NATS
+	// refuses its connection, so it receives nothing, while its client goes on registering.
+	Revoked bool
 }
 
 const sessionPluginsKnob = "session_plugins"

@@ -250,6 +250,21 @@ func newEventTestContext(t *testing.T, population int) (*EventContext, *eventTes
 		}
 		return stored, nil
 	}
+	var paths uint64
+	e.SendOnPaths = func(_ context.Context, id string) (map[string]StoredMessage, error) {
+		s.log("paths " + id)
+		sent := map[string]StoredMessage{}
+		for _, path := range []string{"direct", "role", "topic"} {
+			paths++
+			sent[path] = StoredMessage{StreamSeq: 1000 + paths, StoredAt: s.now()}
+			if !s.logged("revoke " + id) {
+				s.mu.Lock()
+				s.frames = append(s.frames, FrameTranscript{SessionID: id, StreamSeq: 1000 + paths, ReceivedAt: s.now()})
+				s.mu.Unlock()
+			}
+		}
+		return sent, nil
+	}
 	s.calls = nil
 	return e, s, r
 }
@@ -406,7 +421,8 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 		"stop load-session-00000001", "start load-session-00000001 r1", "webhook github push", "question-map",
 		"start load-event-00000001 r0", "stop load-session-00000000", "start load-session-00000000 r0",
 		"reconnect load-session-00000000", "move load-session-00000000 r0", "policy load-session-00000000 slow=10s absent=false", "policy load-session-00000000 slow=10s absent=true",
-		"kill-nats nats-0", "restart-nats nats-0", "stream-accepts", "revoke load-session-00000000", "stop load-session-00000000",
+		"kill-nats nats-0", "restart-nats nats-0", "stream-accepts", "paths load-session-00000001", "revoke load-session-00000001", "paths load-session-00000001",
+		"stop load-session-00000000",
 		"SIGTERM r0", "wait r0", "SIGTERM r1", "wait r1", "SIGTERM r2", "wait r2",
 	}
 	if !reflect.DeepEqual(s.calls, want) {
@@ -423,6 +439,65 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 	refused, err := RunEvent(context.Background(), e, ScheduledEvent{Name: "kill_nats_server", Params: map[string]any{"server": "nats-2", "down_for": "1s"}})
 	if err == nil || refused.Outcome != "refused" {
 		t.Fatalf("observer kill was allowed: %+v %v", refused, err)
+	}
+}
+
+// A revocation takes sessions that read their messages at once, passing over the ones an earlier
+// event made absent or slow. Each one's last message on each path is the one sent before its
+// revocation, unless its credential still serves it. A replica's restart after it stores its
+// messages to the one moved session that still reads its own: neither the absent one nor the
+// revoked one can show a delivery.
+func TestARevokedSessionReceivesNothingAndLaterEventsDoNotCountOnIt(t *testing.T) {
+	t.Parallel()
+	for _, served := range []bool{false, true} {
+		t.Run(fmt.Sprintf("served=%t", served), func(t *testing.T) {
+			t.Parallel()
+			e, s, _ := newEventTestContext(t, 9)
+			ctx := t.Context()
+			e.RevokeCredential = func(_ context.Context, id string) ([]EventEvidence, error) {
+				if !served {
+					s.log("revoke " + id)
+				}
+				return nil, nil
+			}
+			send := e.SendOnPaths
+			e.SendOnPaths = func(ctx context.Context, id string) (map[string]StoredMessage, error) {
+				if err := e.sleep(ctx, time.Millisecond); err != nil {
+					return nil, err
+				}
+				return send(ctx, id)
+			}
+			run := func(event ScheduledEvent) EventRecord {
+				t.Helper()
+				record, err := RunEvent(ctx, e, event)
+				if err != nil {
+					t.Fatalf("%s: %v", event.Name, err)
+				}
+				return record
+			}
+			run(ScheduledEvent{Name: "slow_recipients", Params: map[string]any{"share": 0.2}})
+			run(ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": 0.1}})
+			record := run(ScheduledEvent{Name: "revoke_credential", Params: map[string]any{"sessions": 2}})
+			sessions := record.Fields["sessions"].([]map[string]any)
+			if len(sessions) != 2 || sessions[0]["session_id"] != "s2" || sessions[1]["session_id"] != "s3" {
+				t.Fatalf("revoked %+v, want s2 and s3, the first that read at once", sessions)
+			}
+			for _, session := range sessions {
+				for path, at := range session["last_message_by_path"].(map[string]*time.Time) {
+					if at == nil || at.After(session["revoked_at"].(time.Time)) != served {
+						t.Errorf("%s: the last %s message came at %v, revoked at %v, want it after: %t", session["session_id"], path, at, session["revoked_at"], served)
+					}
+				}
+			}
+			s.frames = nil
+			moved := run(ScheduledEvent{Name: "rolling_restart", Params: map[string]any{"machine_id": "m0", "new_instance_id": "r3", "messages_after_move": 4}})
+			if moved.Fields["moved_sessions"] != 3 || moved.Fields["no_delivery"] != 0 {
+				t.Errorf("the restart recorded %+v, want its three sessions moved and each message delivered", moved.Fields)
+			}
+			if i := slices.IndexFunc(s.frames, func(f FrameTranscript) bool { return f.SessionID != "s6" }); i >= 0 || len(s.frames) != 4 {
+				t.Errorf("the restart stored to %+v, want its four messages to s6", s.frames)
+			}
+		})
 	}
 }
 
