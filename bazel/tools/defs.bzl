@@ -178,11 +178,16 @@ TOOLS = {
             "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
             "QUINT": "//bazel/tools:quint",
             "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
-            "QUINT_HOME": "//bazel/tools:model_quint_home",
             "QUINT_ROW": "//bazel/tools:quint_row",
         },
-        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
-        data = ["//bazel/tools:temurin_jre_files"],
+        dirs = {
+            "JAVA_HOME": "//bazel/tools:temurin_jre",
+            "QUINT_HOME": "//bazel/tools:model_quint_home_root",
+        },
+        data = [
+            "//bazel/tools:model_quint_home",
+            "//bazel/tools:temurin_jre_files",
+        ],
     ),
     "quint": struct(
         path = ["//bazel/tools:quint"],
