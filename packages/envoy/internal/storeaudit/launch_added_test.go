@@ -110,9 +110,9 @@ func droppedSettings(p storesites.Process) []string {
 
 // withoutAddedRun runs p in build b under its production settings with none of its added settings
 // but those a run without them keeps, on a first hub of its own, under the release's grant alone,
-// started and restarted, and judges it as every run, on its writes and on its requests of each store
-// it needs. It drives the events and runs through the periods of the run with its added settings,
-// with no floor: the first hub lacks no store, so the process waits for none.
+// started and restarted, and judges it as the run with them (judgeFirstHub). It drives the events and
+// runs through the periods of that run, with no floor: the first hub lacks no store, so the process
+// waits for none.
 func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesites.Process, b build) *result {
 	t.Helper()
 	acc := c.account(t)
@@ -122,13 +122,6 @@ func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesit
 	r.grant = grantRelease + ", alone: the run without the added settings takes no reduced-grant run"
 	r.notes = []string{fmt.Sprintf("without its added settings %v; it keeps the rig's connection and timing settings", droppedSettings(p))}
 	res := c.execute(t, list, acc, r, fill)
-	judgeWithoutAdded(t, list, res)
+	judgeFirstHub(t, list, res)
 	return res
-}
-
-func judgeWithoutAdded(t testing.TB, list storesites.List, res *result) {
-	t.Helper()
-	judgeRun(t, res)
-	judgeNoWrites(t, res)
-	judgeRequestsEachNeeded(t, list, res)
 }

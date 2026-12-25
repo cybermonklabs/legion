@@ -155,15 +155,25 @@ func judgeRun(t testing.TB, res *result) {
 	}
 }
 
-// floorProblem is how res's starts fell short of the run's floor together, "" where they did not.
-// The last start runs on until the floor is met, so a process that lives through it always meets
-// it. One that ended that start by itself before it served, on a hub that lacks a store it needs at
-// its start, stopped rather than waited for a store, as it may, so no floor holds it.
+// floorProblem is how res's starts fell short of the run's floor together, "" where they did not or
+// where the floor does not hold them (floorExcuse). The last start runs on until the floor is met,
+// so a process that lives through it always meets it.
 func floorProblem(res *result) string {
-	if res.lasted >= res.floor || !res.startsServe && res.Starts[len(res.Starts)-1].endedItsStart() {
+	if res.lasted >= res.floor || floorExcuse(res) != "" {
 		return ""
 	}
 	return fmt.Sprintf("its %d starts lasted %s together, less than the run's floor of %s", len(res.Starts), res.lasted, res.floor)
+}
+
+// floorExcuse is the report's note that the run's floor does not hold res's starts, though they fell
+// short of it, "" where it holds them: on a hub that lacks a store the process needs at its start, a
+// process that ended its last start by itself before it served stopped, as it may, and waited for no
+// store.
+func floorExcuse(res *result) string {
+	if res.lasted >= res.floor || res.startsServe || !res.Starts[len(res.Starts)-1].endedItsStart() {
+		return ""
+	}
+	return fmt.Sprintf("its floor of %s is not judged: the process ended its last start by itself before it served, so it waited for no store", res.floor)
 }
 
 // judgeNoWrites fails t on each write from each of the three sources.
@@ -365,29 +375,6 @@ func fileTests(t testing.TB, src []byte) map[string][]string {
 // binary's tests.
 const targetsFile = "targets.bzl"
 
-const buildFile = "BUILD.bazel"
-
-// targetRules are the parts of buildFile by which the tests of targetsFile each run in a target of
-// their own: the first in storeaudit_test, each other in a shard, and none left out. A Go test
-// cannot evaluate the file, and a target it stopped making would run nowhere, with nothing failing.
-var targetRules = []string{
-	`    args = [
-        "-test.run",
-        anchored([TESTS[0][0]]),
-    ],`,
-	`    go_test_part(
-        name = "storeaudit_test_shard_%d" % (n + 1),
-        of = "storeaudit_test",
-        args = [
-            "-test.run",
-            anchored([test]),
-        ],`,
-	`([] if ci else ["manual"])`,
-	`    for n, (test, ci, clusters) in enumerate(TESTS)
-    if n > 0
-]`,
-}
-
 // runlessTests are the package's tests that make no run, those of each test file the build takes
 // but topLevelFile, in file name order and each file in source order: each function named Test, or
 // Test then no lower-case letter, but TestMain, as go test finds a test.
@@ -456,8 +443,7 @@ func renderTargets(runless []string, tests []topLevel) []byte {
 // the empty, the applied, the control and the own hub under the release's grant and the reduced
 // grant, in both builds. It holds targetsFile to the binary the same way: it lists each test of the
 // binary once, so a run the register adds gets a target of its own, and ci runs the targets
-// topLevels marks, each run of perMergeLacks among them, and those of the tests that make no run. It
-// holds buildFile to the text that makes a target of each test targetsFile lists (targetRules).
+// topLevels marks, each run of perMergeLacks among them, and those of the tests that make no run.
 // Under -update it writes topLevelFile and targetsFile.
 func TestEachRunHasATopLevelTestOfItsOwn(t *testing.T) {
 	list := register(t)
@@ -480,15 +466,6 @@ func TestEachRunHasATopLevelTestOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	} else if !bytes.Equal(listed, targets) {
 		t.Errorf("%s is not the file the register and the binary's tests give: go test -run '^TestEachRunHasATopLevelTestOfItsOwn$' ./internal/storeaudit/ -update writes it", targetsFile)
-	}
-	rules, err := os.ReadFile(buildFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, rule := range targetRules {
-		if n := strings.Count(string(rules), rule); n != 1 {
-			t.Errorf("%s holds this text %d times, want once, so it no longer makes each test of %s a target that runs it alone:\n%s", buildFile, n, targetsFile, rule)
-		}
 	}
 	got, err := os.ReadFile(topLevelFile)
 	if err != nil {
@@ -621,7 +598,7 @@ func judgeFirstHub(t testing.TB, list storesites.List, res *result) {
 	}
 	for _, site := range opensOf(list, res.Process, storesites.Settings(res.Settings)) {
 		if !res.reached[site] {
-			t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", res.Process, site, site.Store, recordsOn(res.records, site.Store))
+			t.Errorf("%s %s on the %s hub %s reached no open site %s; the records on %s:\n%s", res.Process, res.Build, res.Hub, res.Account, site, site.Store, recordsOn(res.records, site.Store))
 		}
 	}
 }

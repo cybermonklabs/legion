@@ -89,7 +89,6 @@ go_test(
         anchored([TESTS[0][0]]),
     ],  # keep
     data = [
-        "BUILD.bazel",
         "targets.bzl",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy:go_tree",

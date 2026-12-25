@@ -116,6 +116,8 @@ func (c *cluster) runOnOwnHub(t testing.TB, list storesites.List, p storesites.P
 		r.grants, reduced, _ = lessAbsentGrants(t, list, release, p, hr.settings, held)
 		fill = append(fill, reduced)
 	}
+	r.missing = missingMessages(t, list, p.Name, hr.settings)
+	maps.DeleteFunc(r.missing, func(store string, _ missingMessage) bool { return slices.Contains(held, store) })
 	w := c.watch(t, acc, held)
 	r.during, r.sample = w.during, w.sample
 	res := c.execute(t, list, acc, r, fill)

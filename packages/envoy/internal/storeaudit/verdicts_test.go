@@ -39,7 +39,7 @@ const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WA
 // The warnings with which each program, run with its timing setting at periodCap, says that the
 // setting caps its periods, as the binaries write them but for a made-up instance.
 const (
-	listenerCapLine = `{"time":"2026-12-25T11:16:24.815558897Z","level":"WARN","msg":"ENVOY_PERIOD_CAP is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery delay runs at most this long apart","machine_id":"gke","instance":"audit-host-1","cap":"3s"}`
+	listenerCapLine = `{"time":"2026-12-25T11:16:24.815558897Z","level":"WARN","msg":"ENVOY_PERIOD_CAP is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery of a CI copy reference it cannot resolve runs at most this long apart","machine_id":"gke","instance":"audit-host-1","cap":"3s"}`
 	dispatchCapLine = `time=2026-12-25T11:16:36.267Z level=WARN msg="dispatch: DISPATCH_PERIOD_CAP is set, a test setting that no deployment sets: each periodic loop that can send a NATS JetStream request and each retry of the outbox and the delivery relay runs at most this long apart" cap=3s`
 )
 
@@ -48,18 +48,20 @@ const (
 // subject, and its failure names the record files' candidates of both; a trace line the rig cannot
 // read or tie to a connection fails, and one it reads keeps the time its member traced it; a
 // serving start that exits before the target stops it fails, and so does an untagged start that
-// does not serve on a hub that holds every store its process needs at its start, and an untagged
-// first-hub run that never requests a store it needs; a line a start writes once the rig signalled
-// it to stop names no store, and only a line that says a store is missing names it as missing; each
-// start on a hub that lacks a store names it and runs on for the hold; a missing-store hold needs two persisted retries, or two redeliveries
-// of the relay's, after the naming line, each relay read at the time its member traced it; a kick
-// waits until every candidate has ended and fails naming one that never does, and each connection
-// it drops needs a reconnect line of its own name; a control needs a create or update a listed site
-// of its process sends, in each source its grant can show one in; the first hub's Apply is held to
-// each key of a configuration as the server answers it; a readiness read that waits for its answer
-// delays no read after it; a driven session's consumer is no bind of the process, and an aliased
-// call keeps its site. One row starts a nats-server of its own, for the lines a real server writes.
-// Each row fails where its judgment is removed.
+// does not serve on a hub that holds every store its process needs at its start, and a first-hub run
+// that never requests a store it needs or, in the storeaudit pass, reaches no open site of one; a
+// line a start writes once the rig signalled it to stop names no store, and only a line that says a
+// store is missing names it as missing; each start on a hub that lacks a store names it and runs on
+// for the hold, and the report counts the lines that name it while the start serves; a missing-store
+// hold needs two persisted retries, or two redeliveries of the relay's, after the naming line, each
+// relay read at the time its member traced it; a kick waits until every candidate has ended and
+// fails naming one that never does, and each connection it drops needs a reconnect line of its own
+// name; a control needs a create or update a listed site of its process sends, in each source its
+// grant can show one in; the first hub's Apply is held to each key of a configuration as the server
+// answers it; a readiness read that waits for its answer delays no read after it; a driven session's
+// consumer is no bind of the process, and an aliased call keeps its site. One row starts a
+// nats-server of its own, for the lines a real server writes. Each row fails where its judgment is
+// removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
@@ -201,9 +203,9 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			starts []startReport
 			want   int
 		}{
-			{"two lines in each start", []startReport{{ServedAfter: "1s", NamedServing: 2, servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: 3, servedFor: 3 * logPeriod}}, 0},
-			{"one line in the restart", []startReport{{ServedAfter: "1s", NamedServing: 2, servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: 1, servedFor: 2 * logPeriod}}, 1},
-			{"a start shorter than two log periods", []startReport{{ServedAfter: "1s", NamedServing: 2, servedFor: 2*logPeriod - time.Millisecond}}, 1},
+			{"two lines in each start", []startReport{{ServedAfter: "1s", NamedServing: new(2), servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: new(3), servedFor: 3 * logPeriod}}, 0},
+			{"one line in the restart", []startReport{{ServedAfter: "1s", NamedServing: new(2), servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: new(1), servedFor: 2 * logPeriod}}, 1},
+			{"a start shorter than two log periods", []startReport{{ServedAfter: "1s", NamedServing: new(2), servedFor: 2*logPeriod - time.Millisecond}}, 1},
 			{"starts that serve no point", []startReport{{}, {}}, 0},
 		} {
 			if got := repeatProblems(row.starts, store); len(got) != row.want {
@@ -215,14 +217,69 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			`{"time":"2026-12-25T02:33:58Z","level":"WARN","msg":"a missing store"}` + "\n" +
 			`{"time":"2026-12-25T02:33:59Z","level":"INFO","msg":"another line"}` + "\n"
 		names := func(line string) bool { return strings.Contains(line, "a missing store") }
-		if got, err := namedSince(output, names, time.Date(2026, 12, 25, 2, 33, 57, 0, time.UTC)); got != 2 || err != nil {
-			t.Errorf("the lines at the serving point and after it are %d (%v), want 2", got, err)
+		if got, err := namedSince(output, names, time.Date(2026, 12, 25, 2, 33, 57, 0, time.UTC)); len(got) != 2 || err != nil {
+			t.Errorf("the lines at the serving point and after it are %v (%v), want 2", got, err)
+		}
+	})
+	t.Run("a start that serves counts the lines that name each store its hub lacks, and a missing-alone run's its one store's too", func(t *testing.T) {
+		const silent, named = "KV_envoy_merge_state", "KV_envoy_private_projects"
+		message := func(store string) missingMessage {
+			return missingMessage{text: store + notMadeByTheVariable + topologyJobRepair, answered: true}
+		}
+		line := func(at string) string {
+			return "time=" + at + ` level=WARN msg="dispatch: the private-projects bucket is missing" error="` + message(named).text + ` (nats: bucket not found)"` + "\n"
+		}
+		output := line("2026-12-25T02:33:56.9Z") + line("2026-12-25T02:33:57.1Z") + line("2026-12-25T02:34:00.1Z")
+		served := time.Date(2026, 12, 25, 2, 33, 57, 0, time.UTC)
+		both, alone := map[string]missingMessage{silent: message(silent), named: message(named)}, map[string]missingMessage{named: message(named)}
+		const lines = `{"store":"KV_envoy_private_projects","lines":2,"at":["2026-12-25T02:33:57.1Z","2026-12-25T02:34:00.1Z"]}`
+		for _, row := range []struct {
+			name       string
+			r          run
+			served     time.Time
+			each, only string
+		}{
+			{"an own-hub run", run{missing: both}, served, `[{"store":"KV_envoy_merge_state","lines":0,"at":[]},` + lines + `]`, ""},
+			{"a missing-alone run", run{missing: alone, lacks: named}, served, `[` + lines + `]`, "2"},
+			{"a missing-alone run's start that served no point", run{missing: alone, lacks: named}, time.Time{}, "", "0"},
+			{"a run whose hub lacks no store", run{}, served, "", ""},
+		} {
+			var start startReport
+			if err := start.countNaming(row.r, output, row.served); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &report); err != nil {
+				t.Fatal(err)
+			}
+			if each, only := string(report["missing_stores_named_after_serving"]), string(report["naming_lines_after_serving"]); each != row.each || only != row.only {
+				t.Errorf("%s: the report counts %s and %q for the one store, want %s and %q", row.name, each, only, row.each, row.only)
+			}
+		}
+	})
+	t.Run("a missing-alone run's report says that a start may stop only where it may", func(t *testing.T) {
+		list := register(t)
+		for _, name := range switched {
+			p := processNamed(t, list, name)
+			for _, store := range missingAloneStores(t, list, name) {
+				must := missingAloneRun(t, list, p, store, untagged).mustServe
+				for _, b := range builds {
+					r := missingAloneRun(t, list, p, store, b)
+					if says := strings.Contains(strings.Join(r.notes, "\n"), "may stop"); says != (r.unread && !must) {
+						t.Errorf("%s %s without %s: the notes %q say that a start may stop: %t, where each untagged start must serve: %t", name, b, store, r.notes, says, must)
+					}
+				}
+			}
 		}
 	})
 	t.Run("a line a start writes as it stops names no store", func(t *testing.T) {
 		const served = `{"level":"INFO","msg":"listener opened KV_envoy_sessions"}`
 		const stopping = `{"level":"WARN","msg":"session reaper could not settle the session bucket's maximum age","error":"KV_envoy_sessions STREAM.INFO: no send answered when the wait ended: context canceled"}`
-		cmd := exec.Command("/bin/sh", "-c", `trap 'kill $!; echo "$STOPPING"; exit 0' TERM; echo "$SERVED"; sleep 600 >/dev/null 2>&1 & wait`)
+		cmd := exec.Command("/bin/sh", "-c", `trap 'echo "$STOPPING"; exit 0' TERM; echo "$SERVED"; while :; do sleep 0.1; done`)
 		cmd.Env = append(os.Environ(), "SERVED="+served, "STOPPING="+stopping)
 		s := &started{Process: cmdtest.Start(t, "a start that writes as it stops", cmd), began: time.Now()}
 		s.WaitForOutput(t, served)
@@ -330,21 +387,27 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			startsServe bool
 			lasted      time.Duration
 			failures    int
+			excused     bool
 		}{
-			{"starts that lasted it", []startReport{served, served}, true, 30 * time.Second, 0},
-			{"starts shorter than it", []startReport{served, served}, true, 12 * time.Second, 1},
-			{"a process that waited for less than it", []startReport{waits, waits}, false, 12 * time.Second, 1},
-			{"a process that stopped both starts, as one that lacks a store may", []startReport{stopped, stopped}, false, 220 * time.Millisecond, 0},
-			{"a process that stopped its first start and waited in its last", []startReport{stopped, waits}, false, 12 * time.Second, 1},
+			{"starts that lasted it", []startReport{served, served}, true, 30 * time.Second, 0, false},
+			{"starts shorter than it", []startReport{served, served}, true, 12 * time.Second, 1, false},
+			{"a process that waited for less than it", []startReport{waits, waits}, false, 12 * time.Second, 1, false},
+			{"a process that stopped both starts, as one that lacks a store may", []startReport{stopped, stopped}, false, 220 * time.Millisecond, 0, true},
+			{"a process that stopped its first start and waited in its last", []startReport{stopped, waits}, false, 12 * time.Second, 1, false},
+			{"a process that stopped its last start, where each must serve", []startReport{served, stopped}, true, 12 * time.Second, 2, false},
 		} {
 			for _, b := range builds {
 				judged := &errorsOf{TB: t}
-				judgeRun(judged, &result{Process: storesites.Dispatch, Build: b, Hub: ownHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe, floor: 30 * time.Second, lasted: row.lasted})
+				res := &result{Process: storesites.Dispatch, Build: b, Hub: ownHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe, floor: 30 * time.Second, lasted: row.lasted}
+				judgeRun(judged, res)
 				if len(judged.errors) != row.failures {
 					t.Errorf("%s, %s: the judgment is %q, want %d failures", row.name, b, judged.errors, row.failures)
 				}
 				if row.failures > 0 && !strings.Contains(strings.Join(judged.errors, "\n"), "lasted "+row.lasted.String()+" together, less than the run's floor of 30s") {
 					t.Errorf("%s, %s: the judgment %q gives no figure", row.name, b, judged.errors)
+				}
+				if excused := floorExcuse(res) != ""; excused != row.excused {
+					t.Errorf("%s, %s: the report says that the floor is not judged: %t, want %t", row.name, b, excused, row.excused)
 				}
 			}
 		}
@@ -374,33 +437,38 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			}
 		}
 	})
-	t.Run("an untagged run fails on each store it needs that it never requested, on the first hub with its added settings and without them", func(t *testing.T) {
+	t.Run("a run on the first hub fails on each store it needs that it never requested, and in the storeaudit pass on each open site it never reached", func(t *testing.T) {
 		list := register(t)
-		for _, row := range []struct {
-			name, process string
-			judge         func(testing.TB, storesites.List, *result)
-		}{
-			{"with its added settings", storesites.WebhookListener, judgeFirstHub},
-			{"without them", storesites.Dispatch, judgeWithoutAdded},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				p := processNamed(t, list, row.process)
-				settings := productionRun(p, firstHub, untagged, true).settings
-				needed := neededStores(list, p.Name, settings)
-				if len(needed) < 2 {
-					t.Fatalf("%s needs %v, fewer than two stores", p.Name, needed)
-				}
-				res := &result{Process: p.Name, Build: untagged, Hub: firstHub, Account: "RUN01", Settings: settings,
-					Starts: []startReport{{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}, {ServedAfter: "1s", PeriodCapLine: dispatchCapLine}}, startsServe: true}
+		for _, name := range []string{storesites.WebhookListener, storesites.Dispatch} {
+			p := processNamed(t, list, name)
+			settings := productionRun(p, firstHub, untagged, true).settings
+			needed, opens := neededStores(list, p.Name, settings), opensOf(list, p.Name, settings)
+			if len(needed) < 2 || len(opens) < 2 {
+				t.Fatalf("%s needs %v and opens them at %v, fewer than two", p.Name, needed, opens)
+			}
+			start := startReport{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}
+			showed := result{Process: p.Name, Hub: firstHub, Account: "RUN01", Settings: settings, Starts: []startReport{start, start}, startsServe: true}
+			for _, b := range builds {
+				res := showed
+				res.Build = b
+				want := "never requested " + needed[0] + ","
 				for _, store := range needed[1:] {
 					res.Requested = append(res.Requested, "INFO "+store)
 				}
-				judged := &errorsOf{TB: t}
-				row.judge(judged, list, res)
-				if len(judged.errors) != 1 || !strings.Contains(judged.errors[0], "never requested "+needed[0]+",") {
-					t.Fatalf("the judgment of a run that requested all but %s is %q", needed[0], judged.errors)
+				if b == storeaudit {
+					res.Requested = append(res.Requested, "INFO "+needed[0])
+					res.reached = map[storesites.SiteKey]bool{}
+					for _, site := range opens[1:] {
+						res.reached[site] = true
+					}
+					want = "reached no open site " + opens[0].String() + ";"
 				}
-			})
+				judged := &errorsOf{TB: t}
+				judgeFirstHub(judged, list, &res)
+				if len(judged.errors) != 1 || !strings.Contains(judged.errors[0], want) {
+					t.Errorf("%s %s: the judgment is %q, want one failure that says %q", p.Name, b, judged.errors, want)
+				}
+			}
 		}
 	})
 	t.Run("a control sees a create or update a listed site of its process sends in each source its grant can show one in", func(t *testing.T) {
@@ -1007,25 +1075,39 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		for _, store := range neededStores(list, p.Name, settings) {
 			requested[storeVerb{store: store, verb: storesites.VerbInfo}] = true
 		}
-		lines := `time=2026-12-25T02:31:51.1Z level=INFO msg="ci verify requests cache warm-up" outcome=complete` + "\n" +
+		watches := `time=2026-12-25T02:31:51.1Z level=INFO msg="ci verify requests cache warm-up" outcome=complete` + "\n" +
 			`time=2026-12-25T02:31:51.2Z level=INFO msg="dispatch delivery: the CI record watch attached and marked every issue with an open head" mark_all=false` + "\n"
+		lines := watches + `time=2026-12-25T02:31:51.3Z level=INFO msg="ci reconcile pass" heads_unread=0 heads_recorded=0` + "\n"
 		with := &result{requested: requested, tasks: shownTasks(list, p.Name, settings, requested, lines)}
 		if problems := addedSettingsProblems(p.Name, with, with); len(problems) != 0 {
 			t.Fatalf("a run that showed each task, held to itself, fails with %q", problems)
 		}
-		const writer = "KV_envoy_private_projects"
 		skipped := maps.Clone(requested)
-		delete(skipped, storeVerb{store: writer, verb: storesites.VerbInfo})
-		without := &result{requested: skipped, tasks: shownTasks(list, p.Name, settings, skipped, lines)}
-		problems := addedSettingsProblems(p.Name, with, without)
-		if len(problems) != 1 || !strings.Contains(problems[0], "no pass of the periodic task private-projects-writer") {
-			t.Fatalf("a run whose private-projects writer never ran fails with %q, want its task named", problems)
+		delete(skipped, storeVerb{store: "KV_envoy_private_projects", verb: storesites.VerbInfo})
+		unopened := `time=2026-12-25T02:31:51.4Z level=INFO msg="ci reconcile pass bound no CI record writer" error="KV_envoy_ci_state: bucket is missing"` + "\n"
+		for task, output := range map[string]string{"private-projects-writer": lines, "ci-reconcile": watches + unopened} {
+			held := requested
+			if task == "private-projects-writer" {
+				held = skipped
+			}
+			without := &result{requested: held, tasks: shownTasks(list, p.Name, settings, held, output)}
+			problems := addedSettingsProblems(p.Name, with, without)
+			if len(problems) != 1 || !strings.Contains(problems[0], "no pass of the periodic task "+task+",") {
+				t.Errorf("a run whose %s never opened its store fails with %q, want its task named", task, problems)
+			}
+			if problems := addedSettingsProblems(p.Name, without, with); !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "held to none") }) {
+				t.Errorf("a run held to one that showed no pass of %s fails with %q, want the task held to none named", task, problems)
+			}
 		}
-		if problems := addedSettingsProblems(p.Name, without, with); !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "held to none") }) {
-			t.Fatalf("a run held to one that showed no pass of the writer fails with %q, want the task held to none named", problems)
+		if shown := shownTasks(list, p.Name, settings, requested, ""); shown["ci-reconcile"] != "" || shown["ci-verify"] != "" || shown["intake-takeover"] != "" {
+			t.Errorf("a request of a bucket three tasks and an event open shows one of them ran: %q", shown)
 		}
-		if shown := shownTasks(list, p.Name, settings, requested, ""); shown["ci-verify"] != "" || shown["intake-takeover"] != "" {
-			t.Fatalf("a request of a bucket two tasks and an event open shows one of them ran: %q", shown)
+		reached := map[storesites.SiteKey]bool{}
+		for _, site := range opensOf(list, p.Name, settings) {
+			reached[site] = true
+		}
+		if shown := reachedTasks(list, p.Name, settings, reached, watches+unopened); shown["ci-reconcile"] != "no line of its own" || shown["private-projects-writer"] != "a site reached" {
+			t.Errorf("a storeaudit run whose reconcile pass never opened the bucket that the verify loop opens at the same site shows %q", shown)
 		}
 	})
 	t.Run("the small test names each per-merge run without one store that the register no longer makes", func(t *testing.T) {

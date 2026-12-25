@@ -4932,6 +4932,16 @@
             "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "open",
+          "when": "after-readiness",
+          "by": "loop:ci-reconcile"
+        },
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "open",
           "when": "start",
           "by": "loop:ci-verify"
         }

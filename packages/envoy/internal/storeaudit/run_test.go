@@ -75,8 +75,7 @@ type run struct {
 	mustServe bool
 	// repeats runs each start that serves on until two log periods (logPeriod) after its serving
 	// point and until it has named the missing store twice from there (names), and at most until two
-	// log periods and passMargin after the later of its serving point and its first naming line. The
-	// report counts the lines (startReport.NamedServing).
+	// log periods and passMargin after the later of its serving point and its first naming line.
 	repeats bool
 	// floor, where set, is how long the run's starts last at least together, each from its serving
 	// point, or from its start where it serves none, to its end: the last start runs on until they
@@ -87,6 +86,9 @@ type run struct {
 	// untilHold and ends.
 	until     func(out string) bool
 	untilHold time.Duration
+	// missing are the stores the process needs and the hub lacks, each with its maker's message:
+	// the report counts the lines that name each while a start serves (startReport.MissingNamed).
+	missing map[string]missingMessage
 	// lacks is the one store a missing-alone run's hub lacks, names says a line of output names it
 	// with its maker's message, and retryEvents are the events that retry its open.
 	lacks       string
@@ -158,7 +160,7 @@ type result struct {
 	Sessions []string `json:"sessions_driven,omitempty"`
 	// Tasks are the periodic tasks the register names for the run's sites, each with what the run
 	// showed of it: in the untagged pass a request or a line that is the task's alone (shownTasks),
-	// and in the storeaudit pass whether a site of it was reached.
+	// and in the storeaudit pass its own line or whether a site of it was reached (reachedTasks).
 	Tasks      []string            `json:"periodic_tasks"`
 	Writes     map[string][]string `json:"writes"`
 	Requested  []string            `json:"requested"`
@@ -197,7 +199,8 @@ type result struct {
 	sent []streamObservation
 	// ObservationProblems are the observations the rig could not classify or tie to a connection.
 	ObservationProblems []string `json:"observation_problems,omitempty"`
-	// RecorderLimit names the one case the recorder may confirm a request the server never saw.
+	// RecorderLimit names the case in which the recorder may confirm a request no server saw, and
+	// those in which it drops one a server saw.
 	RecorderLimit string `json:"recorder_accepted_limit,omitempty"`
 	// records are the storeaudit pass's confirmed records, nil in the untagged pass, and
 	// recordFiles each start's record file, line by line.
@@ -222,10 +225,12 @@ type startReport struct {
 	ServedAfter   string `json:"served_after,omitempty"`
 	// NamedAfter is how long after the start the run's until answered true, where it has one.
 	NamedAfter string `json:"named_after,omitempty"`
-	// NamedServing is how many lines from the serving point to the stop name the missing store with
-	// its maker's message, and ServedFor how long the start ran on from its serving point, both in a
-	// run that repeats.
-	NamedServing  int    `json:"naming_lines_after_serving"`
+	// MissingNamed is, for a start that served, the lines that name each needed store its hub lacks
+	// (run.missing). NamedServing is their count for the one store a missing-alone run's hub lacks
+	// (run.lacks), 0 for a start that served no point, and nil in any other run.
+	MissingNamed []storeNaming `json:"missing_stores_named_after_serving,omitempty"`
+	NamedServing *int          `json:"naming_lines_after_serving,omitempty"`
+	// ServedFor is how long the start ran on from its serving point, in a run that repeats.
 	ServedFor     string `json:"served_for,omitempty"`
 	servedFor     time.Duration
 	ReadinessRead bool `json:"readiness_read"`
@@ -242,6 +247,39 @@ type startReport struct {
 }
 
 func (s startReport) endedItsStart() bool { return s.Exited && s.ServedAfter == "" }
+
+type storeNaming struct {
+	Store string   `json:"store"`
+	Lines int      `json:"lines"`
+	At    []string `json:"at"`
+}
+
+// countNaming keeps a store of r.missing that no line of output names from served on, with 0 lines:
+// a wait that is silent while its store is missing.
+func (s *startReport) countNaming(r run, output string, served time.Time) error {
+	if r.lacks != "" {
+		s.NamedServing = new(0)
+	}
+	if served.IsZero() {
+		return nil
+	}
+	for _, store := range slices.Sorted(maps.Keys(r.missing)) {
+		only := map[string]missingMessage{store: r.missing[store]}
+		named, err := namedSince(output, func(line string) bool { return namesMissing(line, only) }, served)
+		if err != nil {
+			return err
+		}
+		at := make([]string, len(named))
+		for i, moment := range named {
+			at[i] = moment.UTC().Format(time.RFC3339Nano)
+		}
+		s.MissingNamed = append(s.MissingNamed, storeNaming{Store: store, Lines: len(at), At: at})
+		if store == r.lacks {
+			*s.NamedServing = len(at)
+		}
+	}
+	return nil
+}
 
 // storeVerb is one store request: its store ("" for the names and the list) and its verb.
 type storeVerb struct {
@@ -275,7 +313,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	ran := time.Now()
 	if r.build == storeaudit {
-		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. A request published after its call's start plus its wait, whose reply comes too late or never, is dropped, so its run fails. Write judgments use the untagged server evidence."
+		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Three kinds of request that a server saw are dropped, so their run fails: one published after its call's start plus its wait, whose reply comes too late or never; one that opens while a close waits for the PONG of its last fence; and one still unanswered when a start fails at its first read of ENVOY_NOTIFICATIONS, whose connection closes with no fence. Write judgments use the untagged server evidence."
 	}
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
@@ -464,7 +502,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			}
 			testwait.Holds(time.Until(deadline.Add(2*logPeriod+passMargin)), 100*time.Millisecond, func() bool {
 				named, err := namedSince(s.Output.String(), r.names, served)
-				return s.exited() || (err == nil && named >= 2 && time.Since(served) >= 2*logPeriod)
+				return s.exited() || (err == nil && len(named) >= 2 && time.Since(served) >= 2*logPeriod)
 			})
 		}
 		if r.repeats && served.IsZero() && !s.exited() && l.serves(s) {
@@ -493,14 +531,12 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
 		report.PeriodCapLine = periodCapLine(s.beforeStop(), l.timing)
 		lasted += s.ended.Sub(from)
+		if err := report.countNaming(r, s.beforeStop(), served); err != nil {
+			t.Error(err)
+		}
 		if r.repeats && !served.IsZero() {
 			report.servedFor = s.ended.Sub(served)
 			report.ServedFor = report.servedFor.Round(time.Millisecond).String()
-			named, err := namedSince(s.beforeStop(), r.names, served)
-			if err != nil {
-				t.Error(err)
-			}
-			report.NamedServing = named
 		}
 		if state := s.Cmd.ProcessState; state != nil {
 			report.ExitCode = state.ExitCode()
@@ -521,8 +557,8 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		output.WriteString(s.beforeStop())
 	}
 	res.lasted, res.Lasted = lasted, lasted.Round(time.Millisecond).String()
-	if r.floor > 0 && res.Starts[len(res.Starts)-1].endedItsStart() {
-		res.Notes = append(slices.Clip(res.Notes), fmt.Sprintf("its floor of %s is not judged: the process ended its last start by itself before it served, so it waited for no store", r.floor))
+	if note := floorExcuse(res); note != "" {
+		res.Notes = append(slices.Clip(res.Notes), note)
 	}
 	c.StopCallout(t)
 	c.drained(t, listening, acc)
@@ -552,7 +588,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			res.Sites = append(res.Sites, key.String())
 		}
 		slices.Sort(res.Sites)
-		res.tasks = reachedTasks(list, r.process.Name, r.settings, res.reached)
+		res.tasks = reachedTasks(list, r.process.Name, r.settings, res.reached, output.String())
 	} else {
 		res.tasks = shownTasks(list, r.process.Name, r.settings, res.requested, output.String())
 	}
@@ -562,10 +598,20 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 }
 
 // taskLines are, for a periodic task whose store another task or an event opens too, the line that
-// its own pass alone writes.
+// its own pass alone writes. The CI reconcile pass writes its line after its open of the bucket, and
+// the closing quote tells it from the line of a pass that bound none. The pass's row in Dispatch's
+// ci_reconcile_passes comes before that open, so a row shows none.
 var taskLines = map[string]string{
+	"ci-reconcile":    `msg="ci reconcile pass"`,
 	"ci-verify":       ciVerifyWatcher + " cache warm-up",
 	"intake-takeover": "dispatch delivery: the CI record watch attached",
+}
+
+func loggedTask(task, output string) string {
+	if line := taskLines[task]; line != "" && strings.Contains(output, line) {
+		return fmt.Sprintf("logged %q", line)
+	}
+	return ""
 }
 
 func registeredTasks(list storesites.List, p string, run storesites.Settings) []string {
@@ -598,9 +644,7 @@ func shownTasks(list storesites.List, p string, run storesites.Settings, request
 	}
 	shown := map[string]string{}
 	for _, task := range registeredTasks(list, p, run) {
-		shown[task] = ""
-		if line := taskLines[task]; line != "" && strings.Contains(output, line) {
-			shown[task] = fmt.Sprintf("logged %q", line)
+		if shown[task] = loggedTask(task, output); shown[task] != "" {
 			continue
 		}
 		var requests []string
@@ -625,14 +669,19 @@ func describeTasks(tasks map[string]string) []string {
 	return out
 }
 
-func reachedTasks(list storesites.List, p string, run storesites.Settings, reached map[storesites.SiteKey]bool) map[string]string {
+// reachedTasks is what a storeaudit run showed of each of registeredTasks. A task with a line of its
+// own (taskLines) is shown by that line alone, since another task can reach its site too.
+func reachedTasks(list storesites.List, p string, run storesites.Settings, reached map[storesites.SiteKey]bool, output string) map[string]string {
 	tasks := map[string]string{}
 	for _, task := range registeredTasks(list, p, run) {
 		tasks[task] = "no site reached"
+		if taskLines[task] != "" {
+			tasks[task] = cmp.Or(loggedTask(task, output), "no line of its own")
+		}
 	}
 	for _, site := range list.Sites {
 		for _, reach := range reachesOf(site, p, run) {
-			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok && reached[site.SiteKey] {
+			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok && reached[site.SiteKey] && taskLines[task] == "" {
 				tasks[task] = "a site reached"
 			}
 		}

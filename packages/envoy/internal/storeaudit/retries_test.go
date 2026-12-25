@@ -437,10 +437,10 @@ func namingMoment(output, store string, names func(line string) bool) (time.Time
 	return named[0], nil
 }
 
-// namedSince is how many lines of output that name a store with names were written at or after at.
-func namedSince(output string, names func(line string) bool, at time.Time) (int, error) {
+// namedSince is when each line of output that names a store with names was written, from at on.
+func namedSince(output string, names func(line string) bool, at time.Time) ([]time.Time, error) {
 	named, err := namingMoments(output, names)
-	return len(slices.DeleteFunc(named, func(moment time.Time) bool { return moment.Before(at) })), err
+	return slices.DeleteFunc(named, func(moment time.Time) bool { return moment.Before(at) }), err
 }
 
 // lineTime is when a process wrote line: Dispatch through slog's text handler, the listeners through

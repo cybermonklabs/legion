@@ -31,60 +31,27 @@ func missingAloneStores(t testing.TB, list storesites.List, name string) []strin
 }
 
 // eachNeededStoreMissingAloneIsNamed runs, in build b, the process's run of store missing alone,
-// one of missingAloneStores: a run on an account of its own that holds the stores the process needs
-// but that one, and each store it probes without needing as production's hub holds it (fillNeeded),
-// started and restarted. The process with the variable writes no store, and each start writes a line
-// that names the store with the message of its maker's repair (unnamedStarts) and, where it does not
-// end by itself, runs on for holdAfterNaming once that line is there (shortHolds). In the untagged
-// pass the process requests the store, and in the storeaudit pass it reaches a site of it. The run drives only the events that reach the store
-// where no open of it comes at the start, under the release's grant alone. It reads the readiness
-// probe only where the store opens after readiness alone: then the hub holds every store the
-// process needs at its start, and where one opens at the start, the process may stop. In the
-// untagged pass, where the store is no copied bucket and a start serves without it (startNeeds), each start serves, runs on for two log periods from its serving point and names
-// the store at least twice from there (repeatProblems).
+// one of missingAloneStores (missingAloneRun): a run on an account of its own that holds the stores
+// the process needs but that one, and each store it probes without needing as production's hub holds
+// it (fillNeeded), started and restarted. The process with the variable writes no store, and each
+// start writes a line that names the store with the message of its maker's repair (unnamedStarts)
+// and, where it does not end by itself, runs on for holdAfterNaming once that line is there
+// (shortHolds). In the storeaudit pass the process reaches a site of the store. In the untagged pass
+// it requests the store and, where the run repeats, names it at least twice from its serving point
+// (repeatProblems).
 func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b build) {
 	t = late{t}
 	list := register(t)
 	if !slices.Contains(missingAloneStores(t, list, name), store) {
 		t.Fatalf("%s is no store %s needs under its production settings with a missing store's message", store, name)
 	}
-	p := processNamed(t, list, name)
-	settings := productionRun(p, appliedHub, untagged, true).settings
-	only := map[string]missingMessage{store: missingMessages(t, list, name, settings)[store]}
-	named := func(out string) bool {
-		return slices.ContainsFunc(namingLines(out, namesOf(store)), func(line string) bool { return namesMissing(line, only) })
-	}
-	events := eventsReaching(list, name, settings, store)
-	hold, why := holdAfterNaming(t, list, p, settings, store)
+	r := missingAloneRun(t, list, processNamed(t, list, name), store, b)
 	c := clusterOfShard(t)
 	acc := c.account(t)
-	fill := c.fillNeeded(t, list, acc, name, settings, store)
-	r := productionRun(p, neededHub+" less "+store, b, true)
-	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
-	r.until, r.untilHold = named, hold
-	r.unread = openedAtStart(list, name, settings, store)
-	r.repeats = b == untagged && !slices.Contains(copiedBuckets(list), strings.TrimPrefix(store, "KV_"))
-	r.mustServe = r.repeats && !slices.Contains(startNeeds, store)
-	if r.unread && !r.mustServe {
-		r.serving = r.window(list)
-	}
-	r.lacks, r.retryEvents = store, repeatedEventsReaching(t, list, name, settings, store)
-	r.names = func(line string) bool { return namesMissing(line, only) }
-	r.drives = func(event string) bool { return events[event] }
-	r.notes = []string{fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why)}
-	if r.unread {
-		r.notes = append(r.notes, "no readiness read: the process opens the missing store at its start, and may stop")
-	}
-	if r.mustServe {
-		r.notes = append(r.notes, fmt.Sprintf("each start runs on from its serving point for two log periods of %s at least, until two lines from there name %s", logPeriod, store))
-	}
-	if len(r.retryEvents) > 0 {
-		r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(list))
-	}
-	res := c.execute(t, list, acc, r, fill)
+	res := c.execute(t, list, acc, r, c.fillNeeded(t, list, acc, name, r.settings, store))
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
-	for _, problem := range slices.Concat(unnamedStarts(res, only), shortHolds(res.Starts, hold)) {
+	for _, problem := range slices.Concat(unnamedStarts(res, r.missing), shortHolds(res.Starts, r.untilHold)) {
 		t.Errorf("%s %s on the hub that lacks %s: %s", name, b, store, problem)
 	}
 	if b == storeaudit {
@@ -101,6 +68,49 @@ func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b buil
 	if !slices.ContainsFunc(res.Requested, func(request string) bool { return strings.HasSuffix(request, " "+store) }) {
 		t.Errorf("%s %s on the hub that lacks %s requested nothing on it, so it never reached the store", name, b, store)
 	}
+}
+
+// missingAloneRun is p's run in build b on the hub that lacks store alone. It drives only the events
+// that reach the store where no open of it comes at the start, under the release's grant alone. It
+// reads the readiness probe only where the store opens after readiness alone: then the hub holds
+// every store the process needs at its start. Where one opens at the start, a start may stop if it
+// needs the store to serve (startNeeds) or the store is a copied bucket. In the untagged pass each
+// start that may not stop must serve, and each that serves without a store that is no copied bucket
+// runs on for two log periods from there.
+func missingAloneRun(t testing.TB, list storesites.List, p storesites.Process, store string, b build) run {
+	t.Helper()
+	r := productionRun(p, neededHub+" less "+store, b, true)
+	r.missing = map[string]missingMessage{store: missingMessages(t, list, p.Name, r.settings)[store]}
+	r.lacks, r.retryEvents = store, repeatedEventsReaching(t, list, p.Name, r.settings, store)
+	r.names = func(line string) bool { return namesMissing(line, r.missing) }
+	r.until = func(out string) bool { return slices.ContainsFunc(namingLines(out, namesOf(store)), r.names) }
+	events := eventsReaching(list, p.Name, r.settings, store)
+	r.drives = func(event string) bool { return events[event] }
+	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
+	copied := slices.Contains(copiedBuckets(list), strings.TrimPrefix(store, "KV_"))
+	mayStop := copied || slices.Contains(startNeeds, store)
+	r.unread = openedAtStart(list, p.Name, r.settings, store)
+	r.repeats, r.mustServe = b == untagged && !copied, b == untagged && !mayStop
+	if r.unread && !r.mustServe {
+		r.serving = r.window(list)
+	}
+	var why string
+	r.untilHold, why = holdAfterNaming(t, list, p, r.settings, store)
+	r.notes = []string{fmt.Sprintf("each start runs on %s after the line that names %s: %s", r.untilHold, store, why)}
+	if len(r.retryEvents) > 0 {
+		r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(list))
+	}
+	if r.unread {
+		note := "no readiness read: the process opens the missing store at its start"
+		if mayStop {
+			note += ", and may stop"
+		}
+		r.notes = append(r.notes, note)
+	}
+	if r.mustServe {
+		r.notes = append(r.notes, fmt.Sprintf("each start runs on from its serving point for two log periods of %s at least, until two lines from there name %s", logPeriod, store))
+	}
+	return r
 }
 
 // shortHolds are the starts that ran until the rig stopped them, less than hold after the line that
@@ -131,8 +141,8 @@ func repeatProblems(starts []startReport, store string) []string {
 		if start.servedFor < 2*logPeriod {
 			problems = append(problems, fmt.Sprintf("start %d ran %s from its serving point, less than two log periods of %s", i+1, start.ServedFor, logPeriod))
 		}
-		if start.NamedServing < 2 {
-			problems = append(problems, fmt.Sprintf("start %d named %s in %d lines from its serving point to its stop, want 2 at least", i+1, store, start.NamedServing))
+		if named := *start.NamedServing; named < 2 {
+			problems = append(problems, fmt.Sprintf("start %d named %s in %d lines from its serving point to its stop, want 2 at least", i+1, store, named))
 		}
 	}
 	return problems
@@ -156,6 +166,8 @@ var loopRetry = map[string]time.Duration{
 	"merge-state-reader":      min(5*time.Second, periodCap),
 	"ci-verify":               min(5*time.Second, periodCap),
 	"private-projects-writer": min(5*time.Second, periodCap),
+	// cireconcile.Interval.
+	"ci-reconcile": min(5*time.Minute, periodCap),
 	// The rig's DISPATCH_TEST_REDELIVERY_INTERVAL.
 	"redelivery-sweep": min(10*time.Second, periodCap),
 }
