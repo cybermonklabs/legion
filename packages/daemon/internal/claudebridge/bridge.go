@@ -157,7 +157,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		return 1, fmt.Errorf("start %s: %w", cfg.Argv[0], err)
 	}
 	_ = childStdout.Close()
-	b.log.Printf("started %s (pid %d) for session %s", cfg.Argv[0], cmd.Process.Pid, cfg.SessionID)
+	b.log.Printf("started %s (pid %d, time=%s) for session %s", cfg.Argv[0], cmd.Process.Pid, time.Now().UTC().Format(time.RFC3339Nano), cfg.SessionID)
 	b.toClaude = newOutput("Claude Code", stdin, stop, b.log)
 	stalled := make(chan struct{})
 	b.toClaude.limit, b.toClaude.full = claudeQueueLength, func() { close(stalled) }
@@ -679,7 +679,7 @@ func (b *bridge) result(res resultLine) {
 		if res.isError {
 			b.log.Printf("the session's seed failed (%s: %s); the claim registers no transcript until one is written", res.subtype, strings.Join(res.errors, "; "))
 		} else {
-			b.log.Printf("seeded session %s as %q", b.cfg.SessionID, b.cfg.Title)
+			b.log.Printf("seeded session %s as %q time=%s", b.cfg.SessionID, b.cfg.Title, time.Now().UTC().Format(time.RFC3339Nano))
 		}
 		b.releaseStartup()
 		return
