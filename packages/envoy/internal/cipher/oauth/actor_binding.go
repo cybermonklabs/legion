@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
@@ -78,7 +77,7 @@ func (p *Provider) isPilotSubject(tokenType string, subjectToken map[string]any)
 // grant the exchange decided from the settings, before the exchange checks that grant's person and
 // projects, and holds the projects the request named to that grant alone. The mint transaction
 // then locks the binding (lockActorBinding).
-func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, form url.Values, session *oauthstore.ExchangeSession, decided *oauthwire.Claims) (oauthstore.ActorBinding, error) {
+func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session *oauthstore.ExchangeSession, decided *oauthwire.Claims) (oauthstore.ActorBinding, error) {
 	if !p.isPilotExchange(session.Principal, tokenType) {
 		return oauthstore.ActorBinding{}, nil
 	}
@@ -93,13 +92,11 @@ func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, form ur
 	if !p.pilotHolds(b, session.GetDPoPJWKThumbprint()) {
 		return oauthstore.ActorBinding{}, actorBindingRefusal()
 	}
-	asked, err := oauthwire.ParseProjects(form.Get(oauthwire.FormProjects))
-	if err != nil {
-		return oauthstore.ActorBinding{}, oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
-	}
-	if granted := slices.Sorted(slices.Values(b.Projects)); len(asked) > 0 && !slices.Equal(asked, granted) {
+	// Registration stores only the setting's one project, so the parsed, sorted request list
+	// equals the row's list exactly when it names that project.
+	if asked := session.RequestedProjects; len(asked) > 0 && !slices.Equal(asked, b.Projects) {
 		return oauthstore.ActorBinding{}, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: its actor binding grants the projects %s, and the request named %s.",
-			oauthwire.JoinProjects(granted), oauthwire.JoinProjects(asked))
+			oauthwire.JoinProjects(b.Projects), oauthwire.JoinProjects(asked))
 	}
 	stampActorClaims(decided, b)
 	return b, nil

@@ -243,6 +243,10 @@ func TestPilotHoldAndProjectChecksReadTheRowsGrant(t *testing.T) {
 	d.standIn.SetRow(project, projectaccesstest.Row{Visibility: "private"})
 	d.pastCache()
 	trade("once the row's person no longer sees the row's project", http.StatusBadRequest, "invalid_request")
+	named := exchangeForm(form.Get("subject_token"), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	named.Set(oauthwire.FormProjects, project)
+	status, _, body = changed.post(t, "/token", named, key)
+	expectTrade(t, "issuance naming the row's project once its person no longer sees it", status, body, http.StatusBadRequest, "invalid_request", "")
 }
 
 const otherRegistrar = "system:serviceaccount:legion-system:another-registrar"

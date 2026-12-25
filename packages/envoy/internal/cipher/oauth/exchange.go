@@ -372,7 +372,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	binding, err := p.actorBootstrap(ctx, subjectTokenType, request.GetRequestForm(), session, &decided)
+	binding, err := p.actorBootstrap(ctx, subjectTokenType, session, &decided)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -644,6 +644,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
+	session.RequestedProjects = projects
 	read := oauthstore.NarrowedRequest(request)
 	cut, err := readCut(form, read, request.GetRequestedAt())
 	if err != nil {
