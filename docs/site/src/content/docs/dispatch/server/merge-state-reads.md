@@ -26,8 +26,10 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Once the lease lapses, the retries stop.
   A read that fails because the repository's installation is suspended or GitHub has no installation for it (`mergestate.ErrNoInstalledRepository`) waits for one of the events below that end an installation wait, and at most a day (`Record.AwaitsEvent`, `mergestate.waitBound`).
   The App client keeps a repository's installation and token for a while, so a token mint GitHub refuses with 401, 403 or 404, or a query it answers 403, 404 or `NOT_FOUND` for the repository, makes one uncached lookup of the repository's installation, and a suspended or absent installation there counts as the same answer.
+  A lookup that finds the installation live, or cannot tell, is not repeated for that repository for 10 minutes, so a refusal that lasts costs one call for each retry, not two.
   The App client drops a cached installation token GitHub answers a GraphQL query 401 for, so the next try mints a new one; a 401, a 5xx, a network failure or a rate limit makes no lookup and is read again 30 seconds later.
   A pull request GitHub answers `NOT_FOUND` for, on the query's alias of that number, is a number the repository does not have (`mergestate.ErrNoPullRequest`) and waits the same way: for a webhook that owes it a read, such as a pull request opened with that number, for a new session, or for a listener's first scan, and at most a day; a push to the repository owes it no read, since a push opens no pull request.
+  Each of those wakes grants it four more reads on the 30-second ladder (`mergestate.eventRetries`) before it waits again, since GitHub can still answer `NOT_FOUND` just after the event.
   A pull request left out of an answer for any other cause is read again 30 seconds later.
   Two `CONFLICTING` reads of one head and base a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
@@ -41,9 +43,11 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   With the merge window's App set (`ENVOY_MERGE_WINDOW_APP_ID`, Dispatch's App), only that App's `installation` and `installation_repositories` deliveries end a wait; another App's webhook that reaches the listener ends none.
   A redelivered event ends the wait again: a topic it finds unresolved is listed once more, and a topic already resolved or a record already read is not.
   GitHub answers an event's delivery once, and it has answered App server-to-server tokens with false 404s during replication lag ([incident of 2026-10-27](https://www.githubstatus.com/incidents/dnslv7xdl4fj)), so a record whose wait an installation event ended answers `ErrNoInstalledRepository` up to four more times on the 30-second ladder (`mergestate.eventRetries`) before it waits again; a resolution or a read ends those retries.
+  The first resolution after an installation event lists the installation's repositories with a token minted for it (`githubapp.FreshToken`), once for the wake, since a token minted before repositories were added to the installation may not list them.
   GitHub sends the installation events to the App's webhook, a delivery whose handling failed is redelivered by Dispatch's webhook redelivery sweep until GitHub records one answered or 72 hours pass, and a listener that answered an event before its store was ready ends the wait of every record it scans once the store is.
   One path still loses a wake with no redelivery: GitHub's answers can lag an installation event past its four retries.
-  So a waiting record stores its next read time a day on (`mergestate.waitBound`) and is read again then, once a day for as long as it waits; a release that knows no such wait follows the same stored time.
+  So a waiting record stores its next read time a day on (`mergestate.waitBound`) and is read again then, about 0.04 reads an hour for each waiting record; that bound is the backstop for a lost event and for a rollback, since a release that knows no such wait follows the same stored time.
+  A listener of the release before this one rewrites a waiting record without its wait's marker; a record whose next read is more than 30 seconds off counts as waiting all the same, so a webhook, a new session or a first scan still ends that wait at once.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.

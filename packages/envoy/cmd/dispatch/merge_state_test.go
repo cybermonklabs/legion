@@ -72,7 +72,7 @@ func TestMergeStateQueryReadsValidatedNumbersOfOneRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	github := appMergeStates{client}
+	github := newAppMergeStates(client)
 
 	answers, err := github.MergeStates(t.Context(), "acme", "site.io", []string{"1", "2147483647"})
 	if err != nil {
@@ -260,7 +260,7 @@ func TestMergeStateAppAnswersLastingAuthorityErrorsAsNoInstalledRepository(t *te
 	if minted != 0 {
 		t.Errorf("asked GitHub %d times for a token of an installation its listing names suspended, want none", minted)
 	}
-	github := appMergeStates{client}
+	github := newAppMergeStates(client)
 	for _, row := range []struct {
 		repo    string
 		lasting bool
@@ -432,7 +432,7 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 			clock := func() time.Time { return now }
 			quiet := slog.New(slog.DiscardHandler)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{p}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: appMergeStates{client}, Log: quiet, Now: clock}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock}
 			passes := func(d time.Duration) {
 				for start := now; now.Before(start.Add(d)); now = now.Add(mergestate.PassInterval) {
 					if now.Sub(start)%mergestate.ScanInterval == 0 {
@@ -483,9 +483,10 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 
 // TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal: a 5xx from the query or the token
 // mint, and a query error GitHub does not type NOT_FOUND, make no installation lookup of their own,
-// so a lasting one costs the retry its own calls alone, and a query GitHub answers 401 with a stale
-// token, such as one minted before a suspension and refused after the unsuspend, mints a new token
-// at the next retry with no installation lookup.
+// so a lasting one costs the retry its own calls alone; a 403 that repeats on a repository the
+// lookup found installed looks the installation up once, not at every retry; and a query GitHub
+// answers 401 with a stale token, such as one minted before a suspension and refused after the
+// unsuspend, mints a new token at the next retry with no installation lookup.
 func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -495,6 +496,7 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 	}{
 		{"a lasting 5xx from the query", time.Hour, "query"},
 		{"a lasting query error with no data", time.Hour, "error"},
+		{"a lasting 403 on an installed repository", time.Hour, "forbidden"},
 		{"a lasting 5xx from the token mint", time.Minute, "mint"},
 		{"a 401 from a stale token", time.Hour, "stale"},
 	} {
@@ -532,6 +534,10 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 						case faulted && row.fault == "error":
 							fmt.Fprint(w, `{"data":null,"errors":[{"message":"Something went wrong while executing your query."}]}`)
 							return
+						case faulted && row.fault == "forbidden":
+							w.WriteHeader(http.StatusForbidden)
+							fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+							return
 						case faulted && row.fault == "stale" && r.Header.Get("Authorization") == "Bearer ghs_merge_state_1":
 							counted["unauthorized"]++
 							w.WriteHeader(http.StatusUnauthorized)
@@ -561,7 +567,7 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 			clock := func() time.Time { return now }
 			quiet := slog.New(slog.DiscardHandler)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{p}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: appMergeStates{client}, Log: quiet, Now: clock}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock}
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
@@ -598,6 +604,17 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 				}(); queries != retries || all != queries {
 					t.Fatalf("%d retries of a query GitHub failed sent %d queries and %d requests in all, want one query and nothing else for each", retries, queries, all)
 				}
+			case "forbidden":
+				if queries, all := delta("POST /graphql"), func() (n int) {
+					for route := range after {
+						if route != "answered" {
+							n += after[route] - before[route]
+						}
+					}
+					return n
+				}(); queries != retries || lookups > 1 || all != queries+lookups {
+					t.Fatalf("%d retries of a query answered 403 on an installed repository sent %d queries, %d installation lookups and %d requests in all, want one query for each and the installation looked up once at most", retries, queries, lookups, all)
+				}
 			case "mint":
 				if mints := delta("POST /app/installations/7/access_tokens"); lookups > mints {
 					t.Fatalf("%d retries of a token mint answered 5xx made %d installation lookups for %d mints, want no lookup beyond the one each mint needs", retries, lookups, mints)
@@ -608,5 +625,95 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMergeStateInstallationEventListsWithAFreshToken: a token minted before repositories were added
+// to an installation lists the installation's repositories without them. After an `added` event the
+// resolution lists them with a token minted afresh, once for the wake, and resolves the topic.
+func TestMergeStateInstallationEventListsWithAFreshToken(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var mu sync.Mutex
+	minted := 0
+	base := githubtest.Server(t, githubtest.Spec{
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method + " " + r.URL.Path {
+			case "GET /app/installations":
+				if r.URL.Query().Get("page") != "1" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
+				fmt.Fprint(w, `[{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}]`)
+			case "GET /app/installations/7":
+				fmt.Fprint(w, `{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`)
+			case "POST /app/installations/7/access_tokens":
+				minted++
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":"ghs_listing_%d","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			case "GET /installation/repositories":
+				name := "acme/other"
+				if r.Header.Get("Authorization") != "Bearer ghs_listing_1" {
+					name = "acme/widgets"
+				}
+				fmt.Fprintf(w, `{"repositories":[{"full_name":%q}]}`, name)
+			case "GET /repos/acme/widgets/installation":
+				fmt.Fprint(w, `{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`)
+			case "POST /graphql":
+				fmt.Fprint(w, `{"data":{"repository":{"p7":{"number":7,"state":"OPEN","headRefOid":"h1","baseRefName":"main","mergeable":"MERGEABLE"}}}}`)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		},
+	})
+	mints := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return minted
+	}
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7", TopicOnly: true}
+	bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+	now := time.Unix(100, 0)
+	clock := func() time.Time { return now }
+	quiet := slog.New(slog.DiscardHandler)
+	listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{topic}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock,
+		NewResolver: func() mergestate.RepositoryResolver {
+			return mergestate.NewRepositoryResolver(appRepositoryCatalog{client})
+		}}
+	passes := func(d time.Duration) {
+		for start := now; now.Before(start.Add(d)); now = now.Add(mergestate.PassInterval) {
+			if now.Sub(start)%mergestate.ScanInterval == 0 {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader.Pass(ctx)
+		}
+	}
+	passes(time.Hour)
+	canonical := mergestate.Key(mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"})
+	if _, _, err := bucket.Get(canonical); err == nil {
+		t.Fatal("the topic resolved before the repository was added")
+	}
+	before := mints()
+	added := map[string]any{"action": "added", "installation": map[string]any{"id": float64(7), "account": map[string]any{"login": "acme"}},
+		"repositories_added": []any{map[string]any{"name": "widgets", "full_name": "acme/widgets"}}}
+	if err := listener.Observe(ctx, "installation_repositories", added); err != nil {
+		t.Fatal(err)
+	}
+	passes(time.Hour)
+	if _, _, err := bucket.Get(canonical); err != nil {
+		t.Fatalf("the topic did not resolve after the repository was added: %v", err)
+	}
+	if got := mints() - before; got != 1 {
+		t.Fatalf("the wake minted %d tokens for the installation's listing, want 1", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -39,7 +40,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			}
 			return bucket, nil
 		},
-		GitHub: appMergeStates{github},
+		GitHub: newAppMergeStates(github),
 		Log:    logger,
 		NewResolver: func() mergestate.RepositoryResolver {
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
@@ -50,9 +51,19 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
-type appMergeStates struct{ client *githubapp.Client }
+const recheckQuiet = 10 * time.Minute
 
-func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+type appMergeStates struct {
+	client  *githubapp.Client
+	mu      sync.Mutex
+	checked map[string]time.Time
+}
+
+func newAppMergeStates(client *githubapp.Client) *appMergeStates {
+	return &appMergeStates{client: client, checked: map[string]time.Time{}}
+}
+
+func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
 	if err := mergestate.CheckNumbers(numbers); err != nil {
 		return nil, err
 	}
@@ -83,7 +94,14 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	return answers, err
 }
 
-func (g appMergeStates) recheck(ctx context.Context, owner, repo string, err error) error {
+func (g *appMergeStates) recheck(ctx context.Context, owner, repo string, err error) error {
+	name := owner + "/" + repo
+	g.mu.Lock()
+	quiet := time.Since(g.checked[name]) < recheckQuiet
+	g.mu.Unlock()
+	if quiet {
+		return err
+	}
 	installed, lookupErr := g.client.Installed(ctx, owner, repo)
 	switch {
 	case lookupErr == nil && !installed:
@@ -91,6 +109,9 @@ func (g appMergeStates) recheck(ctx context.Context, owner, repo string, err err
 	case lastingAuthority(lookupErr):
 		return fmt.Errorf("%w: %w: %w", mergestate.ErrNoInstalledRepository, lookupErr, err)
 	}
+	g.mu.Lock()
+	g.checked[name] = time.Now()
+	g.mu.Unlock()
 	return err
 }
 
@@ -126,5 +147,8 @@ func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergesta
 }
 
 func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
+	if mergestate.FreshListing(ctx) {
+		return c.client.ReadInstallationRepositoriesByID(ctx, id, githubapp.FreshToken)
+	}
 	return c.client.ReadInstallationRepositoriesByID(ctx, id)
 }

@@ -42,7 +42,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if resolve == nil {
 			resolve = r.NewResolver()
 		}
-		canonicals, err := resolve(ctx, rec.PullRequest)
+		canonicals, err := resolve(withFreshListing(ctx, rec.InstallationRetries == eventRetries), rec.PullRequest)
 		if err == nil && len(canonicals) == 0 {
 			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
 		}

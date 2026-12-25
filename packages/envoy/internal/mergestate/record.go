@@ -64,18 +64,22 @@ type Record struct {
 	NextReadAt int64  `json:"next_read_at,omitempty"`
 	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
 	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
-	// The wait sets NextReadAt waitBound on, and the paths that end the wait at once (an
-	// installation event, a webhook that owes the record a read, a new session, a listener's first
-	// scan) clear both. The bound covers a wake that is lost with no redelivery: GitHub's answers can
-	// lag an installation event past its retries (InstallationRetries). A release that knows no
-	// such field follows the same NextReadAt.
+	// Once the wait's retries are spent it sets NextReadAt waitBound on, and the paths that end the
+	// wait at once (an installation event, a webhook that owes the record a read, a new session, a
+	// listener's first scan) clear both. The bound is the backstop for a wake that is lost with no
+	// redelivery, as when GitHub's answers lag an installation event past its retries, and for a
+	// rollback: a release that knows no such field, or a listener that rewrites the record without
+	// it, follows the same NextReadAt, about once a day for each waiting record.
 	AwaitsEvent string `json:"awaits_event,omitempty"`
-	// InstallationRetries is how many more ErrNoInstalledRepository answers retry at LadderWait
-	// before the record waits again: an installation event grants eventRetries, and GitHub answers
-	// that event's delivery once. GitHub has answered App server-to-server tokens with false 404s
-	// during replication lag (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read
-	// after an event can still find no installation.
+	// InstallationRetries and PullRequestRetries are how many more ErrNoInstalledRepository and
+	// ErrNoPullRequest answers retry at LadderWait before the record waits: an installation event
+	// grants eventRetries of the first, and a webhook that owes the record a read, a new session or a
+	// listener's first scan grant eventRetries of the second. GitHub answers each delivery once, and
+	// it has answered App server-to-server tokens with false 404s during replication lag
+	// (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read after one can still find no
+	// installation or no pull request.
 	InstallationRetries int                 `json:"installation_retries,omitempty"`
+	PullRequestRetries  int                 `json:"pull_request_retries,omitempty"`
 	Unknown             int                 `json:"unknown,omitempty"`
 	First               *FirstRead          `json:"first,omitempty"`
 	Told                []string            `json:"told,omitempty"`
@@ -182,18 +186,21 @@ const (
 )
 
 func (r *Record) retryAfter(now time.Time, err error) {
-	r.AwaitsEvent = ""
+	var retries *int
 	switch {
-	case errors.Is(err, ErrNoInstalledRepository) && r.InstallationRetries > 0:
-		r.InstallationRetries--
 	case errors.Is(err, ErrNoInstalledRepository):
-		r.AwaitsEvent = AwaitsInstallation
+		r.AwaitsEvent, retries = AwaitsInstallation, &r.InstallationRetries
 	case errors.Is(err, ErrNoPullRequest):
-		r.AwaitsEvent = AwaitsPullRequest
+		r.AwaitsEvent, retries = AwaitsPullRequest, &r.PullRequestRetries
+	default:
+		r.AwaitsEvent = ""
 	}
-	if r.AwaitsEvent != "" {
+	if retries != nil && *retries == 0 {
 		r.NextReadAt = ms(now.Add(waitBound))
 		return
+	}
+	if retries != nil {
+		*retries--
 	}
 	r.NextReadAt = ms(now.Add(LadderWait))
 }
@@ -202,6 +209,17 @@ func (r *Record) endWait() {
 	if r.AwaitsEvent != "" {
 		r.AwaitsEvent, r.NextReadAt = "", 0
 	}
+}
+
+func (r Record) waits(now time.Time) bool {
+	return r.AwaitsEvent != "" || r.NextReadAt > ms(now.Add(LadderWait))
+}
+
+func (r *Record) wake(now time.Time) {
+	if r.waits(now) {
+		r.AwaitsEvent, r.NextReadAt = "", 0
+	}
+	r.PullRequestRetries = eventRetries
 }
 
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
@@ -215,7 +233,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.Seq != r.OwedSeq {
 		return false
 	}
-	r.InstallationRetries, r.AwaitsEvent = 0, ""
+	r.InstallationRetries, r.PullRequestRetries, r.AwaitsEvent = 0, 0, ""
 	if r.Standing != nil && (a.State != "OPEN" || a.Mergeable == Mergeable || a.Head != r.Standing.Head) {
 		r.Standing = nil
 	}

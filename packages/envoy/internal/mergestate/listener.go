@@ -148,6 +148,7 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 		})
 	}
 	var errs []error
+	now := l.now()
 	for _, r := range recs {
 		if !covers(r) {
 			continue
@@ -157,8 +158,8 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 			case current.TopicOnly && !current.Resolved:
 				current.Owe("")
 				current.NextReadAt = 0
-			case !current.TopicOnly && current.AwaitsEvent == AwaitsInstallation:
-				current.endWait()
+			case !current.TopicOnly && (current.AwaitsEvent == AwaitsInstallation || current.AwaitsEvent == "" && current.waits(now)):
+				current.AwaitsEvent, current.NextReadAt = "", 0
 			case !current.TopicOnly && current.Claim != nil:
 				current.Owe("")
 			default:
@@ -176,6 +177,7 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+		r.wake(now)
 		r.Owe(base)
 		until := now
 		if interested {
@@ -193,6 +195,7 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+		r.wake(now)
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
@@ -248,6 +251,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		}
 		now := l.now()
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+			current.wake(now)
 			current.Owe("")
 			current.InterestUntil = ms(now.Add(3 * ScanInterval))
 			return nil
@@ -407,7 +411,7 @@ func (l *Listener) scanOne(p PullRequest) error {
 			}
 		}
 		if fresh {
-			r.endWait()
+			r.wake(now)
 		}
 		return nil
 	})

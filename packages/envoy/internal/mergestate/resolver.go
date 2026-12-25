@@ -35,9 +35,32 @@ type RepositoryCatalog interface {
 	ReadInstallationRepositoriesByID(context.Context, int64) ([]string, error)
 }
 
+type freshListingKey struct{}
+
+func withFreshListing(ctx context.Context, fresh bool) context.Context {
+	if !fresh {
+		return ctx
+	}
+	return context.WithValue(ctx, freshListingKey{}, true)
+}
+
+// FreshListing reports whether a RepositoryCatalog's ReadInstallationRepositoriesByID should list
+// an installation's repositories with a token minted for the read: the reader asks for it on the
+// first resolution after an installation event, since a token minted before repositories were added
+// to an installation may not list them.
+func FreshListing(ctx context.Context) bool {
+	fresh, _ := ctx.Value(freshListingKey{}).(bool)
+	return fresh
+}
+
 type catalogRepositories struct {
 	names []string
 	err   error
+}
+
+type catalogListing struct {
+	id    int64
+	fresh bool
 }
 
 type catalogSnapshot struct {
@@ -45,7 +68,7 @@ type catalogSnapshot struct {
 	installations   []Installation
 	installationErr error
 	loaded          bool
-	repositories    map[int64]catalogRepositories
+	repositories    map[catalogListing]catalogRepositories
 }
 
 func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation, error) {
@@ -57,14 +80,18 @@ func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation
 }
 
 func (s *catalogSnapshot) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	if result, ok := s.repositories[id]; ok {
+	listing := catalogListing{id: id, fresh: FreshListing(ctx)}
+	if result, ok := s.repositories[catalogListing{id: id, fresh: true}]; ok {
+		return result.names, result.err
+	}
+	if result, ok := s.repositories[listing]; ok {
 		return result.names, result.err
 	}
 	if s.repositories == nil {
-		s.repositories = make(map[int64]catalogRepositories)
+		s.repositories = make(map[catalogListing]catalogRepositories)
 	}
 	names, err := s.source.ReadInstallationRepositoriesByID(ctx, id)
-	s.repositories[id] = catalogRepositories{names: names, err: err}
+	s.repositories[listing] = catalogRepositories{names: names, err: err}
 	return names, err
 }
 
