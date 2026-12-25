@@ -1236,6 +1236,7 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 const latestVersion = math.MaxInt
 
 type templateLadder struct {
+	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
 	migrateHead func(t *testing.T, database *Store)
 	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
@@ -1260,10 +1261,20 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 	}
 }
 
+var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+})
+
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
-		return shippedMigrations(t)
+		t.Helper()
+		migrations, err := builtFixtureMigrations()
+		if err != nil {
+			t.Fatalf("load migrations for the test fixtures: %v", err)
+		}
+		return migrations
 	})
+	ladder.useBaseline = true
 	ladder.migrateHead = func(t *testing.T, database *Store) {
 		t.Helper()
 		if err := database.Migrate(context.Background()); err != nil {
@@ -1295,6 +1306,15 @@ func adminDatabaseURL(t *testing.T) url.URL {
 
 func (l *templateLadder) template(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
+	baseline := 0
+	if l.useBaseline && version != latestVersion {
+		for _, migration := range slices.Backward(l.migrations(t)) {
+			if migration.Version <= version && migration.Baseline != nil {
+				baseline = migration.Version
+				break
+			}
+		}
+	}
 	name := "dispatch_template_" + randomDatabaseSuffix(t)
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
@@ -1310,17 +1330,17 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	var base *templateRung
 	if version != latestVersion || l.migrateHead == nil {
 		for _, other := range l.rungs {
-			if other.version < version && !other.failed && (base == nil || other.version > base.version) {
+			if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
 				base = other
 			}
 		}
 	}
 	l.mu.Unlock()
-	l.build(t, admin, rung, base)
+	l.build(t, admin, rung, base, baseline != 0)
 	return name
 }
 
-func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung) {
+func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) {
 	t.Helper()
 	published := false
 	defer func() { l.publish(rung, published) }()
@@ -1347,6 +1367,25 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	defer database.Pool.Close()
 	if l.migrateHead != nil && rung.version == latestVersion {
 		l.migrateHead(t, database)
+	} else if base == nil && useBaseline {
+		migrations := l.migrations(t)
+		if err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
+			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
+		}
+		versions := make([]int64, 0, len(migrations))
+		applied := make([]string, 0, len(migrations))
+		for _, migration := range migrations {
+			if migration.Version > rung.version {
+				break
+			}
+			versions = append(versions, int64(migration.Version))
+			applied = append(applied, migration.AppliedChecksum())
+		}
+		if _, err := database.Pool.Exec(ctx, `update schema_migrations m set applied_checksum = f.applied
+			from unnest($1::bigint[], $2::text[]) f (version, applied)
+			where m.version = f.version and m.applied_checksum is distinct from f.applied`, versions, applied); err != nil {
+			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
+		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
 	}

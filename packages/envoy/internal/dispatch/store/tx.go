@@ -73,6 +73,10 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, []BeforeCommit(nil))
 }
 
+func withoutCommitSteps(ctx context.Context) context.Context {
+	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, []BeforeCommit(nil))
+}
+
 func appendBeforeCommit(ctx context.Context, key any, step BeforeCommit) context.Context {
 	if step == nil {
 		return ctx
