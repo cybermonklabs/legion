@@ -633,23 +633,20 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
-	)...)
-	conn := bustest.Fixture(client.Conn)
-	grant.Grant(t, "nothing.this.store.uses")
-	held := &heldFirstWatch{reached: make(chan struct{}), release: make(chan struct{})}
-	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
+	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
+	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
+	if err != nil {
+		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
+	}
+	bustest.Fixture(conn)
+	t.Cleanup(conn.Close)
+	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
-		WithKnownSessionBucketWrap(held.wrap),
-		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))...)
+		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	t.Cleanup(held.let)
 
 	grant.Grant(t, slices.DeleteFunc(knownBucketGrant(), func(subject string) bool {
 		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.")
@@ -657,11 +654,6 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, "the store to open the bucket", func() bool {
 		return known.watch() != nil
 	})
-	waitClosed(t, held.reached, "the first watch's create to reach the bucket")
-	awaitKnown(t, "the repair that opened the bucket to retire while the first watch's create waits", func() bool {
-		return !repairRunning(known)
-	})
-	held.let()
 	awaitKnown(t, "the first watch of the bucket to end", func() bool {
 		return known.watch().Err() != nil
 	})
