@@ -176,6 +176,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			return nil
 		}
 	}
+	if snapshot.Project == q.work.dispatchProject {
+		if err := q.work.resumeProjectTaskReleases(ctx, q.client, snapshot); err != nil {
+			return err
+		}
+	}
 	if snapshot.Project == q.work.dispatchProject && !hint.Reload {
 		for _, source := range q.outsideOfTeam(snapshot.Issue) {
 			q.wakeOutsideIssue(source)
@@ -437,11 +442,21 @@ func (q *taskIssueQueue) requireStopReleases(ctx context.Context, source dispatc
 			}
 		}
 		for _, slot := range current.Tasks {
-			if !slot.Cancelled && slot.Attempt != "" && slot.TeamRun == team.TeamRun {
-				releasing = append(releasing, team.Issue)
-				q.wakeLifecycleIssue(ctx, team.Issue)
-				break
+			if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team.TeamRun {
+				continue
 			}
+			if slot.ClosedAt != nil {
+				ended, err := q.work.closedTaskGrantEnded(ctx, current, slot)
+				if err != nil {
+					return err
+				}
+				if ended {
+					continue
+				}
+			}
+			releasing = append(releasing, team.Issue)
+			q.wakeLifecycleIssue(ctx, team.Issue)
+			break
 		}
 	}
 	if len(releasing) != 0 {

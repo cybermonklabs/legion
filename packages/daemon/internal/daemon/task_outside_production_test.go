@@ -12,14 +12,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	t.Parallel()
+	t.Run("a snapshot leaves a stopped task closed", func(t *testing.T) { checkProductionOutsideTaskRelease(t, false) })
+	t.Run("the recorded lifecycle action resumes its own close", func(t *testing.T) { checkProductionOutsideTaskRelease(t, true) })
+}
+
+func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
+	t.Helper()
 	const teamIssue = "LEGION-209"
 	const sourceIssue = "LEGION-210"
 	const attemptID = "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda"
@@ -48,7 +58,17 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	var confirmed, closed, opened atomic.Int32
 	var teamStopped atomic.Bool
 	endedAt := time.Now()
-	const releaseID = "77db4b32-2710-4b61-8a0f-cdbdc1ee6363"
+	var releaseID atomic.Pointer[string]
+	row, err := record.NewOutboxRow(teamIssue, record.IssueSuspend{Tree: teamIssue, Generation: 1, TreeGeneration: 1}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		row.ID, err = record.NewStore().EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	scope := &outsideScopeFixture{Runtime: rig.rt}
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +79,13 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 				body = strings.ReplaceAll(body, `"status":"in_progress"`, `"status":"backlog"`)
 			}
 			_, _ = fmt.Fprint(w, body)
+		case "GET /api/v2/issues/LEGION-210/workflow":
+			current := source
+			current.Tasks = append([]dispatch.WorkflowTaskSlot{}, source.Tasks...)
+			if id := releaseID.Load(); id != nil {
+				current.Tasks[0].ClosedAt, current.Tasks[0].ReleaseID = &endedAt, *id
+			}
+			writeOutsideTaskTestJSON(t, w, current)
 		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1":
 			var binding report.Binding
 			if err := json.NewDecoder(r.Body).Decode(&binding); err != nil || binding.TeamRun != team.TeamRun || binding.ReadinessRevision != 7 || binding.BindingID == "" {
@@ -76,18 +103,24 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 				return
 			}
 			closed.Add(1)
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: releaseID, ClosedAt: &endedAt,
+			id := request.ReleaseID
+			if id == "" {
+				id = custodyTestRelease
+			}
+			releaseID.CompareAndSwap(nil, &id)
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
 				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}})
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
 			var request dispatch.TaskReleaseOpen
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || request.ReleaseID != releaseID ||
+			id := releaseID.Load()
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
 				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1}) {
 				t.Errorf("opened with the wrong stop proof: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
 			opened.Add(1)
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: releaseID})
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -123,7 +156,14 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 		return wrongScope
 	}
 	teamStopped.Store(true)
-	if err := work.applyTaskSnapshot(ctx, source, client, nil); !errors.Is(err, wrongScope) || closed.Load() != 1 || opened.Load() != 0 {
+	first := func() error {
+		if lifecycle {
+			work.taskIssues = &taskIssueQueue{client: client}
+			return work.releaseExecutingTeamTasks(ctx, row)
+		}
+		return work.applyTaskSnapshot(ctx, source, client, nil)
+	}
+	if err := first(); !errors.Is(err, wrongScope) || closed.Load() != 1 || opened.Load() != 0 {
 		t.Fatalf("unproved scope returned %v with %d closes and %d opens", err, closed.Load(), opened.Load())
 	}
 	scope.prove = func(ctx context.Context, loc runtime.Locator, generation uint64) error {
@@ -132,8 +172,24 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 		}
 		return rig.rt.Suspend(ctx, loc)
 	}
-	if err := work.applyTaskSnapshot(ctx, source, client, nil); err != nil || opened.Load() != 1 {
-		t.Fatalf("proved scope returned %v with %d opens", err, opened.Load())
+	boot := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: rig.sup}, taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+	closedSource, err := client.WorkflowSnapshot(ctx, sourceIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
+		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
+	}
+	if err := boot.releaseExecutingTeamTasks(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	wantOpens := int32(0)
+	if lifecycle {
+		wantOpens = 1
+	}
+	if opened.Load() != wantOpens {
+		t.Fatalf("the replayed lifecycle row made %d opens, want %d", opened.Load(), wantOpens)
 	}
 	var sourceAdmitted bool
 	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, sourceIssue).Scan(&sourceAdmitted); err != nil || sourceAdmitted {

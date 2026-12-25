@@ -358,18 +358,36 @@ func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
 	return nil
 }
 
-func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot) (TaskRelease, bool, error) {
+func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
+	slot := w.Slot(key)
+	if slot == nil || w.Plan == nil || key == PlanningTaskKey {
+		return nil
+	}
+	if duty, generated := generatedTaskOf(key); generated {
+		source, _ := w.generatedSource(duty)
+		if source == nil || duty.role == generatedProduction && w.Plan.ProductionCheckRole == "" {
+			return nil
+		}
+		return slot
+	}
+	if task := w.PlanTask(slot.ID); task != nil && task.TaskKey() == key {
+		return slot
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string) (TaskRelease, bool, error) {
 	active, _ := w.taskLaunchEnds(slot.Key)
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: active}
 	if slot.Cancelled {
 		return result, false, ErrTaskStale
 	}
-	if slot.ClosedAt != nil {
+	if slot.ClosedAt != nil || releaseID != "" && slot.ReleaseID == releaseID {
 		return result, false, nil
 	}
 	if err := tx.QueryRow(ctx, `update workflow_task_slots
-		set closed_at = clock_timestamp(), release_id = gen_random_uuid()
-		where issue_key = $1 and task_key = $2 returning closed_at, release_id::text`, w.Issue, slot.Key).
+		set closed_at = clock_timestamp(), release_id = coalesce(nullif($3::text, '')::uuid, gen_random_uuid())
+		where issue_key = $1 and task_key = $2 returning closed_at, release_id::text`, w.Issue, slot.Key, releaseID).
 		Scan(&result.ClosedAt, &result.ReleaseID); err != nil {
 		return result, false, err
 	}
@@ -397,7 +415,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		from workflow_task_attempts a where a.issue_key = $1 and a.task_key = $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`, w.Issue, slot.Key); err != nil {
 		return result, false, err
 	}
-	kept := ""
+	kept := slot.resultAttempt
 	// The releasing team's view of dependencies cannot erase an accepted result.
 	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (a.storedDecision == "pass" || a.Delivered) {
 		kept = a.ID

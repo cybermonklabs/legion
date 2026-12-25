@@ -156,7 +156,7 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	}
 }
 
-func TestTaskReleaseClosesBeforeStopAndOpensAfterDurableEnd(t *testing.T) {
+func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -176,20 +176,38 @@ func TestTaskReleaseClosesBeforeStopAndOpensAfterDurableEnd(t *testing.T) {
 	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"},
+			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
+	closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: take.TeamRun, Attempt: slot.Attempt})
+	if err != nil || closed.ClosedAt == nil || closed.ReleaseID == "" {
+		t.Fatalf("close the selected task before observing its process: %+v, %v", closed, err)
+	}
+	slot.ClosedAt, slot.ReleaseID = closed.ClosedAt, closed.ReleaseID
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain})
 	if err := w.releaseSelectedTask(ctx, snapshot, slot); err == nil || client.opened || client.closed == nil {
 		t.Fatalf("release while the process end is unknown = %v, closed %v, opened %v", err, client.closed != nil, client.opened)
 	}
+	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || ended {
+		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
+	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	w = &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	slot.ClosedAt = client.closed
-	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil || !client.opened {
-		t.Fatalf("resume the release after the runtime can prove the process ended = %v, opened %v", err, client.opened)
+	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("observe the stopped process after restart: %v", err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+	if err != nil || !found || launch.ProcessGeneration == 0 || launch.EndedAt == nil {
+		t.Fatalf("the closed task's exact launch did not record its observed process end: %+v, found %t, %v", launch, found, err)
+	}
+	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || !ended {
+		t.Fatalf("the exact durable end did not let the issue resume: ended %t, %v", ended, err)
+	}
+	if client.opened {
+		t.Fatal("ordinary reconciliation opened the task after recording its process end without an authorized Open")
 	}
 }
 

@@ -525,7 +525,7 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 		var closed closedProjectTasks
 		if len(held) > 0 {
 			var err error
-			closed, err = r.closeIssueTasks(ctx, pod.sandbox.Issue)
+			closed, err = r.closeIssueTasks(ctx, run, pod.sandbox.Issue)
 			if err != nil {
 				return err
 			}

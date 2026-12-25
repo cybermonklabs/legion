@@ -37,6 +37,8 @@ type projectReleaseCustodyFixture struct {
 	handler http.Handler
 	closed  atomic.Bool
 	opened  atomic.Bool
+	closeID atomic.Pointer[string]
+	closeAt time.Time
 	outage  bool
 }
 
@@ -63,7 +65,7 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 		pods.sandboxes = []runtime.ProjectSandbox{{Name: "issue-pod", Kind: runtime.ProjectSandboxIssue,
 			Issue: custodyTestIssue, Tree: custodyTestIssue, PodUID: "uid-release-pod", ConfiguredImage: true}}
 	}
-	fixture := &projectReleaseCustodyFixture{t: t, store: st, rig: rig, pods: pods, launch: launch, outage: outage}
+	fixture := &projectReleaseCustodyFixture{t: t, store: st, rig: rig, pods: pods, launch: launch, outage: outage, closeAt: time.Now()}
 	dispatchServer := httptest.NewServer(http.HandlerFunc(fixture.dispatchRequest))
 	t.Cleanup(dispatchServer.Close)
 	fixture.client = dispatch.New(dispatchServer.URL, 1, dispatchServer.Client().Transport)
@@ -92,15 +94,16 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			http.Error(w, "the task custody service is unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: f.launch.TeamRun, Attempt: custodyTestAttempt}
+		if id := f.closeID.Load(); id != nil && !f.opened.Load() {
+			slot.ClosedAt, slot.ReleaseID = &f.closeAt, *id
+		}
 		answer = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-			Tasks: []dispatch.WorkflowTaskSlot{
-				{Key: "build", TeamRun: f.launch.TeamRun, Attempt: custodyTestAttempt},
-				{Key: "outside", TeamRun: "another-team", Attempt: "another-attempt"},
-			}}
+			Tasks: []dispatch.WorkflowTaskSlot{slot, {Key: "outside", TeamRun: "another-team", Attempt: "another-attempt"}}}
 	case "POST " + issuePath + "/tasks/build/release/close":
 		var closeBody dispatch.TaskReleaseClose
-		if err := json.NewDecoder(r.Body).Decode(&closeBody); err != nil ||
-			closeBody != (dispatch.TaskReleaseClose{TeamRun: f.launch.TeamRun, Attempt: custodyTestAttempt}) {
+		if err := json.NewDecoder(r.Body).Decode(&closeBody); err != nil || closeBody.TeamRun != f.launch.TeamRun ||
+			closeBody.Attempt != custodyTestAttempt || closeBody.ReleaseID == "" {
 			f.t.Errorf("close custody = %+v, %v", closeBody, err)
 			w.WriteHeader(http.StatusConflict)
 			return
@@ -112,14 +115,15 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			f.t.Error("the pod was deleted before its task closed")
 		}
 		f.closed.Store(true)
-		at := time.Now()
-		answer = dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease, ClosedAt: &at,
+		f.closeID.CompareAndSwap(nil, &closeBody.ReleaseID)
+		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *f.closeID.Load(), ClosedAt: &f.closeAt,
 			Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}
 	case "POST " + issuePath + "/tasks/build/release/open":
 		var open dispatch.TaskReleaseOpen
 		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}
-		if err := json.NewDecoder(r.Body).Decode(&open); err != nil || !f.closed.Load() || open.TeamRun != f.launch.TeamRun ||
-			open.ReleaseID != custodyTestRelease || !slices.Equal(open.Ended, wantEnded) {
+		id := f.closeID.Load()
+		if err := json.NewDecoder(r.Body).Decode(&open); err != nil || id == nil || open.TeamRun != f.launch.TeamRun ||
+			open.ReleaseID != *id || !slices.Equal(open.Ended, wantEnded) {
 			f.t.Errorf("open custody = %+v, %v, without its exact close and launch", open, err)
 			w.WriteHeader(http.StatusConflict)
 			return
@@ -133,7 +137,7 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 		if f.opened.Swap(true) {
 			f.t.Error("opened the same project release twice")
 		}
-		answer = dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease}
+		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
 	case "GET " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1":
 		if r.URL.Query().Get("task") != "build" || r.Header.Get("X-Dispatch-Task-Session") != releaseCustodySession ||
 			r.Header.Get("X-Dispatch-Task-Binding") != f.launch.BindingID || r.Header.Get("X-Dispatch-Task-Team") != f.launch.TeamRun {
@@ -322,5 +326,72 @@ func TestOrdinaryRestartAdoptsTaskWithoutClosingItsCustody(t *testing.T) {
 	}
 	if response := f.request(http.MethodGet, releaseCustodyOperator); response.Code != http.StatusNotFound {
 		t.Fatalf("ordinary restart recorded a release: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		own  bool
+	}{
+		{name: "the interrupted project release", own: true},
+		{name: "a separate task stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProjectReleaseCustodyFixture(t, false, false)
+			f.process(supervise.StateReady, true)
+			ctx := t.Context()
+			run, _, _, err := f.store.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := f.client.WorkflowSnapshot(ctx, custodyTestIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slot := before.Tasks[0]
+			releaseID := custodyTestRelease
+			if tc.own {
+				releaseID = taskReleaseID("project", run.ID, custodyTestIssue, custodyTestIssue, slot)
+			}
+			if _, err := f.client.CloseTaskRelease(ctx, custodyTestIssue, slot.Key, dispatch.TaskReleaseClose{
+				ReleaseID: releaseID, TeamRun: slot.TeamRun, Attempt: slot.Attempt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.EndProjectReleasesAtBoot(ctx, f.rig.project, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := f.store.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.EndProjectReleasesAtBoot(ctx, f.rig.project, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			stopped, err := readReleaseStoppedClaims(ctx, f.store, f.rig.project, nil, quietLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			boot := &workflowRuntime{bootStore: f.store, dispatch: f.client, projectID: f.rig.project, dispatchProject: "LEGION",
+				releaseStopped: stopped, outbox: &outbox{supervisor: f.rig.sup}}
+			snapshot, err := f.client.WorkflowSnapshot(ctx, custodyTestIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if err := boot.releaseSelectedTask(ctx, snapshot, snapshot.Tasks[0]); err != nil {
+				t.Fatal(err)
+			}
+			if f.opened.Load() {
+				t.Fatal("process teardown opened the standing release")
+			}
+			if err := boot.resumeProjectTaskReleases(ctx, f.client, snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if f.opened.Load() != tc.own {
+				t.Fatalf("the recorded project operation opened custody = %t, want %t", f.opened.Load(), tc.own)
+			}
+		})
 	}
 }

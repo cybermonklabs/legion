@@ -72,7 +72,7 @@ type outbox struct {
 	dispatch                dispatch.Client
 	readRunReport           func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue       func(context.Context, string) error
-	releaseOutsideForTeam   func(context.Context, string) error
+	releaseOutsideForTeam   func(context.Context, record.OutboxRow) error
 	prepareReport           func(supervise.Claim)
 	notices                 outboxNotices
 	reportSender            func(context.Context, notify.Message) error
@@ -3378,7 +3378,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row.Issue); err != nil {
+			if err := r.releaseOutsideForTeam(ctx, row); err != nil {
 				return err
 			}
 		}
@@ -3401,7 +3401,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row.Issue); err != nil {
+			if err := r.releaseOutsideForTeam(ctx, row); err != nil {
 				return err
 			}
 		}
@@ -3738,7 +3738,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		ended = act
 		authorized = act && err == nil
 		if authorized && r.releaseOutsideForTeam != nil {
-			if err := r.releaseOutsideForTeam(ctx, row.Issue); err != nil {
+			if err := r.releaseOutsideForTeam(ctx, row); err != nil {
 				return false, err
 			}
 		}

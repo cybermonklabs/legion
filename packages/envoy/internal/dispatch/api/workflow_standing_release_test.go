@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +58,15 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 	wantStatus(t, "complete release only with the exact launch proof", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
 		"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
 	}), http.StatusOK)
+	path := "/tasks/" + url.PathEscape(slot.Key) + "/release/"
+	untaken := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the released slot with its accepted result",
+		f.call(t, http.MethodPost, path+"close", f.daemon, map[string]any{}), http.StatusOK))
+	wantStatus(t, "explicitly reopen the slot that still has its accepted result", f.call(t, http.MethodPost, path+"open", f.daemon, map[string]any{
+		"release_id": untaken.ReleaseID, "ended": []any{},
+	}), http.StatusOK)
+	if kept := taskAttemptIn(t, f.workflow(t), attempt); !kept.PassStands || kept.Report == nil || kept.Report.ID != receipt.ID {
+		t.Fatalf("closing and opening untaken custody detached the accepted result: %+v", kept)
+	}
 	fresh := f.take(t, "join", newTeam)
 	reassigned := f.workflow(t)
 	if retired := taskAttemptIn(t, reassigned, attempt); retired.Current || retired.PassStands ||

@@ -82,10 +82,13 @@ func (s *Store) EnsureAdmittedTaskTeamRun(ctx context.Context, project, issue st
 }
 
 func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, error) {
-	return ReadOnly(pg.WithFirst(ctx), s.pool, "read the team's active outside task sources", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select distinct l.issue from task_agent_launches l
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read outside task custody for a lifecycle release", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select r.issue from task_take_requests r
+			join task_issue_custody c on c.team_run = r.team_run
+			where c.issue = $1 and r.issue <> c.issue and not r.refused
+			union select l.issue from task_agent_launches l
 			join task_issue_custody c on c.team_run = l.team_run
-			where c.issue = $1 and l.issue <> c.issue and l.ended_at is null`, team)
+			where c.issue = $1 and l.issue <> c.issue`, team)
 		if err != nil {
 			return nil, err
 		}

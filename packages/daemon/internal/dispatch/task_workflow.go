@@ -416,12 +416,13 @@ type TaskGrant struct {
 }
 
 type TaskReleaseClose struct {
-	TeamRun string `json:"team_run"`
-	Attempt string `json:"attempt"`
+	TeamRun   string `json:"team_run,omitempty"`
+	Attempt   string `json:"attempt,omitempty"`
+	ReleaseID string `json:"release_id,omitempty"`
 }
 
 type TaskReleaseOpen struct {
-	TeamRun   string          `json:"team_run"`
+	TeamRun   string          `json:"team_run,omitempty"`
 	ReleaseID string          `json:"release_id"`
 	Ended     []TaskLaunchEnd `json:"ended"`
 }

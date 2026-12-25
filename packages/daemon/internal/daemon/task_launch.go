@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -598,40 +599,99 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 }
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) error {
-	closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: team, Attempt: slot.Attempt})
-	if taskCustodyRefusal(err) {
-		return nil
+	if slot.ClosedAt == nil {
+		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: team, Attempt: slot.Attempt})
+		if taskCustodyRefusal(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if closed.ClosedAt == nil {
+			return fmt.Errorf("Dispatch did not close task %s of %s", slot.Key, snapshot.Issue)
+		}
 	}
-	if err != nil || closed.ClosedAt == nil {
-		return err
+	_, err := w.endTaskGrant(ctx, snapshot.Issue, slot.Key, team)
+	return err
+}
+
+func taskReleaseID(operation string, row int64, teamIssue, issue string, slot dispatch.WorkflowTaskSlot) string {
+	name := fmt.Appendf(nil, "legion-task-release/%s/%d/%s/%s/%s/%s/%s",
+		operation, row, teamIssue, issue, slot.Key, slot.TeamRun, slot.Attempt)
+	return uuid.NewSHA1(uuid.NameSpaceOID, name).String()
+}
+
+func closeOwnedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, slot dispatch.WorkflowTaskSlot, id string) (dispatch.TaskRelease, bool, error) {
+	if slot.ClosedAt != nil && slot.ReleaseID != id {
+		return dispatch.TaskRelease{}, false, nil
 	}
+	closed, err := client.CloseTaskRelease(ctx, issue, slot.Key, dispatch.TaskReleaseClose{
+		TeamRun: slot.TeamRun, Attempt: slot.Attempt, ReleaseID: id,
+	})
+	if err != nil {
+		return dispatch.TaskRelease{}, false, err
+	}
+	if closed.ClosedAt == nil {
+		return dispatch.TaskRelease{}, false, fmt.Errorf("Dispatch did not close task %s of %s", slot.Key, issue)
+	}
+	return closed, closed.ReleaseID == id, nil
+}
+
+func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team string) ([]store.SavedTaskLaunch, error) {
+	local, err := w.bootStore.TaskLaunches(ctx, issue, task)
+	if err != nil {
+		return nil, err
+	}
+	local = slices.DeleteFunc(local, func(l store.SavedTaskLaunch) bool { return l.TeamRun != team })
+	for _, launch := range local {
+		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+			return nil, err
+		}
+	}
+	return local, nil
+}
+
+func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
 	local, err := w.bootStore.TaskLaunches(ctx, snapshot.Issue, slot.Key)
+	if err != nil {
+		return false, err
+	}
+	for _, launch := range local {
+		if launch.TeamRun == slot.TeamRun && launch.EndedAt == nil {
+			return false, nil
+		}
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.TaskKey != slot.Key {
+			continue
+		}
+		for _, launch := range attempt.Launches {
+			if launch.Retired {
+				continue
+			}
+			if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool {
+				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == launch.Number && l.EndedAt != nil
+			}) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
+	local, err := w.endTaskGrant(ctx, issue, closed.Task, team)
 	if err != nil {
 		return err
 	}
-	for _, launch := range local {
-		if launch.TeamRun != team {
-			continue
-		}
-		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
-			return err
+	for _, end := range closed.Launches {
+		if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool { return l.Attempt == end.Attempt && l.Launch == end.Number }) {
+			return fmt.Errorf("release %s has no local process proof for attempt %s launch %d", closed.ReleaseID, end.Attempt, end.Number)
 		}
 	}
-	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
-	for _, ended := range closed.Launches {
-		if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool {
-			return l.TeamRun == team && l.Attempt == ended.Attempt && l.Launch == ended.Number
-		}) {
-			return fmt.Errorf("release %s has no local process proof for attempt %s launch %d", closed.ReleaseID, ended.Attempt, ended.Number)
-		}
-		proof = append(proof, ended)
-	}
-	_, err = client.OpenTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseOpen{
-		TeamRun: team, ReleaseID: closed.ReleaseID, Ended: proof,
+	_, err = client.OpenTaskRelease(ctx, issue, closed.Task, dispatch.TaskReleaseOpen{
+		TeamRun: team, ReleaseID: closed.ReleaseID, Ended: append([]dispatch.TaskLaunchEnd{}, closed.Launches...),
 	})
-	if taskCustodyRefusal(err) {
-		return nil
-	}
 	return err
 }
 

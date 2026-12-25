@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -563,6 +565,50 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 		t.Fatalf("the same team obtained the retired attempt %s", attempt)
 	}
 	wantStatus(t, "the old launch stays ineligible after the same team takes again", rig.call(t, http.MethodGet, launch, worker, nil), http.StatusConflict)
+}
+
+func TestUntakenTaskStaysMutedUntilTheExactOpen(t *testing.T) {
+	rig := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
+	before := taskSlotIn(t, rig.workflow(t), "work")
+	if !before.Ready || before.Attempt != "" {
+		t.Fatalf("expected the selected work ready without an attempt: %+v", before)
+	}
+	path := "/tasks/" + url.PathEscape(before.Key)
+	closePath, openPath := path+"/release/close", path+"/release/open"
+	closeBody := map[string]any{}
+	worker := rig.worker(t, "session-untaken-worker")
+	wantStatus(t, "an unbound worker cannot close the selected task", rig.call(t, http.MethodPost, closePath, worker, closeBody), http.StatusForbidden)
+	foreign, _ := activeTaskTeam(t, rig.routeTour)
+	wantStatus(t, "a different project's daemon cannot close an untaken source task",
+		rig.call(t, http.MethodPost, closePath, foreign.daemon, closeBody), http.StatusForbidden)
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "the source daemon closes the untaken task",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusOK))
+	if closed.ClosedAt == nil || closed.ReleaseID == "" || len(closed.Launches) != 0 {
+		t.Fatalf("untaken close = %+v, want a standing release with no launch proof", closed)
+	}
+	other := uuid.NewString()
+	competing := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "a competing close returns the standing receipt",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, map[string]string{"release_id": other}), http.StatusOK))
+	if competing.ReleaseID != closed.ReleaseID || competing.ClosedAt == nil || !closed.ClosedAt.Equal(*competing.ClosedAt) {
+		t.Fatalf("the competing request replaced the standing close: before %+v, after %+v", closed, competing)
+	}
+	slot := taskSlotIn(t, rig.workflow(t), "work")
+	wantStatus(t, "no team can take a closed untaken task",
+		rig.call(t, http.MethodPost, path+"/take", rig.daemon,
+			takeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)), http.StatusConflict)
+	proof := map[string]any{"release_id": other, "ended": []any{}}
+	wantStatus(t, "the wrong release cannot open the task", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusConflict)
+	proof["release_id"] = closed.ReleaseID
+	wantStatus(t, "an unbound worker cannot open the exact release", rig.call(t, http.MethodPost, openPath, worker, proof), http.StatusForbidden)
+	wantStatus(t, "a different project's daemon cannot open an untaken source task",
+		rig.call(t, http.MethodPost, openPath, foreign.daemon, proof), http.StatusForbidden)
+	wantStatus(t, "the exact explicitly authorized open restores readiness", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusOK)
+	if slot := taskSlotIn(t, rig.workflow(t), "work"); slot.ClosedAt != nil || !slot.Ready || slot.Attempt != "" {
+		t.Fatalf("explicit open did not restore untaken readiness: %+v", slot)
+	}
+	rig.take(t, "work", rig.team)
+	wantStatus(t, "a stale untaken close cannot close a taken task",
+		rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusConflict)
 }
 
 func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
