@@ -28,151 +28,182 @@ PARTS = [
     ],
     [
         "TestHoldADiskReadThatFailsAfterTheMoveClaimsNoChange",
-        "TestHoldPreflightAnAbsentBucket",
     ],
     [
         "TestHoldSetsRerunAfterARestartPastItsLimit",
-        "TestHoldARestoreOverAJournalOfARetiredKeyIsUnknownNamingTheKey",
     ],
     [
         "TestHoldAbortAfterTheProvenDiskIsGone",
-        "TestTheBucketReadTakesTheBarrierUnderTheHeldGrant",
     ],
     [
         "TestHoldAbortOverARestoredDisk",
-        "TestHoldACensusThatCannotRunSetsNoHold",
     ],
     [
         "TestHoldProveStopsOnAConfigurationReloadAfterProof",
-        "TestHoldSetsRerunRefusedByTheProbeCheckWritesItsStop",
     ],
     [
         "TestHoldAFailedReadOfTheRowDuringTheRestart",
-        "TestHoldSetsRerunInHeldWithNoAdmittedProbeRecordIsUnknown",
     ],
     [
         "TestHoldARowLostAfterSetsMoveIsRestoredHeld",
-        "TestHoldTheCensusReconcilesAStoreOnlyWhereOneSourceNamesIt",
     ],
     [
         "TestHoldRunsNoCallbackAfterAFailedProof",
-        "TestStreamInfoIsSentAgainUntilAnswered",
     ],
     [
         "TestHoldTheCensusReportsGoneAndUnreconciledStores",
-        "TestHoldReleaseRefusedUntilComplete",
     ],
     [
         "TestHoldAbortReconcilesTheDaemonStores",
-        "TestTheBarrierRemovalIsUnknownUnlessEachBucketIsPurgedOrAbsent",
     ],
     [
         "TestHoldAbortRecordsTheStoresItFoundGone",
-        "TestHoldAReleaseKilledBeforeItsDoneEntry",
     ],
     [
         "TestHoldTheCensusReconcilesTheDaemonStoresStreamID",
-        "TestHoldReleaseAndAbortRemoveTheBarrierKeyFromEveryBucket",
     ],
     [
         "TestHoldRestartProveAndBarrierCountsTheProbesRefusalOnlyForTheRecordedToken",
-        "TestHoldReportStopsOnANoHoldReadReplica",
     ],
     [
         "TestHoldAbortAfterADoneProveWithNoStop",
-        "TestHoldTheRestartWaitsForEachStreamsGroup",
-        "TestHoldRestoreAfterAnAbortFromPrepareSaysTheCohortIsGone",
     ],
     [
         "TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes",
-        "TestHoldReadUnknownAdmitsOnlyTheOperator",
     ],
     [
         "TestHoldTheStreamsCommands",
-        "TestHoldStopsWhenAServerRestartIsSkipped",
     ],
     [
         "TestHoldReleaseReadsTheDisksAgainAfterItsMove",
-        "TestHoldDiscovery",
     ],
     [
         "TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun",
-        "TestHoldBrokerCheckAndSetReadTheServingBrokerThroughOneFunction",
+        "TestTheMetaBarrierIsAStreamCreatedListedAndDeleted",
     ],
     [
         "TestHoldTheProbe",
-        "TestHoldAnAbortKilledBeforeItsDoneEntry",
+        "TestTheBucketReadTakesTheBarrierUnderTheHeldGrantOnEveryCopiedBucket",
     ],
     [
         "TestHoldTheCensusListsInsideTheMetaBarrier",
-        "TestHoldARenderFindingAfterTheMoveIsNoDiskChange",
+        "TestTwoHoldsInARowLeaveOneBarrierRecordOnAThreeCopyBucket",
     ],
     [
         "TestHoldSetWaitsAnAuthTimeoutAfterTheRowIsHeld",
-        "TestHoldTheCensusReadsTheDaemonFamiliesFromTheCutoverRows",
+        "TestHoldTheReadFlag",
     ],
     [
         "TestHoldARestartPastItsLimit",
-        "TestHoldAProveRefusedByTheProbeCheckWritesItsStop",
+        "TestHoldACensusThatCannotRunSetsNoHold",
     ],
     [
         "TestHoldReadAFailureAtTheOperatorsReconnect",
+        "TestHoldSetsRerunInHeldWithNoAdmittedProbeRecordIsUnknown",
+    ],
+    [
+        "TestHoldTheCensusReadsTheDaemonFamiliesFromTheCutoverRows",
+        "TestHoldAnOlderJournalPutBackIsUnknown",
+    ],
+    [
+        "TestHoldAnAbortKilledBeforeItsDoneEntry",
+        "TestTheMetaBarrierListsAgainAfterTheMetaLeaderChanges",
+    ],
+    [
+        "TestHoldARenderFindingAfterTheMoveIsNoDiskChange",
+        "TestStreamInfoIsSentAgainUntilAnswered",
+    ],
+    [
+        "TestHoldAProveRefusedByTheProbeCheckWritesItsStop",
+        "TestHoldTheCensusReconcilesAStoreOnlyWhereOneSourceNamesIt",
+    ],
+    [
         "TestHoldTheReplySubject",
-    ],
-    [
-        "TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish",
-        "TestHoldTheCensusReadsTheRecordedFreshNames",
-        "TestHoldTheUpdateMakesNoCopiedBucket",
-    ],
-    [
-        "TestHoldTheStreamsUpdateStopsThroughRunHeld",
-        "TestHoldReleaseAfterAStreamsCensus",
-        "TestHoldNoCommandAfterTheHoldEnded",
-    ],
-    [
-        "TestHoldAHeldCommandSettingAPreparedHoldWritesTheSetsDoneEntry",
-        "TestHoldTheCensusReadsTheFreshNamesAfterItsBarrier",
-        "TestTheCensusAcceptsADeclaredAbsentStreamThatStreamListAnswersMissing",
-    ],
-    [
-        "TestHoldRefusesEveryOtherWriter",
-        "TestHoldTheServingBrokerOnTwoClusters",
-        "TestHoldReportPagesPastOneServersLimit",
-    ],
-    [
-        "TestHoldAbortBeforeAnyProve",
-        "TestAHostWithNoPersistentDisksRefusesHubRestore",
         "TestHoldStopsOnAnAllowedServerOriginatedWrite",
     ],
     [
-        "TestHoldAHeldConnectionExpires",
-        "TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible",
+        "TestHoldBrokerCheckAndSetReadTheServingBrokerThroughOneFunction",
+        "TestHoldStopsWhenAStreamBarrierIsSkipped",
+        "TestHoldPreflightAnAbsentBucket",
+    ],
+    [
+        "TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish",
+        "TestHoldAHeldCommandsSetRerunRefusedByTheProbeCheckWritesItsStop",
+    ],
+    [
+        "TestHoldTheCensusReadsTheRecordedFreshNames",
+        "TestHoldReadTheRedTeamsSchedule",
+    ],
+    [
+        "TestHoldTheStreamsUpdateStopsThroughRunHeld",
+        "TestHoldReleasesWrite",
+    ],
+    [
+        "TestHoldReleaseAfterAStreamsCensus",
+        "TestHoldReportPagesPastOneServersLimit",
+    ],
+    [
+        "TestHoldAHeldCommandSettingAPreparedHoldWritesTheSetsDoneEntry",
+        "TestDialObserverRecordsRealReconnectAndRefusedAuthorization",
+    ],
+    [
+        "TestHoldTheCensusReadsTheFreshNamesAfterItsBarrier",
         "TestTheCensusAcceptsAMissingNameOnlyWhenNoMemberFindsIt",
     ],
     [
-        "TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold",
-        "TestHoldAnUpdateJetStreamCanNeverPlaceStopsUnknownNamingTheCode",
-        "TestHoldAnOlderJournalPutBackIsUnknown",
-        "TestTheMetaBarrierListsAgainAfterTheMetaLeaderChanges",
+        "TestHoldRefusesEveryOtherWriter",
+        "TestTheBarrierRemovalSkipsAnAbsentBucket",
+    ],
+    [
+        "TestHoldTheServingBrokerOnTwoClusters",
+        "TestTheCensusAcceptsADeclaredAbsentStreamThatStreamListAnswersMissing",
+        "TestTheProbeCheckIsUnknownWithinTheBoundWhenTheIssuerNeverAnswers",
+    ],
+    [
+        "TestHoldAbortBeforeAnyProve",
+        "TestHoldTheUpdateMakesNoCopiedBucket",
         "TestHoldReportAPausedOperatorConnect",
     ],
     [
-        "TestHoldStopsWhenAStreamBarrierIsSkipped",
-        "TestHoldAHeldCommandsSetRerunRefusedByTheProbeCheckWritesItsStop",
-        "TestHoldReadTheRedTeamsSchedule",
-        "TestHoldReleasesWrite",
-        "TestDialObserverRecordsRealReconnectAndRefusedAuthorization",
-        "TestTheBarrierRemovalSkipsAnAbsentBucket",
-        "TestHoldNothingTrustedIsInNATS",
+        "TestAHostWithNoPersistentDisksRefusesHubRestore",
+        "TestHoldNoCommandAfterTheHoldEnded",
+        "TestRetryPlacement",
     ],
     [
+        "TestHoldAHeldConnectionExpires",
+        "TestHoldAnUpdateJetStreamCanNeverPlaceStopsUnknownNamingTheCode",
+    ],
+    [
+        "TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible",
+        "TestHoldReportStopsOnANoHoldReadReplica",
+    ],
+    [
+        "TestHoldDiscovery",
+        "TestHoldReleaseRefusedUntilComplete",
+    ],
+    [
+        "TestHoldReadUnknownAdmitsOnlyTheOperator",
+        "TestTheBarrierRemovalIsUnknownUnlessEachBucketIsPurgedOrAbsent",
+    ],
+    [
+        "TestHoldStopsWhenAServerRestartIsSkipped",
+        "TestHoldAReleaseKilledBeforeItsDoneEntry",
+    ],
+    [
+        "TestHoldStopsWhenAnOrdinaryClientIsAdmittedDuringTheHold",
+        "TestHoldReleaseAndAbortRemoveTheBarrierKeyFromEveryBucket",
+    ],
+    [
+        "TestHoldTheRestartWaitsForEachStreamsGroup",
         "TestHoldTheCensusTakesEveryFamilyFromTheCutoverRows",
         "TestHoldACensusStopNamesEveryChangeItLeft",
         "TestHoldTheStreamsWordsRunOnlyInTheirHolds",
+    ],
+    [
+        "TestHoldSetsRerunRefusedByTheProbeCheckWritesItsStop",
         "TestHoldARowLostInPrepareAfterAKilledReleaseIsRestoredReleased",
         "TestHoldTheProbesFirstRunMustConnect",
         "TestHoldARestoreOverAnUnsignedDoneRecordIsUnknownNamingTheRepair",
-        "TestHoldTheReadFlag",
         "TestHoldRestoreARowLostOutsideAHold",
     ],
     [
@@ -181,20 +212,23 @@ PARTS = [
         "TestHoldAbortRefusesARowRolledBackToPrepare",
         "TestThePostcheckReadsTheCensusAgainWhileItIsNotWhole",
         "TestHoldABootstrapAfterALossMidHoldIsRefused",
-        "TestHoldPreparePrintsTheHoldIdAloneOnStdout",
-        "TestTwoHoldsInARowLeaveOneBarrierRecordOnAThreeCopyBucket",
-        "TestTheBucketReadTakesTheBarrierUnderTheHeldGrantOnEveryCopiedBucket",
         "TestTheReplicasUpdateIsSentAgainUntilAnswered",
     ],
     [
+        "TestHoldPreparePrintsTheHoldIdAloneOnStdout",
         "TestHoldReportAFiniteTransient",
         "TestHoldAServerThatKeepsItsId",
-        "TestTheMetaBarrierIsAStreamCreatedListedAndDeleted",
+        "TestTheBucketReadTakesTheBarrierUnderTheHeldGrant",
         "TestHoldReportContinuousChurn",
-        "TestRetryPlacement",
         "TestHoldReadAFailureAfterHeldIsUnknown",
+        "TestReadBucketOnALeaderlessStreamIsUnknownNamingTheLeaderStep",
+    ],
+    [
+        "TestHoldARestoreOverAJournalOfARetiredKeyIsUnknownNamingTheKey",
+        "TestHoldNothingTrustedIsInNATS",
         "TestHoldEveryRowIsSigned",
         "TestHoldARowLostInPrepareIsRestoredReleased",
+        "TestHoldRestoreAfterAnAbortFromPrepareSaysTheCohortIsGone",
         "TestHoldRestoreWithNoHoldAfterAPrepareNamesTheHold",
         "TestHoldReportAnAuthReplicaNotHoldAware",
         "TestHoldAHoldAbortedFromPrepareIsRestoredReleased",
@@ -208,11 +242,11 @@ PARTS = [
         "TestHoldARowLostInPrepareBeforeItsJournalIsRestoredAndAborted",
         "TestHoldReportASecondOperator",
         "TestHoldReportOnlyTheCallerAndTheAuthService",
+    ],
+    [
         "TestHoldBrokerCheckSendsTheBrokerNoRequestAndTheAPIServerNoWrite",
         "TestHoldRestoreOfAnIdNoHoldLeftIsRefused",
         "TestHoldReportTheCallerAfterItsReconnect",
-        "TestTheProbeCheckIsUnknownWithinTheBoundWhenTheIssuerNeverAnswers",
-        "TestReadBucketOnALeaderlessStreamIsUnknownNamingTheLeaderStep",
     ],
 ]
 
