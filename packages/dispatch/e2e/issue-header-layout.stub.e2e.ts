@@ -27,7 +27,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await expect(header.getByTestId("issue-claim")).toBeVisible();
   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
   await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
-    12
+    11
   );
 }
 

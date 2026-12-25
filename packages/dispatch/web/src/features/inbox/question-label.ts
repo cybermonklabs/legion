@@ -8,13 +8,14 @@ interface Question {
   readonly id: string;
   readonly issue_key: string | null;
   readonly question: string;
+  readonly question_document?: string | null;
   readonly question_tree?: DisplayTree;
 }
 
 export function useQuestionLabel(ask: Question): { line: () => string; reads: ReactNode } {
   const { reads, text } = usePlainHeadline(ask.question_tree, ask.question, {
     taskComments: WHOLE_TEXT,
-    source: textSourceOf("ask", ask.id, ask.issue_key),
+    source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
     surface: "write-label",
   });
   const latest = useRef(ask.question);
