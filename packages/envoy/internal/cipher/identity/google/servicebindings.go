@@ -39,5 +39,5 @@ func (b ServiceBindings) MachineService(subject string) string {
 }
 
 func LoadConfigWithServiceBindings(getenv func(string) string, bindings ServiceBindings) (Config, error) {
-	return loadConfig(getenv, func() (ServiceBindings, error) { return bindings, nil })
+	return loadConfigWithPilot(getenv, func() (ServiceBindings, error) { return bindings, nil })
 }

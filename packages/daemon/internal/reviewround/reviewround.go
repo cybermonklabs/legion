@@ -1,6 +1,10 @@
 package reviewround
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
+)
 
 const CommitLabel = "Last reviewed commit"
 
@@ -35,7 +39,7 @@ func Split(task string) (body, sentence string, named bool) {
 		return task, "", false
 	}
 	commit, last := strings.CutSuffix(task[at+len(label):], ".")
-	if !last || commit != none && !IsHead(commit) {
+	if !last || commit != none && !commitid.Valid(commit) {
 		return task, "", false
 	}
 	return task[:at], task[at:], true
