@@ -62,10 +62,10 @@ tool_step_test(
         "package": "./internal/dispatch/legion/fencemodel",
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
+    services = ["postgres"],
     tags = [
         "cpu:4",
         "no-sandbox",
-        "requires-network",
     ],
     tools = ["model_tools"],
 )

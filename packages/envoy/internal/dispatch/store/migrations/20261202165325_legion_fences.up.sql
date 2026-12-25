@@ -54,7 +54,8 @@
 --
 -- Before that read it takes the fence's activation lock exclusively: a transaction advisory lock of
 -- its own (two keys, 0x46454E41 "FENA" and 0, legion.FenceActivationNamespace and
--- legion.FenceActivationKey), which every raise takes shared before it reads server_processes. So a
+-- legion.FenceActivationKey), which every raise to a higher epoch takes shared before it reads
+-- server_processes. So a
 -- registration of an earlier build and a raise cannot both pass on what the other has not
 -- committed: the registration waits for each raise that holds the lock and then reads the fence it
 -- committed, a raise waits for a registration that holds it and then reads its row, and raises of

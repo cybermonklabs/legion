@@ -56,11 +56,11 @@ Bazel builds the replay once for each of the four, `fencemodel_test_<fault>`, li
 Run the model's checks from the repository root through its Bazel target, which supplies Quint, its evaluator, Apalache and Java, with a PostgreSQL server that `DISPATCH_TEST_DATABASE_URL` names (the target inherits it):
 
 ```sh
-DISPATCH_TEST_DATABASE_URL=<url> bazel test //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
+bazel test //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
 ```
 
 The `ci` depth runs `typecheck`, `test`, `simulate`, `exhaustive` (TLC over every reachable state, with `MODELS_JAVA=1`), the replay, and each fault, within its 5-minute limit.
-`formal_model_dispatch_fence` in this directory runs it in the merge group, in the merge train's group run and on the daily scheduled run, which runs every test; a pull request's own run leaves it out (`.github/scripts/ci-targets/targets.py`).
+`formal_model_dispatch_fence` in this directory runs it: a small test that is not manual, so a pull request's `ci` job runs it whenever the change reaches it, with a Postgres server of its own (`services = ["postgres"]`, `bazel/go/services.bzl`), which gives the replay `DISPATCH_TEST_DATABASE_URL`.
 The `deep` depth simulates longer traces, replays four seeds of 100 traces, and gives TLC two workers.
 
 The model leaves out a write's transactions after its first, which run the same step at the same epoch, a write that names no epoch, a transaction that wrote nothing, and the refusal of an isolation level other than read committed.
