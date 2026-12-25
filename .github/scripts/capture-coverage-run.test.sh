@@ -73,13 +73,40 @@ fixture() {
 
 run() {
   local root=$1 base=$2
+  shift 2
   set +e
   out=$(cd "$root" && PATH="$work/bin:$PATH" FAKE_RECORD="$root/record" RUNNER_TEMP="$root" BASE="$base" \
-    ./.github/scripts/capture-coverage-run.sh 2>&1)
+    ./.github/scripts/capture-coverage-run.sh "$@" 2>&1)
   status=$?
   set -e
   record=$(cat "$root/record" 2>/dev/null || true)
 }
+
+echo "case: CI can find added releases without installing or running them"
+root=$(fixture list-added 2.1.310 2.1.311)
+base=$(git -C "$root" rev-parse HEAD)
+write_list "$root" 2.1.311 2.1.312
+FAKE_GO_OUTCOME=fail run "$root" "$base" --list-added
+check "exits 0" "$(is "$status" 0)"
+check "prints only the added release" "$(is "$out" 2.1.312)"
+check "does not invoke Bun or Go" "$(is "$record" "")"
+
+echo "case: CI finds no added releases when a release is removed"
+root=$(fixture list-no-additions 2.1.310 2.1.311)
+base=$(git -C "$root" rev-parse HEAD)
+write_list "$root" 2.1.311
+FAKE_GO_OUTCOME=fail run "$root" "$base" --list-added
+check "exits 0" "$(is "$status" 0)"
+check "prints nothing" "$(is "$out" "")"
+check "does not invoke Bun or Go" "$(is "$record" "")"
+
+echo "case: an unknown option cannot start a native run"
+root=$(fixture unknown-option 2.1.310)
+base=$(git -C "$root" rev-parse HEAD)
+write_list "$root" 2.1.310 2.1.311
+FAKE_GO_OUTCOME=fail run "$root" "$base" --list-adde
+check "exits 2" "$(is "$status" 2)"
+check "does not invoke Bun or Go" "$(is "$record" "")"
 
 echo "case: a change that adds a release runs the test against its binary"
 root=$(fixture adds 2.1.310 2.1.311)
@@ -158,6 +185,16 @@ root=$(fixture no-base 2.1.310 2.1.311)
 FAKE_GO_OUTCOME=pass run "$root" 0123456789abcdef0123456789abcdef01234567
 check "exits 1" "$(is "$status" 1)"
 check "says the base is missing" "$(contains "$out" "is not in this checkout")"
+
+echo "case: a base that names a list whose blob Git cannot read"
+root=$(fixture missing-blob 2.1.310)
+base=$(git -C "$root" rev-parse HEAD)
+blob=$(git -C "$root" rev-parse "$base:$list")
+rm "$root/.git/objects/${blob:0:2}/${blob:2}"
+write_list "$root" 2.1.310 2.1.311
+FAKE_GO_OUTCOME=pass run "$root" "$base" --list-added
+check "fails to read the list" "$(is "$status" 128)"
+check "does not invoke Bun or Go" "$(is "$record" "")"
 
 echo "case: a run with no base"
 root=$(fixture unset-base 2.1.310 2.1.311)

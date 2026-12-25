@@ -105,4 +105,5 @@ LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linu
 The parent-only control needs Python 3; it skips without `LEGION_CAPTURE_COVERAGE_CLAUDE`, so ordinary package runs do not start the stand-in.
 The coverage script requires a separate top-level pass event for each native test; a skipped or absent loader result cannot be replaced by the capture test's pass.
 
-It takes several minutes and starts one Claude Code at a time, so run `.github/scripts/capture-coverage-run.sh` in a build Job, with `BASE` set to the base commit, not on a shared machine.
+The Claude Code coverage workflow compares the proposed pull-request merge with its base and runs both native tests for each added release.
+To repeat that check in a build Job, run `BASE=<base commit> bash .github/scripts/capture-coverage-run.sh` from the repository root with the comparison commit available in the checkout.

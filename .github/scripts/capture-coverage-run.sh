@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || [[ $# == 1 && $1 != --list-added ]]; then
+  printf 'usage: BASE=<base commit> bash %s [--list-added]\n' "$0" >&2
+  exit 2
+fi
+
 base=${BASE:?BASE names no commit: set it to the base commit whose coverage list this run compares against}
 cd "$(dirname "$0")/../.."
 list=packages/daemon/internal/claudebridge/coverage-versions.json
@@ -8,11 +13,16 @@ test_names=(TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStay
 test_pattern="^($(IFS='|'; echo "${test_names[*]}"))\$"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/capture-coverage.XXXXXX")
 
-if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+if ! base_commit=$(git rev-parse --verify --quiet --end-of-options "$base^{commit}"); then
   echo "::error::the base commit $base is not in this checkout, so the releases this change adds to $list cannot be told"
   exit 1
 fi
-git show "$base:$list" >"$work/base.json" 2>/dev/null || echo '{}' >"$work/base.json"
+base_entry=$(git ls-tree "$base_commit" -- "$list")
+if [[ -n $base_entry ]]; then
+  git show "$base_commit:$list" >"$work/base.json"
+else
+  echo '{}' >"$work/base.json"
+fi
 added=$(python3 - "$list" "$work/base.json" <<'PY'
 import json
 import sys
@@ -27,6 +37,10 @@ def releases(path):
 print(" ".join(sorted(releases(sys.argv[1]) - releases(sys.argv[2]))))
 PY
 )
+if [[ ${1:-} == --list-added ]]; then
+  [[ -z $added ]] || printf '%s\n' "$added"
+  exit 0
+fi
 if [ -z "$added" ]; then
   echo "this change adds no release to $list, so no coverage run is due"
   exit 0
