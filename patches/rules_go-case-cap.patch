@@ -14,7 +14,8 @@ index 0326b3b..a5ead1c 100644
 @@ -193,6 +193,7 @@ func main() {
  	{{end}}
  
- 	m := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
+-	m := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
++	m := testing.MainStart(testdeps.TestDeps{}, bzltestutil.MarkCases(testsInShard()), benchmarks, fuzzTargets, examples)
 +	bzltestutil.ForceCaseFraming()
  
  	if filter := os.Getenv("TESTBRIDGE_TEST_ONLY"); filter != "" {
@@ -89,7 +90,7 @@ new file mode 100644
 index 0000000..bc3bc13
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,207 @@
 +package bzltestutil
 +
 +import (
@@ -101,6 +102,7 @@ index 0000000..bc3bc13
 +	"sort"
 +	"strconv"
 +	"strings"
++	"syscall"
 +	"testing"
 +	"time"
 +)
@@ -271,6 +273,30 @@ index 0000000..bc3bc13
 +		panic(err)
 +	}
 +	f.Value = framedVerbosity{f.Value}
++}
++
++// MarkCases lets a tracer tell which test a call belongs to: with TESTKEYS_MARKS=1 each test
++// stats /.testkeys-mark/run/<name> as it starts, then its working directory's path under
++// /.testkeys-mark/cwd, and /.testkeys-mark/end/<name> after its subtests and cleanups end, so a
++// tracer of file calls needs no stop at each write, as reading the tests' status lines would.
++func MarkCases(tests []testing.InternalTest) []testing.InternalTest {
++	if os.Getenv("TESTKEYS_MARKS") != "1" {
++		return tests
++	}
++	os.Unsetenv("TESTKEYS_MARKS")
++	marked := make([]testing.InternalTest, len(tests))
++	for i, test := range tests {
++		name, f := test.Name, test.F
++		marked[i] = testing.InternalTest{Name: name, F: func(t *testing.T) {
++			os.Stat("/.testkeys-mark/run/" + name)
++			if wd, err := syscall.Getwd(); err == nil {
++				os.Stat("/.testkeys-mark/cwd" + wd)
++			}
++			t.Cleanup(func() { os.Stat("/.testkeys-mark/end/" + name) })
++			f(t)
++		}}
++	}
++	return marked
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644

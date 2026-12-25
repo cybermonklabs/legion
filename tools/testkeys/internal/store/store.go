@@ -184,6 +184,19 @@ func (r *Remote) Put(ctx context.Context, key string, value []byte) error {
 	return r.put(ctx, "/ac/"+key, actionResult(digest, int64(len(value))))
 }
 
+// Blob returns the cache's content-addressed blob of a SHA-256 digest, checked against it, such
+// as a file of a test result that Bazel uploaded.
+func (r *Remote) Blob(ctx context.Context, digest string) ([]byte, bool, error) {
+	b, ok, err := r.get(ctx, "/cas/"+digest)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != digest {
+		return nil, false, fmt.Errorf("blob %s holds other bytes", digest)
+	}
+	return b, true, nil
+}
+
 func (r *Remote) get(ctx context.Context, path string) ([]byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+path, nil)
 	if err != nil {

@@ -1,21 +1,27 @@
-// Command testkeys keys each test function of a Go package by what the test can reach, so a test
-// needs to run again only when its key changes.
+// Command testkeys keys each test function of a Go package by what the test can reach and by
+// what it used when it ran, so a test needs to run again only when its key changes.
 //
 //	testkeys keys [flags] <package>
-//	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
+//	testkeys explain [flags] -against <commit> [-at <commit>] [-records <file> | -target <label>] <package> [test]
 //	testkeys check [flags] <package>
+//	testkeys record [flags] -- <test binary> [<argument>...]
 //	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-query <file> -commit <sha>
 //
 // keys prints each test's key, or why it has none. explain compares each test's key at -against
-// with its key in the current tree, or at -at, and names what changed. check computes the keys
-// from the store and again from nothing and fails when they differ. ci writes the shadow report of
-// one Bazel Go test target to a CI job's summary and stores a candidate pass for each test function
-// that ran and passed; a test function whose result Bazel copied from its cache did not run. ci
-// also compares the Go files of each package with those Bazel compiles, from the query output
-// -bazel-query names, and takes a package that differs as one no test that links it can be keyed
-// by, since the analysis would not see what the binary runs. A <package> is a directory from the
-// repository's root, such as ./packages/envoy/internal/cistore. Summaries and keys are kept in the
-// store -store names: a directory, or the HTTP address of a bazel-remote cache.
+// with its key in the current tree, or at -at, and names what changed; with the records of a run
+// at -against, from -records or from the stored passes of -target, it also compares the files
+// each test used then with the same paths in the tree it compares with. check computes the keys
+// from the store and again from nothing and fails when they differ. record runs a test binary
+// under strace and writes what each test used: the files and directories it looked for, found
+// or not, its environment and the services it connected to. ci writes the shadow report of one
+// Bazel Go test target to a CI job's summary and stores a candidate pass for each test function
+// that ran and passed, with what it used when the run recorded it; a test function whose result
+// Bazel copied from its cache did not run. ci also compares the Go files of each package with
+// those Bazel compiles, from the query output -bazel-query names, and takes a package that
+// differs as one no test that links it can be keyed by, since the analysis would not see what the
+// binary runs. A <package> is a directory from the repository's root, such as
+// ./packages/envoy/internal/cistore. Summaries and keys are kept in the store -store names: a
+// directory, or the HTTP address of a bazel-remote cache.
 //
 // Every key also covers the files of the checkout that decide how Bazel builds and runs every Go
 // test binary and that no package's files show: the module graph with rules_go's version, the
@@ -39,6 +45,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
+	"github.com/sjawhar/legion/tools/testkeys/internal/record"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
@@ -94,9 +101,12 @@ func repositoryRoot() (string, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("name a command: keys, explain, check or ci")
+		return errors.New("name a command: keys, explain, check, record or ci")
 	}
 	root, err := repositoryRoot()
+	if args[0] == "record" && err != nil {
+		root, err = os.Getwd()
+	}
 	if err != nil {
 		return err
 	}
@@ -107,10 +117,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return explainCommand(ctx, root, args[1:], stdout, stderr)
 	case "check":
 		return checkCommand(ctx, root, args[1:], stdout, stderr)
+	case "record":
+		return recordCommand(ctx, root, args[1:], stdout, stderr)
 	case "ci":
 		return ciCommand(ctx, root, args[1:], stdout, stderr)
 	}
-	return fmt.Errorf("unknown command %q: name keys, explain, check or ci", args[0])
+	return fmt.Errorf("unknown command %q: name keys, explain, check, record or ci", args[0])
 }
 
 func compute(ctx context.Context, e *keys.Engine, dir, pkg string, tags []string) (*keys.Result, error) {
@@ -261,11 +273,13 @@ func explainCommand(ctx context.Context, root string, args []string, stdout, std
 	c.register(fs)
 	against := fs.String("against", "", "the commit whose keys are compared")
 	at := fs.String("at", "", "the commit whose keys they are compared with (default: the current tree)")
+	recordsPath := fs.String("records", "", "the records file of a run at -against, as testkeys record writes it")
+	target := fs.String("target", "", "the Bazel label of the test target whose stored passes hold the records of a run at -against")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *against == "" || fs.NArg() < 1 || fs.NArg() > 2 {
-		return errors.New("usage: testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]")
+	if *against == "" || fs.NArg() < 1 || fs.NArg() > 2 || *recordsPath != "" && *target != "" {
+		return errors.New("usage: testkeys explain [flags] -against <commit> [-at <commit>] [-records <file> | -target <label>] <package> [test]")
 	}
 	pkg, only := fs.Arg(0), fs.Arg(1)
 	st, err := store.Open(c.store)
@@ -277,25 +291,49 @@ func explainCommand(ctx context.Context, root string, args []string, stdout, std
 		return err
 	}
 	e.NeedGraph = true
-	before, err := computeAt(ctx, e, root, *against, pkg, c.tagList())
+	var recordOf func(test, key string) (*record.Inputs, string)
+	switch {
+	case *recordsPath != "":
+		recs, err := record.Read(*recordsPath)
+		if err != nil {
+			return err
+		}
+		recordOf = func(test, _ string) (*record.Inputs, string) {
+			if in := recs.For(test); in != nil {
+				return in, ""
+			}
+			return nil, "the records hold no run of it"
+		}
+	case *target != "":
+		recordOf = func(test, key string) (*record.Inputs, string) {
+			return storedInputs(ctx, st, *target, test, key)
+		}
+	}
+	var before *keys.Result
+	err = atCommit(ctx, root, *against, func(tree string) error {
+		var err error
+		before, err = compute(ctx, e, tree, pkg, c.tagList())
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("at %s: %w", *against, err)
 	}
 	printStats(stderr, before.Stats)
-	var after *keys.Result
+	compareWith := func(tree string) error {
+		after, err := compute(ctx, e, tree, pkg, c.tagList())
+		if err != nil {
+			return err
+		}
+		printStats(stderr, after.Stats)
+		return explain(stdout, before, after, only, recordOf, record.Tree{Root: tree})
+	}
 	if *at == "" {
-		after, err = compute(ctx, e, root, pkg, c.tagList())
-	} else {
-		after, err = computeAt(ctx, e, root, *at, pkg, c.tagList())
+		return compareWith(root)
 	}
-	if err != nil {
-		return err
-	}
-	printStats(stderr, after.Stats)
-	return explain(stdout, before, after, only)
+	return atCommit(ctx, root, *at, compareWith)
 }
 
-func explain(w io.Writer, before, after *keys.Result, only string) error {
+func explain(w io.Writer, before, after *keys.Result, only string, recordOf func(test, key string) (*record.Inputs, string), tree record.Tree) error {
 	old := map[string]keys.TestKey{}
 	for _, t := range before.Tests {
 		old[t.Name] = t
@@ -307,12 +345,45 @@ func explain(w io.Writer, before, after *keys.Result, only string) error {
 		}
 		found = true
 		prev, existed := old[t.Name]
-		switch {
-		case !existed:
+		if !existed {
 			fmt.Fprintf(w, "%s: new test\n", t.Name)
 			changed++
 			continue
-		case t.Key != "" && t.Key == prev.Key:
+		}
+		var lines []string
+		if t.Key == "" || t.Key != prev.Key {
+			for _, ch := range keys.Diff(before.Graph.Parts(t.Name), after.Graph.Parts(t.Name)) {
+				where := ""
+				if d := after.Graph.Decl(ch.What); d != nil && d.File != "" {
+					where = " (" + d.File + ")"
+				} else if d := before.Graph.Decl(ch.What); d != nil && d.File != "" {
+					where = " (" + d.File + ")"
+				}
+				lines = append(lines, fmt.Sprintf("  %s %s%s", ch.Kind, ch.What, where))
+			}
+			switch {
+			case len(lines) > 0:
+			case t.Key == "":
+				lines = append(lines, "  not reusable: "+t.Unknown)
+			default:
+				lines = append(lines, "  the static key changed")
+			}
+		}
+		if recordOf != nil && prev.Key != "" {
+			in, why := recordOf(t.Name, prev.Key)
+			switch {
+			case in == nil:
+				lines = append(lines, "  not reusable: "+why)
+			case !in.Complete:
+				lines = append(lines, "  not reusable: "+in.Reason)
+			default:
+				changes, _ := record.Compare(in, record.Now{Tree: tree, Env: in.EnvMap(), Services: in.ServiceMap()})
+				for _, ch := range changes {
+					lines = append(lines, fmt.Sprintf("  %s %s: %s -> %s", ch.Kind, ch.What, stateText(ch.Was), stateText(ch.Now)))
+				}
+			}
+		}
+		if len(lines) == 0 {
 			if only != "" {
 				fmt.Fprintf(w, "%s: key unchanged\n", t.Name)
 			}
@@ -320,14 +391,8 @@ func explain(w io.Writer, before, after *keys.Result, only string) error {
 		}
 		changed++
 		fmt.Fprintf(w, "%s: key changed\n", t.Name)
-		for _, ch := range keys.Diff(before.Graph.Parts(t.Name), after.Graph.Parts(t.Name)) {
-			where := ""
-			if d := after.Graph.Decl(ch.What); d != nil && d.File != "" {
-				where = " (" + d.File + ")"
-			} else if d := before.Graph.Decl(ch.What); d != nil && d.File != "" {
-				where = " (" + d.File + ")"
-			}
-			fmt.Fprintf(w, "  %s %s%s\n", ch.Kind, ch.What, where)
+		for _, line := range lines {
+			fmt.Fprintln(w, line)
 		}
 	}
 	if only != "" && !found {
@@ -339,24 +404,31 @@ func explain(w io.Writer, before, after *keys.Result, only string) error {
 	return nil
 }
 
-func computeAt(ctx context.Context, e *keys.Engine, root, commit, pkg string, tags []string) (*keys.Result, error) {
+func stateText(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+func atCommit(ctx context.Context, root, commit string, fn func(tree string) error) error {
 	tmp, err := os.MkdirTemp("", "testkeys-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer os.RemoveAll(tmp)
 	tree := filepath.Join(tmp, "tree")
 	add := exec.CommandContext(ctx, "git", "worktree", "add", "--detach", "--quiet", tree, commit)
 	add.Dir = root
 	if out, err := add.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("git worktree add %s: %w: %s", commit, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("git worktree add %s: %w: %s", commit, err, strings.TrimSpace(string(out)))
 	}
 	defer func() {
 		remove := exec.Command("git", "worktree", "remove", "--force", tree)
 		remove.Dir = root
 		_ = remove.Run()
 	}()
-	return compute(ctx, e, tree, pkg, tags)
+	return fn(tree)
 }
 
 func checkCommand(ctx context.Context, root string, args []string, stdout, stderr io.Writer) error {

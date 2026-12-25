@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "record",
+    srcs = [
+        "doc.go",
+        "inputs.go",
+        "reduce.go",
+        "run.go",
+        "trace.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/testkeys/internal/record",
+    visibility = ["//tools/testkeys:__subpackages__"],
+    deps = ["//tools/testkeys/internal/store"],
+)
+
+go_test(
+    name = "record_test",
+    size = "small",  # keep
+    srcs = ["reduce_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":record"],
+)

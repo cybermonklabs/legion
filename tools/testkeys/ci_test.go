@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"maps"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
+	"github.com/sjawhar/legion/tools/testkeys/internal/record"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
@@ -42,9 +44,11 @@ func junit(cases map[string]string) string {
 }
 
 type shard struct {
-	number int
-	cached bool
-	cases  map[string]string
+	number  int
+	cached  bool
+	cases   map[string]string
+	records map[string]*record.Inputs
+	plain   bool
 }
 
 func writeRun(t *testing.T, shards ...shard) (string, string) {
@@ -66,6 +70,16 @@ func writeRun(t *testing.T, shards ...shard) (string, string) {
 		label, name := target, "sub_test"
 		if s.number != 1 {
 			label, name = target+"_shard_"+strconv.Itoa(s.number), "sub_test_shard_"+strconv.Itoa(s.number)
+		}
+		switch {
+		case s.records != nil && s.plain:
+			path := filepath.Join(dir, "testlogs", name, "test.outputs", filepath.FromSlash(record.RecordsPath))
+			if err := (&record.Records{Format: record.Format, Mode: "normal", Tests: s.records}).Write(path); err != nil {
+				t.Fatal(err)
+			}
+			result["testActionOutput"] = []map[string]any{{"name": "test.outputs/" + record.RecordsPath, "uri": "file://" + path}}
+		case s.records != nil:
+			result["testActionOutput"] = []map[string]any{{"name": "test.outputs__outputs.zip", "uri": "file://" + writeOutputs(t, dir, name, s.records)}}
 		}
 		ev, _ := json.Marshal(map[string]any{
 			"id":         map[string]any{"testResult": map[string]any{"label": label, "run": 1, "shard": 1, "attempt": 1}},
@@ -89,19 +103,57 @@ func writeRun(t *testing.T, shards ...shard) (string, string) {
 	return bep, dir
 }
 
-func shadow(t *testing.T, st store.Store, tests []keys.TestKey, shards ...shard) *report {
+func writeOutputs(t *testing.T, dir, name string, tests map[string]*record.Inputs) string {
+	t.Helper()
+	path := filepath.Join(dir, "testlogs", name, "outputs.zip")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create(record.RecordsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(w).Encode(&record.Records{Format: record.Format, Mode: "normal", Tests: tests}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func shadow(t *testing.T, st store.Store, root string, tests []keys.TestKey, shards ...shard) *report {
 	t.Helper()
 	bep, dir := writeRun(t, shards...)
 	r := &report{target: target, keys: &keys.Result{Tests: tests}}
-	if err := r.outcomes(bep, dir, target); err != nil {
+	if err := r.outcomes(context.Background(), bep, dir, target, nil); err != nil {
 		t.Fatal(err)
 	}
-	r.compare(context.Background(), st, target, "abc123")
+	r.compare(context.Background(), st, root, target, "abc123")
 	return r
+}
+
+func used(t *testing.T, root string) *record.Inputs {
+	t.Helper()
+	state, _ := record.Tree{Root: root}.State(record.File{Path: "data.txt", State: "file:"})
+	return &record.Inputs{Format: record.Format, Complete: true, Files: []record.File{{Path: "data.txt", State: state}},
+		Env: []record.Env{{Name: "HOME", Hash: "h"}}}
 }
 
 func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 	st := store.NewMemory()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "data.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	tests := []keys.TestKey{
 		{Name: "TestRan", Key: "k1"},
 		{Name: "TestCached", Key: "k2"},
@@ -110,15 +162,16 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 		{Name: "TestOpaque", Unknown: "github.com/x.F: go:linkname"},
 		{Name: "TestBesideAFailure", Key: "k5"},
 	}
-	first := shadow(t, st, tests,
-		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "passed", "TestOpaque": "passed"}},
+	recorded := map[string]*record.Inputs{"TestRan": used(t, root), "TestRan/sub": used(t, root)}
+	first := shadow(t, st, root, tests,
+		shard{number: 1, records: recorded, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "passed", "TestOpaque": "passed"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestCached": "passed"}},
 		shard{number: 3, cases: map[string]string{"TestBesideAFailure": "passed", "TestFails": "failed"}})
 	if first.written != 2 || len(first.covered) != 0 {
 		t.Fatalf("a first run wrote %d passes and found %v covered, want TestRan and TestRan/sub written and none covered", first.written, first.covered)
 	}
-	if first.shards != 3 || first.cached != 1 {
-		t.Fatalf("the run counted %d shard attempts, %d cached, want 3 and 1", first.shards, first.cached)
+	if first.shards != 3 || first.cached != 1 || first.recorded != 1 {
+		t.Fatalf("the run counted %d shard attempts, %d cached, %d recorded, want 3, 1 and 1", first.shards, first.cached, first.recorded)
 	}
 	for _, test := range tests {
 		_, ok, _ := st.Get(context.Background(), passKey(target, test.Name, test.Key))
@@ -127,15 +180,15 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 		}
 	}
 	text := first.markdown()
-	for _, want := range []string{"| Ran in this job | 5 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Tests with no key (not reusable) | 1 |", "go:linkname"} {
+	for _, want := range []string{"| Ran in this job | 5 |", "| Of those, with a complete record of what they used | 2 |", "| Results Bazel copied from its cache, not runs | 1 |", "| Tests with no key (not reusable) | 1 |", "go:linkname"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}
 	}
 
 	tests[0].Key = "k1-changed"
-	second := shadow(t, st, tests,
-		shard{number: 1, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "failed", "TestOpaque": "passed", "TestFails": "failed"}},
+	second := shadow(t, st, root, tests,
+		shard{number: 1, records: recorded, cases: map[string]string{"TestRan": "passed", "TestRan/sub": "failed", "TestOpaque": "passed", "TestFails": "failed"}},
 		shard{number: 2, cases: map[string]string{"TestCached": "passed"}})
 	if want := []string{"TestRan/sub"}; !slices.Equal(second.covered, want) {
 		t.Fatalf("the second run found %v covered, want %v: TestRan's key changed and TestCached's first result was copied", second.covered, want)
@@ -150,6 +203,53 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 	var rec passRecord
 	if err := json.Unmarshal(raw, &rec); err != nil || rec.State != "candidate" || rec.Commit != "abc123" || rec.Shard != 2 || rec.Inputs != nil {
 		t.Fatalf("the stored pass is %+v (%v), want a candidate of commit abc123 from shard 2 with no recorded inputs", rec, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "data.txt"), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	third := shadow(t, st, root, tests,
+		shard{number: 1, cases: map[string]string{"TestRan/sub": "passed"}},
+		shard{number: 2, cases: map[string]string{"TestCached": "passed"}})
+	if len(third.covered) != 0 {
+		t.Fatalf("the third run found %v covered, want none: data.txt, which TestRan/sub read, changed, and TestCached's pass holds no record", third.covered)
+	}
+	for reason, want := range map[string][]string{"what it used changed: file data.txt": {"TestRan/sub"}, "its stored pass holds no record of what it used": {"TestCached"}} {
+		if !slices.Equal(third.refused[reason], want) {
+			t.Fatalf("the reasons a stored pass did not cover are %v, want %v for %q (TestRan's second pass came from a shard attempt that failed, so none is stored under its new key)", third.refused, want, reason)
+		}
+	}
+	raw, ok, err = st.Get(context.Background(), passKey(target, "TestRan/sub", "k3"))
+	var kept passRecord
+	if err != nil || !ok || json.Unmarshal(raw, &kept) != nil || kept.Inputs == nil || !kept.Inputs.Complete {
+		t.Fatalf("the third run, which recorded nothing, left TestRan/sub's pass as %+v (%v), want the pass with its complete record", kept, err)
+	}
+}
+
+func TestTheReportNamesTheVariableThatKeptAPassFromCovering(t *testing.T) {
+	st := store.NewMemory()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "data.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []keys.TestKey{{Name: "TestA", Key: "k"}, {Name: "TestB", Key: "k2"}}
+	run := func(home string) *report {
+		a, b := used(t, root), used(t, root)
+		a.Env = []record.Env{{Name: "HOME", Hash: home}, {Name: "LANG", Hash: "c"}}
+		b.Env = a.Env
+		return shadow(t, st, root, tests, shard{number: 1, plain: true, records: map[string]*record.Inputs{"TestA": a, "TestB": b},
+			cases: map[string]string{"TestA": "passed", "TestB": "passed"}})
+	}
+	run("h1")
+	if same := run("h1"); !slices.Equal(same.covered, []string{"TestA", "TestB"}) || same.written != 0 {
+		t.Fatalf("an unchanged run covered %v and wrote %d passes, want both covered and none written", same.covered, same.written)
+	}
+	moved := run("h2")
+	if len(moved.covered) != 0 || !slices.Equal(moved.envLoss["HOME"], []string{"TestA", "TestB"}) || len(moved.envLoss) != 1 {
+		t.Fatalf("a changed HOME covered %v and named %v, want none covered and HOME for both tests", moved.covered, moved.envLoss)
+	}
+	if text := moved.markdown(); !strings.Contains(text, "- 2: HOME (for example TestA)") {
+		t.Fatalf("the report does not name HOME:\n%s", text)
 	}
 }
 
@@ -243,10 +343,10 @@ func TestTheReportCountsTestsThatShareAWrittenVariable(t *testing.T) {
 	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestA": "passed", "TestC": "passed"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestB": "passed"}})
 	r := &report{target: target, keys: res}
-	if err := r.outcomes(bep, dir, target); err != nil {
+	if err := r.outcomes(context.Background(), bep, dir, target, nil); err != nil {
 		t.Fatal(err)
 	}
-	r.compare(context.Background(), store.NewMemory(), target, "abc123")
+	r.compare(context.Background(), store.NewMemory(), t.TempDir(), target, "abc123")
 	if r.written != 2 {
 		t.Fatalf("wrote %d passes, want TestA and TestC: a group is a report and holds back no pass", r.written)
 	}

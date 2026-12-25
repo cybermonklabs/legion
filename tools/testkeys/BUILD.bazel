@@ -6,12 +6,14 @@ go_library(
         "bazel.go",
         "ci.go",
         "main.go",
+        "record.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/keys",
+        "//tools/testkeys/internal/record",
         "//tools/testkeys/internal/store",
     ],
 )
@@ -25,11 +27,20 @@ go_binary(
 go_test(
     name = "testkeys_test",
     size = "small",  # keep
-    srcs = ["ci_test.go"],
+    srcs = [
+        "ci_test.go",
+        "record_test.go",
+    ],
     embed = [":testkeys_lib"],
+    tools = [
+        "git",
+        "go_sdk",
+        "prepush_strace",
+    ],  # keep
     deps = [
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/keys",
+        "//tools/testkeys/internal/record",
         "//tools/testkeys/internal/store",
     ],
 )

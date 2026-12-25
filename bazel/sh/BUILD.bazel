@@ -26,6 +26,7 @@ sh_binary(
     name = "test_path_ci",
     srcs = ["test-path.sh"],
     data = [":test_path_refuse"],
+    visibility = ["//tools/testkeys/recorder:__pkg__"],
 )
 
 cc_binary(

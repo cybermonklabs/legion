@@ -8,8 +8,9 @@ A test whose key is unchanged since a run that passed could be skipped; nothing 
 
 ```bash
 go run ./testkeys keys -store DIR ./packages/envoy/internal/cistore
-go run ./testkeys explain -store DIR -against COMMIT ./packages/envoy/internal/cistore [TestName]
+go run ./testkeys explain -store DIR -against COMMIT [-records FILE | -target LABEL] ./packages/envoy/internal/cistore [TestName]
 go run ./testkeys check -store DIR ./packages/envoy/internal/cistore
+go run ./testkeys record [-marks] [-alone] -o FILE -- BINARY [ARGUMENT]...
 go run ./testkeys ci -target //pkg:pkg_test -bep FILE -reports DIR -bazel-query FILE -commit SHA -store DIR
 ```
 
@@ -18,9 +19,10 @@ A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY`
 `-tags` names the build tags of the test binary, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
 
 - `keys` prints the key of each test and subtest, or why it has none, and the tests that share state (below).
-- `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order, a declaration it reaches, the method set of a type that reaches an interface, or a reflective call.
+- `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order, a declaration it reaches, the method set of a type that reaches an interface, or a reflective call. With the records of a run at `-against`, from `-records` or from the stored passes of `-target`, it also names each path a test used then that differs now.
 - `check` computes the keys from the store and from nothing and fails when they differ.
-- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test that ran and passed.
+- `record` runs a test binary under strace and writes what each test used (below); `-marks` is for a binary that marks its tests, and `-alone` runs each top-level test in a process of its own.
+- `ci` reads one Bazel Go test target's Build Event Protocol file, test reports and records, writes a table to the job summary, and stores a candidate pass, with what the test used when its run recorded it, for each test that ran and passed.
 
 `-store` names a directory, or the HTTP address of a bazel-remote cache.
 
@@ -39,6 +41,33 @@ A key covers:
 - the bytes of each package's non-Go source files, and what its assembly names: the package's own functions, the symbols of other packages outside the standard library (the Go version decides the standard library's), and, when it includes `go_asm.h`, the package's types and constants.
 
 A test has no key, and so is never reusable, when the binary or a declaration it reaches is outside what the analysis can follow: Go files only a cgo build compiles, a `//go:linkname` or an assembly reference to a declaration no package of the binary has, a package that does not type-check, or a package whose files differ from the files Bazel compiles.
+
+## What a test used
+
+The scheduled full run of `main` (`bazel/full-suite.sh`) runs every test under `--run_under=//tools/testkeys/recorder`, which runs `//bazel/sh:test_path_ci` as `--config=ci` does.
+A Go test whose environment holds `GO_TEST_RUN_FROM_BAZEL=1`, which is every Go test without services, runs under the pinned strace (`//bazel/tools:prepush_strace`) from its first process, and the recorder writes `testkeys/records.json` to the test's undeclared outputs.
+Any other test runs as before, and the recorder never changes a test's exit status: when strace cannot start the test, the test runs without it and the record says why.
+A pull request's `ci` job runs no recorder, so a test whose key changed in a pull request runs there unrecorded.
+
+With `TESTKEYS_MARKS=1`, the test main that Legion's rules_go patch generates stats `/.testkeys-mark/run/<test>` as each top-level test starts and `/.testkeys-mark/end/<test>` after its subtests and cleanups end, so strace splits the trace by test and stops at no write.
+A subtest takes its top-level test's record.
+
+A test's record holds:
+
+- each path it looked at, found or not, with what it found: absent, a file by the hash of its content, a directory, a listed directory by its names, or a link;
+- the environment of the test process, by the hash of each value, less the variables in `record.RunVars`, which Bazel or the runner sets anew for each run, each listed with its reason; a path in a value is hashed by its name in the record, and a path in a scratch directory by that directory's variable, so a value such as `PATH` or `HOME` that names a fresh directory of each run hashes the same in every run;
+- the paths it created, changed or removed outside the run's scratch directories.
+
+What the run did before its first test (the loader's libraries, package initialization, `TestMain`'s setup) and what the processes that start the test do (a harness that copies the tree before the test, for example) join every test's record.
+A record leaves out `/proc`, `/sys`, `/dev`, the directories the test action has to itself, the paths the run wrote before it read them, and the binary under test, whose code the key covers.
+A record is incomplete, and its test never reusable, when the test looked at a path another test wrote outside the run's scratch and temporary directories, connected to a server that no process of the run started, looked at a path the run changed afterwards, did not finish, or the trace could not be read.
+Go tests with services are not recorded yet: their servers start outside the test binary, and a record would need each server's image.
+
+A Go process reads its environment from memory, so strace sees no read of a variable: the record holds the whole environment, and a change to any variable outside `record.RunVars` changes every record of its target.
+A test's code enters its key only by what the test can reach, not by what it executed.
+
+`ci` stores each fresh pass with the record of its run.
+A stored pass covers a test only while its record is complete and each path and variable it names is the same now; the table says why each other pass does not cover, and which variables kept a pass from covering.
 
 ## Tests that share state
 
