@@ -37,7 +37,10 @@ type binary struct {
 	seedState *state
 	heldState *heldTypes
 	// zero holds what zeroVar reads, once the binary's fixpoint is solved (findZero).
-	zero        *zeroLocations
+	zero *zeroLocations
+	// wide is the binary's fixpoint with each candidate of its calls with no callee entered
+	// (candidateState), whose locations held, the seed and its check read; the seed drops it.
+	wide        *state
 	statePlaces map[place]bool
 	hidden      sync.Mutex
 	seedIndex   *sigIndex
@@ -147,6 +150,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	b.state.solve()
 	b.findZero()
 	b.state.settle()
+	b.wide = b.candidateState()
 	b.succ = map[*funcNode][]*funcNode{}
 	for from, tos := range b.state.edges {
 		for to := range tos {
@@ -581,14 +585,14 @@ func (b *binary) unlinked(fn *funcNode) *typedPkg {
 	return nil
 }
 
-// conversions is each conversion to an interface in a body the binary's fixpoint reaches, and each
-// conversion it made of a dynamic type to an interface outside the repository.
+// conversions is each conversion to an interface in a body the binary's widened fixpoint (wide)
+// reaches, and each conversion it made of a dynamic type to an interface outside the repository.
 func (b *binary) conversions() []conversion {
 	var convs []conversion
-	for _, fn := range b.state.order {
+	for _, fn := range b.wide.reachable() {
 		convs = append(convs, b.p.template(fn).convs...)
 	}
-	return append(convs, b.state.retyped...)
+	return append(append(convs, b.state.retyped...), b.wide.retyped...)
 }
 
 type convertedGroup struct {
@@ -631,7 +635,7 @@ func (b *binary) seed() *state {
 				continue
 			}
 			if n := p.varNodeOf(v); n != nil {
-				for _, o := range b.state.objects(n) {
+				for _, o := range b.wide.objects(n) {
 					seed.add(n, o)
 				}
 			}
@@ -639,33 +643,33 @@ func (b *binary) seed() *state {
 	}
 	for _, f := range held.fields {
 		if n := p.varNodeOf(f); n != nil {
-			for _, o := range b.state.objects(n) {
+			for _, o := range b.wide.objects(n) {
 				seed.add(n, o)
 			}
 		}
 	}
 	for _, t := range held.elems {
 		if n := p.elemNodeOf(t); n != nil {
-			for _, o := range b.state.objects(n) {
+			for _, o := range b.wide.objects(n) {
 				seed.add(n, o)
 			}
 		}
 	}
 	for _, n := range held.referred {
-		for _, o := range b.state.objects(n) {
+		for _, o := range b.wide.objects(n) {
 			seed.add(n, o)
 		}
 	}
 	seed.placed = b.placedObjects()
 	b.checkSeed(seed)
-	for _, fn := range b.state.order {
+	for _, fn := range b.wide.reachable() {
 		for _, c := range p.template(fn).convs {
 			if held.holdsInterface(c.iface) && !p.repoInterface(c.iface) {
 				seed.addRuntimeType(c.typ)
 			}
 		}
 	}
-	for _, c := range b.state.retyped {
+	for _, c := range append(slices.Clone(b.state.retyped), b.wide.retyped...) {
 		if held.holdsInterface(c.iface) {
 			seed.addRuntimeType(c.typ)
 		}
@@ -675,6 +679,7 @@ func (b *binary) seed() *state {
 	}
 	seed.settle()
 	b.seedState = seed
+	b.wide = nil
 	return seed
 }
 
@@ -748,7 +753,7 @@ func (b *binary) checkSeed(seed *state) {
 	convs := convertedTo(b.conversions())
 	for i, grew := 0, true; grew; {
 		for ; i < len(nodes); i++ {
-			for _, o := range b.state.objects(nodes[i]) {
+			for _, o := range b.wide.objects(nodes[i]) {
 				if o.kind == objType {
 					addType(o.typ)
 				}
@@ -771,7 +776,7 @@ func (b *binary) checkSeed(seed *state) {
 	}
 	for _, n := range nodes {
 		taken := n.v != nil && b.taken.vars[n.v]
-		for _, o := range b.state.objects(n) {
+		for _, o := range b.wide.objects(n) {
 			if !seed.has(n, o) {
 				defect("the seed of %s lacks %s at %s, which the binary's fixpoint holds there", b.id, p.objectText(o), p.nodeText(n))
 			}
@@ -782,7 +787,7 @@ func (b *binary) checkSeed(seed *state) {
 	}
 	for _, pl := range pointers {
 		for _, n := range b.takenAt(pl) {
-			for _, o := range b.state.objects(n) {
+			for _, o := range b.wide.objects(n) {
 				if !slices.Contains(seed.placed[pl], o) {
 					defect("the seed of %s lacks %s through a %s, which the binary's fixpoint holds at %s", b.id, p.objectText(o), p.placeText(pl), p.nodeText(n))
 				}
@@ -844,7 +849,7 @@ func (b *binary) held() *heldTypes {
 		batch := nodes
 		nodes = nil
 		for _, n := range batch {
-			for _, o := range b.state.objects(n) {
+			for _, o := range b.wide.objects(n) {
 				if o.kind == objType {
 					h.add(o.typ)
 				}
@@ -868,12 +873,12 @@ func (b *binary) held() *heldTypes {
 func (b *binary) takenAt(pl place) []*node {
 	var out []*node
 	for _, v := range b.takenVars() {
-		if n := b.p.varNodeOf(v); n != nil && slices.Contains(b.state.placesOf(n), pl) {
+		if n := b.p.varNodeOf(v); n != nil && slices.Contains(b.wide.placesOf(n), pl) {
 			out = append(out, n)
 		}
 	}
 	for _, t := range b.takenElems() {
-		if n := b.p.elemNodeOf(t); n != nil && slices.Contains(b.state.placesOf(n), pl) {
+		if n := b.p.elemNodeOf(t); n != nil && slices.Contains(b.wide.placesOf(n), pl) {
 			out = append(out, n)
 		}
 	}
@@ -895,8 +900,8 @@ func (b *binary) placedObjects() map[place][]*object {
 		if n == nil {
 			return
 		}
-		objs := b.state.objects(n)
-		for _, pl := range b.state.placesOf(n) {
+		objs := b.wide.objects(n)
+		for _, pl := range b.wide.placesOf(n) {
 			if !want[pl] {
 				continue
 			}
@@ -1255,17 +1260,11 @@ type zeroLocations struct {
 
 // findZero reads, before the binary's fixpoint settles, which locations a run of the binary can
 // write: each body the solved fixpoint reaches, and each body a candidate by signature of a call it
-// holds with no callee, or one the walk cannot see, reaches, closed over their calls. A state on
-// the fixpoint files those candidates for this question alone, and is dropped.
+// holds with no callee, or one the walk cannot see, reaches, closed over their calls. Its state
+// files those candidates before any call is known to call nothing, so it holds every writer, and
+// is dropped.
 func (b *binary) findZero() {
-	ws := newState(b, b.state)
-	ws.candidates = true
-	for _, fn := range b.state.order {
-		for _, use := range b.p.template(fn).uses {
-			ws.addValueUse(use)
-		}
-	}
-	ws.settle()
+	ws := b.candidateState()
 	z := &zeroLocations{written: map[*node]bool{}, escaped: map[*types.Var]bool{}}
 	for _, s := range []*state{b.state, ws} {
 		for n := range s.flowedInto {
@@ -1384,4 +1383,21 @@ func (b *binary) zeroCallee(site *callSite) bool {
 		}
 	}
 	return true
+}
+
+// candidateState is a state on the binary's fixpoint that files a candidate for each call it holds
+// with no callee, or with one the walk cannot see, from the values each body it reaches uses, enters
+// each with the call's arguments, and settles, closed over their calls: what a run of the binary can
+// leave in a location, where the binary's own fixpoint, which takes no candidates, enters no such
+// writer.
+func (b *binary) candidateState() *state {
+	s := newState(b, b.state)
+	s.candidates = true
+	for _, fn := range b.state.order {
+		for _, use := range b.p.template(fn).uses {
+			s.addValueUse(use)
+		}
+	}
+	s.settle()
+	return s
 }
