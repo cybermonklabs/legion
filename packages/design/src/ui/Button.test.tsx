@@ -21,6 +21,28 @@ test("a compact secondary button keeps the narrow-screen target and native focus
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
+test("a text button takes its box and its colours from its place, and keeps the shared type, focus outline and touch target", () => {
+  render(
+    <Button aria-label="Replies (4)" className="px-3 text-text-muted" variant="text">
+      <span>4</span>
+    </Button>
+  );
+  const button = screen.getByRole("button", { name: "Replies (4)" });
+  const words = [...button.classList];
+  expect(words).toEqual(
+    expect.arrayContaining([
+      "px-3",
+      "text-text-muted",
+      "text-sm",
+      "font-medium",
+      "any-pointer-coarse:before:min-h-11",
+    ])
+  );
+  expect(words.filter((word) => /^(?:border|bg-|rounded|h-|min-h-)/.test(word))).toEqual([]);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+  expect(button.firstElementChild?.textContent).toBe("4");
+});
+
 test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
   const press = mock(() => {});
   render(
