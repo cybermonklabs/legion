@@ -308,6 +308,11 @@ test("each Board column mounts one window of its cards, and a column far off scr
   await expect(restored, "the refused card was drawn nowhere on the board").toHaveCount(1, {
     timeout: 30_000,
   });
+  await page.waitForTimeout(1_500);
+  const taken = await page.evaluate(
+    () => (globalThis as unknown as { boardTrace?: unknown[] }).boardTrace ?? []
+  );
+  for (const line of taken) console.log(`TRACE ${JSON.stringify(line)}`);
   await expect(
     triage.locator('[data-board-card="WIN-3"]'),
     "the refused card was drawn outside the column it returned to"
@@ -348,4 +353,60 @@ test("each Board column mounts one window of its cards, and a column far off scr
   await expect(onTheNextPage, "the step onto the new page lost its focus").toBeFocused();
   await expect(onTheNextPage).toBeInViewport();
   await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
+});
+
+// SLOW(>=2s): a refused move while the reader has chosen another card for themselves.
+test("a reader's own choice of card outlives a move the server refuses", async ({ page }) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "CHO", name: "Board choice" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'CHO-' || n, 'CHO', n, 'Card ' || n,
+           (array['triage', 'todo', 'in_progress'])[1 + (n - 1) / 300],
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 900) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  await page.goto("/projects/CHO/issues");
+  const board = page.getByRole("region", { name: "Project board", exact: true });
+  const triage = board.getByRole("region", { name: "Triage", exact: true });
+  await expect(triage.getByRole("article", { name: "CHO-1 Card 1" })).toBeVisible();
+
+  let refusal: Route | undefined;
+  await page.route("**/api/v1/issues/CHO-3", async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.fallback();
+      return;
+    }
+    refusal = route;
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await triage.getByRole("article", { name: "CHO-3 Card 3" }).focus();
+  await page.keyboard.press("Shift+L");
+  await expect.poll(() => refusal !== undefined).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.locator('[data-board-card="CHO-3"]')).toHaveCount(0);
+
+  const chosen = triage.locator("[data-board-card]").last();
+  const chosenKey = await chosen.getAttribute("data-board-card");
+  await chosen.focus();
+  await expect(chosen, "the reader's own card did not take the focus").toBeFocused();
+
+  await refusal?.fulfill({
+    body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
+    contentType: "application/json",
+    status: 409,
+  });
+  await page.waitForTimeout(2_000);
+  const taken = await page.evaluate(
+    () => (globalThis as unknown as { boardTrace?: unknown[] }).boardTrace ?? []
+  );
+  for (const line of taken) console.log(`CHOICE-TRACE ${JSON.stringify(line)}`);
+  await expect(
+    page.locator(`[data-board-card="${chosenKey}"]`),
+    "the refused move took the focus from the card the reader chose"
+  ).toBeFocused();
 });

@@ -233,6 +233,30 @@ interface BoardCell {
 
 const BoardCellsContext = createContext<Map<string, BoardCell> | null>(null);
 
+function focusPlace(node: Element | null): string {
+  if (node === null) return "nothing";
+  const html = node as HTMLElement;
+  const card = node.closest("[data-board-card]");
+  if (card !== null) return `card ${card.getAttribute("data-board-card") ?? "?"}`;
+  const column = node.closest("section[data-board-column]");
+  const column_ = column?.getAttribute("data-board-column") ?? null;
+  const tag = html.tagName.toLowerCase();
+  if (column_ !== null) return `${tag} in column ${column_}`;
+  if (node === document.body) return "body";
+  return `${tag}${html.id === "" ? "" : `#${html.id}`}`;
+}
+
+function trace(step: string, facts: Record<string, unknown>): void {
+  const kept = globalThis as unknown as { boardTrace?: unknown[] };
+  kept.boardTrace ??= [];
+  kept.boardTrace.push({
+    at: Math.round(performance.now()),
+    focus: focusPlace(document.activeElement),
+    step,
+    ...facts,
+  });
+}
+
 function boardCellKey(status: IssueStatus, laneId: string | null): string {
   return `${laneId ?? ""}|${status}`;
 }
@@ -341,6 +365,7 @@ const BoardColumnView = memo(function BoardColumnView({
     if (cells === null) return;
     cells.set(cell, {
       ask: (key) => {
+        trace("cell.ask", { cell, key: key ?? "cancel", near });
         if (key === null) {
           pending.current = null;
           return;
@@ -370,6 +395,14 @@ const BoardColumnView = memo(function BoardColumnView({
       return;
     }
     const card = mountedCard(wanted.key);
+    trace("cell.effect", {
+      cell,
+      has: keys.includes(wanted.key),
+      mounted: card !== null,
+      query: read.query,
+      scrolled: wanted.scrolled,
+      want: wanted.key,
+    });
     if (card !== null) {
       pending.current = null;
       card.focus();
@@ -795,6 +828,17 @@ export function IssueBoard({
     }
     const stands =
       document.activeElement === claim.held || handedOffTo(claim.held, claim.cell, claim.from);
+    trace("readMoveFocusLoss", {
+      asked: claim.asked,
+      cell: claim.cell,
+      connected: claim.held.isConnected,
+      drawn: boardNode(`[data-board-card="${claim.key}"]`) !== null,
+      ended: claim.ended,
+      from: claim.from,
+      held: focusPlace(claim.held),
+      key: claim.key,
+      stands,
+    });
     if (!stands) {
       moveFocus.current = null;
       return readPriorityLoss();
@@ -816,8 +860,14 @@ export function IssueBoard({
     // A card the board is still drawing has no element to take the focus yet, and the claim is
     // what brings the focus to it when it arrives.
     if (claim.ended && !reading && (card != null || cellOfCard(claim.key) === null)) {
+      trace("readMoveFocusLoss.end", { key: claim.key });
       moveFocus.current = null;
     }
+    trace("readMoveFocusLoss.landed", {
+      landing: focusPlace(landing),
+      on: focusPlace(document.activeElement),
+      reading,
+    });
     return landing !== null && document.activeElement === landing;
   };
   useFocusLossOwner(boardRef, readMoveFocusLoss);
@@ -1029,6 +1079,14 @@ export function IssueBoard({
       }
     };
     const restored = () => {
+      const activeNow = document.activeElement;
+      trace("restored", {
+        alive: claim() !== null,
+        held: claim() === null ? "none" : focusPlace(claim()?.held ?? null),
+        key,
+        lastPressed: lastPressedKey.current,
+        ours: ours(activeNow),
+      });
       if (lastPressedKey.current !== key) return;
       const active = document.activeElement;
       const own = claim();
@@ -1047,6 +1105,7 @@ export function IssueBoard({
       const own = claim();
       if (own === null) return;
       const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
+      trace("move.finally", { connected: own.held.isConnected, drawOwed, key });
       if (drawOwed) own.ended = true;
       else moveFocus.current = null;
     });
