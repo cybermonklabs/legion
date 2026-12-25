@@ -40,7 +40,7 @@ type settlement struct {
 	state          *roomState
 	doc            *crdt.Doc
 	generation     uint64
-	stoppedShort   func(error) settleOutcome
+	parent         context.Context
 	cursor         *roomCursor
 	ledger         *Ledger
 	tx             pgx.Tx
@@ -96,22 +96,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
-	settle := &settlement{service: s, room: room, generation: generation}
-	settle.stoppedShort = func(err error) settleOutcome {
-		if endsOnRefusal(err) {
-			return settle.endOnRefusedUpdate()
-		}
-		next := settleRetry
-		switch {
-		case parent.Err() != nil:
-			next = settleOutOfBudget
-		case settle.documentRemoved(parent):
-			return settleOutcome{}
-		case s.shuttingDown(room) && errors.Is(err, ErrServiceUnavailable):
-			next = settleRefusedInShutdown
-		}
-		return settleOutcome{next: next, err: err, generation: settle.generation}
-	}
+	settle := &settlement{service: s, room: room, generation: generation, parent: parent}
 	if s.beforeSettleStart != nil {
 		s.beforeSettleStart(room)
 	}
@@ -148,8 +133,24 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 func (st *settlement) again() *settlement {
 	return &settlement{
 		service: st.service, room: st.room, state: st.state, doc: st.doc, generation: st.generation,
-		stoppedShort: st.stoppedShort, copyLockFirst: true,
+		parent: st.parent, copyLockFirst: true,
 	}
+}
+
+func (st *settlement) stoppedShort(err error) settleOutcome {
+	if endsOnRefusal(err) {
+		return st.endOnRefusedUpdate()
+	}
+	next := settleRetry
+	switch {
+	case st.parent.Err() != nil:
+		next = settleOutOfBudget
+	case st.documentRemoved(st.parent):
+		return settleOutcome{}
+	case st.service.shuttingDown(st.room) && errors.Is(err, ErrServiceUnavailable):
+		next = settleRefusedInShutdown
+	}
+	return settleOutcome{next: next, err: err, generation: st.generation}
 }
 
 func (st *settlement) run(parent context.Context) (settleOutcome, settleRunEnd) {

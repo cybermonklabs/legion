@@ -3,6 +3,7 @@ package docs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -33,27 +34,27 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 	t.Parallel()
 	for _, path := range []struct {
 		name    string
-		prepare func(t *testing.T, service *Service) string
-		settled func(t *testing.T, service *Service, document string)
+		prepare func(t *testing.T, service *Service) (document string, settled func(t *testing.T))
 	}{
 		{
 			name: "the sources of an unindexed ask block",
-			prepare: func(t *testing.T, service *Service) string {
-				copiedAskSource(t, service, createProjectDocument(t, service.store, "# Original"))
+			prepare: func(t *testing.T, service *Service) (string, func(t *testing.T)) {
+				original := createProjectDocument(t, service.store, "# Original")
+				asks := copiedAskSource(t, service, original)
 				copied := createProjectDocument(t, service.store, "# Copy")
 				seedServiceText(t, service, copied, copiedAsksDocument)
 				editLiveTree(t, service, copied, replaceRun("Context", "Context, copied"))
-				return copied
-			},
-			settled: func(t *testing.T, service *Service, copied string) {
-				if count := asksOn(t, service, copied); count != 0 {
-					t.Fatalf("the settled copy opened %d asks of its own, want none: it shows its sources' asks", count)
+				return copied, func(t *testing.T) {
+					if count := asksOn(t, service, copied); count != 0 {
+						t.Fatalf("the settled copy opened %d asks of its own, want none: it shows its sources' asks", count)
+					}
+					requireCopiedStates(t, service, copied, copiedSourceStates(t, service, original, asks)...)
 				}
 			},
 		},
 		{
 			name: "an open ask whose block is removed",
-			prepare: func(t *testing.T, service *Service) string {
+			prepare: func(t *testing.T, service *Service) (string, func(t *testing.T)) {
 				asking := createProjectDocument(t, service.store, "# Asking")
 				seedServiceText(t, service, asking, "Context\n\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n")
 				settleCurrentGeneration(t, service, asking)
@@ -64,11 +65,10 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 					tree.Children = tree.Children[:1]
 					return tree
 				})
-				return asking
-			},
-			settled: func(t *testing.T, service *Service, _ string) {
-				if open := openAsksUnder(t, service, "region"); len(open) != 0 {
-					t.Fatalf("the ask whose block the settlement removed is still open: %v", open)
+				return asking, func(t *testing.T) {
+					if open := openAsksUnder(t, service, "region"); len(open) != 0 {
+						t.Fatalf("the ask whose block the settlement removed is still open: %v", open)
+					}
 				}
 			},
 		},
@@ -83,7 +83,7 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 				service, _ := newTestService(t)
 				service.settle = time.Hour
 				ctx := testwait.Context(t)
-				document := path.prepare(t, service)
+				document, settledWell := path.prepare(t, service)
 				if stamped {
 					editAsPeer(t, service, document, appendUnidentifiedBlocks(t, "Typed while no one was connected.\n"))
 				}
@@ -156,7 +156,7 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 				if pending := settlementsPendingOf(t, service, document); pending != 0 {
 					t.Fatalf("the document still owes %d settlements, want none", pending)
 				}
-				path.settled(t, service, document)
+				settledWell(t)
 
 				live := liveRoomTree(t, service, document)
 				storedTree, err := StoredTreeForTest(ctx, service.store, document)
@@ -225,11 +225,11 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 		{
 			name: "the settlement is held before its commit",
 			settle: func(t *testing.T, ctx context.Context, service *Service, document string, generation uint64) error {
-				reconciled, proceed := make(chan struct{}), make(chan struct{})
-				notify := sync.OnceFunc(func() { close(reconciled) })
+				committing, proceed := make(chan struct{}), make(chan struct{})
+				notify := sync.OnceFunc(func() { close(committing) })
 				release := sync.OnceFunc(func() { close(proceed) })
 				testcleanup.Add(t, release)
-				service.afterSettleReconcile = func(room string) {
+				service.beforeSettleCommit = func(room string) {
 					if room == document {
 						notify()
 						<-proceed
@@ -237,7 +237,7 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 				}
 				settled := make(chan error, 1)
 				go func() { settled <- service.settleRoomWithin(context.Background(), document, generation, false).err }()
-				testwait.Receive(t, "the settlement to reconcile the document", reconciled)
+				testwait.Receive(t, "the settlement to reach its commit", committing)
 				other, err := service.store.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatalf("begin another session's transaction: %v", err)
@@ -279,6 +279,32 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 				t.Fatalf("the settlement left open asks %v at the kept block, want the one it held", open)
 			}
 		})
+	}
+}
+
+// A settlement that starts again after a refused try of the copy lock judges a stop of its own run
+// by its own transaction: once the document is removed, a restart that stops short ends, though
+// the first attempt's transaction has ended and can answer nothing.
+func TestARestartedSettlementStopsShortOnItsOwnState(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	ctx := testwait.Context(t)
+	document := createProjectDocument(t, service.store, "# Removed")
+	first, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the first attempt's transaction: %v", err)
+	}
+	if err := first.Rollback(ctx); err != nil {
+		t.Fatalf("end the first attempt's transaction: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+	`, document); err != nil {
+		t.Fatalf("remove the document: %v", err)
+	}
+	attempt := &settlement{service: service, room: document, parent: ctx, tx: first}
+	if outcome := attempt.again().stoppedShort(errors.New("begin document transaction: refused")); outcome.next != settleEnded || outcome.err != nil {
+		t.Fatalf("the restart of a removed document's settlement stopped with next %v and error %v, want it ended", outcome.next, outcome.err)
 	}
 }
 
