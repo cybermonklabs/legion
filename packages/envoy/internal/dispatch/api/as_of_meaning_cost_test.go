@@ -11,9 +11,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -33,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -156,15 +152,11 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 	}
 }
 
-func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
+func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) {
 	t.Helper()
 	ctx := t.Context()
-	started := time.Now()
 	corpus := newAsOfSyntheticCorpus(t, counts)
 	corpus.copyEvents(t, database)
-	steps := []string{fmt.Sprintf("generation %v (%d events into corpus.events)", time.Since(started).Round(time.Millisecond), len(corpus.events))}
-
-	started = time.Now()
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
@@ -182,37 +174,44 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	}
 	t.Logf("recorded the topic of the session that opened each ask as the published destination of its answer (%d events)",
 		tag.RowsAffected())
-	steps = append(steps, fmt.Sprintf("derivation %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
 	fillTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest)))
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.search_text_versions`); err != nil {
 		t.Fatalf("vacuum the keyword table: %v", err)
 	}
-	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
-
-	started = time.Now()
-	dropAsOfSyntheticVectorIndexes(t, database)
-	var windows int
-	withMeaningVectorsFilledAfter(t, ctx, database, func() { windows = corpus.loadEmbeddings(t, database) })
-	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
-	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
-}
-
-var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
-}
-
-func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
-	t.Helper()
-	for _, index := range asOfSyntheticVectorIndexes {
-		if _, err := database.Pool.Exec(t.Context(), `drop index if exists public.`+index); err != nil {
-			t.Fatalf("drop %s before the load: %v", index, err)
-		}
+	indexes := dropAsOfSyntheticVectorIndexes(t, database)
+	withMeaningVectorsFilledAfter(t, ctx, database, func() { corpus.loadEmbeddings(t, database) })
+	restoreAsOfSyntheticVectorIndexes(t, database, indexes, memory, workers)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
+		t.Fatalf("vacuum embeddings: %v", err)
 	}
 }
 
-func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
+var asOfSyntheticVectorIndexes = [...]string{
+	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+}
+
+type asOfSyntheticIndexDefinitions [len(asOfSyntheticVectorIndexes)]string
+
+const asOfSyntheticIndexDefinition = `select pg_get_indexdef(indexrelid) from pg_index
+	where indrelid = 'public.embeddings'::regclass and indexrelid = to_regclass($1) and indisready and indisvalid`
+
+func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) asOfSyntheticIndexDefinitions {
+	t.Helper()
+	ctx := t.Context()
+	var definitions asOfSyntheticIndexDefinitions
+	for at, index := range asOfSyntheticVectorIndexes {
+		name := "public." + index
+		if err := database.Pool.QueryRow(ctx, asOfSyntheticIndexDefinition, name).Scan(&definitions[at]); err != nil {
+			t.Fatalf("read the installed definition of %s before the load: %v", name, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `drop index `+name); err != nil {
+			t.Fatalf("drop %s before the load: %v", name, err)
+		}
+	}
+	return definitions
+}
+
+func restoreAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store, definitions asOfSyntheticIndexDefinitions, memory string, workers int) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := database.Pool.Acquire(ctx)
@@ -237,59 +236,21 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
 		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
 	}
-	var steps []string
-	for _, index := range asOfSyntheticVectorIndexes {
-		var present bool
-		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
-			t.Fatalf("read whether %s exists: %v", index, err)
-		}
-		if present {
-			continue
-		}
-		statement := asOfMigrationIndex(t, index)
-		started := time.Now()
-		if _, err := conn.Exec(ctx, statement); err != nil {
+	for at, index := range asOfSyntheticVectorIndexes {
+		if _, err := conn.Exec(ctx, definitions[at]); err != nil {
 			t.Fatalf("build %s: %v", index, err)
 		}
-		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
-			index, time.Since(started).Round(time.Millisecond), memory, workers))
+		var restored string
+		if err := conn.QueryRow(ctx, asOfSyntheticIndexDefinition, "public."+index).Scan(&restored); err != nil {
+			t.Fatalf("read the restored definition of %s: %v", index, err)
+		}
+		if restored != definitions[at] {
+			t.Fatalf("restore %s: got %q, want the installed definition %q", index, restored, definitions[at])
+		}
 	}
 	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
 		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
-	started := time.Now()
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
-		t.Fatalf("vacuum embeddings: %v", err)
-	}
-	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
-}
-
-func asOfMigrationIndex(t *testing.T, name string) string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
-	if err != nil {
-		t.Fatalf("list the migrations: %v", err)
-	}
-	slices.Sort(files)
-	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
-	for _, file := range files {
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		if pgmigrate.IsBaselineText(string(body)) {
-			continue
-		}
-		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
-			statement = string(found)
-		}
-	}
-	if statement == "" {
-		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
-	}
-	return statement
 }
 
 type asOfSyntheticClock struct {
@@ -1044,7 +1005,7 @@ func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	}
 }
 
-func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store) int {
+func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store) {
 	t.Helper()
 	kinds := c.windowKinds()
 	total := 0
@@ -1063,7 +1024,6 @@ func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store
 	if err := errors.Join(failures...); err != nil {
 		t.Fatalf("load the embeddings: %v", err)
 	}
-	return total
 }
 
 func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.Store, kinds []asOfSyntheticWindowKind, from, to int) error {

@@ -515,7 +515,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
-	dropAsOfSyntheticVectorIndexes(t, database)
+	indexes := dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	if ties {
@@ -531,7 +531,8 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	// The database-wide vacuum below also analyzes embeddings.
+	restoreAsOfSyntheticVectorIndexes(t, database, indexes, "128MB", 0)
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
