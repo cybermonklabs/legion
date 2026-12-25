@@ -39,6 +39,10 @@
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[\"restore-notifications-2\",\"restore-mailboxes-2\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"mbx-2026b\",\"first_seq\":4100},{\"kind\":\"stream_replaced\",\"stream_id\":\"src-1\",\"first_seq\":701},{\"kind\":\"retention\",\"stream_id\":\"src-2\",\"first_seq\":651}]}}"
     },
     {
+      "name": "an open rebuild whose stream_replaced gap and retention gap name one stream identity, the source stream's now",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":650,\"through\":1200,\"recovery_ids\":[\"restore-notifications-2\"],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-2\",\"first_seq\":881},{\"kind\":\"retention\",\"stream_id\":\"src-2\",\"first_seq\":651}]}}"
+    },
+    {
       "name": "an open rebuild that owes no rebuild_complete and no gap, ending where it starts",
       "value": "{\"source_stream_id\":\"src-2\",\"source_seq\":5,\"mailbox_stream_id\":\"mbx-2026b\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":5,\"through\":5,\"recovery_ids\":[],\"gaps\":[]}}"
     },
@@ -254,8 +258,8 @@
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[\"r1\",\"r1\"],\"gaps\":[]}}"
     },
     {
-      "name": "an open rebuild with two gaps of one stream identity",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-1\",\"first_seq\":701},{\"kind\":\"retention\",\"stream_id\":\"src-1\",\"first_seq\":651}]}}"
+      "name": "an open rebuild with two gaps of one kind and one stream identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"open_rebuild\":{\"stream_id\":\"src-2\",\"after\":700,\"through\":1200,\"recovery_ids\":[],\"gaps\":[{\"kind\":\"stream_replaced\",\"stream_id\":\"src-2\",\"first_seq\":701},{\"kind\":\"stream_replaced\",\"stream_id\":\"src-2\",\"first_seq\":881}]}}"
     }
   ]
 }

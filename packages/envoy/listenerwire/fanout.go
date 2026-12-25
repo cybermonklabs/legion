@@ -49,7 +49,8 @@ const (
 )
 
 // fanoutField is one field of a shape, or a list's item, which has no name. A maxItems of 0 is no
-// count of the list's own; every list names each item, or each item's by field, once.
+// count of the list's own; every list names each item, or each object item's values of its by
+// fields together, once.
 type fanoutField struct {
 	json, goName string
 	kind         fanoutKind
@@ -61,7 +62,7 @@ type fanoutField struct {
 	minItems     int
 	maxItems     int
 	sorted       bool
-	by           string
+	by           []string
 	optional     bool
 }
 
@@ -299,7 +300,9 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 }
 
 // decodeFanoutList reads raw, a list of field's items, into out: a count within field's bounds,
-// each item or each item's by field once, and in ascending order of their bytes when sorted.
+// each item or each item's values of its by fields together once, and in ascending order of their
+// bytes, field by field in by's order, when sorted. The values are joined by a NUL character, which
+// no field a by names holds.
 func decodeFanoutList(what string, field fanoutField, raw json.RawMessage, out reflect.Value) error {
 	var items []json.RawMessage
 	if native.IsJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
@@ -316,18 +319,22 @@ func decodeFanoutList(what string, field fanoutField, raw json.RawMessage, out r
 		if err := decodeFanoutValue(fmt.Sprintf("%s[%d]", what, i), *field.item, item, element); err != nil {
 			return err
 		}
-		key := element
-		if field.by != "" {
-			key = element.FieldByName(fanoutGoName(field.item.shape, field.by))
+		key := element.String()
+		if len(field.by) > 0 {
+			values := make([]string, len(field.by))
+			for j, name := range field.by {
+				values[j] = element.FieldByName(fanoutGoName(field.item.shape, name)).String()
+			}
+			key = strings.Join(values, "\x00")
 		}
-		if seen[key.String()] {
+		if seen[key] {
 			return fanoutFail(what, "names an item twice")
 		}
-		if field.sorted && i > 0 && key.String() <= previous {
+		if field.sorted && i > 0 && key <= previous {
 			return fanoutFail(what, "not each once in ascending order")
 		}
-		seen[key.String()] = true
-		previous = key.String()
+		seen[key] = true
+		previous = key
 	}
 	out.Set(list)
 	return nil

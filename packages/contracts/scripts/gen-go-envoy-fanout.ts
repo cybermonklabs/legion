@@ -191,7 +191,7 @@ function renderFieldType(type: FanoutFieldType): string {
       parts.push(`item: &fanoutField{${renderFieldType(type.item)}}`, `minItems: ${type.minItems}`);
       if (type.maxItems !== undefined) parts.push(`maxItems: ${type.maxItems}`);
       if (type.sorted) parts.push("sorted: true");
-      if (type.by !== undefined) parts.push(`by: ${JSON.stringify(type.by)}`);
+      if (type.by !== undefined) parts.push(`by: ${goStrings(type.by)}`);
       break;
   }
   return parts.join(", ");

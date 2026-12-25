@@ -464,8 +464,8 @@ type FanoutOpenRebuild struct {
 	// The recovery id of each restore whose rebuild_complete the rebuild owes, the newest of each
 	// stream's chain the recovery recovers from, each once, at most FanoutRebuildRestoresMax.
 	RecoveryIDs []string `json:"recovery_ids"`
-	// Each gap marker the rebuild owes before any later copy, in the order it stores them, each stream
-	// identity once, at most FanoutRebuildGapsMax.
+	// Each gap marker the rebuild owes before any later copy, in the order it stores them, each kind
+	// of gap once for each stream identity, at most FanoutRebuildGapsMax.
 	Gaps []FanoutRebuildGap `json:"gaps"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
@@ -829,7 +829,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "progress", goName: "Progress", kind: fanoutSeq, min: 0, optional: true},
 		{json: "wait_since", goName: "WaitSince", kind: fanoutTime, optional: true},
 		{json: "recovery_ids", goName: "RecoveryIDs", kind: fanoutList, item: &fanoutField{kind: fanoutText, maxBytes: 256}, minItems: 0, maxItems: 3},
-		{json: "gaps", goName: "Gaps", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutRebuildGap"}, minItems: 0, maxItems: 3, by: "stream_id"},
+		{json: "gaps", goName: "Gaps", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutRebuildGap"}, minItems: 0, maxItems: 3, by: []string{"kind", "stream_id"}},
 	}},
 	"FanoutRebuildGap": {fields: []fanoutField{
 		{json: "kind", goName: "Kind", kind: fanoutEnum, list: "rebuild_gap_kind"},
@@ -892,7 +892,7 @@ var fanoutShapes = map[string]fanoutShape{
 	"FanoutWake": {fields: []fanoutField{
 		{json: "session", goName: "Session", kind: fanoutSession},
 		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID},
-		{json: "wakes", goName: "Wakes", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutOwedWake"}, minItems: 1, maxItems: 25, sorted: true, by: "project"},
+		{json: "wakes", goName: "Wakes", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutOwedWake"}, minItems: 1, maxItems: 25, sorted: true, by: []string{"project"}},
 	}},
 	"FanoutOwedWake": {fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},

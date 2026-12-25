@@ -279,14 +279,15 @@ export type FanoutFieldType =
   /** An object of another shape of FANOUT_SHAPES, by its name. */
   | { readonly of: "object"; readonly shape: string }
   /** A list of minItems to maxItems items (no count of its own without maxItems), each its value
-   *  once, or each `by` field once, and in ascending order of their UTF-8 bytes when sorted. */
+   *  once, or each object item's values of the `by` fields once together, and in ascending order of
+   *  their UTF-8 bytes, field by field in `by`'s order, when sorted. */
   | {
       readonly of: "list";
       readonly item: FanoutFieldType;
       readonly minItems: number;
       readonly maxItems?: number;
       readonly sorted?: true;
-      readonly by?: string;
+      readonly by?: readonly string[];
     };
 
 /** One field: its JSON name, its Go name, its type, whether it may be absent, and what it holds. */
@@ -756,9 +757,9 @@ export const FANOUT_SHAPES = {
           item: { of: "object", shape: "FanoutRebuildGap" },
           minItems: 0,
           maxItems: FANOUT_LIMITS.rebuild_gaps,
-          by: "stream_id",
+          by: ["kind", "stream_id"],
         },
-        doc: "Each gap marker the rebuild owes before any later copy, in the order it stores them, each stream identity once, at most FanoutRebuildGapsMax.",
+        doc: "Each gap marker the rebuild owes before any later copy, in the order it stores them, each kind of gap once for each stream identity, at most FanoutRebuildGapsMax.",
       },
     ],
   },
@@ -1172,7 +1173,7 @@ export const FANOUT_SHAPES = {
           minItems: 1,
           maxItems: FANOUT_LIMITS.wake_projects,
           sorted: true,
-          by: "project",
+          by: ["project"],
         },
         doc: "Each wake owed, one for each project, in ascending order of the projects, at most FanoutWakeProjectsMax.",
       },
@@ -1589,8 +1590,11 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown 
       fail(what, `not a list of ${type.minItems} to ${max} items`);
     }
     const values = items.map((item, i) => decodeValue(`${what}[${i}]`, type.item, item));
+    const by = type.by;
     const keys = values.map((value) =>
-      type.by === undefined ? (value as string) : ((value as Fields)[type.by] as string)
+      by === undefined
+        ? (value as string)
+        : by.map((name) => (value as Fields)[name] as string).join("\u0000")
     );
     for (let i = 1; i < keys.length; i++) {
       if (type.sorted && compareUTF8(keys[i - 1] as string, keys[i] as string) >= 0) {
