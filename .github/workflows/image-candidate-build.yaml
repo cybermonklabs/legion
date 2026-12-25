@@ -1,4 +1,7 @@
-name: Build the Listener and loadtest test images
+# image-candidate.yaml on main matches runs by this name, and a branch's dispatch runs the branch's
+# own copy of this file, so a new name would stop the publication of every branch's images until
+# that branch merges main.
+name: Build a Listener test image
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 on:
   workflow_dispatch:

@@ -3,7 +3,7 @@ name: Image Candidate
 # workflow_run loads this file from the default branch. Branch code only produces archives.
 on:
   workflow_run:
-    workflows: [Build the Listener and loadtest test images]
+    workflows: [Build a Listener test image]
     types: [completed]
 
 permissions: {}
