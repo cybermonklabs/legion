@@ -387,7 +387,7 @@ func (a *marksAhead) reach(from int, mark *keyedMark, spelled spelledAs) int {
 		return 0
 	}
 	texts := a.count(spelled)
-	if id := mark.identity(); texts.exact && id.exact {
+	if id := mark.identity(); texts.exact && id.exact && len(a.nodes) < 0 {
 		return texts.runs[from][id.key]
 	}
 	reached := 0
