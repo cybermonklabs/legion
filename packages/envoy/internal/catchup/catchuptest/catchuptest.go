@@ -296,8 +296,9 @@ func RoleLeases() topology.Store {
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs but read under the session account's import,
 // envoy.catchup.v1.<verb>.session.*.*; the operator's replay, envoy.catchup.v1.replay.operator.*;
-// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*. The stored
-// reads are no endpoint's (StoredReadSubjects).
+// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*, and its read
+// of a topic's followers, envoy.catchup.v1.follows.dispatch.*. The stored reads are no endpoint's
+// (StoredReadSubjects).
 func EndpointSubjects() []string {
 	var subjects []string
 	for _, verb := range listenerwire.AllCatchupVerbs {
@@ -308,6 +309,7 @@ func EndpointSubjects() []string {
 	return append(subjects,
 		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
 		listenerwire.CatchupDispatchUnfollowPattern,
+		listenerwire.CatchupDispatchFollowsPattern,
 	)
 }
 

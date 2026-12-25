@@ -269,8 +269,12 @@ func checkBackPointer(prev, next headRecord) bool {
 	return next.value == nil || namesBackPointer(next) && (prev.epoch != next.epoch || next.value.ExpectedRevision == prev.revision)
 }
 
+// namesBackPointer reports whether next, a head value, names the revision its write expected. The
+// loss mark a restore of the bucket writes over a key that the restored bucket does not hold expects
+// 0, and names it; any other head that names 0 was written without the field, since a context's
+// creation record comes before its first head.
 func namesBackPointer(next headRecord) bool {
-	return next.value.ExpectedRevision != 0
+	return next.value.ExpectedRevision != 0 || next.value.Lost != ""
 }
 
 func followsRecord(prev headRecord, known bool, next headRecord) bool {
