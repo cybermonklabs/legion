@@ -173,32 +173,6 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	controller := controllerStatusWrite(fact)
-	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
-		return false, nil
-	}
-	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus {
-		var err error
-		if controller {
-			waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		} else {
-			waits, err = e.closesByChecks(ctx, tx, issue)
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	if !waits {
-		return false, nil
-	}
-	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-		return false, err
-	}
-	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
-}
-
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
 }
@@ -228,7 +202,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 			return false, err
 		}
-		return true, e.askCloseRead(ctx, tx, issue)
+		return true, nil
 	}
 	return false, nil
 }
@@ -326,17 +300,6 @@ func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
 		}
 	}
 	return false
-}
-
-func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	recordedParent := ""
-	if issue.Parent != nil {
-		recordedParent = *issue.Parent
-	}
-	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
-		return e.askAncestorsRead(ctx, tx, issue)
-	}
-	return nil
 }
 
 func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {

@@ -134,8 +134,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if !closes || move.owedEffect != 0 && linkedMerge == nil {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, merge, nil)
-	return err
+	return nil
 }
 
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

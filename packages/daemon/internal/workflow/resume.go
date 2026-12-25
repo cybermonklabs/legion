@@ -208,9 +208,6 @@ func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIs
 	if read.Seq == 0 || issue.LastDispatchSeq != read.Seq {
 		return nil
 	}
-	if err := e.pendingRequestEvent(ctx, tx, *issue, read); err != nil {
-		return err
-	}
 	if !read.LinksKnown {
 		return nil
 	}
@@ -375,46 +372,6 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 		return false, err
 	}
 	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
-}
-
-func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
-	issues, err := e.store.Issues(ctx, tx)
-	if err != nil {
-		return err
-	}
-	for _, listed := range issues {
-		if !mergeMayWaitAtBoot(listed) {
-			continue
-		}
-		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !mergeMayWaitAtBoot(*issue) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := e.closeAwaitingMerge(ctx, tx, *issue, nil, "daemon boot"); err != nil {
-			return err
-		}
-	}
-	issues, err = e.store.Issues(ctx, tx)
-	if err != nil {
-		return err
-	}
-	for i := range issues {
-		issue := &issues[i]
-		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
-			continue
-		}
-		pr, err := e.newestMergeOfRun(ctx, tx, *issue, nil)
-		if err != nil {
-			return err
-		}
-		if err := e.completeSnapshotFromRow(ctx, tx, issue, pr); err != nil {
-			return err
-		}
-	}
-	return e.judgeEachOnChecks(ctx, tx, issues)
 }
 
 func mergeMayWaitAtBoot(issue record.Issue) bool {

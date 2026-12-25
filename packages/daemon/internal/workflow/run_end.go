@@ -427,8 +427,7 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 		return nil
 	}
 	delete(runs.endedRuns, key)
-	_, err := e.startChangeIfDue(ctx, tx, key)
-	return err
+	return nil
 }
 
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {

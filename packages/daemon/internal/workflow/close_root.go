@@ -46,16 +46,6 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
 	}
-	merged, err := e.mergedThisGeneration(ctx, tx, root)
-	if err != nil {
-		return nil, err
-	}
-	if merged {
-		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("Pull request #%d of %s merged, so %s closes by the checks of its goal. "+
-			"Withdraw each defect you judge moot with its reason, then ask a person, whose done closes it. "+
-			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
-			root.Merge.Number, root.Key, root.Key)).Refusal, nil
-	}
 	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
 	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
