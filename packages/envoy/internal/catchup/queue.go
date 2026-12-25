@@ -340,10 +340,11 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 // publishAnswer publishes answer on the stored reply subject of queued within answerMinute, or a
 // test's own minute (SetAnswerMinute), of readsEnded, after flushing the sending connections that
 // carried its frames. The flush proves each frame reached its sending connection's own server
-// before the answer is sent, not that a frame reaches the session's server first. A failed send is
-// tried again until the minute ends; once a send is taken, one flush confirms it, and a failed
-// flush is logged, never sent again. At the minute's end, or at ctx's end, the answer is given up
-// and nothing more is published for the request, since an answer that late can reach the library
+// before the answer is sent, not that a frame reaches the session's server first; it runs to its
+// end within the minute once begun, whatever ctx does (flushContext). A failed send is tried again
+// until the minute ends; once a send is taken, one flush confirms it, and a failed flush is
+// logged, never sent again. At the minute's end, or at ctx's end, the answer is given up and
+// nothing more is published for the request, since an answer that late can reach the library
 // after it counted the attempt lost.
 func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) bool {
 	minute := cmp.Or(s.hooks.answerMinute, answerMinute)
@@ -351,7 +352,10 @@ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.Catchup
 	defer cancel()
 	s.hooks.answerDue(within, queued)
 	if within.Err() == nil {
-		if err := s.flushSending(within); err != nil {
+		flushCtx, endFlush := flushContext(within, readsEnded.Add(minute))
+		err := s.flushSending(flushCtx)
+		endFlush()
+		if err != nil {
 			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
 		}
 	}
