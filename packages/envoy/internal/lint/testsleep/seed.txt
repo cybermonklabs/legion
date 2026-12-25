@@ -44,7 +44,6 @@ packages/daemon/internal/daemon/controller_sandbox_test.go 1
 packages/daemon/internal/daemon/controller_sweep_live_test.go 3
 packages/daemon/internal/daemon/controller_watch_test.go 2
 packages/daemon/internal/daemon/daemon_test.go 3
-packages/daemon/internal/daemon/delivery_rank_fleet_live_test.go 1
 packages/daemon/internal/daemon/dispatch_broker_live_test.go 3
 packages/daemon/internal/daemon/dispatchcredential_test.go 2
 packages/daemon/internal/daemon/first_message_reviewer_wait_live_test.go 1
