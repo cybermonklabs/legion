@@ -80,15 +80,16 @@ import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
-import { rowReleases } from "./row-release"
+import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 isolatePaneEnvironment()
 
-const scratchState = useScratchState()
 const releases = rowReleases()
+const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const harnessDirectory = temporaryDirectories("claude-envoy-harness")
+reportReleaseFailures(releases)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
 function relayed(

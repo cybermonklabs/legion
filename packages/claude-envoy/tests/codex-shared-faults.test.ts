@@ -12,12 +12,14 @@ import {
 } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
+import { setImmediate as yieldToProcessExit } from "node:timers/promises"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { processRunning } from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
   temporaryDirectories,
@@ -478,6 +480,10 @@ describe("a shared owner's standby startup failures", () => {
     published: z.boolean(),
     warnings: z.array(z.string()),
   })
+  const Successor = z.object({
+    pid: z.number().int().positive(),
+    started: z.string().optional(),
+  })
 
   async function ownerFixture(
     name: string,
@@ -593,7 +599,7 @@ describe("a shared owner's standby startup failures", () => {
         import * as owners from ${modulePath("codex-owner")}
         import * as records from ${modulePath("codex-session-record")}
         import * as standbys from ${modulePath("codex-standby")}
-        import { stopOnSignals } from ${modulePath("codex-process-reads")}
+        import { processStarted, stopOnSignals } from ${modulePath("codex-process-reads")}
         import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
         import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
 
@@ -666,6 +672,9 @@ describe("a shared owner's standby startup failures", () => {
             if (mode === "recover") {
               child = spawn(...args)
               children.push(child)
+              if (child.pid !== undefined) {
+                process.send({ successor: { pid: child.pid, started: processStarted(child.pid) } })
+              }
               return child
             }
             child = new ChildProcess()
@@ -741,6 +750,7 @@ describe("a shared owner's standby startup failures", () => {
       `,
     )
     const snapshots: z.infer<typeof Snapshot>[] = []
+    const successors = new Map<number, string | undefined>()
     let polled = Promise.withResolvers<void>()
     const owner = Bun.spawn([process.execPath, bundle], {
       cwd: directory,
@@ -759,6 +769,11 @@ describe("a shared owner's standby startup failures", () => {
       stdout: "ignore",
       stderr: "pipe",
       ipc: (message) => {
+        if (typeof message === "object" && message !== null && "successor" in message) {
+          const successor = Successor.parse(message.successor)
+          successors.set(successor.pid, successor.started)
+          return
+        }
         snapshots.push(Snapshot.parse(message))
         polled.resolve()
         polled = Promise.withResolvers<void>()
@@ -771,6 +786,8 @@ describe("a shared owner's standby startup failures", () => {
       for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
     stops.push(async () => {
+      const cleanupAt = performance.now() + pastTheDeadline()
+      const failures: unknown[] = []
       try {
         await markSharedCodexThreadEnded(threadFile, generation)
         if (!shutdownRequested) owner.kill("SIGTERM")
@@ -784,10 +801,74 @@ describe("a shared owner's standby startup failures", () => {
             () => stderr,
           )
         }
-      } finally {
+      } catch (error) {
+        failures.push(error)
+      }
+      try {
         owner.kill("SIGKILL")
+      } catch (error) {
+        failures.push(error)
+      }
+      for (const [pid, started] of successors) {
+        try {
+          if (pid === process.pid || pid === owner.pid || !processRunning(pid)) continue
+          if (started === undefined) {
+            throw new Error(`the owned successor ${pid} has no process-start identity to stop safely`)
+          }
+          const currentStart = processStarted(pid)
+          if (currentStart === undefined) {
+            throw new Error(`the owned successor ${pid}'s process-start identity cannot be checked`)
+          }
+          if (currentStart !== started) continue
+          try {
+            process.kill(pid, "SIGKILL")
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+          }
+          while (processRunning(pid)) {
+            const currentStart = processStarted(pid)
+            if (currentStart !== undefined && currentStart !== started) break
+            if (cleanupAt - performance.now() <= 0) {
+              throw new Error(`the owned successor ${pid} did not stop after SIGKILL`)
+            }
+            await yieldToProcessExit()
+          }
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+      try {
         listener.stop(true)
-        await hub.stop()
+      } catch (error) {
+        failures.push(error)
+      }
+      const expired = Promise.withResolvers<never>()
+      const timer = setTimeout(
+        () =>
+          expired.reject(
+            new Error(
+              `the owner fixture's broker did not close within cleanup reserve; live connections ${hub.liveConnections}`,
+            ),
+          ),
+        Math.max(0, cleanupAt - performance.now()),
+      )
+      try {
+        await Promise.race([hub.stop(), expired.promise])
+      } catch (error) {
+        failures.push(error)
+        try {
+          hub.vanish()
+        } catch (error) {
+          failures.push(error)
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length > 1) {
+        throw new AggregateError(failures, "the owner fixture's cleanup failed", {
+          cause: failures[0],
+        })
       }
     })
     const report = <T>(what: string, read: () => T | undefined) =>
