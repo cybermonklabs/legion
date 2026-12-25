@@ -123,3 +123,36 @@ func TestConversationUnreadCountsOnlyMatchingThreads(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationUnreadComparesEachTimeAtTheCutoffsNanosecond(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	micro := time.Now().Add(-time.Hour).UTC().Truncate(time.Second).Add(time.Microsecond)
+	for _, offset := range []time.Duration{100, 900} {
+		question := createReferenceAPIAsk(t, handler, issue.Key, "A question answered "+offset.String()+" into the microsecond")
+		if _, err := database.Pool.Exec(t.Context(), `
+			update asks set node_kind = null, node_address = null, state = 'answered', created_at = $2,
+			       answer = jsonb_build_object('user', 'alice', 'at', $3::text)
+			 where id = $1::uuid
+		`, question.ID, micro.Add(-time.Hour), micro.Add(offset).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		cutoff time.Duration
+		want   int
+	}{{0, 2}, {100, 2}, {500, 1}, {900, 1}, {901, 0}} {
+		since := micro.Add(c.cutoff).Format(time.RFC3339Nano)
+		t.Run(since, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/conversation-unread?since="+since+"&filter=all", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("unread count: %d %s", response.Code, response.Body)
+			}
+			if got := decodeBody[int](t, response); got != c.want {
+				t.Errorf("count = %d, want %d", got, c.want)
+			}
+		})
+	}
+}

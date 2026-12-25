@@ -326,6 +326,21 @@ export function listedReplies(
   return listed;
 }
 
+class RepliesWhilePagesLoad extends Map<string, ListedReply> {
+  override get(id: string): ListedReply {
+    return super.get(id) ?? "standing";
+  }
+}
+
+export function listedRepliesSoFar(
+  messages: readonly MessageRead[],
+  comments: readonly ({ readonly id: string } & DeletablePost)[],
+  complete: boolean
+): ListedReplies {
+  const listed = listedReplies(messages, comments);
+  return complete ? listed : new RepliesWhilePagesLoad(listed);
+}
+
 export function matchesFilter(conversation: Conversation, filter: ConversationFilter): boolean {
   return filter === "all" || conversation.closed === (filter === "closed");
 }

@@ -134,7 +134,12 @@ export function inTheTab(text: string): boolean {
 
 export const alice: Actor = { id: "alice", kind: "user" };
 
-function conversationComment(id: string, body: string, createdAt: string, author: Actor): Comment {
+export function conversationComment(
+  id: string,
+  body: string,
+  createdAt: string,
+  author: Actor
+): Comment {
   return {
     ...commentDeliveryFields(),
     anchor: null,
@@ -220,9 +225,21 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       threads: (lists.asks ?? []).map((ask) => ({ ...ask, last_activity_at: ask.created_at })),
     })),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
-    spyOn(api, "listCommentThreads").mockImplementation(async () =>
-      commentThreadPage(lists.comments ?? [])
-    ),
+    spyOn(api, "listCommentThreads").mockImplementation(async (_key, query = {}) => {
+      const rows = commentThreadPage(lists.comments ?? []).threads ?? [];
+      const cursor = (row: { last_activity_at: string; comment: { id: string } }) =>
+        `${row.last_activity_at},${row.comment.id}`;
+      const from =
+        query.before === undefined ? 0 : rows.findIndex((row) => cursor(row) === query.before) + 1;
+      const threads = rows.slice(from, from + (query.limit ?? rows.length));
+      const remaining = rows.length - from - threads.length;
+      const last = threads.at(-1);
+      return {
+        before: remaining > 0 && last !== undefined ? cursor(last) : null,
+        remaining,
+        threads,
+      };
+    }),
     spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
