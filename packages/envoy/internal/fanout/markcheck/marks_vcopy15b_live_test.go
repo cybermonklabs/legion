@@ -2902,7 +2902,10 @@ func (s *crcWalkSignal) Release() { s.once.Do(func() { close(s.release) }) }
 // keep has passed. Fourth run: the old timer changes neither the replacement end nor its newer
 // answered tuple; both remain until the keep measured from the new answer expires; the replacement
 // end is then deleted and its matching answer removed. EndKeyKeep is stated here at a re-wake
-// interval and a half, so a walk falls within each answered key's keep.
+// interval and a half, so a walk falls within each answered key's keep. In the first run a mark
+// stands before the empty start, so the never-on test fails: on a stack where it finds nothing,
+// partition 0's never-on settle writes the four identity records with no restore wake (copy rules,
+// "No gate on a never-on stack").
 func TestMarksVCopy15CR52(t *testing.T) {
 	t.Parallel()
 	t.Run("an empty envoy_fanout while envoy_session_ends was recovered too", func(t *testing.T) {
@@ -2911,6 +2914,7 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		r.AwaitMarksOn(t, f)
 		const sid = "ses_cr52_empty"
 		crcContext(t, r, sid)
+		markApplied(t, r, sid, 1, 1)
 		f.Stop(t)
 		ends, fanoutID := id.New(), id.New()
 		fanouttest.RecreateBucket(t, r.Ops, native.EndsBucket, r.partitions, ends, "recover-ends-"+ends)
