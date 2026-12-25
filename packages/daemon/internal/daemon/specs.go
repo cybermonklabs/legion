@@ -25,6 +25,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -203,10 +204,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
-	if exact && task.Placement.Workspace != "issue" {
+	if exact {
 		spec.ReviewHead = task.Placement.Revision
 		for _, pull := range task.Snapshot.PullRequests {
-			if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) {
+			if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
+				reviewround.IsHead(pull.Base) {
 				spec.ReviewBase = pull.Base
 				break
 			}
@@ -222,7 +224,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the workspace of %s: %w", c.Token, err)
 		}
-		if reviews && (!exact || task.Placement.Workspace != "issue") {
+		if reviews || exact && spec.ReviewHead != "" {
 			if reviewerEnv, err = s.reviewerEnvironment(ctx, c, spec); err != nil {
 				return runtime.SpawnSpec{}, err
 			}

@@ -40,6 +40,7 @@ type TaskRelease struct {
 type LaunchEnd struct {
 	Attempt string `json:"attempt" required:"true"`
 	Number  int64  `json:"number" required:"true" minimum:"1"`
+	Result  string `json:"result,omitempty" enum:"checkout_mismatch"`
 }
 
 func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake) (TaskGrant, bool, error) {
@@ -219,19 +220,22 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 	return matches(attempt)
 }
 
-func (w *TaskWorkflow) TaskLaunches(key string) []LaunchEnd {
-	ends := []LaunchEnd{}
-	for _, a := range w.Attempts {
-		if a.TaskKey != key {
+func (w *TaskWorkflow) taskLaunchEnds(key string) (active, recorded []LaunchEnd) {
+	active, recorded = []LaunchEnd{}, []LaunchEnd{}
+	for _, attempt := range w.Attempts {
+		if attempt.TaskKey != key {
 			continue
 		}
-		for _, l := range a.Launches {
-			if !l.Retired {
-				ends = append(ends, LaunchEnd{Attempt: a.ID, Number: l.Number})
+		for _, launch := range attempt.Launches {
+			end := LaunchEnd{Attempt: attempt.ID, Number: launch.Number, Result: launch.EndResult}
+			if !launch.Retired {
+				active = append(active, end)
+			} else if end.Result != "" {
+				recorded = append(recorded, end)
 			}
 		}
 	}
-	return ends
+	return active, recorded
 }
 
 func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
@@ -247,7 +251,8 @@ func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
 }
 
 func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot) (TaskRelease, bool, error) {
-	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: w.TaskLaunches(slot.Key)}
+	active, _ := w.taskLaunchEnds(slot.Key)
+	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: active}
 	if slot.Cancelled {
 		return result, false, ErrTaskStale
 	}
@@ -271,7 +276,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
-	actual := w.TaskLaunches(slot.Key)
+	actual, recorded := w.taskLaunchEnds(slot.Key)
 	if len(actual) != len(ended) {
 		return result, false, fmt.Errorf("%w: the end proof must name each confirmed launch of the closed task", ErrTaskStale)
 	}
@@ -300,6 +305,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
+	result.Launches = recorded
 	return result, true, TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
 }
 
@@ -307,7 +313,7 @@ func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, numbe
 	var l RunLaunch
 	err := tx.QueryRow(ctx, `select `+launchColumns+`, agent_key, placement from workflow_run_launches
 		where issue_key = $1 and run_id = $2 and launch = $3`, issue, attempt, number).
-		Scan(&l.Run, &l.Session, &l.BindingID, &l.Number, &l.Start, &l.Retired, &l.AgentKey, &l.Placement)
+		Scan(&l.Run, &l.Session, &l.BindingID, &l.Number, &l.Start, &l.Retired, &l.EndResult, &l.ReadinessRevision, &l.AgentKey, &l.Placement)
 	return l, err
 }
 
@@ -328,9 +334,9 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			return ErrTaskStale
 		}
 		_, err := tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7)`,
-			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8)`,
+			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision)
 		return err
 	}
 	if launch.Number != latest.Number || latest.Retired {

@@ -934,6 +934,9 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 		want   shimwire.LauncherExit
 	}{
 		{"role-init failed setting up", RoleInitSetupFailedExit, "", shimwire.LauncherExit{Generation: 4, Code: shimwire.LauncherExitSetupFailed}},
+		{"role-init could not prepare the checkout", RoleInitMissingCheckoutExit, "", shimwire.LauncherExit{Generation: 4, Code: shimwire.LauncherExitMissingCheckout}},
+		{"the shim exited with the same code", 0, strconv.Itoa(RoleInitMissingCheckoutExit << 8),
+			shimwire.LauncherExit{Generation: 4, Code: RoleInitMissingCheckoutExit}},
 		{"role-init panicked after its shim started", 2, "", shimwire.LauncherExit{Generation: 4, Code: 2}},
 		{"the shim exited 1", 0, strconv.Itoa(1 << 8), shimwire.LauncherExit{Generation: 4, Code: 1}},
 	} {

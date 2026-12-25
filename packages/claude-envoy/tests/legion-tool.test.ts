@@ -427,7 +427,11 @@ test("Claude sends a bound review using the head in the report, not the review c
   const run = "00000000-0000-4000-8000-000000000001"
   const binding = "00000000-0000-4000-8000-000000000002"
   const report = JSON.stringify({ head: "a".repeat(40) })
-  const env = { ...paneEnv, LEGION_WORKSPACE: "/legion/reviews/acme/widgets/legion-208" }
+  const env = {
+    ...paneEnv,
+    LEGION_WORKSPACE: "/legion/reviews/acme/widgets/legion-208",
+    DISPATCH_STATE_DIR: scratch(),
+  }
   const receipt = {
     id: "00000000-0000-4000-8000-000000000003",
     issue: "LEGION-208",

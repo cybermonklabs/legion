@@ -207,10 +207,10 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
+	if d.TaskLaunch == nil && c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	if d.TaskLaunch == nil && reviewround.IsHead(c.ReviewLaunchHead) {
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded

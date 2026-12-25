@@ -1,12 +1,14 @@
 package workflowstore
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -182,6 +184,23 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (*TaskPull, bool) {
 	return nil, true
 }
 
+// RecordTaskForwardMerges keeps a proof only for the attributed pull request and default base the merge gate read.
+func RecordTaskForwardMerges(ctx context.Context, tx pgx.Tx, issue, repo string, number int, head, base string, earlier []string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into workflow_task_forward_merges (issue_key, repo, number, head_sha, base_sha, earlier_sha)
+		select p.issue_key, r.repo, p.number, p.head_sha, r.base_sha, proof.sha
+		from pull_request_heads p join merge_window_repositories r on r.repo = lower(p.repo)
+		cross join unnest($6::text[]) as proof(sha)
+		where p.issue_key = $1 and p.attribution_complete and p.state = 'open'
+		  and r.repo = lower($2) and p.number = $3 and p.head_sha = $4 and r.base_sha = $5
+		on conflict do nothing`, issue, repo, number, head, base, earlier)
+	return tag.RowsAffected() != 0, err
+}
+
+func (pull *TaskPull) holdsRevision(revision string) bool {
+	return revision != "" && (pull.Head == revision || slices.Contains(pull.earlierHeads, revision))
+}
+
 func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
 	if source == nil || !source.PassStands && !source.Delivered {
@@ -195,7 +214,8 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		return inputs, duty.role == generatedRetro
 	}
 	pull := w.ReportedPull(source)
-	if pull == nil && (source.ResultPullRequest() != nil || task.Merges == nil) || pull != nil && pull.State != "open" {
+	if pull == nil && (source.ResultPullRequest() != nil || task.Merges == nil) ||
+		pull != nil && (pull.State != "open" || !pull.holdsRevision(source.Report.Commit)) {
 		return nil, false
 	}
 	included, checks := mergePlanTasks(w.Plan, *task)
@@ -209,7 +229,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		if a == nil || !a.PassStands {
 			return nil, false
 		}
-		if pull != nil && a.Report.Commit != "" && a.Report.Commit != pull.Head {
+		if pull != nil && !pull.holdsRevision(a.Report.Commit) {
 			return nil, false
 		}
 		inputs = append(inputs, AttemptInput{Attempt: a.ID})
@@ -225,6 +245,33 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		}
 	}
 	return inputs, true
+}
+
+func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
+	if attempt.Report.Commit != "" || !attempt.Definition.Checking() {
+		return false
+	}
+	for _, source := range w.Plan.Tasks {
+		if !w.SeparatelyMerges(source) {
+			continue
+		}
+		slot := w.Slot(source.TaskKey())
+		if slot == nil || slot.Cancelled {
+			continue
+		}
+		work := w.Attempt(slot.Attempt)
+		if work == nil {
+			continue
+		}
+		if pull := w.ReportedPull(work); pull == nil || pull.State != "open" {
+			continue
+		}
+		_, checks := mergePlanTasks(w.Plan, source)
+		if slices.ContainsFunc(checks, func(check PlanTask) bool { return check.TaskKey() == attempt.TaskKey }) {
+			return true
+		}
+	}
+	return false
 }
 
 func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {

@@ -25,6 +25,7 @@ import {
   legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
@@ -38,6 +39,7 @@ import {
   stepCopy,
   taskReportStepCopy,
 } from "./handoff-record";
+import { type TaskReportIdentity, TaskReportStore } from "./task-report-store";
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -136,6 +138,15 @@ const REPORT_REFUSAL =
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
   long: `handoff_complete's report holds at most ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes`,
+});
+
+const reportPullRequest = z.object({
+  pull_request: z
+    .strictObject({
+      repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+      number: z.number().int().positive(),
+    })
+    .optional(),
 });
 
 const REVIEW_COMMENT_REFUSAL =
@@ -495,6 +506,7 @@ export function legionToolDescription(host: {
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "Copy `task_report` unchanged from the `Task report identity:` line of your current task. " +
     "Omit it if your task has no such line. Never reuse it from another task, even in the same session. " +
+    "When you open a pull request for a bound task, include `pull_request` in the JSON `report` with `repository` as owner/name and `number` as the pull request number. " +
     "If a report answer is lost, repeat the same call. To correct a returned report, use the identity from the return notice, including `after_receipt`. " +
     "With `task_report`, Dispatch returns a receipt for that run. `accepted` means Dispatch recorded the report. `applied` means the daemon acted on it. `returned` gives the reason it did not apply. " +
     "Without `task_report`, the daemon writes a handoff in Dispatch and hands it to the next step. " +
@@ -938,6 +950,23 @@ interface PlanRatingGiven {
 
 type Completion = Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>;
 
+export async function replayPendingTaskReports(options: {
+  readonly session: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly signal?: AbortSignal;
+  readonly warn: (message: string) => void;
+}): Promise<void> {
+  try {
+    const store = new TaskReportStore(options.env ?? process.env, options.session);
+    await store.replay(options);
+  } catch (error) {
+    if (!options.signal?.aborted) {
+      options.warn(`Could not replay pending task reports: ${messageFor(error)}`);
+    }
+  }
+}
+
 async function completeTaskReport(
   runtime: PhaseOpRuntime,
   args: Completion,
@@ -960,25 +989,32 @@ async function completeTaskReport(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
     );
   }
-  const dispatch = await runtime.dispatch?.();
-  if (dispatch === undefined) {
-    throw new Error("Dispatch is not configured for this session. The task report was not sent.");
-  }
-  const env = runtime.env ?? { LEGION_ISSUE: runtime.claim.issue };
-  const { commit, report } = await runtime.handoffReport(
-    {
-      phase,
-      completionPhase: phase,
-      step: taskReportStepCopy(env, phase, task.branch, task.pull_request),
-      deferMissingBookmark: true,
-    },
-    runtime.claim.role,
-    args.report
-  );
-  return dispatch.reportWorkflowRun(
-    runtime.claim.issue,
+  const { issue, role, sessionID } = runtime.claim;
+  const identity: TaskReportIdentity = [
+    sessionID,
+    issue,
     task.run,
-    {
+    task.launch,
+    task.binding_id,
+    task.after_receipt ?? null,
+  ];
+  const store = new TaskReportStore(runtime.env ?? process.env, sessionID);
+  let pending = store.find(identity);
+  if (pending === undefined) {
+    const env = runtime.env ?? { LEGION_ISSUE: issue };
+    const { commit, report } = await runtime.handoffReport(
+      {
+        phase,
+        completionPhase: phase,
+        step: taskReportStepCopy(env, phase, task.branch, task.pull_request),
+        deferMissingBookmark: true,
+      },
+      role,
+      args.report
+    );
+    const pull = reportPullRequest.safeParse(JSON.parse(args.report ?? "{}"));
+    const pullRequest = pull.success ? pull.data.pull_request : undefined;
+    pending = store.save(identity, {
       launch: task.launch,
       binding_id: task.binding_id,
       ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
@@ -988,9 +1024,14 @@ async function completeTaskReport(
       ...(report === undefined ? {} : { body: report }),
       ...(args.return_to === undefined ? {} : { return_to: args.return_to }),
       ...(args.failed_tasks === undefined ? {} : { failed_tasks: args.failed_tasks }),
-    },
-    runtime.restart?.signal
-  );
+      ...(pullRequest === undefined ? {} : { pull_request: pullRequest }),
+    });
+  }
+  const dispatch = await runtime.dispatch?.();
+  if (dispatch === undefined) {
+    throw new Error("Dispatch is not configured for this session. The task report is saved for replay.");
+  }
+  return store.send(pending, dispatch, runtime.restart?.signal);
 }
 
 async function completeHandoff(

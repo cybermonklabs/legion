@@ -8,11 +8,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+type historicalPlanWriter struct{ *Engine }
+
+func (w historicalPlanWriter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	given, ok := fact.(intake.PlanGiven)
+	if !ok {
+		return w.Engine.Apply(ctx, tx, fact)
+	}
+	if refusal, err := w.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+	}
+	result, err := w.planGiven(ctx, tx, given)
+	if err != nil || result.Refusal != nil {
+		return result, err
+	}
+	return result, w.askMergeState(ctx, tx, fact)
+}
 
 func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (intake.Result, error) {
 	given, refusal, err := e.versionRefusal(ctx, tx, fact)
@@ -157,18 +173,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	return given, nil, nil
-}
-
-func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.NameClaims, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return nil, fmt.Errorf("the claims of %s: %w", issue.Key, err)
-	}
-	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	return record.NameClaimsOf(claims), nil
 }
 
 func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
@@ -368,18 +372,6 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		return err
 	}
 	return e.coreEvents.HandBack(ctx, tx, issue.Key)
-}
-
-func SentTask(held, task string, stored *record.StoredPlan) string {
-	if task == "" {
-		key := stored.Version.Issue
-		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
-	}
-	own, ok := stored.TaskOf(task)
-	if !ok {
-		return held
-	}
-	return WithTaskText(held, own.BlockText)
 }
 
 type endedStop struct {

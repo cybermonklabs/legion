@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -88,35 +89,40 @@ func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			post := func(rated bool) (phase.Phase, int) {
+			const issue = "LEGION-208"
+			const attempt = "a564701f-fa19-4803-a174-7e3fd3a469e0"
+			post := func(rated bool) store.StagedTaskWorkflowReport {
 				t.Helper()
 				h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-				seedIssueAt(t, h, "LEGION-208", tc.at)
-				worker := newLiveClaim(t, h, "LEGION-208", tc.role)
+				seedIssueAt(t, h, issue, tc.at)
+				worker := newLiveClaim(t, h, issue, tc.role)
+				launch := seedImportedHandoffClaim(t, h, worker, tc.role, attempt)
 				request := tc.request(worker)
 				request.GrantID = worker.grant(t)
 				if rated {
 					request.PlanRating, request.PlanReason = new(3), new("The plan fit the work.")
 				}
 				completion(t, h.complete(request))
-				if row := phaseRowOf(t, h, "LEGION-208", tc.role); row == nil || !row.Completed() {
-					t.Fatalf("the %s's row after its completion (rated %t) = %+v, want its completion recorded", tc.role, rated, row)
+				reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), issue)
+				if err != nil || len(reports) != 1 {
+					t.Fatalf("staged completion of %s (rated %t) = %+v, error %v, want one", tc.role, rated, reports, err)
 				}
-				if got := ratedStepRecords(t, h, "LEGION-208"); got != 0 {
-					t.Fatalf("LEGION-208 has %d rated step records after the %s's completion (rated %t), want none: %v",
-						got, tc.role, rated, stepRecordPayloads(t, h, "LEGION-208"))
+				got := reports[0]
+				if got.Attempt != attempt || got.Launch != launch || got.Session != worker.session ||
+					got.Facts.Summary != request.Summary || got.Facts.Verdict != request.Verdict ||
+					got.Facts.Commit != request.Commit || got.Facts.Body != request.Report {
+					t.Fatalf("staged completion of %s = %+v, want the original report on its exact launch", tc.role, got)
 				}
-				issue := readIssue(t, h, "LEGION-208")
-				if issue == nil {
-					t.Fatal("the record holds no LEGION-208 after the completion")
+				assertIssuePhase(t, h, tc.at)
+				if got := ratedStepRecords(t, h, issue); got != 0 {
+					t.Fatalf("%s has %d rated step records after the %s's completion (rated %t), want none: %v",
+						issue, got, tc.role, rated, stepRecordPayloads(t, h, issue))
 				}
-				return issue.Phase, len(stepRecordPayloads(t, h, "LEGION-208"))
+				return got
 			}
-			ratedAt, ratedRecords := post(true)
-			unratedAt, unratedRecords := post(false)
-			if ratedAt != unratedAt || ratedRecords != unratedRecords {
-				t.Fatalf("the rated completion left LEGION-208 in %s with %d step records, and its unrated twin in %s with %d: want the same",
-					ratedAt, ratedRecords, unratedAt, unratedRecords)
+			rated, unrated := post(true), post(false)
+			if !reflect.DeepEqual(rated, unrated) {
+				t.Fatalf("the rated completion staged %+v and its unrated twin staged %+v, want the same run report", rated, unrated)
 			}
 		})
 	}
@@ -125,11 +131,17 @@ func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
-	h, facts := newHandoffHarness(t, github, nil, nil)
+	var records handoffRecordsWithoutPlan
+	h, facts := newHandoffHarnessWith(t, github, nil, nil, func(opts *Options) {
+		records.Store = opts.Record
+		opts.Record = &records
+	})
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
 	worker := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass",
+	invalidGrant, validGrant := worker.grant(t), worker.grant(t)
+	records.planUnavailable.Store(true)
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: invalidGrant, Summary: "looked", Verdict: "pass",
 		PlanReason: new(""), CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadRequest, "PLAN_RATING_INPUT")
 	for _, want := range []string{"planReason comes with no planRating", "nothing was recorded"} {
 		if !strings.Contains(message, want) {
@@ -143,7 +155,7 @@ func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
 		t.Fatalf("GitHub was asked for %v before the refusal, want nothing: the rating's form is refused before any read", served)
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "looked", Verdict: "pass",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: validGrant, Summary: "looked", Verdict: "pass",
 		PlanRating: new(3), PlanReason: new("The plan fit the work."), CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
 	got := facts.recorded()
 	if len(got) != 1 {

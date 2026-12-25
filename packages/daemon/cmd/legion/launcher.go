@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -140,6 +142,10 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
 		}); err != nil {
 			fmt.Fprintln(own, err)
+			var missing runtime.MissingCheckout
+			if errors.As(err, &missing) {
+				return launcher.RoleInitMissingCheckoutExit
+			}
 			return launcher.RoleInitSetupFailedExit
 		}
 		return 0

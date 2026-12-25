@@ -55,9 +55,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {
 	queue := w.taskIssues
-	if queue == nil {
-		return
-	}
 	hint := intake.IssueHint{Issue: issue, Reload: true}
 	if !queue.offer(w.life, hint, queue.retryAfter(w.life, hint)) && w.life.Err() == nil {
 		queue.deferRead(hint)

@@ -141,6 +141,25 @@ type WorkflowTask struct {
 	Merges      *bool    `json:"merges,omitempty"`
 	Repository  string   `json:"repository,omitempty"`
 	PullRequest int      `json:"pull_request,omitempty"`
+
+	Text        string               `json:"text,omitempty"`
+	Guidance    WorkflowTaskGuidance `json:"guidance,omitzero"`
+	RolePrompt  *string              `json:"role_prompt,omitempty"`
+	FixesDefect string               `json:"fixes_defect,omitempty"`
+}
+
+type WorkflowTaskGuidance struct {
+	Skills string `json:"skills"`
+	Docs   string `json:"docs"`
+}
+
+type WorkflowDependencyInput struct {
+	Issue      string `json:"issue"`
+	TaskKey    string `json:"task_key,omitempty"`
+	Attempt    string `json:"attempt,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Revision   string `json:"revision,omitempty"`
+	Evidence   string `json:"evidence,omitempty"`
 }
 
 type WorkflowTaskSlot struct {
@@ -155,9 +174,12 @@ type WorkflowTaskSlot struct {
 	ReleaseID         string              `json:"release_id,omitempty"`
 	ClosedAt          *time.Time          `json:"closed_at,omitempty"`
 	Cancelled         bool                `json:"cancelled"`
+	CancelReason      *string             `json:"cancel_reason"`
 	Ready             bool                `json:"ready"`
 	LaunchReady       bool                `json:"launch_ready"`
 	Child             *WorkflowIssueState `json:"child"`
+
+	DependencyInputs []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
 
 type WorkflowAttempt struct {
@@ -243,6 +265,7 @@ type WorkflowCIFailure struct {
 	Repository string  `json:"repository"`
 	Head       string  `json:"head"`
 	Check      string  `json:"check"`
+	JobName    *string `json:"job_name"`
 	LogURL     *string `json:"log_url"`
 	Serial     int64   `json:"serial"`
 }
@@ -349,9 +372,10 @@ type WorkflowNotice struct {
 }
 
 type TaskTake struct {
-	TeamRun           string `json:"team_run"`
-	RequestID         string `json:"request_id"`
-	ReadinessRevision int64  `json:"readiness_revision"`
+	TeamRun           string                    `json:"team_run"`
+	RequestID         string                    `json:"request_id"`
+	ReadinessRevision int64                     `json:"readiness_revision"`
+	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
 
 type TaskGrant struct {
