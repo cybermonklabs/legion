@@ -155,7 +155,11 @@ const (
 	// LeftOutHeld is a pull request the merge window holds.
 	LeftOutHeld LeftOutReason = "held"
 	// LeftOutDraft is a pull request its tree turned back to a draft.
-	LeftOutDraft                     LeftOutReason = "draft"
+	LeftOutDraft LeftOutReason = "draft"
+	// LeftOutFromFork is a pull request whose head branch is in a fork, not in the repository
+	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
+	// repository, so no group of any mode or tester takes it.
+	LeftOutFromFork                  LeftOutReason = "from_fork"
 	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
@@ -318,6 +322,10 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
+	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
+	// StagingLeft.Staging, and it is recorded once for each head.
+	LeftFromFork = string(LeftOutFromFork)
 )
 
 // Reasons for a staging push.
