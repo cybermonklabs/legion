@@ -350,9 +350,6 @@ func runSelfHealthMonitor(
 			return
 		case <-ticks.C():
 		}
-		if ctx.Err() != nil {
-			return
-		}
 		ticks.Took()
 		err := probe()
 		if ctx.Err() != nil {
