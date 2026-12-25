@@ -367,7 +367,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			// to one window from its start, and no further.
 			end = s.began.Add(r.window(list))
 		}
-		if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.After(end) {
+		if floored := from.Add(r.floor - lasted); i == starts-1 && r.floor > 0 && floored.Before(s.began) {
 			end = floored
 		}
 		wait := time.NewTimer(time.Until(end))
