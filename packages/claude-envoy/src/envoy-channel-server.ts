@@ -847,7 +847,7 @@ type PersonRepliesPart = ReturnType<typeof installPersonReplies>
 
 interface MalformedDeliveryContext {
   readonly input: Pick<ChannelDeliveryInput, "reply" | "stderr">
-  readonly vars: ChannelDeliveryState
+  readonly vars: Readonly<ChannelDeliveryState>
   readonly rendered: RenderInboundResult
   readonly lifetime: ChannelDeliveryLifetime
   readonly recipient: string
@@ -1050,6 +1050,26 @@ function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDeliv
   return { entry, prepared, startHandoff, guardWrite }
 }
 
+interface PersonTurnStepContext {
+  readonly entry: WaitingPersonDelivery | undefined
+  readonly write: PreparedChannelHandoff | undefined
+  readonly refusal: "refused" | undefined
+}
+
+type PersonTurnStep =
+  | { readonly early: ChannelDeliveryResult }
+  | {
+      readonly write: Exclude<PreparedChannelHandoff, { readonly settle: ReplyOnClose }> | undefined
+    }
+
+function personTurnStep(context: PersonTurnStepContext): PersonTurnStep {
+  const { entry, write, refusal } = context
+  if (refusal !== undefined) return { early: refusal }
+  if (entry?.withdrawn) return { early: "withdrawn" }
+  if (write !== undefined && "settle" in write) return { early: { settlement: write.settle() } }
+  return { write }
+}
+
 interface WholeBodyContext {
   readonly input: Pick<ChannelDeliveryInput, "dispatch">
   readonly rendered: RenderInboundResult
@@ -1088,7 +1108,10 @@ interface ShownTakeContext {
   readonly rendered: RenderInboundResult
   readonly recipient: string
   readonly write: PreparedChannelHandoff | undefined
-  readonly outcome: unknown
+  readonly outcome: Exclude<
+    Awaited<ReturnType<PreparedUserTurn["handoff"]>>,
+    ChannelWithdrawal | "withdrawn" | "refused"
+  >
 }
 
 function recordShownTake(context: ShownTakeContext): void {
@@ -1221,13 +1244,11 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
       if ("refused" in person) return person.refused
       const { entry, prepared, startHandoff, guardWrite } = person
       const run = queued<ChannelDeliveryResult>(async () => {
-        const write = prepared === undefined ? undefined : await prepared
-        if (entry?.admission !== undefined) {
-          const outcome = await entry.admission
-          if (outcome !== undefined) return outcome
-        }
-        if (entry?.withdrawn) return "withdrawn"
-        if (write !== undefined && "settle" in write) return { settlement: write.settle() }
+        const turn = prepared === undefined ? undefined : await prepared
+        const refusal = entry?.admission === undefined ? undefined : await entry.admission
+        const step = personTurnStep({ entry, write: turn, refusal })
+        if ("early" in step) return step.early
+        const { write } = step
         checkRecipient()
         const shown =
           write === undefined
