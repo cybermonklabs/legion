@@ -4,10 +4,16 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestAFactsPassStartsAMissingAgentAndSendsALiveAgentNothingAgain(t *testing.T) {
@@ -44,5 +50,95 @@ func TestAFactsPassStartsAMissingAgentAndSendsALiveAgentNothingAgain(t *testing.
 			t.Fatalf("the pass a fact caused queued %+v for %s, want the one start %+v: its agent is missing, and nothing else starts it",
 				starts, row.key, want)
 		}
+	}
+}
+
+func TestTheRepairRunsOnThePassANamedFactOrTheListingCauses(t *testing.T) {
+	t.Parallel()
+	named := intake.TaskConfirmed{Issue: "LEGION-9", Role: claim.RoleTester, Generation: 1}
+	owesItsPass := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+		t.Helper()
+		applyUnsettled(t, pool, "supervisor", "task-confirmed", named, engineStub{}, admission)
+		if owed, paid, _ := admission.OwedPasses(); owed <= paid {
+			t.Fatalf("the fact owes no pass (owed %d, paid %d), want the one a later pass pays, or this case proves nothing", owed, paid)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		pass    func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
+		started bool
+		why     string
+	}{
+		{
+			name: "the owed pass of a fact that names an issue",
+			pass: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				owesItsPass(t, pool, admission)
+				settleOwedPasses(t, pool, admission)
+			},
+			started: true,
+			why:     "the pass that pays a named fact's debt is the pass that fact caused",
+		},
+		{
+			name: "a tick that pays the debt of a fact that names an issue",
+			pass: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				owesItsPass(t, pool, admission)
+				tick(t, pool, admission, "the-tick")
+			},
+			started: true,
+			why:     "the tick's pass pays the named fact's debt, so no owed pass follows to run the repair that fact caused",
+		},
+		{
+			name: "the owed pass of a debt no named fact owes",
+			pass: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				admission.TreeCleanupConfirmed()
+				settleOwedPasses(t, pool, admission)
+			},
+			why: "no fact about an issue caused this pass",
+		},
+		{
+			name: "the listing's recover",
+			pass: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
+						return err
+					}
+					ctx, settle := intake.OpenSettlers(ctx, admission)
+					if _, err := admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{Idle: true}); err != nil {
+						return err
+					}
+					return settle(ctx, tx)
+				}); err != nil {
+					t.Fatalf("recover the listing: %v", err)
+				}
+			},
+			started: true,
+			why:     "the listing's catch-up applies the changes the daemon missed, as the boot's does",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			queued := convergeRow{root: "LEGION-970", key: "LEGION-971", stands: phase.Testing, claimed: true, state: supervise.StateQueued,
+				given: seededEntry - 1}
+			seedConvergeRow(t, pool, queued)
+			admission := quiet(t, 1)
+
+			tc.pass(t, pool, admission)
+
+			if owed, paid, _ := admission.OwedPasses(); owed > paid {
+				t.Fatalf("owed %d passes and paid %d, want every owed pass paid: a start missing behind an unpaid debt proves nothing", owed, paid)
+			}
+			starts := convergeStarts(t, pool, queued.key)
+			if !tc.started {
+				if len(starts) != 0 {
+					t.Fatalf("the pass queued %+v for the missing agent of %s, want nothing: %s", starts, queued.key, tc.why)
+				}
+				return
+			}
+			want := convergeStart{role: claim.RoleTester, task: seededEntryTask(queued.key), entry: seededEntry}
+			if len(starts) != 1 || (convergeStart{role: starts[0].role, task: starts[0].task, entry: starts[0].entry}) != want {
+				t.Fatalf("the pass queued %+v for %s, want the one start %+v: %s", starts, queued.key, want, tc.why)
+			}
+		})
 	}
 }

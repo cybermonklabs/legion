@@ -69,26 +69,6 @@ const (
 
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-type ArchitectStallArm string
-
-const (
-	ArchitectTookNothing      ArchitectStallArm = "took-nothing"
-	ArchitectClaimUnreachable ArchitectStallArm = "claim-unreachable"
-	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
-)
-
-func (a ArchitectStallArm) Words() string {
-	switch a {
-	case ArchitectTookNothing:
-		return "the architect took nothing"
-	case ArchitectClaimUnreachable:
-		return "the architect's claim cannot be reached"
-	case ArchitectSlowBeforeGate:
-		return "the root is slow before its gate"
-	}
-	return string(a)
-}
-
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"

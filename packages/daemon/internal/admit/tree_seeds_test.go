@@ -3,54 +3,17 @@ package admit
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-const minimalDeployment = `project: LEGION
-state_dir: /var/lib/legion
-postgres_dsn: postgres://legion@127.0.0.1:5432/legion
-dispatch_url: http://127.0.0.1:8080
-dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
-projects:
-  LEGION: {}
-gates:
-  design: root-issues
-github_apps:
-  implement:
-    app_id: "1"
-    private_key: implement-test-key
-  review:
-    app_id: "2"
-    private_key: review-test-key
-nats_urls: [nats://127.0.0.1:4222]
-`
-
-func deployment(t *testing.T, lines string) config.Config {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "legion.yaml")
-	if err := os.WriteFile(path, []byte(minimalDeployment+lines), 0o600); err != nil {
-		t.Fatalf("write the deployment file: %v", err)
-	}
-	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("load the deployment file: %v", err)
-	}
-	return cfg
-}
 
 func quietRootRecord(key, rank string, standing phase.Phase) record.Issue {
 	issue := record.Issue{Key: key, Tree: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -119,27 +82,4 @@ func settleMovements(t *testing.T, pool *pgxpool.Pool, keys ...string) time.Time
 		markMoved(t, pool, key, settled)
 	}
 	return settled
-}
-
-func seedClaim(t *testing.T, records *store.Store, tree, issue string, role claim.Role, state supervise.ClaimState) {
-	t.Helper()
-	seedClaimForProject(t, records, testProject, tree, issue, role, state)
-}
-
-func seedClaimForProject(t *testing.T, records *store.Store, dispatchProject, tree, issue string, role claim.Role,
-	state supervise.ClaimState,
-) {
-	t.Helper()
-	project, err := claim.ProjectToken(dispatchProject)
-	if err != nil {
-		t.Fatalf("project token of %s: %v", dispatchProject, err)
-	}
-	token, err := claim.NewToken(project, issue, role)
-	if err != nil {
-		t.Fatalf("%s token of %s: %v", role, issue, err)
-	}
-	if _, err := records.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: tree,
-		Issue: issue, Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
-		t.Fatalf("record the %s claim of %s in state %s: %v", role, issue, state, err)
-	}
 }

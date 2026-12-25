@@ -147,7 +147,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			ID: "dispatch:c-9", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-209/comment/c-9", Text: "Use B.",
 		}},
 		ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect,
-			Reason: ArchitectTookNothing.Words() + ": the task of phase entry 1 was first queued to the architect's claim of LEGION-208"},
+			Reason: "the architect took nothing: the task of phase entry 1 was first queued to the architect's claim of LEGION-208"},
 		ControllerNotice{Kind: MemoryGuardKillNotice, Role: claim.RoleController,
 			Reason: "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: `python3` (pid 4242)"},
 		ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: now,

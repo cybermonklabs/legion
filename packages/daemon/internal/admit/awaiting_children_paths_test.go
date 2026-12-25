@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -54,7 +53,7 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	}
 }
 
-func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
+func TestAFactsPassStartsNoRoleOfAWaitingParent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -89,18 +88,6 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 			}
 		})
 	}
-}
-
-func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
-	t.Helper()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-	registerController(t, pool)
-	spWaiting(t, pool, "LEGION-950", phase.Implementing, "Continue LEGION-950. Issue: LEGION-950. Phase: implementing.",
-		"a review asked for changes, while these Dispatch children of LEGION-950 were open: LEGION-951", nil)
-	seedMirror(t, pool, "LEGION-950", "in_progress")
-	seedClaim(t, claimStore(t, pool), "LEGION-950", "LEGION-950", claim.RoleArchitect, supervise.StateIdle)
-	return pool, admission
 }
 
 func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {

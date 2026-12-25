@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +19,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a wake meant for the controller", ArchitectStalledNotice)
 	}
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
-	reason := ArchitectTookNothing.Words() + ": the task of phase entry 3 was first queued to the architect's claim of LEGION-208"
+	reason := "the architect took nothing: the task of phase entry 3 was first queued to the architect's claim of LEGION-208"
 	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err != nil {
 		t.Fatalf("the previously queued controller notice is refused: %v", err)
 	}
@@ -29,24 +28,6 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 	}
 	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err == nil {
 		t.Fatalf("the wake is taken as an architect's notice, which is the one reader that cannot act on it")
-	}
-}
-
-func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
-	t.Parallel()
-	said := map[string]ArchitectStallArm{}
-	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
-		words := arm.Words()
-		if words == "" || words == string(arm) {
-			t.Fatalf("the %s arm says %q, want words a person reads rather than the value the mark is keyed by", arm, words)
-		}
-		if strings.ContainsAny(words, ":;") {
-			t.Fatalf("the %s arm says %q, which carries the punctuation the reason puts after it", arm, words)
-		}
-		if other, twice := said[words]; twice {
-			t.Fatalf("the %s arm says what the %s arm says, %q: two arms the reader cannot tell apart", arm, other, words)
-		}
-		said[words] = arm
 	}
 }
 

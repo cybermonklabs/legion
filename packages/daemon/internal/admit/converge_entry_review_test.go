@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *testing.T) {
+func TestAFactsPassStartsNoReviewerWhoseCompletionStandsOnItsRun(t *testing.T) {
 	t.Parallel()
 	const head, earlier = "review-head", "earlier-head"
 	for _, tc := range []struct {
@@ -65,7 +65,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 				}
 			})
 			token := putWorkerClaim(t, pool, key, key, role, generation, supervise.StateQueued)
-			execSweepFixture(t, pool, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, int64(entry))
+			execFixture(t, pool, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, int64(entry))
 			raised, completedAt := fixedNow.Add(-time.Minute), fixedNow
 			if tc.earlierRound {
 				completedAt = raised.Add(-time.Minute)
@@ -114,26 +114,26 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			admission := New(records, engine, 1, testProject, nil)
-			for _, sweep := range []string{"technical-review-owe", "technical-review-owe-again"} {
-				applyUnsettled(t, pool, "catch-up", sweep, otherIssueFact(), engine, admission)
+			for _, factID := range []string{"technical-review-owe", "technical-review-owe-again"} {
+				applyUnsettled(t, pool, "catch-up", factID, otherIssueFact(), engine, admission)
 				if got := issue(t, pool, key); got.Phase != phase.Reviewing {
-					t.Fatalf("%s moved the review to %s for verdict %q; want it left in reviewing", sweep, got.Phase, tc.decision)
+					t.Fatalf("%s moved the review to %s for verdict %q; want it left in reviewing", factID, got.Phase, tc.decision)
 				}
 				if !liveDebt() {
-					t.Fatalf("%s finished the reviewer's debt; want it left live", sweep)
+					t.Fatalf("%s finished the reviewer's debt; want it left live", factID)
 				}
 				reviewerStarts := slices.DeleteFunc(convergeStarts(t, pool, key), func(start convergeStart) bool { return start.role != role })
 				if len(reviewerStarts) != 0 {
-					t.Fatalf("%s queued %+v; want no reviewer start for a reviewer whose completion stands on its run", sweep, reviewerStarts)
+					t.Fatalf("%s queued %+v; want no reviewer start for a reviewer whose completion stands on its run", factID, reviewerStarts)
 				}
 				if told := gateNotices(t, pool, key, "review-stuck"); len(told) != 0 {
-					t.Fatalf("%s told the architect of the round: %+v", sweep, told)
+					t.Fatalf("%s told the architect of the round: %+v", factID, told)
 				}
 				if got := handoff(); got != saved {
-					t.Fatalf("%s changed the reviewer's handoff: before %s, after %s", sweep, saved, got)
+					t.Fatalf("%s changed the reviewer's handoff: before %s, after %s", factID, saved, got)
 				}
 				if after := entryRun(t, pool, key, role); after.Ref != run.Ref || after.Entry != run.Entry || after.Mark != record.RunOpen {
-					t.Fatalf("%s changed the original review run: before %+v, after %+v", sweep, run, after)
+					t.Fatalf("%s changed the original review run: before %+v, after %+v", factID, run, after)
 				}
 			}
 		})

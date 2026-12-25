@@ -210,13 +210,6 @@ type StepRecord struct {
 	EndedAt       time.Time
 }
 
-func (s StepRecord) LastStep() time.Time {
-	if s.At.Before(s.TurnStartedAt) {
-		return s.TurnStartedAt
-	}
-	return s.At
-}
-
 const (
 	PodRoundPrefix    = "pod:"
 	PluginRoundPrefix = "plugin:"

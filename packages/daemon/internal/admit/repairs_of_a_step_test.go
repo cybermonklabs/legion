@@ -208,7 +208,6 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	})
 	markGivenEntry(t, pool, implementer, 3)
 	putWorkerTask(t, pool, implementer, 1, phase.Implementing, false)
-	steppedAt(t, pool, reviewer, fixedNow.Add(-6*time.Hour))
 	return reviewer
 }
 

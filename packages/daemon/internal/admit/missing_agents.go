@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -99,26 +98,21 @@ func agentMissing(c *record.RoleClaim) bool {
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) ([]owedEntryRole, error) {
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
 	if err != nil {
 		return nil, err
 	}
 	return a.owedOf(ctx, tx, read)
 }
 
-type slotHolder struct {
-	phaseWorker
-	admittedAt time.Time
-}
-
 type slotReading struct {
-	holders    []slotHolder
+	holders    []phaseWorker
 	runs       map[claim.Token]record.RoleRun
 	architects map[string]record.PhaseEntry
 }
 
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
-	facts record.LineFacts, architectOf string,
+	facts record.LineFacts,
 ) (slotReading, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
@@ -131,21 +125,20 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	var read slotReading
 	type candidate struct {
 		issue         record.Issue
-		admittedAt    time.Time
 		architectOnly bool
 	}
 	var candidates []candidate
 	seen := make(map[string]struct{}, len(slots))
-	take := func(issue record.Issue, admittedAt time.Time) {
+	take := func(issue record.Issue) {
 		if _, already := seen[issue.Key]; already {
 			return
 		}
 		seen[issue.Key] = struct{}{}
-		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt})
+		candidates = append(candidates, candidate{issue: issue})
 	}
 	for _, slot := range slots {
 		if issue, recorded := byKey[slot.Issue]; recorded {
-			take(issue, slot.AdmittedAt)
+			take(issue)
 		}
 	}
 	for _, issue := range issues {
@@ -156,7 +149,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 			continue
 		}
-		take(issue, time.Time{})
+		take(issue)
 	}
 	for _, issue := range issues {
 		if issue.ReleasedForWaitAt == nil || !record.InWorkflow(issue) {
@@ -171,9 +164,6 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		seen[issue.Key] = struct{}{}
 		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
 	}
-	if architectOf != "" {
-		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.issue.Key != architectOf })
-	}
 	weighed := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		weighed = append(weighed, c.issue.Key)
@@ -181,28 +171,26 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	if read.architects, err = a.store.ArchitectEntries(ctx, tx, weighed); err != nil {
 		return slotReading{}, fmt.Errorf("read the architect entries of %d slot holders: %w", len(weighed), err)
 	}
-	var open []record.Run
-	if architectOf == "" {
-		if open, err = a.store.OpenRuns(ctx, tx, weighed); err != nil {
-			return slotReading{}, fmt.Errorf("read the open runs of %d slot holders: %w", len(weighed), err)
-		}
+	open, err := a.store.OpenRuns(ctx, tx, weighed)
+	if err != nil {
+		return slotReading{}, fmt.Errorf("read the open runs of %d slot holders: %w", len(weighed), err)
 	}
 	var keys []record.RoleRunKey
-	hold := func(held phaseWorker, admittedAt time.Time) {
-		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
+	hold := func(held phaseWorker) {
+		read.holders = append(read.holders, held)
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
-		if !c.architectOnly && architectOf == "" {
+		if !c.architectOnly {
 			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok &&
 				record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
-					hold(worker, c.admittedAt)
+					hold(worker)
 				}
 			}
 		}
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
-			hold(architect, c.admittedAt)
+			hold(architect)
 		}
 	}
 	if len(keys) == 0 {
@@ -217,7 +205,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]owedEntryRole, error) {
 	var candidates []workflowcore.StepEntryCandidate
 	for i := range read.holders {
-		held := &read.holders[i].phaseWorker
+		held := &read.holders[i]
 		claimRun := read.runs[held.token]
 		if held.role == claim.RoleArchitect || !agentMissing(claimRun.Claim) || !held.currentEntry(claimRun.Claim) {
 			continue
@@ -301,8 +289,7 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 	entry := held.run.Entry.Entry
 	given := workflow.GivenEntry(run, held.role)
 	c := run.Claim
-	if given > entry || c != nil && c.Tree == held.root.Key && given == entry &&
-		!supervise.IsGone(c.State) && c.State != supervise.StateQueued {
+	if given > entry {
 		return true
 	}
 	task, branch := held.run.Ref.Task().String(), held.run.Branch
@@ -322,8 +309,8 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 	for _, queued := range run.Queued {
 		q := queued.Request
 		if workflow.StartActs(queued, stop, held.deliveryPhase) && q.Role == held.role && q.Tree == held.root.Key &&
-			q.Generation == generation && q.Entry == entry && q.Task != "" && matchesWork(q.PlanTask, q.Branch) && (queued.Running ||
-			(given < entry || q.ResendEntry) && (c == nil || c.State != supervise.StateFailed || !q.RuleResume)) {
+			q.Generation == generation && q.Entry == entry && q.Task != "" && matchesWork(q.PlanTask, q.Branch) &&
+			(queued.Running || given < entry || q.ResendEntry) {
 			return true
 		}
 	}
@@ -333,16 +320,7 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 func (a *Admission) architectReached(ctx context.Context, tx pgx.Tx, root record.Issue, entry record.PhaseEntry,
 	run record.RoleRun,
 ) (bool, error) {
-	if _, pending := workflow.ArchitectStartPending(root, entry.Entry, run); pending {
-		return false, nil
-	}
-	return a.architectServed(ctx, tx, root, entry, run)
-}
-
-func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.Issue, entry record.PhaseEntry,
-	run record.RoleRun,
-) (bool, error) {
-	if !workflow.ArchitectHearsSlotted(root) {
+	if _, pending := workflow.ArchitectStartPending(root, entry.Entry, run); pending || !workflow.ArchitectHearsSlotted(root) {
 		return false, nil
 	}
 	reached, err := workflow.ArchitectAtWork(ctx, tx, a.store, root, entry, run)

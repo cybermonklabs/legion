@@ -57,13 +57,6 @@ func (e *Engine) phaseFinished(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return PhaseFinished(ctx, e.store, e.cfg.RepositoryRenames, tx, issue)
 }
 
-func PastBound(at time.Time, bound time.Duration, now time.Time) bool {
-	if at.IsZero() || bound <= 0 {
-		return false
-	}
-	return at.Add(bound).Before(now)
-}
-
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false

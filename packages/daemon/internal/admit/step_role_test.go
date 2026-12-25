@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -55,16 +54,6 @@ func standInFinishingTree(t *testing.T, pool *pgxpool.Pool, key string, held boo
 		member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Step}
 	}
 	putIssue(t, pool, member)
-}
-
-func standing(issue record.Issue, atChecker bool) record.Issue {
-	copy := record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}
-	if atChecker {
-		issue.Running = record.RunningOf(copy, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(checker), At: 2}})
-		return issue
-	}
-	issue.Running = record.RunningOf(copy, false, nil)
-	return issue
 }
 
 func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {

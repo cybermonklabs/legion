@@ -1,7 +1,6 @@
 package record
 
 import (
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,10 +14,6 @@ type TreeClaim struct {
 	StepAt        time.Time
 	TurnStartedAt time.Time
 }
-
-var restingStates = []supervise.ClaimState{supervise.StateIdle, supervise.StateQueued, supervise.StateFailed}
-
-func (c TreeClaim) AtWork() bool { return !slices.Contains(restingStates, c.State) }
 
 func TreeClaimsOf(claims []supervise.Claim) []TreeClaim {
 	read := make([]TreeClaim, 0, len(claims))
@@ -37,7 +32,6 @@ func TreeClaimsOf(claims []supervise.Claim) []TreeClaim {
 type TreeQuiet struct {
 	MovedAt time.Time
 	Quiet   time.Duration
-	AtWork  bool
 }
 
 func TreeMember(issue Issue) bool {
@@ -70,7 +64,6 @@ func QuietTrees(issues []Issue, claims []TreeClaim, now time.Time) map[string]Tr
 		if held.TurnStartedAt.After(measure.MovedAt) {
 			measure.MovedAt = held.TurnStartedAt
 		}
-		measure.AtWork = measure.AtWork || held.AtWork()
 		trees[tree] = measure
 	}
 	for tree, measure := range trees {

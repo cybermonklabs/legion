@@ -97,29 +97,24 @@ type QueuedSupervise struct {
 }
 
 type RoleClaim struct {
-	State                   supervise.ClaimState
-	Launch                  uint64
-	Tree                    string
-	Session                 string
-	CompletedPhase          supervise.PhaseCompletion
-	WorkRevision            supervise.WorkRevision
-	LastStartRow            int64
-	UpdateRound             string
-	Step                    supervise.StepRecord
-	ActivityAt              time.Time
-	ActivityBackground      bool
-	ActivityBackgroundSince time.Time
-	ActivityNextReminderAt  time.Time
-	Role                    claim.Role
-	GivenEntry              int64
-	RoleEntries             supervise.RoleEntries
-	LastReady               time.Time
-	Handshake               supervise.EntryHandshake
-	ServingRetroRun         supervise.RetroRun
-	ServingCheckLook        supervise.CheckLook
-	Pending                 *supervise.Delivery
-	ProjectReleaseStopped   bool
-	PendingHasText          bool
+	State                 supervise.ClaimState
+	Launch                uint64
+	Tree                  string
+	Session               string
+	CompletedPhase        supervise.PhaseCompletion
+	WorkRevision          supervise.WorkRevision
+	LastStartRow          int64
+	UpdateRound           string
+	Role                  claim.Role
+	GivenEntry            int64
+	RoleEntries           supervise.RoleEntries
+	LastReady             time.Time
+	Handshake             supervise.EntryHandshake
+	ServingRetroRun       supervise.RetroRun
+	ServingCheckLook      supervise.CheckLook
+	Pending               *supervise.Delivery
+	ProjectReleaseStopped bool
+	PendingHasText        bool
 }
 
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
