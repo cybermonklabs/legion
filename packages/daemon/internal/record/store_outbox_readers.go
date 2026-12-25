@@ -369,14 +369,8 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 			return ""
 		}
 		return payload.(CapPrompt).Claim
-	default:
-		return ""
 	}
-	token, err := claim.NewToken(project, row.Issue, claim.Role(role))
-	if err != nil {
-		return ""
-	}
-	return token
+	return ""
 }
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
