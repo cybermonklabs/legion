@@ -351,10 +351,10 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
 skips no followed-topic message; the hold ends within two heartbeats, or when the session is
 gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
-session has no known-session record while its subject holds unread messages: those messages wait
+session has no known-session record while its own subjects hold unread messages: those messages wait
 until the handover record ends after the stream's retention or the replaced session registers
 again as the successor's principal, and the successor was told once),
-`<N>-kept-copy-unaccounted` (a role message too large to store that the listener ended with no
+`<N>-kept-copy-unaccounted` (a role message, or a hand-over's direct message, too large to store that the listener ended with no
 dead letter to its sender and no expiry notice to Dispatch, so nobody is told: the ERROR
 `listener ended a kept role message it cannot forward` with `reason` `too_large` or
 `origin_too_large`, whose `kind` is `no_sender`, `dispatch_no_notice`, `end_unsent` or

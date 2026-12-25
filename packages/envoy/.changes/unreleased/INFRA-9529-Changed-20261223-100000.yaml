@@ -12,8 +12,8 @@ body: |-
   `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session forms,
   and the subject the message was stored on for every other frame. The relay writes
   `Envoy-Scope-Subject` itself, for a copy on a per-session form and for a hand-over or drained copy
-  whose trusted origin is a previous session's project agent subject, and drops any value a stored
-  message brings; an edge relay socket judges the frame's projects and repository by that scope and
+  whose trusted origin is a per-session form or a project or no-project agent subject, and drops any
+  value a stored message brings; an edge relay socket judges the frame's projects and repository by that scope and
   strips the header before the host, refusing one the relay would not write (`scope_subject`).
   A copy that does not fit the server's max payload with the headers the listener writes on it ends
   in one place, on every copy path: a session sender gets a dead letter whose reason is

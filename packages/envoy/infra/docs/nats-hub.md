@@ -2284,7 +2284,7 @@ deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `envoy_listener_handovers_pending_total` counts the handover passes that copied nothing because the
-replaced session has no known-session record while its subject holds unread messages, or while the
+replaced session has no known-session record while its own subjects hold unread messages, or while the
 check for them did not finish in time: those messages wait until the handover record ends after the
 stream's retention or the replaced session registers again as the successor's principal, the
 successor was told once, and each five-minute pass counts it again; a subject too long to read in

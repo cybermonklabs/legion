@@ -111,15 +111,16 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A dead letter or notice whose publish meets a timeout is tried again: the walk and the passes return the failure, so their next walk or pass ends the copy again, and the role lane tries again within `laneEndBound`, which leaves room for a second attempt, and then logs the unaccounted ERROR line with `kind="end_unsent"`.
   A lane that stops gives that retry one second more (`laneEndStopBound`), inside the time the stop waits for the lane's forwards, so the line and its count are written before the listener exits.
   A refusal for good is final.
-  A late frame's takeover copy (`lateFrameWithdrawn`) or a withdrawn frame's replay (`forwardPastLateFrame`) that is too large to store ends with no dead letter, since its current copy carries the same message: once that copy is forwarded or ends itself, the listener logs the frame at WARN and counts it on `envoy_role_kept_copy_superseded_total` by the same two reasons (`supersededCopies`).
+  A late frame's takeover copy (`lateFrameWithdrawn`) or a withdrawn frame's replay (`forwardPastLateFrame`) that is too large to store ends with no dead letter where a withdrawal mark holds the frame's taken id, since the retry or the walk that goes past it carries the same message in its current copy: once that copy is forwarded, kept, handed to a Legion daemon or ends itself, the listener logs the frame at WARN and counts it on `envoy_role_kept_copy_superseded_total` by the same two reasons (`supersededCopies`).
   What a role frame's taken id holds decides its fate where that copy is too large: each reader stores a small mark there in the copy's place (`markTooLargeFrame`), and the stream takes the first.
   The relay and the takeover pass store an ended mark, a withdrawal mark whose payload is `ended`, and then send the letter; one that meets an ended mark sends the letter again, which the stream keeps once.
   One that meets a withdrawal mark or a copy sends none, since the message goes on by the current copy or by the kept lane.
   The publish route's retry and the kept walk store a withdrawal mark and go on past the frame; one that meets an ended mark or a copy forwards nothing past it.
+  For a frame of another role, which a reused key names, they store an ended mark, send no letter and forward nothing past it.
   An earlier release's walk skips an ended mark as a withdrawal mark, whose key and message id it has.
   Where the kept walk's current copy is too large as well, that copy's own end, not the frame's, tells the sender.
   The relay acknowledges a frame whose role copy ended as it does once a copy stores.
-  The publish route and the send route answer a role message whose forward or keep is past the max with `413` before anything is kept, and the answer names the origin header only where the message fits every bound without it, a forward's relay frame included.
+  The publish route and the send route answer a role message whose forward or keep is past the max with `413` before anything is kept, and the answer names the origin header only where the message fits every bound without it, a forward's relay frame included; a forward refused past a late frame is answered `503 maybe_stored`, since the holder may have that frame.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
@@ -815,7 +816,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
 | `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
 | `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
-| `dead_letter` | A role copy that ended with a dead letter to its sender (`keptCopyDeadLetterEnd`) |
+| `dead_letter` | A role copy, or a hand-over's copy of a direct message, that ended with a dead letter to its sender (`keptCopyDeadLetterEnd`) |
 | `gap` | A notice to a session that messages may be missing ("Gap notices", below) |
 
 A frame sent with no receipt stays `sent`, and a message to a session that never answers counts in `expired` when it expires and in no delivered count.
@@ -1535,10 +1536,9 @@ forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
 stream answers as a duplicate is read back at the sequence it names, and an ended mark there is no
-withdrawal, since the frame's sender gets a dead letter. When the mark landed first,
-no copy of the frame can store, and the send is answered `504 delivery_failed` with an error that
-wraps `roles.ErrForwardStoredTooLate`; the sender's retry resolves the holder again and is the
-message's delivery. When a copy landed first, the mark comes back a duplicate, the copy is
+withdrawal, since the frame's sender gets a dead letter. When the mark landed first, no copy of the
+frame can store, and the send forwards the frame past the withdrawal to the holder it resolves then
+and answers that forward (`pastWithdrawn`). When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
 the claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy
@@ -1580,17 +1580,20 @@ for a different message. A frame for another role that was not withdrawn still g
 answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
 sender or a notice to Dispatch, as applicable, counts one failed delivery and logs the end with its
 reason (`listener ended a kept role message it cannot forward`), at ERROR for a copy that names no
-sender session and is not Dispatch's and at WARN for any other. The drain continues with the next
+sender session and is not Dispatch's, or whose dead letter or notice is refused for good, and at WARN
+for any other. The drain continues with the next
 copy. The drain meets a frame under its own forward's id the same way (`forwardPastLateFrame`).
 Where that frame's takeover copy is past the max payload, the drain stores the withdrawal mark, or
 meets one, and forwards its own copy past the frame under `<forward id>:past-withdrawn:<sequence>`,
 and goes on to the next copy; a holder that also reads the frame can then have the message twice, and
 a dead letter for that copy says that a holder may have it. Where it meets an ended mark, the frame's
-own reader sends its sender the dead letter, and the drain forwards nothing past it. Each frame the
+own reader sends its sender the dead letter, and the drain forwards nothing past it. For a too-large
+frame of another role it stores an ended mark and forwards nothing, as the route does. Each frame the
 route or the drain goes past because its takeover copy is too large, and each withdrawn frame whose
 replay the drain finds too large, ends with no dead letter and counts on
-`envoy_role_kept_copy_superseded_total` ("A copy too large to store" under "Runtime shape"). Only the drain's own forward past the max
-payload ends the kept copy, as `too_large` or `origin_too_large`.
+`envoy_role_kept_copy_superseded_total` once the current copy settles ("A copy too large to store"
+under "Runtime shape"); the route counts none where its own forward past the frame is refused or its
+window ends. Only the drain's own forward past the max payload ends the kept copy, as `too_large` or `origin_too_large`.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
@@ -1776,13 +1779,15 @@ keep time. Dispatch answers for a copy that names a Dispatch post or a keep time
 the same with no sender session, and not one Dispatch answers for, such as one published straight
 onto the role lane, one the compatibility setting kept, or one kept for a live holder that then did
 not take it, ends telling no one. At the end of its hour, on a delivery-mode refusal, at a terminal key
-conflict, or when it is too large to store, the walk logs an ERROR and increments `envoy_role_kept_expired_unaccounted_total`,
-by `reason` (`expired`, `delivery_mode`, `key_conflict`, `too_large`, and `origin_too_large` where only its
-`Envoy-Origin-Subject` header takes the copy past the max payload) and `kind`
-(`no_sender`; `dispatch_no_notice` for a copy Dispatch answers for that no kept lane holds; `end_unsent`
-for a role-lane copy too large to store whose dead letter was not confirmed within `laneEndBound`, or
-within `laneEndStopBound` of the lane's stop; `letter_refused` for a copy too large to store whose dead
-letter or notice was refused for good).
+conflict, or when it is too large to store, the walk logs an ERROR and increments
+`envoy_role_kept_expired_unaccounted_total` by `reason` (`expired`, `delivery_mode`, `key_conflict`,
+`too_large`, and `origin_too_large` where only its `Envoy-Origin-Subject` header takes the copy past the
+max payload) and under the `kind` `no_sender`. It counts a copy at a terminal key conflict or too large to
+store whose dead letter or notice was refused for good under `letter_refused`; an expired copy, or one
+refused for its delivery mode, whose letter or notice is refused counts only as `refused` on the
+counters below. Other paths give the other kinds: `dispatch_no_notice` for a copy Dispatch answers for
+that no kept lane holds, and `end_unsent` for a role-lane copy too large to store whose dead letter was
+not confirmed within `laneEndBound`, or within `laneEndStopBound` of the lane's stop.
 Only the hour-end drop also increments `envoy_role_kept_expired_total`. The ERROR names
 `forward_unconfirmed` if a forward may have reached the holder. The walk also sends a copy's sender session a
 dead letter for a copy inside its hour whose live holder does not take the copy's delivery mode,
@@ -2003,7 +2008,8 @@ the pass copies nothing, since that holder receives its role messages from its o
 copy would come back to the subject it was taken from as a new frame. The first such pass of a
 record that had moved sets it back to reading that holder's floor anew, so the messages the holder
 reads while it holds the role are not copied when it loses the role again. Otherwise the pass reads
-the previous holder's subject
+the previous holder's own subjects, its agent subject in each form and its four per-session forms
+(`bus.SessionOwnSubjects`), in stream order
 from the acknowledgement floor of its session consumer on (or the floor the listener recorded when
 it deleted that consumer, or, with neither, from three hours before the claim, on the sweep's next
 pass), and copies each role message of that role stored after the claim, or before it within the
@@ -2055,7 +2061,7 @@ two hundred messages and writes the record again with the sequence it reached. T
 handover runs passes before it walks the lane, and the sweep runs passes of every record that is
 not finished every five minutes, so a listener that stopped at any step delays a message and loses
 none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
-if the previous holder's subject is not empty, the newest stored message's sequence. If no
+if the previous holder's own subjects are not empty, the newest stored message's sequence. If no
 messages remain at or after the record's saved sequence, the pass marks it finished without
 reading the claim. Otherwise it checks the claim and reads through that bound, without asking
 for a message after it. The role forward fence ensures forwards that resolved the previous
@@ -2122,10 +2128,11 @@ from the session bucket's leader (`sessionLiveNow`), and both registrations from
 bucket's leader (`handoverStands`), each copy held to the principal the pass started under. So a
 registration that lands while a pass runs, through any listener, ends it before its next copy.
 
-Third, they copy more of the replaced session's subject: a role message of any role goes to that
+Third, they copy more of the replaced session's own subjects: a role message of any role goes to that
 role's kept lane, whose walk hands it to the role's next live holder within the hour (the
 claimant, for each role it claims), and a message whose topic is the replaced session's own agent
-subject, in either form - a direct message to it, or a dead letter - goes to the claimant's own
+subject, in either form - a direct message to it, or a dead letter - or that is stored on one of that
+session's four per-session forms, whatever its topic, goes to the claimant's own
 agent subject, with the claimant's subject as its topic, the message's event id and sender, and a
 dedupe key in the minted form, under the message id
 `notifications.agent.<claimant>:handover:<event id>`, so the stream keeps one copy of a message
@@ -2136,7 +2143,7 @@ copy keeps it. A direct message has no hour: it is copied however long before th
 stored, from the replaced session's floor on.
 
 Fourth, with no floor known, a pass starts at the first message the stream holds on the replaced
-session's subject, not three hours (`maxRoleKeepWindow`) before the claim as a takeover record's does, so a direct message
+session's own subjects, not three hours (`maxRoleKeepWindow`) before the claim as a takeover record's does, so a direct message
 stored earlier and never read is handed over too, along with what the session read in the
 stream's retention.
 
@@ -2145,10 +2152,10 @@ one-hour keep window: nothing fences a direct send to a session as the role lane
 forward, and a sender can write to the replaced session long after the claim (a person who answers
 a Dispatch ask the session made, a peer that knows its id). Each message sent to the replaced
 session within that time is handed over; one sent after the record finished stays on the replaced
-session's own subject for the stream's retention, as every message to a session that is not live
+session's own subjects for the stream's retention, as every message to a session that is not live
 did before handovers. While it lives, each sweep's pass of the record on each listener that runs
 passes reads the role's claim, the replaced session's state, both principals and the replaced
-session's subject, and writes the record again every 15 minutes.
+session's own subjects, and writes the record again every 15 minutes.
 
 Delivery is at least once, as for a takeover: a message the replaced session acknowledged out of
 order above its floor reaches the claimant too. A handover record's stored body names no role and
@@ -2278,9 +2285,10 @@ role message to the role's kept lane` with the session, the role, the holder and
 frame under such a claim that the listener's wire rules or the envelope's own refuse is copied the
 same way, with the values the copy keeps as above, and the walk forwards it. A frame whose role
 no read can tell (not a JSON object, or a topic or `role` that is not a string and names no role)
-is sent to the session whose subject holds it, as a frame that is no role message is. So the relay
-ends no message: every role message it tells is copied or delivered. A claim read or a copy that
-failed gives the frame back with a delay, neither delivered nor acknowledged. A frame that is no
+is sent to the session whose subject holds it, as a frame that is no role message is. So every
+role message the relay tells is copied or delivered, apart from one whose copy is too large to store,
+which it ends ("A copy too large to store" under "Runtime shape"). A claim read or a copy that
+failed for any cause but its size gives the frame back with a delay, neither delivered nor acknowledged. A frame that is no
 role message costs the read of its topic and role and nothing
 else. A forward to a holder from the role lane, the publish route or Dispatch's outbox whose
 resolution is 55 minutes old when its publish starts (`roles.ForwardFenceAge`, the keep window

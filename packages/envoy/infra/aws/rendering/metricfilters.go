@@ -178,7 +178,7 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
 			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
-			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
+			"record while its own subjects hold unread messages. Nothing verifies that both sessions are one " +
 			"principal, so the messages wait until the handover record ends or the replaced session " +
 			"registers again as the successor's principal; the successor was told once. Each five-minute " +
 			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
@@ -193,7 +193,7 @@ var ListenerLogSignals = []LogSignal{
 		filters: []struct{ name, pattern string }{
 			{"kept-copy-unaccounted-filter", untoldSizeEndPattern()},
 		},
-		description: "An Envoy listener ended a role message too large to store (ERROR `listener ended a kept role " +
+		description: "An Envoy listener ended a role or handed-over message too large to store (ERROR `listener ended a kept role " +
 			"message it cannot forward`, reason `too_large`, or `origin_too_large` when only its " +
 			"`Envoy-Origin-Subject` header takes it past the max payload) and no dead letter or Dispatch expiry " +
 			"notice accounts for it: the message is lost and nobody is told, unless the line names " +

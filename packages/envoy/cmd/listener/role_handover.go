@@ -30,7 +30,7 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 const handoverPendingMetric = "envoy_listener_handovers_pending_total"
 
 func newHandoversPending(met *metrics.Registry) *metrics.Counter {
-	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
+	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while one of its own subjects holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
 	counter.Declare()
 	return counter
 }

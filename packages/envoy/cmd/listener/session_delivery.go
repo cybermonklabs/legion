@@ -676,7 +676,7 @@ func versionPart(version string, i int) (int, bool) {
 // naming another identity, starts at the resume record's floor plus one when the record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
-// the stream holds on the session's own agent subject, or at the stream's end if it holds none
+// the stream holds on one of the session's own subjects, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence

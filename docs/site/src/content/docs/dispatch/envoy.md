@@ -772,8 +772,9 @@ only what that process received. To check one message:
 
 Every message a session gets comes from a durable consumer the listener keeps for it on the
 stream: one per Oh My Pi session (`@sjawhar/pi-envoy`) and per Claude Code session
-(`claude-envoy`), filtered on the session's inbox and on each topic it follows
-that the stream keeps. The listener that owns the session sends it those messages in the order
+(`claude-envoy`), filtered on the session's inbox, on the four subjects that name that one session
+(Dispatch's, the merge state's, the broker's wake and the notice), and on each topic it follows that
+the stream keeps. The listener that owns the session sends it those messages in the order
 they were published, on `notifications.envoy.deliver.<session_id>`, a subject the stream does not
 keep, and marks each one delivered only when the session answers that it has it. No session takes
 its messages from a NATS subscription of its own, so a message published while the session was not
@@ -800,11 +801,12 @@ own topic, under the same headers and reply subject, whose summary begins
 `a message too large to deliver:` and whose payload names the message's stream sequence, its size,
 its delivery's size and the limit, and its event id, topic, source, sender session, summary and
 GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
-and one that is empty or longer gives way to the subject the message was stored on. The event id,
+and one that is empty or longer gives way to the subject the message was stored on, or to the
+session's inbox for a message stored on one of the four subjects that name the session. The event id,
 source, sender session and summary are each cut to one line of 160 characters. A repository
 longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
 whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
-and the subject the message was stored on as its topic. The payload's `cut` names each text the
+and that same subject as its topic. The payload's `cut` names each text the
 notice does not carry as the message held it. The session answers the notice as it would the
 message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
 the notice again. The listener marks nothing delivered on its own, and logs one warning for each
