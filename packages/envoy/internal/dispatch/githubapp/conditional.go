@@ -9,6 +9,7 @@ import (
 	"math/bits"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -73,7 +74,7 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	switch {
 	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
 		call.answer, call.replayed = nil, true
-		replayed := reads.replay(request, response, held)
+		replayed := reads.replay(key, request, response, held)
 		c.readRESTAnswer(request, replayed, call)
 		return replayed, nil
 	case response.StatusCode != http.StatusOK:
@@ -91,25 +92,51 @@ func conditionalEntrySize(key string, value []byte) int64 {
 }
 
 func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
+	r.mu.Lock()
 	value, held := r.kept.Get(key)
 	if !held {
+		r.mu.Unlock()
 		return keptAnswer{}, false
 	}
 	answer, decoded := decodeAnswer(value)
 	if !decoded {
-		r.drop(key)
+		r.kept.Delete(key)
+	}
+	r.mu.Unlock()
+	if !decoded {
+		r.note(false)
 	}
 	return answer, decoded
 }
 
-func (r *ConditionalReads) replay(request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {
+func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {
 	_, _ = io.Copy(io.Discard, notModified.Body)
 	_ = notModified.Body.Close()
+	etag := notModified.Header.Get("ETag")
+	persist := etagMatchesHeld(held.etag, etag)
+	changed := false
 	for name, values := range notModified.Header {
 		if name == "Content-Length" || held.uncompressed && (name == "Content-Encoding" || name == "Content-Range") {
 			continue
 		}
-		held.header[name] = values
+		if previous, exists := held.header[name]; !exists || !slices.Equal(previous, values) {
+			held.header[name] = values
+			changed = true
+		}
+	}
+	if persist {
+		changed = changed || held.etag != etag
+		held.etag = etag
+	}
+	if persist && changed {
+		value := encodeAnswer(held)
+		size := conditionalEntrySize(key, value)
+		r.mu.Lock()
+		if current, exists := r.kept.Get(key); exists && len(current) > 0 && &current[0] == &held.encoded[0] {
+			r.kept.Replace(key, value, size)
+		}
+		r.mu.Unlock()
+		held.body = value[len(value)-len(held.body):]
 	}
 	body := held.body
 	r.note(true)
@@ -125,6 +152,17 @@ func (r *ConditionalReads) replay(request *http.Request, notModified *http.Respo
 		Request:       request,
 		Uncompressed:  held.uncompressed,
 	}
+}
+
+func etagMatchesHeld(held, incoming string) bool {
+	if held == "" || incoming == "" {
+		return false
+	}
+	if opaque, weak := strings.CutPrefix(incoming, "W/"); weak {
+		heldOpaque, _ := strings.CutPrefix(held, "W/")
+		return opaque != "" && opaque == heldOpaque
+	}
+	return incoming == held
 }
 
 func (r *ConditionalReads) keep(key string, response *http.Response) *http.Response {
@@ -156,12 +194,16 @@ func (r *ConditionalReads) keep(key string, response *http.Response) *http.Respo
 
 func (r *ConditionalReads) store(key string, answer keptAnswer) []byte {
 	value := encodeAnswer(answer)
+	r.mu.Lock()
 	r.kept.Replace(key, value, conditionalEntrySize(key, value))
+	r.mu.Unlock()
 	return value[len(value)-len(answer.body):]
 }
 
 func (r *ConditionalReads) drop(key string) {
+	r.mu.Lock()
 	r.kept.Delete(key)
+	r.mu.Unlock()
 	r.note(false)
 }
 
@@ -193,6 +235,7 @@ func (r failedRead) Read([]byte) (int, error) {
 type keptAnswer struct {
 	etag         string
 	header       http.Header
+	encoded      []byte
 	body         []byte
 	uncompressed bool
 }
@@ -253,7 +296,7 @@ func decodeAnswer(value []byte) (keptAnswer, bool) {
 		}
 		header[name] = values
 	}
-	return keptAnswer{etag: etag, header: header, body: rest, uncompressed: uncompressed}, true
+	return keptAnswer{etag: etag, header: header, encoded: value, body: rest, uncompressed: uncompressed}, true
 }
 
 func appendString(b []byte, s string) []byte {

@@ -280,7 +280,7 @@ func TestANotModifiedCountsNoCallAndIsObserved(t *testing.T) {
 	counter := githubrate.NewCounter()
 	client, github := newETagGitHub(t, WithRateCounter(counter))
 	github.mu.Lock()
-	github.remaining = 4999
+	github.remaining = 2
 	github.mu.Unlock()
 	token, err := client.Token(t.Context(), 1)
 	if err != nil {
@@ -301,22 +301,267 @@ func TestANotModifiedCountsNoCallAndIsObserved(t *testing.T) {
 	}
 	body, header, counted := read(1)
 	again, againHeader, recounted := read(2)
+	third, thirdHeader, thirdCounted := read(3)
 	ok, notModified := answers(github.requests())
-	t.Logf("GitHub's answers to two reads: %d 200, %d 304; core calls counted after each: %v, %v; observed %v", ok, notModified, counted, recounted, observed)
-	if ok != 1 || notModified != 1 {
-		t.Fatalf("GitHub answered the two reads %d times 200 and %d times 304, want once each", ok, notModified)
+	t.Logf("GitHub's answers to three reads: %d 200, %d 304; core calls counted after each: %v, %v, %v; observed %v", ok, notModified, counted, recounted, thirdCounted, observed)
+	if ok != 1 || notModified != 2 {
+		t.Fatalf("GitHub answered the three reads %d times 200 and %d times 304, want one 200 and two 304s", ok, notModified)
 	}
-	if want := map[string]int{"conditional": 1}; !maps.Equal(counted, want) || !maps.Equal(recounted, want) {
-		t.Fatalf("the rate counter counted %v core calls after the 200 and %v after the 304, want %v both times", counted, recounted, want)
+	if want := map[string]int{"conditional": 1}; !maps.Equal(counted, want) || !maps.Equal(recounted, want) || !maps.Equal(thirdCounted, want) {
+		t.Fatalf("the rate counter counted %v, %v and %v core calls, want %v after every read", counted, recounted, thirdCounted, want)
 	}
-	if !slices.Equal(observed, []int{http.StatusOK, http.StatusNotModified}) {
-		t.Fatalf("the request observer recorded %v, want the 200 and the 304", observed)
+	if !slices.Equal(observed, []int{http.StatusOK, http.StatusNotModified, http.StatusNotModified}) {
+		t.Fatalf("the request observer recorded %v, want the 200 and both 304s", observed)
 	}
-	if string(again) != string(body) {
-		t.Fatalf("the read GitHub answered 304 gave %q, want the kept body %q", again, body)
+	if string(again) != string(body) || string(third) != string(body) {
+		t.Fatalf("the reads GitHub answered 304 gave %q and %q, want the kept body %q", again, third, body)
 	}
-	if first, second := header.Get("X-RateLimit-Remaining"), againHeader.Get("X-RateLimit-Remaining"); first != "4999" || second != "4998" {
-		t.Fatalf("the reads gave X-RateLimit-Remaining %q and %q, want the 200's 4999 and the 304's 4998", first, second)
+	remaining := []string{header.Get("X-RateLimit-Remaining"), againHeader.Get("X-RateLimit-Remaining"), thirdHeader.Get("X-RateLimit-Remaining")}
+	if want := []string{"2", "1", "1"}; !slices.Equal(remaining, want) {
+		t.Fatalf("the reads gave X-RateLimit-Remaining %q, want %q: the third response omits the field and must retain the second's update", remaining, want)
+	}
+}
+
+func TestANotModifiedPersistsTheUpdatedWeakETag(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/pulls/7"
+	const body = `{"version":1}`
+	var mu sync.Mutex
+	var sent []string
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sent = append(sent, r.Header.Get("If-None-Match"))
+		number := len(sent)
+		mu.Unlock()
+		switch number {
+		case 1:
+			w.Header().Set("ETag", `"r1"`)
+			_, _ = fmt.Fprint(w, body)
+		case 2:
+			w.Header().Set("ETag", `W/"r1"`)
+			w.WriteHeader(http.StatusNotModified)
+		case 3:
+			w.WriteHeader(http.StatusNotModified)
+		default:
+			t.Errorf("unexpected request %d", number)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	const token = "ghs_conditional"
+	client.RegisterInstallationToken(token, 1, time.Now().Add(time.Hour))
+	for i, wantETag := range []string{`"r1"`, `W/"r1"`, `W/"r1"`} {
+		got, status, header, err := client.Read(t.Context(), token, path)
+		if err != nil || status != http.StatusOK || string(got) != body {
+			t.Fatalf("read %d: status %d, body %q, %v; want 200 and %s", i+1, status, got, err, body)
+		}
+		if got := header.Get("ETag"); got != wantETag {
+			t.Errorf("read %d returned ETag %q, want %q", i+1, got, wantETag)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"", `"r1"`, `W/"r1"`}; !slices.Equal(sent, want) {
+		t.Fatalf("the three reads sent If-None-Match %q, want %q", sent, want)
+	}
+}
+
+func TestANotModifiedWithoutAMatchingETagLeavesTheCacheUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, held, etag string
+	}{
+		{name: "different strong ETag", held: `"r1"`, etag: `"r2"`},
+		{name: "different weak ETag", held: `"r1"`, etag: `W/"r2"`},
+		{name: "no ETag", held: `"r1"`},
+		{name: "strong ETag after weak", held: `W/"r1"`, etag: `"r1"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const path = "/repos/acme/widgets/pulls/7"
+			const body = `{"version":1}`
+			var mu sync.Mutex
+			var sent []string
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				sent = append(sent, r.Header.Get("If-None-Match"))
+				number := len(sent)
+				mu.Unlock()
+				switch number {
+				case 1:
+					w.Header().Set("ETag", row.held)
+					w.Header().Set("X-Metadata", "initial")
+					_, _ = fmt.Fprint(w, body)
+				case 2:
+					if row.etag != "" {
+						w.Header().Set("ETag", row.etag)
+					}
+					w.Header().Set("X-Metadata", "unmatched")
+					w.WriteHeader(http.StatusNotModified)
+				case 3:
+					w.Header().Set("ETag", row.held)
+					w.WriteHeader(http.StatusNotModified)
+				default:
+					t.Errorf("unexpected request %d", number)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			const token = "ghs_conditional"
+			client.RegisterInstallationToken(token, 1, time.Now().Add(time.Hour))
+			for i, wantMetadata := range []string{"initial", "unmatched", "initial"} {
+				got, status, header, err := client.Read(t.Context(), token, path)
+				if err != nil || status != http.StatusOK || string(got) != body {
+					t.Fatalf("read %d: status %d, body %q, %v; want 200 and %s", i+1, status, got, err, body)
+				}
+				if got := header.Get("X-Metadata"); got != wantMetadata {
+					t.Errorf("read %d returned X-Metadata %q, want %q", i+1, got, wantMetadata)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"", row.held, row.held}; !slices.Equal(sent, want) {
+				t.Fatalf("the reads sent If-None-Match %q, want %q: an unmatched 304 must leave the cached validator unchanged", sent, want)
+			}
+		})
+	}
+}
+
+func TestALateNotModifiedDoesNotReplaceANewerCacheState(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, change, etag, metadata, wantValidator string
+		version                                     int
+	}{
+		{name: "newer 200", change: "replace", etag: `"r2"`, metadata: "newer", wantValidator: `"r2"`, version: 2},
+		{name: "newer 200 with the same ETag", change: "replace", etag: `"r1"`, metadata: "newer", wantValidator: `"r1"`, version: 1},
+		{name: "evicted entry", change: "evict", etag: `"r1"`, metadata: "fresh", version: 1},
+		{name: "dropped entry", change: "drop", metadata: "uncached", version: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const path = "/repos/acme/widgets/pulls/7"
+			const other = "/repos/acme/widgets/pulls/8"
+			const bound = 8192
+			firstBody := `{"version":1}` + strings.Repeat(" ", 4096)
+			currentBody := fmt.Sprintf(`{"version":%d}`, row.version) + strings.Repeat(" ", 4096)
+			started, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var mu sync.Mutex
+			var sent []string
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == other {
+					w.Header().Set("ETag", `"other"`)
+					_, _ = fmt.Fprint(w, firstBody)
+					return
+				}
+				if r.URL.Path != path {
+					http.NotFound(w, r)
+					return
+				}
+				mu.Lock()
+				sent = append(sent, r.Header.Get("If-None-Match"))
+				number := len(sent)
+				mu.Unlock()
+				switch number {
+				case 1:
+					w.Header().Set("ETag", `"r1"`)
+					w.Header().Set("X-Metadata", "initial")
+					_, _ = fmt.Fprint(w, firstBody)
+				case 2:
+					close(started)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					w.Header().Set("ETag", `W/"r1"`)
+					w.Header().Set("X-Metadata", "late")
+					w.WriteHeader(http.StatusNotModified)
+				default:
+					if row.etag != "" {
+						w.Header().Set("ETag", row.etag)
+					}
+					validator := r.Header.Get("If-None-Match")
+					intervening := number == 3 && row.change != "evict"
+					if !intervening && row.etag != "" && (validator == row.etag || validator == "W/"+row.etag) {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("X-Metadata", row.metadata)
+					_, _ = fmt.Fprint(w, currentBody)
+				}
+			})
+			reads := newConditionalReads(bound)
+			client.conditional = reads
+			const token = "ghs_conditional"
+			client.RegisterInstallationToken(token, 1, time.Now().Add(time.Hour))
+			read := func(target, wantBody string) http.Header {
+				t.Helper()
+				body, status, header, err := client.Read(t.Context(), token, target)
+				if err != nil || status != http.StatusOK || string(body) != wantBody {
+					t.Fatalf("read %s: status %d, body %q, %v; want 200 and %q", target, status, body, err, wantBody)
+				}
+				return header
+			}
+			read(path, firstBody)
+			if held := reads.kept.Held(); held == 0 || held > bound {
+				t.Fatalf("the first response holds %d bytes, want between 1 and %d", held, bound)
+			}
+			type result struct {
+				body   []byte
+				status int
+				header http.Header
+				err    error
+			}
+			done := make(chan result, 1)
+			go func() {
+				body, status, header, err := client.Read(t.Context(), token, path)
+				done <- result{body: body, status: status, header: header, err: err}
+			}()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the validating read did not reach GitHub")
+			}
+			if row.change == "evict" {
+				read(other, firstBody)
+			} else {
+				header := read(path, currentBody)
+				if got := header.Get("X-Metadata"); got != row.metadata {
+					t.Fatalf("the intervening 200 returned X-Metadata %q, want %q", got, row.metadata)
+				}
+			}
+			unblock()
+			select {
+			case answer := <-done:
+				if answer.err != nil || answer.status != http.StatusOK || string(answer.body) != firstBody ||
+					answer.header.Get("X-Metadata") != "late" || answer.header.Get("ETag") != `W/"r1"` {
+					t.Fatalf("the delayed 304 returned status %d, body %q, headers %v, %v; want its original body with its own updated metadata", answer.status, answer.body, answer.header, answer.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the released validation did not finish")
+			}
+			if row.change == "drop" && reads.kept.Held() != 0 {
+				t.Fatalf("the delayed 304 restored %d bytes after the entry was dropped", reads.kept.Held())
+			}
+			header := read(path, currentBody)
+			if got := header.Get("X-Metadata"); got != row.metadata {
+				t.Errorf("the final read returned X-Metadata %q, want %q", got, row.metadata)
+			}
+			mu.Lock()
+			got := slices.Clone(sent)
+			mu.Unlock()
+			want := []string{"", `"r1"`, `"r1"`, row.wantValidator}
+			if row.change == "evict" {
+				want = []string{"", `"r1"`, ""}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the reads sent If-None-Match %q, want %q: the late 304 must not replace the intervening cache state", got, want)
+			}
+			if held := reads.kept.Held(); held > bound {
+				t.Fatalf("the cache holds %d bytes, past its bound of %d", held, bound)
+			}
+		})
 	}
 }
 

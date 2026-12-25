@@ -1,8 +1,13 @@
 package githubapp
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
@@ -56,5 +61,92 @@ func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
 	}
 	if sent("2") {
 		t.Fatalf("a read of %s, the answer used least recently, sent If-None-Match: the cache kept it past its bound", path("2"))
+	}
+}
+
+func TestNotModifiedMetadataUsesTheConditionalCacheByteBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		padding   int
+		wantKept  bool
+		validator string
+	}{
+		{name: "larger metadata fits", padding: 2048, wantKept: true, validator: `"r1"`},
+		{name: "larger metadata exceeds the bound", padding: 8192},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const bound = 4096
+			const body = `{"version":1}`
+			padding := strings.Repeat("x", row.padding)
+			var mu sync.Mutex
+			var sent []string
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				sent = append(sent, r.Header.Get("If-None-Match"))
+				number := len(sent)
+				mu.Unlock()
+				w.Header().Set("ETag", `"r1"`)
+				switch number {
+				case 1:
+					w.Header().Set("X-Metadata", "initial")
+					_, _ = fmt.Fprint(w, body)
+				case 2:
+					w.Header().Set("X-Metadata", padding)
+					w.WriteHeader(http.StatusNotModified)
+				case 3:
+					if r.Header.Get("If-None-Match") != "" {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("X-Metadata", "fresh")
+					_, _ = fmt.Fprint(w, body)
+				default:
+					t.Errorf("unexpected request %d", number)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			reads := newConditionalReads(bound)
+			client.conditional = reads
+			const token = "ghs_conditional"
+			client.RegisterInstallationToken(token, 1, time.Now().Add(time.Hour))
+			read := func(number int, wantMetadata string) {
+				t.Helper()
+				got, status, header, err := client.Read(t.Context(), token, "/repos/acme/widgets/pulls/7")
+				if err != nil || status != http.StatusOK || string(got) != body {
+					t.Fatalf("read %d: status %d, body %q, %v; want 200 and %s", number, status, got, err, body)
+				}
+				if got := header.Get("X-Metadata"); got != wantMetadata {
+					t.Errorf("read %d returned X-Metadata %q, want %q", number, got, wantMetadata)
+				}
+				if held := reads.kept.Held(); held > bound {
+					t.Fatalf("after read %d the cache holds %d bytes, past its bound of %d", number, held, bound)
+				}
+			}
+			read(1, "initial")
+			before := reads.kept.Held()
+			if before == 0 {
+				t.Fatal("the first response was not cached")
+			}
+			read(2, padding)
+			after := reads.kept.Held()
+			if row.wantKept {
+				if after < before+int64(row.padding-len("initial")) {
+					t.Errorf("the metadata grew by %d bytes but the cache charge changed from %d to %d", row.padding-len("initial"), before, after)
+				}
+				read(3, padding)
+			} else {
+				if after != 0 {
+					t.Errorf("the merged metadata exceeds the bound but the cache still holds %d bytes", after)
+				}
+				read(3, "fresh")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"", `"r1"`, row.validator}; !slices.Equal(sent, want) {
+				t.Fatalf("the reads sent If-None-Match %q, want %q", sent, want)
+			}
+		})
 	}
 }
