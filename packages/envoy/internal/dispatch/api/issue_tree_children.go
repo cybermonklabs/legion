@@ -61,7 +61,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.cursor; c != nil {
-		if c.Issue != key || c.Branch != branch {
+		if c.Issue != key || !c.matchesBranch(branch) || c.SourceArtifact != "" {
 			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "cursor does not match this branch: read its first page again")
 		}
 		after = c.Source
@@ -139,7 +139,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(b model.IssueBlocker) bool { return !allowed[b.Key] })
 		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: child, ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
 		if node.ChildCount > 0 {
-			node.ChildrenCursor = (treeCursor{Issue: key, Branch: child.Key, Kind: asked.kind, Reader: asked.reader}).encode()
+			node.ChildrenCursor = (treeCursor{Issue: key, Branch: child.Key, Kind: asked.kind, Reader: asked.reader}).encode(nil)
 		}
 		result.Nodes = append(result.Nodes, node)
 	}
@@ -155,7 +155,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		if n := len(result.Nodes); n != 0 && n < total {
 			remaining := total - n
 			result.Remaining = &remaining
-			result.Cursor = (treeCursor{Issue: key, Branch: branch, Kind: asked.kind, Reader: asked.reader, Source: result.Nodes[n-1].ID}).encode()
+			result.Cursor = (treeCursor{Issue: key, Branch: branch, Kind: asked.kind, Reader: asked.reader, Source: result.Nodes[n-1].ID}).encode(nil)
 		}
 		encoded, err := json.Marshal(result)
 		if err != nil {

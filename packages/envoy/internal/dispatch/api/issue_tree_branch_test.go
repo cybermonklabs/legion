@@ -1,8 +1,11 @@
 package api
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -484,4 +487,292 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	if !slices.Equal(got, want[50:]) || tail.Cursor != nil {
 		t.Fatalf("the reply continuation changed membership or did not end: got %v, want %v", got, want[50:])
 	}
+}
+
+func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name     string
+		legacy   bool
+		comments int
+	}{
+		{name: "new-key-at-bound-with-comment-windows", comments: 255},
+		{name: "legacy-5000-character-slug", legacy: true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			handler, database := newTestHandlerWithStore(t)
+			createTestProject(t, handler, "TRLC")
+			issue := createAtCutIssue(t, handler, "TRLC", "Long document checkpoint", nil)
+			name := strings.Repeat("d", maxNewArtifactKeyBytes-len(issue+"/-md")) + ".md"
+			if fixture.legacy {
+				slug := strings.Repeat("d", 5000) + "-md"
+				name = strings.Repeat("d", 5000) + ".md"
+				seedExec(t, database, "store a legacy long document", `
+					insert into artifacts (issue_key,project_key,slug,name,kind,created_by)
+					values ($1,'TRLC',$2,$3,'doc','{"kind":"user","id":"alice"}')`, issue, slug, name)
+			}
+			document := createIssueDocument(t, handler, issue, name, "The long document.\n")
+			documentRef := qmArtifactRefKey(t, database, document.ID)
+			if !fixture.legacy && len(documentRef) != maxNewArtifactKeyBytes {
+				t.Fatalf("new document key has %d bytes, want %d", len(documentRef), maxNewArtifactKeyBytes)
+			}
+			tail := createIssueDocument(t, handler, issue, "tail.md", "The remaining document.\n")
+			tailRef := qmArtifactRefKey(t, database, tail.ID)
+			var wantLenses []string
+			for range 51 {
+				created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
+				}, "alice")
+				requireTaken(t, "invoke a lens on the supported long document", created, http.StatusCreated)
+				wantLenses = append(wantLenses, decodeBody[lensInvoked](t, created).ID)
+			}
+			seedExec(t, database, "order the long checkpoint before the remaining document", `
+				update artifacts set created_at='2026-01-02'::timestamptz
+				where id=any(array[$1::uuid,$2::uuid])`, document.ID, tail.ID)
+			seedExec(t, database, "place 49 documents before the checkpoint", `
+				insert into artifacts (issue_key,project_key,slug,name,kind,created_by,created_at)
+				select $1,'TRLC','before-'||n,'Before '||n,'doc','{"kind":"user","id":"alice"}',
+					'2026-01-01'::timestamptz+n*interval '1 second'
+				from generate_series(1,49) n`, issue)
+			seedExec(t, database, "populate ordered root comment windows", `
+				insert into comments (id,issue_key,author,body,created_at)
+				select ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+					$1,'{"kind":"user","id":"alice"}','Comment '||n,'2025-01-01'::timestamptz+n*interval '1 second'
+				from generate_series(1,$2::int) n`, issue, fixture.comments)
+			root := "/api/v2/issues/" + issue + "/tree"
+			for _, trees := range []bool{false, true} {
+				t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+					params := make(url.Values)
+					seen := make(map[string]bool)
+					var older *string
+					var documentCursor *string
+					var rootLenses []string
+					checkpoint, ended := false, false
+					comments, documents := 0, 0
+					for page := range 7 {
+						answer := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
+						if page == 0 {
+							older = answer.CommentsBefore
+						}
+						if checkpoint {
+							if len(answer.Nodes) != 1 || answer.Nodes[0].ID != tailRef || answer.Cursor != nil || answer.Remaining != nil {
+								t.Fatalf("emitted long-document cursor resumed as %+v, want only the remaining document", answer)
+							}
+						}
+						last := ""
+						for _, node := range answer.Nodes {
+							if node.Parent != nil && node.Parent.ID == documentRef {
+								if node.Kind != "lens" {
+									t.Fatalf("long document has a non-lens child: %+v", node)
+								}
+								rootLenses = append(rootLenses, node.ID)
+							}
+							if node.Parent == nil || node.Parent.ID != issue {
+								continue
+							}
+							if seen[node.ID] {
+								t.Fatalf("root continuation repeats %s", node.ID)
+							}
+							seen[node.ID], last = true, node.ID
+							switch node.Kind {
+							case "comment":
+								comments++
+							case "artifact":
+								documents++
+								if node.ID == documentRef {
+									if node.ChildCount != 51 || node.ChildrenCursor == nil {
+										t.Fatalf("long document child count=%d cursor=%v, want 51 lenses and their continuation", node.ChildCount, node.ChildrenCursor)
+									}
+									documentCursor = node.ChildrenCursor
+								}
+							default:
+								t.Fatalf("unexpected root child: %+v", node)
+							}
+						}
+						if last == documentRef {
+							checkpoint = true
+							if answer.Cursor == nil || answer.Remaining == nil || *answer.Remaining != 1 || seen[tailRef] {
+								t.Fatalf("long document is not a checkpoint before one remaining child: %+v", answer)
+							}
+							if len(*answer.Cursor) > 4096 {
+								t.Fatalf("emitted root checkpoint has %d bytes, want at most 4096", len(*answer.Cursor))
+							}
+						}
+						if answer.Cursor == nil {
+							ended = true
+							break
+						}
+						params.Set("cursor", *answer.Cursor)
+					}
+					if !ended || !checkpoint || !seen[documentRef] || !seen[tailRef] || documents != 51 || comments != min(fixture.comments, 200) {
+						t.Fatalf("root traversal ended=%t checkpoint=%t documents=%d comments=%d, want 51 documents and %d comments",
+							ended, checkpoint, documents, comments, min(fixture.comments, 200))
+					}
+					if documentCursor == nil || !slices.Equal(rootLenses, wantLenses[:50]) {
+						t.Fatalf("root document has cursor=%v and lens IDs=%v, want its first 50 supported lens writes", documentCursor, rootLenses)
+					}
+					if len(*documentCursor) > 4096 {
+						t.Fatalf("emitted document child cursor has %d bytes, want at most 4096", len(*documentCursor))
+					}
+					childParams := url.Values{"branch": {documentRef}, "cursor": {*documentCursor}}
+					continued := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+childParams.Encode(), trees))
+					if len(continued.Nodes) != 1 || continued.Nodes[0].ID != wantLenses[50] || continued.Nodes[0].Kind != "lens" ||
+						continued.Nodes[0].Parent == nil || continued.Nodes[0].Parent.ID != documentRef ||
+						continued.Cursor != nil || continued.Remaining != nil {
+						t.Fatalf("root-emitted document child cursor returns %+v, want only the last lens", continued)
+					}
+					childParams.Set("branch", tailRef)
+					request := httptest.NewRequest(http.MethodGet, root+"?"+childParams.Encode(), nil)
+					request.Header.Set("X-Dispatch-User", "alice")
+					if trees {
+						request.Header.Set("Dispatch-Trees", "1")
+					}
+					wrong := httptest.NewRecorder()
+					handler.ServeHTTP(wrong, request)
+					code, _ := refusalOf(t, wrong)
+					if wrong.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+						t.Fatalf("another document accepted the lens cursor: %s", wrong.Body.String())
+					}
+					childParams = url.Values{"branch": {documentRef}}
+					var branchLenses []string
+					branchEnded := false
+					for page := range 2 {
+						answer := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+childParams.Encode(), trees))
+						if len(answer.Nodes) != 50-page*49 {
+							t.Fatalf("long document branch page %d returns %d nodes, want %d", page, len(answer.Nodes), 50-page*49)
+						}
+						for _, node := range answer.Nodes {
+							if node.Kind != "lens" || node.Parent == nil || node.Parent.ID != documentRef {
+								t.Fatalf("long document branch changes lens membership: %+v", node)
+							}
+							branchLenses = append(branchLenses, node.ID)
+						}
+						if answer.Cursor == nil {
+							branchEnded = true
+							if answer.Remaining != nil {
+								t.Fatalf("completed lens branch has remaining=%v", answer.Remaining)
+							}
+							break
+						}
+						childParams.Set("cursor", *answer.Cursor)
+					}
+					if !branchEnded || !slices.Equal(branchLenses, wantLenses) {
+						t.Fatalf("long document branch ended=%t lens IDs=%v, want each supported lens once: %v", branchEnded, branchLenses, wantLenses)
+					}
+					if fixture.comments == 0 {
+						if older != nil {
+							t.Fatalf("empty comment window names an older window: %s", *older)
+						}
+						return
+					}
+					if older == nil {
+						t.Fatal("populated window has no older comment cutoff")
+					}
+					params = url.Values{"comments_before": {*older}}
+					olderComments, ended := 0, false
+					for range 2 {
+						answer := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
+						for _, node := range answer.Nodes {
+							if node.Kind != "comment" || node.Parent == nil || node.Parent.ID != issue || seen[node.ID] {
+								t.Fatalf("older comment continuation repeats or changes membership: %+v", node)
+							}
+							seen[node.ID] = true
+							olderComments++
+						}
+						if answer.CommentsBefore != nil {
+							t.Fatalf("oldest comment window names a further cutoff: %s", *answer.CommentsBefore)
+						}
+						if answer.Cursor == nil {
+							ended = true
+							break
+						}
+						params.Set("cursor", *answer.Cursor)
+					}
+					if !ended || olderComments != 55 {
+						t.Fatalf("older window ended=%t comments=%d, want 55 comments once", ended, olderComments)
+					}
+				})
+			}
+		})
+	}
+	t.Run("short-cursor-keeps-ref-key-order", func(t *testing.T) {
+		handler, database := newTestHandlerWithStore(t)
+		createTestProject(t, handler, "TRSO")
+		issue := createAtCutIssue(t, handler, "TRSO", "Stable short checkpoints", nil)
+		seedExec(t, database, "store same-time documents in reverse UUID order", `
+			insert into artifacts (id,issue_key,project_key,slug,name,kind,created_by,created_at)
+			select ('00000000-0000-4000-8000-'||lpad((51-n)::text,12,'0'))::uuid,
+				$1,'TRSO','equal-'||lpad(n::text,2,'0'),'Equal '||n,'doc',
+				'{"kind":"user","id":"alice"}','2026-01-01'::timestamptz
+			from generate_series(0,50) n`, issue)
+		var oldSource string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select '3'||created_at::text||'/'||ref_key from artifacts
+			where issue_key=$1 and slug='equal-49'`, issue).Scan(&oldSource); err != nil {
+			t.Fatal(err)
+		}
+		type oldWireCursor struct {
+			Issue, Branch, Kind, Reader, Source, Before string
+			Window                                      json.RawMessage `json:",omitempty"`
+		}
+		var want []string
+		for n := range 51 {
+			want = append(want, issue+"/equal-"+fmt.Sprintf("%02d", n))
+		}
+		root := "/api/v2/issues/" + issue + "/tree"
+		for _, trees := range []bool{false, true} {
+			t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+				first := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root, trees))
+				var got []string
+				for _, node := range first.Nodes {
+					if node.Parent != nil && node.Parent.ID == issue {
+						got = append(got, node.ID)
+					}
+				}
+				if !slices.Equal(got, want[:50]) {
+					t.Errorf("same-time root order = %v, want reference-key order %v", got, want[:50])
+				}
+				if first.Cursor == nil || first.Remaining == nil || *first.Remaining != 1 {
+					t.Fatalf("same-time root cursor=%v remaining=%v, want one remaining document", first.Cursor, first.Remaining)
+				}
+				raw, err := base64.RawURLEncoding.DecodeString(*first.Cursor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var old oldWireCursor
+				if err := json.Unmarshal(raw, &old); err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"BranchDigest", "SourceArtifact"} {
+					if _, present := fields[name]; present {
+						t.Errorf("short cursor carries %s, which the older build cannot use: %s", name, raw)
+					}
+				}
+				if old.Branch != issue || old.Source != oldSource {
+					t.Errorf("short cursor branch=%q source=%q, want old wire branch=%q source=%q", old.Branch, old.Source, issue, oldSource)
+				}
+				old.Issue, old.Branch, old.Source = issue, issue, oldSource
+				legacy, err := json.Marshal(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, continuation := range []struct{ name, cursor string }{
+					{name: "old-wire", cursor: base64.RawURLEncoding.EncodeToString(legacy)},
+					{name: "emitted", cursor: *first.Cursor},
+				} {
+					t.Run(continuation.name, func(t *testing.T) {
+						params := url.Values{"cursor": {continuation.cursor}}
+						last := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
+						if len(last.Nodes) != 1 || last.Nodes[0].ID != want[50] || last.Cursor != nil || last.Remaining != nil {
+							t.Errorf("same-time continuation = %+v, want only %s", last, want[50])
+						}
+					})
+				}
+			})
+		}
+	})
 }

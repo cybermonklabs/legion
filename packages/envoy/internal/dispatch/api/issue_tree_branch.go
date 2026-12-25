@@ -35,13 +35,37 @@ type treeQuery struct {
 
 type treeCursor struct {
 	Issue, Branch, Kind, Reader, Source, Before string
+	BranchDigest                                string                   `json:",omitempty"`
+	SourceArtifact                              string                   `json:",omitempty"`
 	Window                                      *issuetree.CommentWindow `json:",omitempty"`
 }
 
-func (c treeCursor) encode() *string {
+func (c treeCursor) encode(compactSource func(string) (string, bool)) *string {
 	raw, _ := json.Marshal(c)
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > 4096 && c.Source != "" && compactSource != nil {
+		if id, ok := compactSource(c.Source); ok {
+			c.SourceArtifact, c.Source = id, ""
+			raw, _ = json.Marshal(c)
+		}
+	}
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > 4096 && c.Branch != "" {
+		c.BranchDigest, c.Branch = treeBranchDigest(c.Branch), ""
+		raw, _ = json.Marshal(c)
+	}
 	text := base64.RawURLEncoding.EncodeToString(raw)
 	return &text
+}
+
+func treeBranchDigest(branch string) string {
+	digest := sha256.Sum256([]byte(branch))
+	return hex.EncodeToString(digest[:])
+}
+
+func (c treeCursor) matchesBranch(branch string) bool {
+	if c.BranchDigest != "" {
+		return c.Branch == "" && c.BranchDigest == treeBranchDigest(branch)
+	}
+	return c.Branch == branch
 }
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
@@ -71,6 +95,9 @@ func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope str
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor treeCursor
 		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.Before != query.CommentsBefore {
+			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+		}
+		if cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		asked.cursor = &cursor
@@ -156,11 +183,27 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	before := query.CommentsBefore
 	if c := asked.cursor; c != nil {
-		if c.Issue != key || c.Branch != position.ID {
+		if c.Issue != key || !c.matchesBranch(position.ID) {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "cursor does not match this branch"))
 			return
 		}
 		position.After = c.Source
+		if c.SourceArtifact != "" {
+			if position.Kind != "issue" || position.ID != key {
+				s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again"))
+				return
+			}
+			var found bool
+			position.After, found, err = source.ResolveArtifactOrder(ctx, c.SourceArtifact)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !found {
+				s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again"))
+				return
+			}
+		}
 	}
 	if asked.before != nil {
 		source.Before(asked.before.madeAt, asked.before.id)
@@ -187,8 +230,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		c := treeCursor{Issue: key, Branch: p.ID, Reader: asked.reader, Source: p.After}
 		if p.Kind == "issue" && p.ID == key {
 			c.Before, c.Window = before, window
+			return c.encode(source.ArtifactOrderID)
 		}
-		return c.encode()
+		return c.encode(nil)
 	}
 	if window != nil && window.HasOlder {
 		value := window.Oldest.MadeAt.UTC().Format(threadActivityTime) + "," + window.Oldest.ID

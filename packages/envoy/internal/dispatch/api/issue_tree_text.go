@@ -96,7 +96,7 @@ func (s *issueTreeTextSource) blockTrees(ctx context.Context, reader *displayTre
 			nested = append(nested, blocks[index])
 		}
 	}
-	outermost, err := refs.OutermostContainers(ctx, s.query, nested)
+	outermost, err := refs.IndexedOutermostContainers(ctx, s.query, nested)
 	if err != nil {
 		return err
 	}

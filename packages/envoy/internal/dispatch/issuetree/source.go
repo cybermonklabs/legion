@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -18,17 +19,44 @@ import (
 
 // StoreSource serves one issue for one reader and a single database snapshot.
 type StoreSource struct {
-	q          store.Queryer
-	issue      string
-	actor      any
-	viewer     []byte
-	beforeTime *time.Time
-	beforeID   string
-	window     *CommentWindow
+	q              store.Queryer
+	issue          string
+	actor          any
+	viewer         []byte
+	beforeTime     *time.Time
+	beforeID       string
+	window         *CommentWindow
+	artifactOrders map[string]string
 }
 
 func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model.Viewer) *StoreSource {
 	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), viewer: access.VisibilityArgument(viewer)}
+}
+
+func (s *StoreSource) ArtifactOrderID(order string) (string, bool) {
+	id, ok := s.artifactOrders[order]
+	return id, ok
+}
+
+// Visibility or retirement may change after a page, but its checkpoint must keep its place.
+func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
+	if uuid.Validate(artifactID) != nil {
+		return "", false, nil
+	}
+	var order string
+	err := s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, artifactID, s.issue).Scan(&order)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the document checkpoint: %w", err)
+	}
+	if s.artifactOrders == nil {
+		s.artifactOrders = make(map[string]string)
+	}
+	s.artifactOrders[order] = artifactID
+	return order, true, nil
 }
 
 func visible(kind, id string) string { return refs.VisibleKind(kind, id, "$4") }
@@ -185,6 +213,17 @@ var selectedRequirementParent = `(select min(eligible.node_id)
 		and same.kind='serves' and same.to_kind='block'
 		and governing.issue_key=$6 and ` + visibleDocument("governing") + `
 		and ` + eligibleBlock("eligible", "$4") + `
+		and exists (
+			with recursive chain(block_id,parent_block_id) as (
+				select eligible.block_id,eligible.parent_block_id
+				union
+				select ancestor.block_id,ancestor.parent_block_id
+				from chain join document_blocks ancestor
+				  on ancestor.artifact_id=eligible.artifact_id and ancestor.block_id=chain.parent_block_id
+				where ancestor.type in ` + typedBlock + ` and ` + eligibleBlock("ancestor", "$4") + `
+			)
+			select from chain where parent_block_id is null
+		)
 	having count(distinct eligible.node_id)=1)`
 
 var candidates = `
@@ -260,7 +299,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,indexed.version
+	d.block_id,d.artifact_id::text,da.slug,d.position,indexed.version,a.id::text
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -332,11 +371,18 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var child Child
 		var actor, attrs []byte
 		var block, document, slug *string
+		var artifactID *string
 		var position, indexedVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &indexedVersion); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &indexedVersion, &artifactID); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
+		}
+		if n.Kind == "artifact" && artifactID != nil {
+			if s.artifactOrders == nil {
+				s.artifactOrders = make(map[string]string)
+			}
+			s.artifactOrders[child.Order] = *artifactID
 		}
 		p := positions[i-1]
 		n.MadeAt, n.Role = made, "tree"

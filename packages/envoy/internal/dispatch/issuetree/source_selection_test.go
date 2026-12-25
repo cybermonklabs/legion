@@ -64,12 +64,17 @@ func selectionIndex(t *testing.T, tx pgx.Tx, doc selectionDocument, blocks ...se
 		markdown.WriteString(block.text)
 		indexed[i] = model.ArtifactBlock{ID: block.id, Type: block.kind, From: from, To: markdown.Len()}
 	}
+	selectionIndexDocument(t, tx, doc, markdown.String(), indexed)
+}
+
+func selectionIndexDocument(t *testing.T, tx pgx.Tx, doc selectionDocument, markdown string, indexed []model.ArtifactBlock) {
+	t.Helper()
 	var at time.Time
 	if err := tx.QueryRow(t.Context(), `insert into artifact_versions (artifact_id,number,markdown,authors)
-		values ($1,1,$2,'[{"kind":"user","id":"alice"}]') returning created_at`, doc.id, markdown.String()).Scan(&at); err != nil {
+		values ($1,1,$2,'[{"kind":"user","id":"alice"}]') returning created_at`, doc.id, markdown).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	_, won, stated, err := refs.IndexBlocks(t.Context(), tx, versions.HeadForm, doc.id, 1, at, markdown.String(), indexed,
+	_, won, stated, err := refs.IndexBlocks(t.Context(), tx, versions.HeadForm, doc.id, 1, at, markdown, indexed,
 		nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index the selection document (won %t): %v", won, err)
@@ -211,6 +216,77 @@ func TestStoreSourceCheckParentSelection(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStoreSourceCheckParentMustBeReachable(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name, outer, inner string
+		hidden             bool
+		reachable          bool
+	}{
+		{name: "typed", outer: "callout", reachable: true},
+		{name: "quote", outer: "blockquote"},
+		{name: "list", outer: "bullet_list"},
+		{name: "typed-under-quote", outer: "blockquote", inner: "callout"},
+		{name: "hidden-typed", outer: "callout", hidden: true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			tx, source := selectionFixture(t)
+			spec := selectionDoc(t, tx, "spec", "", true)
+			const markdown = "Outer container.\nInner container.\nRequirement.\n"
+			blocks := []model.ArtifactBlock{
+				{ID: "outer", Type: fixture.outer, From: 0, To: len(markdown)},
+			}
+			if fixture.inner != "" {
+				blocks = append(blocks, model.ArtifactBlock{
+					ID: "inner", Type: fixture.inner, From: len("Outer container.\n"), To: len(markdown),
+				})
+			}
+			blocks = append(blocks, model.ArtifactBlock{
+				ID: "need", Type: "requirement", From: len("Outer container.\nInner container.\n"), To: len(markdown),
+			})
+			selectionIndexDocument(t, tx, spec, markdown, blocks)
+			if fixture.hidden {
+				selectionExec(t, tx, `update graph_nodes set visibility='author',made_by='{"kind":"user","id":"bob"}'
+					where kind='block' and id=$1`, spec.ref+"#outer")
+			}
+			doc := selectionDoc(t, tx, "notes-md", "", false)
+			selectionIndex(t, tx, doc, selectionBlock{"proof", "check", "The check.\n"})
+			check := doc.ref + "#proof"
+			selectionServes(t, tx, doc, "proof", spec.ref+"#need")
+			rootChildren := []string{doc.ref}
+			if fixture.reachable {
+				rootChildren = append(rootChildren, spec.ref+"#outer")
+				selectionChildren(t, source, Position{Kind: "block", ID: spec.ref + "#outer"}, spec.ref+"#need")
+				selectionChildren(t, source, Position{Kind: "block", ID: spec.ref + "#need"}, check)
+				selectionChildren(t, source, Position{Kind: "artifact", ID: doc.ref})
+			} else {
+				selectionChildren(t, source, Position{Kind: "artifact", ID: doc.ref}, check)
+				selectionChildren(t, source, Position{Kind: "block", ID: spec.ref + "#need"})
+			}
+			selectionChildren(t, source, Position{Kind: "issue", ID: "TREE-1"}, rootChildren...)
+			page := selectionPage(t, source)
+			count := 0
+			for _, node := range page.Nodes {
+				if node.ID != check {
+					continue
+				}
+				count++
+				parentKind, parentID := "artifact", doc.ref
+				if fixture.reachable {
+					parentKind, parentID = "block", spec.ref+"#need"
+				}
+				if node.Parent == nil || node.Parent.Kind != parentKind || node.Parent.ID != parentID {
+					t.Errorf("check parent = %+v, want %s %s", node.Parent, parentKind, parentID)
+				}
+			}
+			if count != 1 || page.Nodes[0].ChildCount != len(rootChildren) || page.Cursor != nil || page.Remaining != nil {
+				t.Fatalf("check placements=%d root count=%d cursor=%v remaining=%v, want one check and %d root children without continuation",
+					count, page.Nodes[0].ChildCount, page.Cursor, page.Remaining, len(rootChildren))
+			}
+		})
 	}
 }
 
