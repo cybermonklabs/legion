@@ -76,9 +76,10 @@ func TestTheLargestEndKeyWritesThroughTheirImportsAreStored(t *testing.T) {
 	id := fmt.Sprintf("%032x", 0xe0d)
 	put, err := owner.PublishMsg(ctx, &natsgo.Msg{Subject: "$KV." + native.EndsBucket + "." + ownerKey, Header: natsgo.Header{jetstream.MsgIDHeader: []string{id}}, Data: end(native.MarkEndCaseA)})
 	if err != nil {
-		t.Fatalf("%s refused the owner's longest end from %s: %v", ends.Name, nativeaccounts.OwnerAccountOf(token), err)
+		t.Errorf("%s refused the owner's longest end from %s: %v", ends.Name, nativeaccounts.OwnerAccountOf(token), err)
+	} else {
+		requireStoredBlock("the owner's end", ends.Name, put.Sequence, "NATS/1.0\r\n"+jetstream.MsgIDHeader+": "+id+"\r\n\r\n")
 	}
-	requireStoredBlock("the owner's end", ends.Name, put.Sequence, "NATS/1.0\r\n"+jetstream.MsgIDHeader+": "+id+"\r\n\r\n")
 
 	opKey, err := native.MarkEndKey(token, sid, true)
 	if err != nil {
