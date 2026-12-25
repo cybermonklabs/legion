@@ -1,0 +1,7 @@
+{
+  "basis": "alter table merge_bot_groups add column … not null default '': one touch, which the first lock takes.",
+  "mode": "transactional",
+  "allowed": ["merge_bot_groups"],
+  "required": ["merge_bot_groups"],
+  "first": ["merge_bot_groups"]
+}

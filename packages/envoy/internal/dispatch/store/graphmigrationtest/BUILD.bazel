@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "graphmigrationtest",
+    srcs = [
+        "bodies.go",
+        "graph_migrations.go",
+        "graph_protocol.go",
+        "guards.go",
+        "schema.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "graphmigrationtest_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "graph_accounting_test.go",
+        "graph_execute_test.go",
+        "graph_guards_test.go",
+        "graph_protocol_test.go",
+        "graph_reader_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":graphmigrationtest"],
+    embedsrcs = [
+        "testdata/graph_inheritance_route.sql",
+        "testdata/graph_protocol_marker.sql",
+        "testdata/graph_view_route.sql",
+    ],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@org_golang_google_protobuf//encoding/protowire",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protodesc",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//reflect/protoregistry",
+        "@org_golang_google_protobuf//types/descriptorpb",
+        "@org_golang_google_protobuf//types/dynamicpb",
+    ],
+)

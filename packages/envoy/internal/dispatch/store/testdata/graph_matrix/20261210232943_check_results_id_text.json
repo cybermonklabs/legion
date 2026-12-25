@@ -1,0 +1,7 @@
+{
+  "basis": "Its first line is the non-transactional marker, and its one statement is create index concurrently … on check_results: the build's table is its target, and no first lock is taken.",
+  "mode": "nontransactional",
+  "allowed": ["check_results"],
+  "required": ["check_results"],
+  "target": "check_results"
+}
