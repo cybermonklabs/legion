@@ -71,7 +71,7 @@ async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): P
 
 async function openAskRecord(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(threadsPath(issueKey, askId));
-  return recordEntry(page, askId).getByTestId(`ask-${askId}`);
+  return recordEntry(page, askId);
 }
 
 async function openAskReply(page: Page, askId: string): Promise<Locator> {
@@ -365,7 +365,7 @@ test("an open ask and the reply box under an answered ask in Threads send a pick
 
     await page.goto(threadsPath(issue.key, decided.id));
     const replyBox = await openAskReply(page, decided.id);
-    await pickPlanner(replyBox.getByLabel("Reply"), "Over to ");
+    await pickPlanner(replyBox.getByRole("textbox", { name: "Reply", exact: true }), "Over to ");
     await replyBox.getByRole("button", { exact: true, name: "Send" }).click();
     await expect.poll(() => comments.map((write) => write.input)).toHaveLength(2);
     expect(comments[1]?.input).toEqual({
@@ -395,7 +395,8 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     const comments = postedComments(page, issue.key);
     await page.goto(threadsPath(issue.key, decided.id));
     const replyBox = await openAskReply(page, decided.id);
-    await pickPlanner(replyBox.getByLabel("Reply"), "Over to ");
+    const field = replyBox.getByRole("textbox", { name: "Reply", exact: true });
+    await pickPlanner(field, "Over to ");
 
     const toggle = recordEntry(page, decided.id).getByRole("button", {
       exact: true,
@@ -403,10 +404,10 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     });
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await toggle.click();
-    await expect(replyBox.getByLabel("Reply")).toHaveCount(0);
+    await expect(field).toHaveCount(0);
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await openAskReply(page, decided.id);
-    await expect(replyBox.getByLabel("Reply")).toHaveValue(`Over to ${plannerMention}`);
+    await expect(field).toHaveValue(`Over to ${plannerMention}`);
     await expect(replyBox.getByRole("list", { name: "Mention targets" })).toContainText(
       PLANNER_TARGET
     );
@@ -509,7 +510,8 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       /\bsr-only\b/
     );
     await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
+    const replyField = turn.getByRole("textbox", { name: "Reply", exact: true });
+    await replyField.press("ControlOrMeta+Enter");
     await spendPageClock(
       page,
       500,
@@ -519,8 +521,8 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     );
     expect(comments).toEqual([]);
 
-    await turn.getByLabel("Reply").fill("The right one.");
-    await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
+    await replyField.fill("The right one.");
+    await replyField.press("ControlOrMeta+Enter");
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: decided.id, body: "The right one." }]);
@@ -554,7 +556,7 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
 
     await gotoOnceAnswerSettles(page, ask.id, threadsPath(issue.key, decided.id));
     const turn = await openAskReply(page, decided.id);
-    const replyField = turn.getByLabel("Reply");
+    const replyField = turn.getByRole("textbox", { name: "Reply", exact: true });
     await replyField.fill("And");
     await pasteFile(replyField, "notes.md", "the notes");
     const second = `dispatch://${issue.key}/artifact/notes-md`;
