@@ -543,7 +543,7 @@ describe("launch_rpc", () => {
       {},
       [],
       {},
-      { notice: "echo 'the listener answered HTTP 403'; exit 3" }
+      { notice: "echo 'the listener answered HTTP 403'; exit 3", bound: 10 }
     );
     const notice = path.join(run.evidence, "logs/notice.log");
     expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
@@ -552,6 +552,6 @@ describe("launch_rpc", () => {
       log: "the listener answered HTTP 403\n",
     });
     expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
-    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
