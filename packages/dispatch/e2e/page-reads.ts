@@ -220,7 +220,7 @@ declare global {
   }
 }
 
-function installObservers(): void {
+export function installObservers(): void {
   const side: PageSide = { events: [], lastPress: undefined, lcp: [], paints: [], shifts: [] };
   window.__pageReads = side;
   const observe = (
