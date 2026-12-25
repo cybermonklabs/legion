@@ -473,13 +473,15 @@ func TestARestoredContextWhoseMarkerTheRestoreKeptWaitsForTheRebuildCompleteAbov
 
 // Rule 7: a rebuild_complete marker at or below restored_through, which an earlier restore's
 // rebuild wrote and this restore kept, activates nothing; the first one above it activates the
-// context. The bugs it catches are a context that activates at any rebuild_complete marker, and one
-// that takes a marker at restored_through for one above it.
+// context, whose registration marker the restore kept at 1. The bugs it catches are a context that
+// activates at any rebuild_complete marker, and one that takes a marker at restored_through for one
+// above it.
 func TestARebuildCompleteMarkerAtOrBelowRestoredThroughActivatesNothing(t *testing.T) {
 	t.Parallel()
 	through := uint64(3)
 	r, id := restoredRig(t, &through)
-	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 0, false)
+	r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+	r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, false)
 	r.restoredMarker(id, rebuildMarkerHeader(streamB), 3, 2, false)
 	r.restoredMarker(id, rebuildMarkerHeader(streamB), 4, 3, true)
 }

@@ -159,6 +159,15 @@ func SetActivationPoint(m *Machine, cid string, point uint64) {
 	m.contexts[cid].setActivation(activation{known: true, point: point})
 }
 
+// ForgetActivationPoint makes context cid's activation point unknown, in memory alone: it stands
+// for a machine that passes its point and does not take it.
+func ForgetActivationPoint(m *Machine, cid string) {
+	c := m.contexts[cid]
+	next := c.act
+	next.known, next.point = false, 0
+	c.setActivation(next)
+}
+
 // LoseMailboxSeq sets context cid's mailbox_seq, and the activation floor taken from it, to 0 in
 // memory alone: it stands for a machine that loses the mailbox_seq its last position write kept.
 func LoseMailboxSeq(m *Machine, cid string) {

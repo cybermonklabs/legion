@@ -31,13 +31,14 @@ import (
 //   - a known activation point, other than the start's own at 0 and one a later restore bound
 //     leaves standing, is the one the markers of the context's own mailbox the checker has seen
 //     decide (decided), on every step, so an activation fails as soon as a marker that arrives after
-//     it decides another point;
+//     it decides another point; and a context whose read_seq reached the point those markers decide
+//     knows a point (passed);
 //   - a registered context holds no capture of another pair than its position's, so the
 //     activation's capture lookup reads the same with or without its pair check;
 //   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
 //     triples (mailbox_stream_id, seq, at) for one registration of a context (capture), or a
-//     registration marker stored under a restored identity where fan-out cannot store it, by the
-//     identity its registration was captured under (stored);
+//     registration marker of a registration captured under a restored identity, stored at or below
+//     that identity's restored_through (stored);
 //   - no PositionFound is one the Session cannot send: the Session sends one only for a write of a
 //     context whose start read no record, until a write of that context is confirmed or meets a
 //     record (foundRecord).
@@ -68,17 +69,17 @@ type invariants struct {
 	bounds        map[string]restoreBound
 	floors        map[string]uint64
 	exempt        map[string]bool
-	// markers are the markers of each context's own mailbox, as the live messages carried them.
+	// markers are the markers of each context's own mailbox, as the live messages carried them and
+	// as a rig declared the stream it stored (stores).
 	markers map[string][]native.Frame
-	// missed, when set, is told of each activation that breaks the rule of decided.
+	// missed, when set, is told of each activation that breaks the rule of decided, and of each
+	// point passed with none known.
 	missed func(activationMiss)
 	// captures is the triple each registration of a context was captured under, as the first
 	// registration or tail result that named it gave it; faults are the faults stored failed.
 	captures map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark
 	faults   map[any]bool
-	// misordered, belowBound and retripled, when set, are told of each rig input that stored and
-	// capture fail.
-	misordered func(orderFault)
+	// belowBound and retripled, when set, are told of each rig input that stored and capture fail.
 	belowBound func(boundFault)
 	retripled  func(tripleFault)
 	// confirmed says why the Session sends no PositionFound for each context it names: the
@@ -91,19 +92,13 @@ type invariants struct {
 	closed    bool
 }
 
-// activationMiss is a known activation point of context that differs from the one the markers the
-// checker saw decide: took is the machine's, want the checker's, 0 while they decide none.
+// activationMiss is an activation point of context that differs from the one the markers the
+// checker saw decide: took is the machine's known point, want the checker's, 0 while they decide
+// none; waiting says the machine knows no point, though its read_seq reached want.
 type activationMiss struct {
 	context    string
 	took, want uint64
-}
-
-// orderFault is a registration marker of pair, captured under captured, that a rig stored at marker
-// under identity, after that identity's rebuild_complete at rebuild.
-type orderFault struct {
-	context, identity, captured string
-	pair                        native.ContextRetirementPair
-	marker, rebuild             uint64
+	waiting    bool
 }
 
 // boundFault is a registration marker of pair, captured under identity, that a rig stored at marker
@@ -325,6 +320,13 @@ func (v *invariants) marker(in nativeclient.LiveMessage) {
 	if err == nil && f.Mailbox == native.MailboxKindSession && f.MailboxContext == in.Context && f.Item.Type == native.ItemTypeMarker {
 		v.markers[in.Context] = append(v.markers[in.Context], f)
 	}
+}
+
+// stores keeps the marker of context cid's own mailbox that a rig stored, as a frame with header
+// and data, whether or not the machine's reads ever reach it: the activation rule reads the stored
+// stream, not what the machine read of it.
+func (v *invariants) stores(cid string, header map[string][]string, data []byte) {
+	v.marker(nativeclient.LiveMessage{Context: cid, Header: header, Data: data})
 }
 
 // capture takes triple as the one pair was captured under, as an input of context cid names it:
@@ -580,7 +582,11 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 			r.kept = false
 			v.bounds[id] = r
 		}
-		if !known || point == 0 && v.exempt[id] {
+		if !known {
+			v.passed(id, view)
+			continue
+		}
+		if point == 0 && v.exempt[id] {
 			continue
 		}
 		if point <= v.floors[id] {
@@ -598,15 +604,10 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 // it decides nothing of that point.
 func (v *invariants) activation(id string, view nativeclient.ContextView, point uint64) {
 	v.t.Helper()
-	r, bounded := v.bounds[id]
-	if bounded && r.kept {
+	if r, bounded := v.bounds[id]; bounded && r.kept {
 		return
 	}
-	var through *uint64
-	if bounded && r.stream == view.MailboxStreamID {
-		through = &r.through
-	}
-	want, why := v.decided(id, view, through)
+	want, why := v.decided(id, view, v.throughOf(id, view))
 	if want == point {
 		return
 	}
@@ -616,40 +617,80 @@ func (v *invariants) activation(id string, view nativeclient.ContextView, point 
 	}
 }
 
+// passed fails context id, which knows no activation point, where its read_seq has reached the
+// point the markers the checker has seen decide (decided): its read passed that marker and did not
+// take it.
+func (v *invariants) passed(id string, view nativeclient.ContextView) {
+	v.t.Helper()
+	want, why := v.decided(id, view, v.throughOf(id, view))
+	if want == 0 || view.ReadSeq < want {
+		return
+	}
+	v.fail("invariant: context %s knows no activation point at read_seq %d, but the markers seen under %s decide %s", id, view.ReadSeq, view.MailboxStreamID, why)
+	if v.missed != nil {
+		v.missed(activationMiss{context: id, want: want, waiting: true})
+	}
+}
+
+// throughOf is the restored_through that bounds the identity of context id's view, nil for none.
+func (v *invariants) throughOf(id string, view nativeclient.ContextView) *uint64 {
+	if r, bounded := v.bounds[id]; bounded && r.stream == view.MailboxStreamID {
+		return &r.through
+	}
+	return nil
+}
+
 // decided is the activation point that the markers of context id's own mailbox the checker has
-// seen under the view's identity decide, as the replay model's actPoint does, and why: the
-// registration marker of the view's pair stored above the floor and, where a restore bound applies
-// (through is not nil), above through; with none seen there under a bound, the first
-// rebuild_complete above both. It is 0 while the markers seen decide none. Of two markers of that
-// registration above the boundary it takes the first.
+// seen under the view's identity decide, and why; 0 while they decide none. With no restore bound
+// (through is nil) it is the first registration marker of the view's pair stored above the floor.
+// Under a bound it is the first marker stored above the floor and through that is that
+// registration marker or a rebuild_complete that counts. A rebuild_complete counts where the
+// registration was captured under an earlier identity than the bound's, as the inputs name its
+// triple, and the rig stored a marker of the pair at or below through under the bound's identity,
+// at or below the floor too: a marker the restore kept, whatever the machine's read met of it.
 func (v *invariants) decided(id string, view nativeclient.ContextView, through *uint64) (uint64, string) {
 	pair := native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}
-	above, boundary := v.floors[id], fmt.Sprintf("the floor %d", v.floors[id])
-	if through != nil {
-		above, boundary = max(above, *through), fmt.Sprintf("restored_through %d and the floor %d", *through, v.floors[id])
+	named := fmt.Sprintf("registration marker of pair %d/%s", pair.Seq, pair.Stream)
+	if through == nil {
+		var marker uint64
+		for _, f := range v.markers[id] {
+			if f.MailboxStreamID == view.MailboxStreamID && f.Sequence > v.floors[id] && markerOf(f, pair) && (marker == 0 || f.Sequence < marker) {
+				marker = f.Sequence
+			}
+		}
+		if marker != 0 {
+			return marker, fmt.Sprintf("%d, the first %s above the floor %d", marker, named, v.floors[id])
+		}
+		return 0, fmt.Sprintf("no point yet: no %s is seen above the floor %d, and no restore bound applies", named, v.floors[id])
 	}
+	above, boundary := max(v.floors[id], *through), fmt.Sprintf("restored_through %d and the floor %d", *through, v.floors[id])
+	captured := v.captures[id][pair].MailboxStreamID
+	var kept bool
 	var marker, done uint64
 	for _, f := range v.markers[id] {
-		if f.MailboxStreamID != view.MailboxStreamID || f.Sequence <= above {
-			continue
-		}
 		switch {
+		case f.MailboxStreamID != view.MailboxStreamID:
+		case f.Sequence <= *through && markerOf(f, pair):
+			kept = true
+		case f.Sequence <= above:
 		case markerOf(f, pair):
 			if marker == 0 || f.Sequence < marker {
 				marker = f.Sequence
 			}
-		case through != nil && f.Item.Marker == native.MarkerRebuildComplete && (done == 0 || f.Sequence < done):
+		case f.Item.Marker == native.MarkerRebuildComplete && (done == 0 || f.Sequence < done):
 			done = f.Sequence
 		}
 	}
-	named := fmt.Sprintf("registration marker of pair %d/%s", pair.Seq, pair.Stream)
+	counts := kept && captured != view.MailboxStreamID
 	switch {
-	case marker != 0:
+	case marker != 0 && (!counts || done == 0 || marker < done):
 		return marker, fmt.Sprintf("%d, the first %s above %s", marker, named, boundary)
+	case counts && done != 0:
+		return done, fmt.Sprintf("%d, the first rebuild_complete above %s, before any %s there: the rig stored that pair's marker at or below restored_through, and its registration was captured under %q, before the restore", done, boundary, named, captured)
+	case done != 0 && captured == view.MailboxStreamID:
+		return 0, fmt.Sprintf("no point yet: no %s is seen above %s, and the rebuild_complete at %d does not count, since its registration was captured under %s, the restored identity", named, boundary, done, captured)
 	case done != 0:
-		return done, fmt.Sprintf("%d, the first rebuild_complete above %s, with no %s seen above them", done, boundary, named)
-	case through == nil:
-		return 0, fmt.Sprintf("no point yet: no %s is seen above %s, and no restore bound applies", named, boundary)
+		return 0, fmt.Sprintf("no point yet: no %s is seen above %s, and the rebuild_complete at %d does not count, since the rig stored no marker of that pair at or below restored_through", named, boundary, done)
 	}
 	return 0, fmt.Sprintf("no point yet: neither a %s nor a rebuild_complete is seen above %s", named, boundary)
 }
@@ -671,50 +712,29 @@ func markerPair(f native.Frame) (native.ContextRetirementPair, bool) {
 	return native.ContextRetirementPair{Seq: src.Seq, Stream: stream}, err == nil
 }
 
-// stored fails each registration marker that a rig stored under an identity of context id where
-// fan-out cannot store it, by the identity the inputs say its registration was captured under. A
-// registration captured under a restored identity committed after the restore, so fan-out stores
-// its marker above restored_through. Fan-out writes an identity's rebuild_complete only after
-// every source up to ENVOY_NOTIFICATIONS' last sequence at the restore that made it, whether or
-// not a restored_through bounds it, so a registration captured under another identity committed
-// before it and has its marker stored before it. Under a restore bound the rebuild_complete that
-// counts is above restored_through: one at or below it is a copy the restore kept.
+// stored fails each registration marker that a rig stored under a restored identity of context id
+// at or below that identity's restored_through, of a registration the inputs say was captured
+// under that identity: such a registration committed after the restore, so fan-out stores its
+// marker above restored_through. A registration captured under an earlier identity can have its
+// marker on either side of the identity's rebuild_complete: kept by the restore, stored again by
+// the rebuild, or stored after it where the registration landed again at a new pair.
 func (v *invariants) stored(id string) {
 	v.t.Helper()
 	r, bounded := v.bounds[id]
-	rebuilds := map[string]uint64{}
-	for _, f := range v.markers[id] {
-		if f.Item.Marker != native.MarkerRebuildComplete || bounded && f.MailboxStreamID == r.stream && f.Sequence <= r.through {
-			continue
-		}
-		if d, seen := rebuilds[f.MailboxStreamID]; !seen || f.Sequence < d {
-			rebuilds[f.MailboxStreamID] = f.Sequence
-		}
+	if !bounded {
+		return
 	}
 	for _, f := range v.markers[id] {
 		pair, ok := markerPair(f)
 		triple, known := v.captures[id][pair]
-		if !ok || !known {
+		if !ok || !known || f.MailboxStreamID != r.stream || triple.MailboxStreamID != r.stream || f.Sequence > r.through {
 			continue
 		}
-		captured := triple.MailboxStreamID
-		rebuild, rebuilt := rebuilds[f.MailboxStreamID]
-		switch {
-		case bounded && f.MailboxStreamID == r.stream && captured == r.stream && f.Sequence <= r.through:
-			if fault := (boundFault{context: id, identity: r.stream, pair: pair, marker: f.Sequence, through: r.through}); v.first(fault) {
-				v.fail("invariant: impossible rig input: context %s's registration marker of pair %d/%s, captured under %s, is stored at %d, at or below its restored_through %d, where fan-out stores the marker of a registration committed after the restore",
-					id, pair.Seq, pair.Stream, captured, f.Sequence, r.through)
-				if v.belowBound != nil {
-					v.belowBound(fault)
-				}
-			}
-		case rebuilt && captured != f.MailboxStreamID && f.Sequence > rebuild:
-			if fault := (orderFault{context: id, identity: f.MailboxStreamID, captured: captured, pair: pair, marker: f.Sequence, rebuild: rebuild}); v.first(fault) {
-				v.fail("invariant: impossible rig input: context %s's registration marker of pair %d/%s, captured under %s, is stored at %d under %s after that identity's rebuild_complete at %d, which fan-out writes only after every source up to the restore",
-					id, pair.Seq, pair.Stream, captured, f.Sequence, f.MailboxStreamID, rebuild)
-				if v.misordered != nil {
-					v.misordered(fault)
-				}
+		if fault := (boundFault{context: id, identity: r.stream, pair: pair, marker: f.Sequence, through: r.through}); v.first(fault) {
+			v.fail("invariant: impossible rig input: context %s's registration marker of pair %d/%s, captured under %s, is stored at %d, at or below its restored_through %d, where fan-out stores the marker of a registration committed after the restore",
+				id, pair.Seq, pair.Stream, r.stream, f.Sequence, r.through)
+			if v.belowBound != nil {
+				v.belowBound(fault)
 			}
 		}
 	}

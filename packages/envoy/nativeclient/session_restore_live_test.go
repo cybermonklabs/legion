@@ -1467,10 +1467,13 @@ func assertLiveAfterRestore(t *testing.T, r *liveRig, s *nativeclient.Session, t
 	}
 }
 
-// libs-v-merged-view-go case 5 on the real service: with no recovery record the answer leaves
-// restored_through out and N activates at its registration marker; with a zero-boundary record it
-// activates at the rebuild_complete. Each run then takes a further copy live. Catches: waiting for
-// a boundary when the field is absent, and reading zero as no boundary.
+// With no recovery record, the tail answer leaves restored_through out and N activates at its
+// registration marker. With a recovery record whose boundary is 0, the restore kept nothing, so
+// fan-out stores the owed sibling copy, then N's registration marker again, then a copy of N's own
+// subject, then rebuild_complete: N activates at the re-stored marker, and the host is shown the
+// sibling copy and N's own copy. Each run then takes a further copy live. Catches: waiting for a
+// boundary when the field is absent, and activating only at a rebuild_complete, which drops N's
+// own copy.
 func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T) {
 	t.Parallel()
 	for _, zero := range []bool{false, true} {
@@ -1499,11 +1502,14 @@ func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T
 				r.writer.SetMailboxIdentity(identity)
 			}
 			owed := r.copyIn(contextOf(t, "DOCS", "INFRA"), newPublication(3), "")
-			var point uint64
+			point := storeRestoreRegistration(t, r)
+			shown := []string{"gap " + native.GapKindStreamReplaced + " " + identity, "gap " + native.GapKindRetention + " " + identity, copyLine(owed, 3)}
+			further := newPublication(4)
 			if zero {
-				point = r.writer.Marker(liveSession, r.ctx, native.MarkerRebuildComplete, "", "")
-			} else {
-				point = storeRestoreRegistration(t, r)
+				own := r.copyIn(r.ctx, newPublication(4), "")
+				r.writer.Marker(liveSession, r.ctx, native.MarkerRebuildComplete, "", "")
+				shown = append(shown, copyLine(own, 4))
+				further = newPublication(5)
 			}
 			testwait.Receive(t, "the new marker's identity tail", hold.Held())
 			hold.Release()
@@ -1512,9 +1518,9 @@ func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T
 			if tail.MailboxStreamID != identity || (tail.RestoredThrough != nil) != zero || (zero && *tail.RestoredThrough != 0) {
 				t.Fatalf("boundary answer %+v, want present-zero %t under %s", tail, zero, identity)
 			}
-			r.hostShown(2, "gap "+native.GapKindStreamReplaced+" "+identity, "gap "+native.GapKindRetention+" "+identity, copyLine(owed, 3))
-			r.awaitView(s, "the merged read ended at the activation marker", func(v nativeclient.ContextView) bool { return v.ReadSeq >= point && !v.Reading })
-			assertLiveAfterRestore(t, r, s, tap, point, newPublication(4))
+			r.hostShown(2, shown...)
+			r.awaitView(s, "the merged read ended past the activation marker", func(v nativeclient.ContextView) bool { return v.ReadSeq >= point && !v.Reading })
+			assertLiveAfterRestore(t, r, s, tap, point, further)
 		})
 	}
 }

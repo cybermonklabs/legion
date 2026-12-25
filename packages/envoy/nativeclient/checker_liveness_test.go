@@ -424,7 +424,7 @@ func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.
 			})
 			through := uint64(10)
 			read := one[nativeclient.SendCatchup](t, r.tailRestored(r.subscribe(), streamB, 21, &through)).Request
-			answer := r.pairCheck(read.RequestID, streamB, 21, 20)
+			answer := r.pairCheck(read.RequestID, streamB, 21, cursorOf(read))
 			answer.RestoredThrough = &through
 			return r, func() {
 				w := one[nativeclient.WritePosition](t, r.stepBroken(answer, func() { nativeclient.LoseMailboxSeq(r.m, r.ctx) }))
@@ -500,29 +500,27 @@ func TestTheInvariantCheckerTakesTheFloorAndTheExemptionOfAFoundRecordFromIt(t *
 }
 
 // The activation rule takes the point from the markers of the context's own mailbox that the
-// checker has seen, whatever the machine assumes: an activation at a rebuild_complete above
-// restored_through stands while no registration marker in force is seen above it, and breaks the
-// rule once that marker arrives, since the marker in force stored above restored_through is the
-// point. The context restarts, not activated, under streamB with its registration captured under
-// streamB, and its connect tail check names restored_through 10; a machine fault inside the step
-// that passes the old rebuild_complete at 12 activates there. The sibling's copy at 13 keeps that
-// point, and the marker in force at 14 fails it, with the hook told of 12 taken and 14 decided.
-// Catches: a checker that bounds the point only by the floor and restored_through, so an old
-// rebuild_complete that takes the place of a fresh registration's marker passes.
-func TestTheInvariantCheckerFailsAnActivationAtARebuildCompleteOnceTheMarkerInForceArrivesAboveIt(t *testing.T) {
+// checker has seen, whatever the machine assumes: under a registration captured under the
+// restored identity, no rebuild_complete is the point, since fan-out stores that registration's
+// marker above restored_through. The context restarts, not activated, under streamB with its
+// registration captured under streamB, and its connect tail check names restored_through 10; a
+// machine fault inside the step that passes the old rebuild_complete at 12 activates there, and
+// that step fails, with the hook told of 12 taken and no point decided. Catches: a checker that
+// bounds the point only by the floor and restored_through, so an old rebuild_complete that takes
+// the place of a fresh registration's marker passes.
+func TestTheInvariantCheckerFailsAnActivationAtARebuildCompleteUnderTheRestoredCapture(t *testing.T) {
 	t.Parallel()
 	through := uint64(10)
 	r, read := restartedUnder(t, streamB, &through)
 	failures, misses := recordMisses(r)
 	r.restoredSibling(read, 11, 0)
-	rebuild := serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read, 11, nil)
-	r.accounted(r.stepBroken(nativeclient.LiveMessage{Now: r.now, Context: r.ctx, Header: rebuild.header, Data: rebuild.data}, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 12) }))
-	r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 13), r.siblingMailbox, 13, streamB, read, 12, envelopeBody(t, 13)))
 	wantNoFailure(t, failures())
-	r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 14, streamB, read, 13, nil))
-	if want := []activationMiss{{context: r.ctx, took: 12, want: 14}}; !slices.Equal(misses(), want) || len(failures()) == 0 {
-		t.Fatalf("the marker in force at 14 left the checker's misses %+v and %d failures; want the misses %+v", misses(), len(failures()), want)
+	rebuild := serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read, 11, nil)
+	r.stepBroken(nativeclient.LiveMessage{Now: r.now, Context: r.ctx, Header: rebuild.header, Data: rebuild.data}, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 12) })
+	if want := []activationMiss{{context: r.ctx, took: 12}}; !slices.Equal(misses(), want) {
+		t.Fatalf("the activation at the rebuild_complete at 12 left the checker's misses %+v; want %+v", misses(), want)
 	}
+	wantFailure(t, failures(), "since its registration was captured under mbx-b, the restored identity")
 }
 
 // While no registration marker in force is seen above restored_through, the first
@@ -580,35 +578,115 @@ func recordMisses(r *rig) (failures func() []string, misses func() []activationM
 	return failures, func() []activationMiss { return got }
 }
 
-// The checker fails a rig input in an order fan-out cannot produce: the marker of a registration
-// captured under an earlier identity, stored under a restored identity after that identity's
-// rebuild_complete, which fan-out writes only after every source up to the restore, whether or not
-// a restored_through bounds the identity. The context restarts under streamB with its registration
-// captured under streamA, with restored_through 10 and with none; the rebuild_complete at 12 passes
-// with no failure, and the registration's marker at 14 fails, with the hook told of the context,
-// streamB, streamA, the pair, 14 and 12. Catches: a checker that takes every rig input as one the
-// service can produce, or judges that order only under a restore bound, so a case can rest on a
-// marker order fan-out never writes.
-func TestTheInvariantCheckerFailsAMarkerOfAnEarlierCaptureStoredAfterTheRebuildComplete(t *testing.T) {
+// restoredMarkerInput is the live message of the catch-up frame of read id of the marker with
+// header, stored at seq of the context's own mailbox under streamB and chained to last.
+func (r *rig) restoredMarkerInput(id string, header map[string][]string, seq, last uint64) nativeclient.LiveMessage {
+	msg := serviceFrame(r.t, header, r.mailbox, seq, streamB, id, last, nil)
+	return nativeclient.LiveMessage{Now: r.now, Context: r.ctx, Header: msg.header, Data: msg.data}
+}
+
+// restoreFault is a machine fault a self-test of the activation rule breaks the step of the marker
+// at at with, the misses it wants the hook told of in that step (each of the rig's context), and
+// what the failure says.
+type restoreFault struct {
+	name  string
+	at    uint64
+	fault func(*rig)
+	want  []activationMiss
+	says  string
+}
+
+// marker passes the marker with header at seq of read id, chained to last, and requires the
+// context activated after it or not; at f's step it breaks that step with f's fault instead,
+// requires f's misses and failure, and says it did.
+func (f restoreFault) marker(t *testing.T, r *rig, id string, header map[string][]string, seq, last uint64, activated bool, failures func() []string, misses func() []activationMiss) bool {
+	t.Helper()
+	if seq != f.at {
+		r.restoredMarker(id, header, seq, last, activated)
+		return false
+	}
+	r.stepBroken(r.restoredMarkerInput(id, header, seq, last), func() { f.fault(r) })
+	want := slices.Clone(f.want)
+	for i := range want {
+		want[i].context = r.ctx
+	}
+	if !slices.Equal(misses(), want) {
+		t.Fatalf("the fault at %d left the checker's misses %+v; want %+v", seq, misses(), want)
+	}
+	wantFailure(t, failures(), f.says)
+	return true
+}
+
+// History X: the context restarts, not activated, at (0, 0) under streamB with its registration
+// captured under streamA, before the restore, and its connect tail check names restored_through
+// 10. The rig stores no marker of its pair at or below 10; then the sibling's copy at 11, the
+// rebuild_complete at 12, the sibling's copy at 13 and the pair's marker at 14. A machine that
+// activates at 14 breaks no rule. A machine fault that activates at the rebuild_complete fails in
+// that step, with the hook told of 12 taken and no point decided; one that passes the marker at 14
+// and takes no point fails in that step, with the hook told of 14 decided while the machine waits.
+// Catches: a checker that takes the first rebuild_complete above restored_through under any
+// capture before the restore, so X's copy at 13 is dropped unseen, and one that checks only a
+// known point, so a context that reads past its point passes.
+func TestTheInvariantCheckerTakesHistoryXsPointAtTheMarkerAboveTheRebuildComplete(t *testing.T) {
 	t.Parallel()
-	ten := uint64(10)
-	for _, tc := range []struct {
-		name    string
-		through *uint64
-	}{{"restored_through 10", &ten}, {"no restored_through", nil}} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, f := range []restoreFault{
+		{name: "a correct machine"},
+		{name: "an activation at the rebuild_complete", at: 12, fault: func(r *rig) { nativeclient.SetActivationPoint(r.m, r.ctx, 12) },
+			want: []activationMiss{{took: 12}}, says: "since the rig stored no marker of that pair at or below restored_through"},
+		{name: "a read past the marker", at: 14, fault: func(r *rig) { nativeclient.ForgetActivationPoint(r.m, r.ctx) },
+			want: []activationMiss{{want: 14, waiting: true}}, says: "knows no activation point at read_seq 14"},
+	} {
+		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
-			r, read := restartedUnder(t, streamA, tc.through)
-			failures := recordFailures(r)
-			var faults []orderFault
-			r.inv.misordered = func(f orderFault) { faults = append(faults, f) }
-			r.accounted(r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read, 0, nil)))
-			wantNoFailure(t, failures())
-			r.live(serviceFrame(t, registrationMarkerHeader(streamB, registrationSeq), r.mailbox, 14, streamB, read, 12, nil))
-			want := []orderFault{{context: r.ctx, identity: streamB, captured: streamA, pair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, marker: 14, rebuild: 12}}
-			if !slices.Equal(faults, want) || len(failures()) == 0 {
-				t.Fatalf("the marker at 14 left the checker's order faults %+v and %d failures; want the faults %+v", faults, len(failures()), want)
+			through := uint64(10)
+			r, read := restartedUnder(t, streamA, &through)
+			failures, misses := recordMisses(r)
+			r.restoredSibling(read, 11, 0)
+			if f.marker(t, r, read, rebuildMarkerHeader(streamB), 12, 11, false, failures, misses) {
+				return
 			}
+			r.restoredSibling(read, 13, 12)
+			if f.marker(t, r, read, registrationMarkerHeader(streamB, registrationSeq), 14, 13, true, failures, misses) {
+				return
+			}
+			wantNoFailure(t, failures())
+		})
+	}
+}
+
+// History Y: the context restarts as in X, but the rig stores its pair's marker at 5, at or below
+// restored_through 10, which the restore kept; then the sibling's copy at 11, the rebuild_complete
+// at 12, the sibling's copy at 13 and the pair's marker stored again at 14. A machine that
+// activates at 12 breaks no rule, the marker at 14 included. A machine fault that passes the
+// rebuild_complete and takes no point fails in that step, with the hook told of 12 decided while
+// the machine waits; one that moves its point to the marker at 14 fails in that step, with the hook
+// told of 14 taken and 12 decided. Catches: a checker that takes the first marker of the pair above
+// restored_through wherever it is stored, so Y's marker stored again fails a correct machine, and
+// one that checks only a known point.
+func TestTheInvariantCheckerTakesHistoryYsPointAtTheRebuildCompleteAboveTheKeptMarker(t *testing.T) {
+	t.Parallel()
+	for _, f := range []restoreFault{
+		{name: "a correct machine"},
+		{name: "a read past the rebuild_complete", at: 12, fault: func(r *rig) { nativeclient.ForgetActivationPoint(r.m, r.ctx) },
+			want: []activationMiss{{want: 12, waiting: true}}, says: "knows no activation point at read_seq 12"},
+		{name: "a point moved to the marker stored again", at: 14, fault: func(r *rig) { nativeclient.SetActivationPoint(r.m, r.ctx, 14) },
+			want: []activationMiss{{took: 14, want: 12}}, says: "activated at 14"},
+	} {
+		t.Run(f.name, func(t *testing.T) {
+			t.Parallel()
+			through := uint64(10)
+			r, read := restartedUnder(t, streamA, &through)
+			failures, misses := recordMisses(r)
+			r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 5, 0, false)
+			r.restoredSibling(read, 11, 5)
+			if f.marker(t, r, read, rebuildMarkerHeader(streamB), 12, 11, true, failures, misses) {
+				return
+			}
+			wantCounts(t, r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 13), r.siblingMailbox, 13, streamB, read, 12, envelopeBody(t, 13))), nativeclient.CountNotInView)
+			if f.marker(t, r, read, registrationMarkerHeader(streamB, registrationSeq), 14, 13, true, failures, misses) {
+				return
+			}
+			wantNoFailure(t, failures())
 		})
 	}
 }

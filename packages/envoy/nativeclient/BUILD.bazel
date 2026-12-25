@@ -58,6 +58,7 @@ go_test(
         "library_codecs_live_test.go",
         "library_codecs_test.go",
         "machine_acceptance_test.go",
+        "machine_activation_restore_test.go",
         "machine_catchup_test.go",
         "machine_cell6_test.go",
         "machine_cell7_test.go",

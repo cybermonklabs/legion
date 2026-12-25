@@ -13,8 +13,9 @@ import (
 // operator replay's copies; then, while a read is in progress, the frames its attempts accepted;
 // otherwise the buffered live frames, by the activation rule. A frame at or behind read_seq is a
 // duplicate, dropped without moving the position; it raises repeats, which a write makes durable
-// within a second. A refused copy takes its turn the same way, with its dead letter in place of the
-// host.
+// within a second. In a read from 0 that a restart or a found record owes the activation
+// (sendRead), it passes again instead (passAgain). A refused copy takes its turn the same way, with
+// its dead letter in place of the host.
 
 // pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
 // the reads they wait for, the change in progress and the dead letter in progress. A context a scope
@@ -70,8 +71,12 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	i := c.first(state)
 	if i >= 0 {
 		if e := c.buf[i]; e.gap == nil && e.frame.Sequence <= c.pos.ReadSeq {
-			c.remove(i)
-			m.duplicate(c, now)
+			if c.reading && c.reread != nil {
+				m.passAgain(c, i)
+			} else {
+				c.remove(i)
+				m.duplicate(c, now)
+			}
 			return true
 		}
 	}
@@ -317,16 +322,34 @@ func (c *contextState) reloadableIssueState() []IssueState {
 }
 
 // pass moves the position past frame f: read_seq always, and mailbox_seq for the context's own
-// mailbox. A marker that is the context's activation point sets it.
+// mailbox, whose markers the activation meets.
 func (m *Machine) pass(c *contextState, f *native.Frame) {
 	own := f.Subject == c.mailbox
 	c.pos.ReadSeq = max(c.pos.ReadSeq, f.Sequence)
 	if own {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
+		c.meet(f)
 	}
-	if own && !c.act.known && c.activatesAt(f) {
-		c.setActivation(activation{known: true, point: f.Sequence})
+}
+
+// passAgain takes the frame at buffer index i, at or below read_seq, which a read from 0 that a
+// restart or a found record owes the activation passes again. The position passed it before, so
+// it moves nothing and goes to the host not again, as a frame outside the view; the activation
+// meets it as a frame of that read. A retention gap it carries is the attempt's, and takes its
+// place.
+func (m *Machine) passAgain(c *contextState, i int) {
+	f := &c.buf[i].frame
+	seq := f.Sequence
+	c.reread = &seq
+	c.remove(i)
+	if f.Subject == c.mailbox {
+		c.meet(f)
 	}
+	if g := f.GapBefore; g != nil && !c.gapReported && !c.gapQueued {
+		c.buf = slices.Insert(c.buf, i, &entry{state: entryChained, gap: &Gap{Kind: g.Kind, MailboxStreamID: f.MailboxStreamID, FirstSeq: *g.FirstSeq}})
+		c.gapQueued = true
+	}
+	m.count(c, CountNotInView, f.Subject)
 }
 
 // advance passes frame f, and for a copy the host handled moves source_seq under its source
@@ -342,12 +365,34 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 	}
 }
 
-// A kept marker cannot prove that fan-out has rebuilt the view. An absent boundary instead
-// certifies that no recorded restore kept a copy of this stream. A rebuild_complete marker above
-// the boundary is the point unless the registration in force was captured under the identity the
-// boundary bounds, whose own marker is then stored above it (activation).
+// meet shows the activation f, a frame of the context's own mailbox that the read passes. A
+// registration marker of the pair in force at or below the restore boundary sets kept, at or
+// below floor too, since the floor stops only a marker passed under an earlier registration from
+// activating, and that marker names the pair in force. Any other marker that activatesAt takes is
+// the point.
+func (c *contextState) meet(f *native.Frame) {
+	if c.act.known || f.Item.Type != native.ItemTypeMarker {
+		return
+	}
+	if t := c.act.through; t != nil && f.Sequence <= *t && f.MailboxStreamID == c.act.stream && c.markerInForce(f) {
+		next := c.act
+		next.kept = true
+		c.setActivation(next)
+		return
+	}
+	if c.activatesAt(f) {
+		c.setActivation(activation{known: true, point: f.Sequence})
+	}
+}
+
+// activatesAt says marker f is the context's activation point. A kept marker cannot prove that
+// fan-out has rebuilt the view; an absent boundary instead certifies that no recorded restore kept
+// a copy of this stream. Above the boundary, a rebuild_complete marker is the point only where the
+// restore kept the registration's marker and the registration was captured under an earlier
+// identity than the boundary's: otherwise fan-out stores that registration's marker above the
+// boundary (activation).
 func (c *contextState) activatesAt(f *native.Frame) bool {
-	if f.Item.Type != native.ItemTypeMarker || f.Sequence <= c.act.floor {
+	if f.Sequence <= c.act.floor {
 		return false
 	}
 	if c.act.through != nil {
@@ -355,9 +400,16 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 			return false
 		}
 		if f.Item.Marker == native.MarkerRebuildComplete {
-			return c.act.capture(c.pair()) != c.act.stream
+			return c.act.kept && c.act.capture(c.pair()) != c.act.stream
 		}
 	}
+	return c.markerInForce(f)
+}
+
+// markerInForce says marker f is the registration marker of the registration in force: its
+// Envoy-Source-Seq is registration_seq and its source stream's native.RegistrationStream is
+// registration_stream.
+func (c *contextState) markerInForce(f *native.Frame) bool {
 	src := f.Item.MarkerSource
 	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
 		return false
@@ -524,7 +576,8 @@ func (m *Machine) duplicate(c *contextState, now time.Time) {
 // already in force may replace its pair, with the watermark the position held, bound to the
 // position's identity, and the identity the context learned the registration was captured under;
 // another mailbox identity goes through a fresh tail. A record of the identity a restore bounds
-// keeps that bound (setActivation).
+// keeps that bound (setActivation). A record of the pair in force whose point stays unknown is
+// read as a restart's position is: from 0 again where the activation owes it that read (sendRead).
 func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	if c.writing == nil || c.writing.id != in.Write {
 		m.count(c, CountStaleAnswer, "position")
@@ -552,6 +605,8 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 		m.takePair(c, pair, inForce.MailboxStreamID, c.act.capture(pair), inForce.AccountedSeq, inForce.AccountedAt)
 	} else if same && c.startActivated {
 		c.setActivation(activation{known: true, through: c.act.through, stream: c.act.stream})
+	} else {
+		c.reread = new(uint64)
 	}
 	if !same {
 		c.held = ""

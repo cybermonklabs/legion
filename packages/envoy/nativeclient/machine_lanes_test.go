@@ -352,12 +352,15 @@ func TestARefusedUnfollowInsideHandleReportsAheadOfAQueuedStreamReplaced(t *test
 }
 
 // A context starts unactivated under streamB, the identity a restore made, at mailbox_seq 20, and
-// its connect tail answer names restored_through 10. A registration marker of another pair in its
-// read starts the pair check, whose answer takes that pair: read_seq 0, mailbox_seq 20 kept, and
-// the merged view read again from 0. Rule 15: the reread "activates only at a marker stored above
-// the kept `mailbox_seq`". So the kept rebuild_complete marker at 12 activates nothing, and the
-// sibling's copy at 13 after it reaches the host. Catches: a reread that activates at the kept
-// rebuild_complete marker at 12, so the copies after it are dropped as not in the view and lost.
+// its connect tail answer names restored_through 10. Its registration was captured under streamA,
+// before the restore, so its connect read reads the merged view again from 0: the rebuild_complete
+// marker at 12 and the sibling's copy at 13, at or below read_seq 20, pass again with no host call
+// and no write. A registration marker of another pair in its read starts the pair check, whose
+// answer takes that pair: read_seq 0, mailbox_seq 20 kept, and the merged view read again from 0.
+// Rule 15: the reread "activates only at a marker stored above the kept `mailbox_seq`". So the kept
+// rebuild_complete marker at 12 activates nothing, and the sibling's copy at 13 after it reaches
+// the host. Catches: a reread that activates at the kept rebuild_complete marker at 12, so the
+// copies after it are dropped as not in the view and lost.
 func TestAPairChangeRereadActivatesOnlyAboveTheKeptMailboxSeq(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, func(cc *nativeclient.ContextConfig) {
@@ -366,12 +369,21 @@ func TestAPairChangeRereadActivatesOnlyAboveTheKeptMailboxSeq(t *testing.T) {
 	})
 	through := uint64(10)
 	read := oneAt[nativeclient.SendCatchup](t, "the connect read", r.tailRestored(r.subscribe(), streamB, 21, &through)).Request
-	if read.ReadSeq == nil || *read.ReadSeq != 20 || read.MailboxStreamID != streamB {
-		t.Fatalf("precondition: the connect read is %+v, want the merged view from read_seq 20 under %s", read, streamB)
+	if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
+		t.Fatalf("precondition: the connect read is %+v, want the merged view from read_seq 0 under %s", read, streamB)
+	}
+	for _, msg := range []message{
+		serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, read.RequestID, 0, nil),
+		serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 13), r.siblingMailbox, 13, streamB, read.RequestID, 12, envelopeBody(t, 13)),
+	} {
+		effects := r.live(msg)
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+		wantCounts(t, effects, nativeclient.CountNotInView)
 	}
 
 	pair := native.ContextRetirementPair{Seq: 6, Stream: registrationStream}
-	effects := r.live(serviceFrame(t, registrationMarkerHeader(streamB, pair.Seq), r.mailbox, 21, streamB, read.RequestID, 20, nil))
+	effects := r.live(serviceFrame(t, registrationMarkerHeader(streamB, pair.Seq), r.mailbox, 21, streamB, read.RequestID, 13, nil))
 	if writes := all[nativeclient.WritePosition](effects); len(writes) != 0 {
 		t.Fatalf("precondition: the marker of another pair wrote %+v before its pair check answered", writes)
 	}
@@ -415,11 +427,11 @@ func TestAPairChangeRereadActivatesOnlyAboveTheKeptMailboxSeq(t *testing.T) {
 // A context restarts unactivated under streamB, the identity a restore made, from the record that a
 // pair change and part of its reread left: mailbox_seq 20 and read_seq 5, of registrationSeq's
 // pair, captured under streamA before the restore. Its connect tail check names restored_through
-// 10 for streamB. In the read from 5, the registration marker of another pair at 8, which the
-// restore kept, starts the pair check, whose answer names that pair, captured under streamA too:
-// the context takes it with read_seq 0 and mailbox_seq 20 kept, and reads the merged view again
-// from 0. Fan-out stores the marker of a registration captured before the restore before that
-// restore's rebuild_complete, so the first rebuild_complete above restored_through would be the
+// 10 for streamB, so its connect read starts from 0, below read_seq 5, and reads the restored
+// prefix again. In it, the registration marker of another pair at 8, which the restore kept,
+// starts the pair check, whose answer names that pair, captured under streamA too: the context
+// takes it with read_seq 0 and mailbox_seq 20 kept, and reads the merged view again from 0. The
+// kept marker of that pair at 8 lets the first rebuild_complete above restored_through be the
 // point but for rule 15: the reread "activates only at a marker stored above the kept
 // `mailbox_seq`". So the rebuild_complete marker at 12, above restored_through and at or below the
 // kept 20, activates nothing, and the sibling's copy at 13 after it reaches the host. Catches: a
@@ -441,12 +453,15 @@ func TestAPairChangeToARegistrationCapturedBeforeTheRestoreActivatesOnlyAboveThe
 		cc.Position.MailboxStreamID = streamB
 	})
 	read := oneAt[nativeclient.SendCatchup](t, "the connect read", r.tailRestored(r.subscribe(), streamB, kept, &through)).Request
-	if read.ReadSeq == nil || *read.ReadSeq != cursor || read.MailboxStreamID != streamB {
-		t.Fatalf("precondition: the connect read is %+v, want the merged view from read_seq %d under %s", read, cursor, streamB)
+	if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != streamB {
+		t.Fatalf("precondition: the connect read is %+v, want the merged view from read_seq 0 under %s", read, streamB)
+	}
+	if v := r.view(); v.ReadSeq != cursor {
+		t.Fatalf("precondition: view %+v at the connect read, want read_seq %d kept", v, cursor)
 	}
 
 	pair := native.ContextRetirementPair{Seq: 6, Stream: registrationStream}
-	check := oneAt[nativeclient.SendTail](t, "the pair check of the kept marker of another pair", r.live(serviceFrame(t, registrationMarkerHeader(streamB, pair.Seq), r.mailbox, marker, streamB, read.RequestID, cursor, nil))).Request.RequestID
+	check := oneAt[nativeclient.SendTail](t, "the pair check of the kept marker of another pair", r.live(serviceFrame(t, registrationMarkerHeader(streamB, pair.Seq), r.mailbox, marker, streamB, read.RequestID, 0, nil))).Request.RequestID
 	effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: check,
 		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: kept, TailAt: r.now, Registration: tailRegistrationOf(pair, streamA, r.now)},

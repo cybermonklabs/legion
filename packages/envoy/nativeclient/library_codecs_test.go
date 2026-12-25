@@ -268,8 +268,9 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 
 		// The vectors' restore, as the answer of the session's own tail check: a new identity at tail
 		// 55 whose restored_through is 40. Once the host holds the stream_replaced gap the view reads
-		// the new stream from read_seq 0, and a rebuild_complete marker activates the context only
-		// above restored_through: not at 40, and at 41.
+		// the new stream from read_seq 0. The restore kept the marker of the position's registration,
+		// at 1, so a rebuild_complete marker activates the context only above restored_through: not
+		// at 40, and at 41.
 		const restored, through = "fedcba9876543210fedcba9876543210", 40
 		r = start(t)
 		p := r.requestOf(listenerwire.CatchupVerbTail, 1)
@@ -279,10 +280,14 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			t.Fatalf("after the restore's tail answer the session read %+v, want its merged view under %s from read_seq 0", read, restored)
 		}
 		last := uint64(0)
-		for _, seq := range []uint64{through, through + 1} {
-			r.frame(serviceFrame(t, rebuildMarkerHeader(restored), r.mailbox, seq, restored, read.RequestID, last, nil))
+		for _, m := range []struct {
+			seq    uint64
+			header map[string][]string
+		}{{1, registrationMarkerHeader(restored, registrationSeq)}, {through, rebuildMarkerHeader(restored)}, {through + 1, rebuildMarkerHeader(restored)}} {
+			seq := m.seq
+			r.frame(serviceFrame(t, m.header, r.mailbox, seq, restored, read.RequestID, last, nil))
 			last = seq
-			testwait.Until(t, "the rebuild_complete marker passed", func() (nativeclient.ContextView, bool) {
+			testwait.Until(t, "the marker passed", func() (nativeclient.ContextView, bool) {
 				v, err := r.s.View(testwait.Context(t))
 				if err != nil {
 					t.Fatal(err)
@@ -290,7 +295,7 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 				return v, v.ReadSeq >= seq
 			})
 			if point, known := nativeclient.SessionActivationPoint(r.s, r.ctx); known != (seq > through) || (known && point != seq) {
-				t.Fatalf("after the rebuild_complete marker at %d the activation is (%d, %t), want the first such marker above the vector's restored_through %d", seq, point, known, through)
+				t.Fatalf("after the marker at %d the activation is (%d, %t), want the first rebuild_complete marker above the vector's restored_through %d", seq, point, known, through)
 			}
 		}
 
