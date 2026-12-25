@@ -18,17 +18,19 @@ import (
 type Point string
 
 const (
-	WritePreIO     Point = "write.preIO"
-	WritePreRename Point = "write.preRename"
-	FlushEncoded   Point = "flush.encoded"
-	StoreCreate    Point = "store.create"
-	APIWorker      Point = "api.worker"
-	ClientPublish  Point = "client.publish"
-	MetaApply      Point = "meta.apply"
-	VoteRequest    Point = "vote.request"
-	StreamApply    Point = "stream.apply"
-	DedupeReset    Point = "dedupe.reset"
-	DedupePurged   Point = "dedupe.purged"
+	WritePreIO         Point = "write.preIO"
+	WritePreRename     Point = "write.preRename"
+	FlushEncoded       Point = "flush.encoded"
+	StoreCreate        Point = "store.create"
+	APIWorker          Point = "api.worker"
+	ClientPublish      Point = "client.publish"
+	MetaApply          Point = "meta.apply"
+	VoteRequest        Point = "vote.request"
+	StreamApply        Point = "stream.apply"
+	DedupeReset        Point = "dedupe.reset"
+	DedupePurged       Point = "dedupe.purged"
+	SystemAccountStore Point = "system.account"
+	SendQRegistered    Point = "sendq.registered"
 
 	ServerShutdown Point = "server.shutdown"
 	ServerDown     Point = "server.down"
@@ -54,9 +56,12 @@ var missing = map[string]map[Point]string{
 		LastSeqCheck:                 lastSeqNotHooked,
 		LastSeqRead:                  lastSeqNotHooked,
 	},
+	"2.15.4": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
 
 const lastSeqNotHooked = "its reads of a subject's last sequence are not hooked: the rows that fail them run on the linked server alone"
+
+const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
 func (p Point) Exists() (bool, string) {
 	if why, ok := missing[natsserver.VERSION][p]; ok {
