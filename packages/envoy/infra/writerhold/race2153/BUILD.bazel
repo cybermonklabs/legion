@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
-load("//packages/envoy/infra/buckets:test_parts.bzl", BUCKETS_RUNS = "RUNS", BUCKETS_PARTED = "PART_TESTS")
+load("//packages/envoy/infra/buckets:test_parts.bzl", BUCKETS_PARTED = "PART_TESTS", BUCKETS_RUNS = "RUNS")
 load("//packages/envoy/infra/writerhold:writerhold_cases.bzl", WRITERHOLD_PARTED = "NAMED", WRITERHOLD_RUNS = "RUNS")
 load(":race.bzl", "race_2153_binaries", "race_2153_tests")
 

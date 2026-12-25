@@ -139,7 +139,7 @@ go_test(
 
 # keep
 runtime_exclusion_parts(
-    name = "holddriver",
     of = "holddriver_test",
     env = _RUNTIME_ENV,
+    prefix = "holddriver",
 )

@@ -52,13 +52,13 @@ _PORTS_PER_PART = 200
 
 _PORTS_BY_CASE = {"unenforcing-replica": 500}
 
-def runtime_exclusion_parts(name, of, env):
+def runtime_exclusion_parts(prefix, of, env):
     """One part of `of` for each case of _CASES under each release of _RELEASES, or for each of the
-    case's forms where _FORMS lists them, `<name>_parts_check` and `<name>_census_test`.
+    case's forms where _FORMS lists them, `<prefix>_parts_check` and `<prefix>_census_test`.
 
-    The part of a case under a release, `<name>_<release>_<case>_test`, runs `of`'s binary with a
+    The part of a case under a release, `<prefix>_<release>_<case>_test`, runs `of`'s binary with a
     `-test.run` that selects TestRuntimeExclusion's subtest `<release>/<case>` alone; the part of a
-    form, `<name>_<release>_<case>_<form>_test`, selects `<release>/<case>/<form>` alone, each form
+    form, `<prefix>_<release>_<case>_<form>_test`, selects `<release>/<case>/<form>` alone, each form
     starting a stack of its own. In a name, each dot and dash is an underscore. Each part runs with
     `env` and HOLDDRIVER_PORTS, a window of loopback ports from 2048 up that no other part's window
     overlaps: the parts run beside each other outside the sandbox, and each allocates its NATS
@@ -67,7 +67,7 @@ def runtime_exclusion_parts(name, of, env):
     500, since it starts up to 20 stacks. The ports from 1024 to 2047 stay for the allocator's own
     tests, which `of` runs.
 
-    Each part's check, `<name>_parts_check` (bazel/go/required_cases.bzl's selected_cases_check),
+    Each part's check, `<prefix>_parts_check` (bazel/go/required_cases.bzl's selected_cases_check),
     fails it unless its test.xml holds the subtest its `-test.run` selects, passed:
     `TestRuntimeExclusion/<release>/<case>` for a case's part and
     `TestRuntimeExclusion/<release>/<case>/<form>` for a form's, so a part whose case or form did
@@ -78,7 +78,8 @@ def runtime_exclusion_parts(name, of, env):
     whose case, form or release TestRuntimeExclusion does not run, fails it.
 
     Args:
-      name: the prefix of the targets' names.
+      prefix: the prefix of the targets' names. It is no target's name, so Gazelle reads no second
+        rule named as `of`'s library.
       of: the go_test whose binary the parts share: it has shared_inner and a deadline.
       env: `of`'s env, which each part takes with its HOLDDRIVER_PORTS.
     """
@@ -89,7 +90,7 @@ def runtime_exclusion_parts(name, of, env):
         for case in _CASES:
             for form in _FORMS.get(case, [None]):
                 levels = [release, case] + ([form] if form else [])
-                part = "%s_%s_test" % (name, "_".join(levels).replace(".", "_").replace("-", "_"))
+                part = "%s_%s_test" % (prefix, "_".join(levels).replace(".", "_").replace("-", "_"))
                 pattern = "/".join(["^TestRuntimeExclusion$$"] + ["^%s$$" % level.replace(".", "[.]") for level in levels])
                 ports = _PORTS_BY_CASE.get(case, _PORTS_PER_PART)
                 go_test_part(
@@ -99,7 +100,7 @@ def runtime_exclusion_parts(name, of, env):
                         "-test.run",
                         pattern,
                     ],
-                    check = ":%s_parts_check" % name,
+                    check = ":%s_parts_check" % prefix,
                     env = dict(env, HOLDDRIVER_PORTS = "%d-%d" % (first, first + ports - 1)),
                     shared = True,
                 )
@@ -107,11 +108,11 @@ def runtime_exclusion_parts(name, of, env):
                 required[part] = ["/".join(["TestRuntimeExclusion"] + levels)]
                 first += ports
     selected_cases_check(
-        name = name + "_parts_check",
+        name = prefix + "_parts_check",
         cases = required,
     )
     go_test_part(
-        name = name + "_census_test",
+        name = prefix + "_census_test",
         of = of,
         args = [
             "-test.run",

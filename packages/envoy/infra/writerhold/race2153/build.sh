@@ -29,6 +29,7 @@ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
 
 cd "$work/src/$module"
 cp go.mod go.sum "$work/"
+chmod u+w "$work/go.mod" "$work/go.sum"
 go mod edit -modfile="$work/go.mod" -replace="$nats_server=$nats_server@$version"
 export GOFLAGS="-modcacherw -mod=mod -modfile=$work/go.mod"
 linked=$(go list -m -f '{{with .Replace}}{{.Path}} {{.Version}}{{end}}' "$nats_server")
