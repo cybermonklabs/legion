@@ -419,8 +419,8 @@ func (r *liveRig) snapshot(stream string) testnats.StreamSnapshot {
 // restore restores stream from snap, as an operator's restore of NATS does: it deletes the stream
 // and restores the snapshot in its place (testnats.RestoreStream), so the stream holds what the
 // snapshot held, at its sequences, and nothing stored after it; and it waits until every member
-// has applied the restored stream. A restore the server refuses while the deleted stream is still
-// being removed is made again.
+// has applied the restored stream. A restore is made again when its first data message meets no
+// responders, since the client's member may not know yet of the server's listener for that message.
 func (r *liveRig) restore(stream string, snap testnats.StreamSnapshot) {
 	r.t.Helper()
 	testwait.Until(r.t, "the restore of "+stream, func() (error, bool) {
