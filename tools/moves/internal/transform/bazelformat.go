@@ -228,7 +228,7 @@ func movedPackages(m manifest.Manifest, before, after []gitx.Entry) []movedPacka
 func generatedRules(f *build.File) []*build.Rule {
 	var generated []*build.Rule
 	for _, rl := range f.Rules("") {
-		if goRuleKinds[rl.Kind()] && !rule.ShouldKeep(rl.Call) && !keptVisibility(rl) {
+		if goRuleKinds[rl.Kind()] && !rule.ShouldKeep(rl.Call) {
 			generated = append(generated, rl)
 		}
 	}
