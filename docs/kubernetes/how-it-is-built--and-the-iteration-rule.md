@@ -2,8 +2,9 @@
 
 Production builds run in `release.yaml` on pushes to `main`.
 The build exports an image archive without registry credentials.
-The protected job in `worker-image.yaml` publishes and attests the worker digest after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
+After Pi Envoy and Pi Legion publication and any required Claude Envoy content scan, the protected job verifies the local worker archive's digest and attests it.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
+For a new worker image it publishes the commit and Legion version tags from that verified archive, without reading a newly uploaded manifest back from the registry.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 
 For a test image, run `gh workflow run worker-image-build.yaml --ref <branch>`.
