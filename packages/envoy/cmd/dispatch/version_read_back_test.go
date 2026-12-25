@@ -209,17 +209,22 @@ func removeNodeBlockIDs(path string, base any, node map[string]any, ids map[stri
 	attrs, _ := node["attrs"].(map[string]any)
 	baseAttrs, baseHasAttrs := baseNode["attrs"].(map[string]any)
 	id, carried := attrs["blockId"]
-	if _, given := baseAttrs["blockId"]; carried && !given {
-		kind, _ := node["type"].(string)
-		text, _ := id.(string)
-		switch {
-		case kind == "doc" || pmdoc.IsTypedBlock(kind) || slices.Contains(inlineNodeTypes, kind):
-			return fmt.Sprintf("%s/attrs/blockId is %s on a %q node, which the manifest's answer gives no id", path, abbreviatedValue(id), kind)
-		case text == "":
-			return fmt.Sprintf("%s/attrs/blockId is %s, where the manifest's answer gives no id and an added id is a non-empty string", path, abbreviatedValue(id))
-		case ids[text] > 1:
-			return fmt.Sprintf("%s/attrs/blockId %q is the id of %d blocks of the version", path, text, ids[text])
-		}
+	text, _ := id.(string)
+	kind, _ := node["type"].(string)
+	ordinary := kind != "doc" && !pmdoc.IsTypedBlock(kind) && !slices.Contains(inlineNodeTypes, kind)
+	_, given := baseAttrs["blockId"]
+	switch {
+	case given:
+	case !carried && ordinary:
+		return fmt.Sprintf("%s is a %q node with no blockId, where the manifest's answer gives none and this build gives each ordinary block one", path, kind)
+	case !carried:
+	case !ordinary:
+		return fmt.Sprintf("%s/attrs/blockId is %s on a %q node, which the manifest's answer gives no id", path, abbreviatedValue(id), kind)
+	case text == "":
+		return fmt.Sprintf("%s/attrs/blockId is %s, where the manifest's answer gives no id and an added id is a non-empty string", path, abbreviatedValue(id))
+	case ids[text] > 1:
+		return fmt.Sprintf("%s/attrs/blockId %q is the id of %d blocks of the version", path, text, ids[text])
+	default:
 		delete(attrs, "blockId")
 		if len(attrs) == 0 && !baseHasAttrs {
 			delete(node, "attrs")
@@ -610,6 +615,9 @@ func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompr
 		{name: "a member added beside the id", read: version, builds: acrossBuilds,
 			current: func(object map[string]any) { tree(object, 1)["attrs"].(map[string]any)["align"] = "center" },
 			want:    "/markdown_tree/content/1/attrs is"},
+		{name: "an ordinary block left without an id", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) { delete(tree(object, 3, 0)["attrs"].(map[string]any), "blockId") },
+			want:    `/markdown_tree/content/3/content/0 is a "list_item" node with no blockId`},
 		{name: "the ids between two readings of one build", read: version, builds: oneBuild,
 			want: "is not in the manifest's answer"},
 		{name: "the ids on a read of no version, an addition as before", read: latest, builds: acrossBuilds, additions: true},
