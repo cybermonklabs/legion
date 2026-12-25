@@ -385,7 +385,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/capture-editor-frames.e2e.ts",
             "e2e/check-state-line.e2e.ts",
             "e2e/comment-edit-changed.e2e.ts",
-            "e2e/conversation-page-boundary.e2e.ts",
             "e2e/spec-suggestion-decoration.e2e.ts",
         ],
     },
@@ -431,7 +430,6 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
-            "e2e/conversation-refresh-retention.e2e.ts",
             "e2e/copy-selected-cells.e2e.ts",
             "e2e/create-issue-decision-claim.e2e.ts",
             "e2e/decision-change-key.e2e.ts",
@@ -712,6 +710,13 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/search-tiers.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/conversation-page-boundary.e2e.ts",
+            "e2e/conversation-refresh-retention.e2e.ts",
         ],
     },
 ]
