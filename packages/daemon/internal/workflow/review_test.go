@@ -69,8 +69,12 @@ func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
 				review()
 			} else {
 				review()
-				if got := issuePhase(t, pool); got != tc.want {
-					t.Fatalf("after the review alone the issue is in %s, want %s: the review event decides", got, tc.want)
+				wantAfterReview := tc.want
+				if tc.decision == "approved" {
+					wantAfterReview = phase.Reviewing
+				}
+				if got := issuePhase(t, pool); got != wantAfterReview {
+					t.Fatalf("after the review alone the issue is in %s, want %s", got, wantAfterReview)
 				}
 				complete()
 			}
@@ -374,6 +378,13 @@ func seedMergeStateRound(t *testing.T, pool *pgxpool.Pool, state record.MergeSta
 		}
 	}
 	seedRoundOneRows(t, pool)
+}
+
+func seedReviewHandoff(t *testing.T, pool *pgxpool.Pool, head string) {
+	t.Helper()
+	row := reviewerRow(t, pool)
+	row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = head, "review-1", 1
+	seedPhase(t, pool, row)
 }
 
 func TestAMergeStateReadForAHeadTheRecordHasMovedPastIsDropped(t *testing.T) {

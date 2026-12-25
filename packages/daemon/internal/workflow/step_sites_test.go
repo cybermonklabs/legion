@@ -639,9 +639,10 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				if len(ends) != 1 || len(reports) != 1 || reports[report] != 1 {
 					t.Fatalf("the writes of the review = %+v with reports %v, want one end and one write naming %s", reviewWrites, reports, report)
 				}
-				if tc.completeFirst && (ends[0].Report == nil || len(late) != 0) || !tc.completeFirst && (ends[0].Report != nil || len(late) != 1) {
-					t.Fatalf("the review's end = %+v and its later writes %+v, want the report on the end when the completion landed first, else on one write after it",
-						ends[0], late)
+				reportOnEnd := tc.completeFirst || tc.decision == "approved"
+				if reportOnEnd && (ends[0].Report == nil || len(late) != 0) || !reportOnEnd && (ends[0].Report != nil || len(late) != 1) {
+					t.Fatalf("the review's end = %+v and its later writes %+v, want report on the end: %t",
+						ends[0], late, reportOnEnd)
 				}
 				if tc.want != phase.Accepting {
 					return

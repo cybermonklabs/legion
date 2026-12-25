@@ -95,6 +95,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		t.Helper()
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
+		seedReviewHandoff(t, pool, headOne)
 		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
 	}
 	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
@@ -112,6 +113,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a blocked head whose runs concluded, cancelled and failed among them, with no review asked for", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
+		seedReviewHandoff(t, pool, headOne)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{"required"}, Cancelled: []string{"tests"},
 			CheckedHead: headOne, CheckRuns: []record.AttemptRun{
@@ -168,6 +170,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("GitHub's answer unread", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
+		seedReviewHandoff(t, pool, headOne)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
 		if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
@@ -268,6 +271,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, record.MergeStateBlocked)
+			seedReviewHandoff(t, pool, headOne)
 			if _, err := pool.Exec(t.Context(), "update pull_requests set "+tc.set+" where issue = 'LEGION-208'"); err != nil {
 				t.Fatalf("leave the row as an earlier release wrote it: %v", err)
 			}
@@ -410,6 +414,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a check run of the head is still running", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
+		seedReviewHandoff(t, pool, headOne)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
