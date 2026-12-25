@@ -633,7 +633,7 @@ func searchBM25Fused(addIssues bool, window searchWindow) string {
 	return fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
-              then %[1]g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))
+              then %[1]s
               else sum(1.0 / ($8 + place)) end as score
     from (select kind, id, list, own,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
@@ -660,7 +660,7 @@ fused as (
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyLead, searchIssueAboveItsDocument, added)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {

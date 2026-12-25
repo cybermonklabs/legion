@@ -1,8 +1,7 @@
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
-import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
+import { Y } from "@legion/proof-editor/sync-wire";
 
 import { sql } from "../psql";
-import { updateOf, type WireFrame } from "./doc-wire";
 
 export const FRAGMENT = "prosemirror";
 
@@ -49,98 +48,8 @@ export function docOf(updates: readonly Uint8Array[]): Y.Doc {
   return doc;
 }
 
-export function contentUpdates(baseline: Uint8Array, frames: readonly WireFrame[]): Uint8Array[] {
-  const doc = docOf([baseline]);
-  const content: Uint8Array[] = [];
-  const prerequisites: Uint8Array[] = [];
-  const origin = Symbol("witness-content-update");
-  try {
-    for (const entry of [...frames].sort((a, b) => a.at - b.at)) {
-      const update = updateOf(entry.frame);
-      if (update === undefined) continue;
-      let changed = false;
-      let applied = false;
-      const read = (transaction: Y.Transaction) => {
-        if (transaction.origin === origin) {
-          applied ||= transaction.changed.size > 0;
-          changed ||= transaction.changed.size > 0 && !changesOnlyDerived(transaction);
-        }
-      };
-      doc.on("afterTransaction", read);
-      try {
-        Y.applyUpdate(doc, update, origin);
-      } finally {
-        doc.off("afterTransaction", read);
-      }
-      if (changed) {
-        content.push(...prerequisites, update);
-        prerequisites.length = 0;
-      } else if (applied || pendingIn(doc)) {
-        prerequisites.push(update);
-      }
-    }
-    return content;
-  } finally {
-    doc.destroy();
-  }
-}
-
 export function containsUpdate(doc: Y.Doc, update: Uint8Array): boolean {
   return Y.snapshotContainsUpdate(Y.snapshot(doc), update);
-}
-
-export interface ElementChange {
-  readonly element?: string;
-  readonly blockId?: string;
-  readonly text?: string;
-  readonly content?: string;
-}
-
-function changeOf(item: Y.Item): ElementChange {
-  const { content } = item;
-  if (content instanceof Y.ContentString) return { text: content.str };
-  if (content instanceof Y.ContentType) {
-    const { type } = content;
-    if (type instanceof Y.XmlElement) {
-      const blockId = type.getAttribute("blockId");
-      return {
-        element: type.nodeName,
-        ...(typeof blockId === "string" ? { blockId } : {}),
-        text: type.toString(),
-      };
-    }
-    return { element: type instanceof Y.XmlText ? "text" : type.constructor.name };
-  }
-  if (content instanceof Y.ContentFormat) return { content: `format ${content.key}` };
-  return { content: content.constructor.name };
-}
-
-export function applyAndRead(
-  doc: Y.Doc,
-  update: Uint8Array
-): { readonly inserted: ElementChange[]; readonly deleted: ElementChange[] } {
-  const inserted: ElementChange[] = [];
-  const deleted: ElementChange[] = [];
-  const read = (transaction: Y.Transaction) => {
-    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
-      if (struct instanceof Y.Item) deleted.push(changeOf(struct));
-    });
-    for (const [client, after] of transaction.afterState) {
-      const before = transaction.beforeState.get(client) ?? 0;
-      for (const struct of doc.store.clients.get(client) ?? []) {
-        if (struct instanceof Y.Item && struct.id.clock >= before && struct.id.clock < after) {
-          inserted.push(changeOf(struct));
-        }
-      }
-    }
-  };
-  doc.on("afterTransaction", read);
-  try {
-    Y.applyUpdate(doc, update);
-  } finally {
-    doc.off("afterTransaction", read);
-  }
-  return { deleted, inserted };
 }
 
 interface StoredRow {
@@ -243,8 +152,4 @@ export function storedForRecord(state: StoredState & { doc?: Y.Doc }): StoredSta
 export function sameStored(a: StoredState, b: StoredState): boolean {
   const versions = (state: StoredState) => state.rows.map((row) => row.version).join(",");
   return a.head === b.head && versions(a) === versions(b) && a.state === b.state;
-}
-
-export function mergedOf(baseline: Uint8Array, intended: readonly Uint8Array[]): Y.Doc {
-  return docOf([baseline, ...intended]);
 }

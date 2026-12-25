@@ -232,13 +232,16 @@ func searchKeywordRank(searchColumn string) string {
 
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
+var searchOwnKeyScoreSQL = fmt.Sprintf(`%g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))`, searchOwnKeyLead)
+
 var searchFusedSQL = fmt.Sprintf(`fused as (
   select kind, id, bool_or(own) as own_lead,
-         sum(case list when 'keyword' then %[1]g * r else %[2]g * r end) / ($8 + 1)
-           + case when bool_or(own) then %[3]g else 0 end as score
+         case when bool_or(own) then %[3]s
+              else sum(case list when 'keyword' then %[1]g * r else %[2]g * r end) / ($8 + 1)
+          end as score
     from legs group by kind, id
 ),
-`, searchKeywordWeight, searchMeaningWeight, searchOwnKeyLead)
+`, searchKeywordWeight, searchMeaningWeight, searchOwnKeyScoreSQL)
 
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
