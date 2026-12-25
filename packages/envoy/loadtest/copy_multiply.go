@@ -49,6 +49,7 @@ const (
 	copyStepRebuild    = "rebuild"
 	copyStepOwed       = "owed"
 	copyStepSeed       = "seed"
+	copyStepRepeats    = "repeats"
 )
 
 var errCopyStopped = errors.New("copy stopped by StopAfterSteps")
@@ -565,6 +566,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 	}
+	if err := mp.markRepeats(ctx); err != nil {
+		return err
+	}
 	if err := mp.buildEmbeddingsIndexes(ctx); err != nil {
 		return err
 	}
@@ -651,6 +655,41 @@ func (mp *copyMultiplier) buildEmbeddingsIndexes(ctx context.Context) error {
 		return nil
 	})
 	return err
+}
+
+const copyRepeatRanges = 256
+
+func (mp *copyMultiplier) markRepeats(ctx context.Context) error {
+	rows, err := mp.db.Pool.Query(ctx, `select p.key from public.projects p
+		where exists (select from public.meaning_vectors m where m.project_key = p.key and m.kind in ('document_block', 'comment_block'))
+		order by p.key`)
+	if err != nil {
+		return fmt.Errorf("read the projects that hold document or comment windows: %w", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the projects that hold document or comment windows: %w", err)
+	}
+	for _, project := range projects {
+		for i := range copyRepeatRanges {
+			var lo string
+			if i > 0 {
+				lo = fmt.Sprintf("%02x", i)
+			}
+			var hi *string
+			if i+1 < copyRepeatRanges {
+				next := fmt.Sprintf("%02x", i+1)
+				hi = &next
+			}
+			if _, err := mp.runStep(ctx, copyStepRepeats, project, i, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
+				return err
+			}); err != nil {
+				return fmt.Errorf("mark the repeated windows of %s's owners from %q: %w", project, lo, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
