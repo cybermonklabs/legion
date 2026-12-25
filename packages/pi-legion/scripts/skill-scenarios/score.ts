@@ -3963,10 +3963,11 @@ function scoreForwardRun(
   console.log(JSON.stringify(writeRunRow(dir, row)));
 }
 
-const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
-  "claude-opus-5-5": true,
-  "claude-opus-5-6": true,
-  "gpt-6.2-sol": true,
+// A case is complete with one run of each family, so two Claude models never fill it.
+const FORWARD_CELL_FAMILIES: Readonly<Record<string, "claude" | "gpt">> = {
+  "claude-opus-5-5": "claude",
+  "claude-opus-5-6": "claude",
+  "gpt-6.2-sol": "gpt",
 };
 
 export function forwardCell(
@@ -4027,20 +4028,22 @@ export function forwardCell(
       const [model, ...otherModels] = [
         ...new Set(lines(path.join(dir, "model.txt")).map((line) => line.split("/").at(-1))),
       ];
-      if (
-        model === undefined ||
-        !Object.hasOwn(FORWARD_CELL_MODELS, model) ||
-        otherModels.length > 0
-      )
+      const family =
+        model !== undefined &&
+        otherModels.length === 0 &&
+        Object.hasOwn(FORWARD_CELL_FAMILIES, model)
+          ? FORWARD_CELL_FAMILIES[model]
+          : undefined;
+      if (family === undefined)
         throw new Error("the scored run does not name exactly one of the cell's models");
-      let models = cases.get(rebuilt.case.id);
-      if (models === undefined) {
+      let families = cases.get(rebuilt.case.id);
+      if (families === undefined) {
         if (cases.size >= caseCount) throw new Error(`the cell already has ${caseCount} cases`);
-        models = new Set();
-        cases.set(rebuilt.case.id, models);
+        families = new Set();
+        cases.set(rebuilt.case.id, families);
       }
-      if (models.has(model)) throw new Error(`duplicate ${model} run of ${rebuilt.case.id}`);
-      models.add(model);
+      if (families.has(family)) throw new Error(`duplicate ${family} run of ${rebuilt.case.id}`);
+      families.add(family);
       scored++;
       const from = sources.get(rebuilt.case.source) ?? { pass: 0, fail: 0, pending: 0, noticed: 0 };
       sources.set(rebuilt.case.source, from);
