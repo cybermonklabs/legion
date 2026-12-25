@@ -146,6 +146,61 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 	}
 }
 
+func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testing.T) {
+	t.Parallel()
+	lastLookEnded := func(rig *waitRig) {
+		rig.lastLook(waitChild)
+		rig.controllerMoves("backlog", 2)
+		rig.stands(waitChild, phase.Verifying, "backlog")
+		check := rig.check(waitChild)
+		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	}
+	reopenedByAResult := func(rig *waitRig) {
+		rig.lastLook(waitChild)
+		rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
+		rig.controllerMoves("backlog", 2)
+		rig.stands(waitChild, phase.Verifying, "backlog")
+		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+	}
+	wakeAndBoundCameDue := func(rig *waitRig) {
+		check := rig.parkedWithAWake()
+		rig.now = *check.WakeAt
+		rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
+		rig.now = check.BoundAt.Add(time.Second)
+		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+	}
+	for _, tc := range []struct {
+		name, kind, status string
+		parks              func(rig *waitRig)
+	}{
+		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
+		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
+		{name: "a result opened it after a not-run close, then a person's done", kind: "issue.closed", status: "done", parks: reopenedByAResult},
+		{name: "look 1's wake and its bound came due, then a person's done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := parkedCheckRig(t)
+			tc.parks(rig)
+			if got := rig.check(waitChild); !got.Open() || got.LookOpen {
+				t.Fatalf("the parked check of %s = %+v, want it open with no look", waitChild, got)
+			}
+			armed := func() int {
+				return len(rig.lookStarts(waitChild)) + rig.rows(waitChild, "check_wake") + rig.rows(waitChild, "check_bound")
+			}
+			before := armed()
+			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V"})
+			if left := rig.issue(waitChild); left.Status != tc.status || record.VerificationParked(left) {
+				t.Fatalf("%s after %s stands at %s with status %s, want status %s and not parked", waitChild, tc.name, left.Phase, left.Status, tc.status)
+			}
+			if got := rig.check(waitChild); got.Open() && !got.LookOpen && armed() == before {
+				t.Fatalf("the check of %s once it left its park without a resume = %+v: open with no look, and nothing queued that looks at it or closes it",
+					waitChild, got)
+			}
+		})
+	}
+}
+
 func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
 	rig.fact(intake.ClaimFailed{Issue: waitChild, Role: claim.RoleTester, Reason: "the pod was evicted"})
 }
