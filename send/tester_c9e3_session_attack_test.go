@@ -135,11 +135,16 @@ func TestTesterObserveADamagedHeadOfAnotherPrincipalThanTheEntrysRegistration(t 
 		secretCap       = "the-heads-priv-capability"
 	)
 	topics := kvchunktest.Topics("other", 400)
-	for _, damaged := range []bool{true, false} {
-		name := "a_chunk_deleted"
-		if !damaged {
-			name = "control_the_record_whole"
-		}
+	for _, row := range []struct {
+		name    string
+		damaged bool
+		head    string
+	}{
+		{"a_chunk_deleted", true, head},
+		{"a_chunk_deleted_the_head_recording_an_empty_principal", true, ""},
+		{"control_the_record_whole", false, head},
+	} {
+		name, damaged, head := row.name, row.damaged, row.head
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
@@ -172,7 +177,14 @@ func TestTesterObserveADamagedHeadOfAnotherPrincipalThanTheEntrysRegistration(t 
 			if damaged && after.Scope != nil && slices.Equal(after.Scope.projects, entry.Projects) && (after.Title == secretTitle || slices.Contains(after.Capabilities, secretCap)) {
 				t.Errorf("the rewrite under the entry's PUB scope keeps the head's PRIV registration fields: title %q capabilities %v", after.Title, after.Capabilities)
 			}
+			if damaged && (after.Scope != nil || after.ScopeRecorded() || !after.PrincipalRecorded || after.Principal != head || after.KeyThumbprint != key || after.ProofHash != hash) {
+				t.Errorf("over the damaged head of %q the rewrite stores scope %+v (recorded %t), principal %q recorded %t, key %q hash %q; want no scope (19cb73f3, 5e1a08a4) and the head's principal, key and hash kept",
+					head, after.Scope, after.ScopeRecorded(), after.Principal, after.PrincipalRecorded, after.KeyThumbprint, after.ProofHash)
+			}
 			for _, who := range []string{head, entryPrin} {
+				if who == "" {
+					continue
+				}
 				admission, err := known.AdmitRegistration(ctx, sessionID, who, nil, func(held Admission) error {
 					stored, retained, allowed := held.RegistrationKey("another-key", "", false)
 					t.Logf("OBSERVE %s: before the clear, %s presenting another key and no proof gets key %q hash %q fresh proof %t", name, who, stored, retained, allowed)

@@ -12,7 +12,8 @@ import (
 // and proof hash, a recorded principal and scope) whose chunk is deleted, then an interest write over
 // it, which rewrites it from the entry, then the next admission of the same principal presenting
 // another key and no proof. The rewrite must keep the head's key, proof hash and principal, and the
-// other key must get the stored key and hash and no proof. Control: the same over the record whole,
+// other key must get the stored key and hash and no proof, and (19cb73f3, 5e1a08a4) the rewrite
+// records no scope. Control: the same over the record whole,
 // where the interest write only removes a topic.
 func TestTesterObserveAnInterestWriteOverADamagedKeyedRecord(t *testing.T) {
 	t.Parallel()
@@ -78,10 +79,9 @@ func TestTesterObserveAnInterestWriteOverADamagedKeyedRecord(t *testing.T) {
 				}
 				scope := leader.Scope
 				t.Logf("OBSERVE %s: the leader's rewritten record holds scope %+v, title %q, capabilities %v; the fresh store's copy holds scope %+v", name, scope, leader.Title, leader.Capabilities, after.Scope)
-				if scope == nil || scope.principal != principal || !slices.Equal(scope.projects, entry.Projects) || scope.registration != entry.AdmissionToken ||
-					leader.Title != entry.Title || !slices.Equal(leader.Capabilities, entry.Capabilities) {
-					t.Errorf("the rewritten record holds scope %+v, title %q, capabilities %v; want the entry's projects %v and admission %q under the head's principal %q, and the entry's title %q and capabilities %v",
-						scope, leader.Title, leader.Capabilities, entry.Projects, entry.AdmissionToken, principal, entry.Title, entry.Capabilities)
+				if scope != nil || leader.ScopeRecorded() || leader.Title != entry.Title || !slices.Equal(leader.Capabilities, entry.Capabilities) {
+					t.Errorf("the rewritten record holds scope %+v (recorded %t), title %q, capabilities %v; want no scope (19cb73f3, 5e1a08a4) and the entry's title %q and capabilities %v",
+						scope, leader.ScopeRecorded(), leader.Title, leader.Capabilities, entry.Title, entry.Capabilities)
 				}
 			}
 		})
