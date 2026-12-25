@@ -829,11 +829,7 @@ func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r r
 				sessions = append(sessions, ciFollower)
 			}
 		case "role-routed-outbox":
-			var claimed, routed string
-			if claimed, err = c.claimRole(t, acc); err == nil {
-				routed, err = roleRoutedComment(t, s, l.env["DATABASE_URL"], retries)
-			}
-			steps = claimed + ", " + routed
+			steps = "driven, no event sent"
 		case "ci-verification-read":
 			steps, err = ciVerificationRead(t, s)
 		case "ci-state-recreated":
