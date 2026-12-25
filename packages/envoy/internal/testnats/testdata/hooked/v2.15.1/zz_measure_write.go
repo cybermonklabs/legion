@@ -66,3 +66,13 @@ func (o *consumerFileStore) measureWriteFile(name string, data []byte, perm fs.F
 	}
 	return nil
 }
+
+// measureVote reports a vote request that this server's copy of Raft group n is about to judge
+// (processVoteRequest), in the group's own goroutine and before it takes the group's lock, with
+// the group's name as Kind.
+func measureVote(n *raft, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	measure(&MeasureEvent{Point: point, Server: n.s.Name(), Store: n.s.getOpts().StoreDir, Account: n.accName, Kind: n.group})
+}
