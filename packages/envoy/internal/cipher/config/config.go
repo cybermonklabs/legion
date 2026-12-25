@@ -909,7 +909,8 @@ type Config struct {
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
 	// admits the person only while the group of the pod's namespace lists them in a read two hours
 	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
+	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
@@ -924,7 +925,10 @@ type Config struct {
 	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
 	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
 	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
-	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). The Pod's enrollment takes that
+	// session as its own name, and its grants follow its person, as the person's own session's
+	// grants do, so the session's live grants come with it from the person's dev box or an earlier
+	// pod of the session. Unset, the broker attests nothing.
 	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a

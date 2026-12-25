@@ -238,11 +238,12 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 // enrols with no session name and no carry principal (a person's pod login), so it locks and
 // withholds on itself alone and no session of it is adopted; and a person's pod of a role
 // namespace, whose operator's revoke withholds too, names its session for its pod's UID and
-// carries under that UID's principal (exchange.BoundToPod), which adopt matches with no paired
-// account and no legacy row, so the two sets are the same for it. For a person's session, the
-// other holder that withholds across a session, the two sets are the same as well, and so is the
-// session lock's key, the session name and the carry principal, which adopt takes for the
-// enrollment it makes.
+// carries under that UID's principal (exchange.BoundToPod), or, where its cluster proves the
+// session its Sandbox runs, names that session and carries under its person's principal, as the
+// person's own session does; adopt matches either with no paired account and no legacy row, so
+// the two sets are the same for it. For a person's session, the other holder that withholds
+// across a session, the two sets are the same as well, and so is the session lock's key, the
+// session name and the carry principal, which adopt takes for the enrollment it makes.
 //
 // The session name and principal are read first and unlocked: both are written when the
 // enrollment is created and never changed afterwards. It takes the session's lock

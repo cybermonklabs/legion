@@ -1463,7 +1463,9 @@ agent. The deployment must grant:
 
 - the broker's own Google identity `roles/iam.serviceAccountTokenCreator` on that account;
 - that account, on the cluster, `create` on `tokenreviews.authentication.k8s.io`, which is
-  cluster-scoped, and `get` on `pods` in each roster namespace, and nothing else;
+  cluster-scoped, `get` on `pods` in each roster namespace, and `get` on
+  `sandboxes.agents.x-k8s.io` in each namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, and
+  nothing else;
 - that account whatever the cluster's provider needs before a Google account reaches the API
   server at all: on GKE, `container.clusters.get`, which `roles/container.clusterViewer` holds,
   for example.
@@ -1487,6 +1489,25 @@ and no other pod, of any person, can take that session. Its grants are bound to 
 replacement pod, a StatefulSet's included, is a new session and asks the person again for each
 human-tier secret, and the same pod enrolling again names the same session and takes its grants
 back. A session name the pod states is refused `403 POD_SELF_ENROLL_NO_SESSION`.
+
+In a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, the enrolment also reads the pod's
+controller Sandbox, as the token exchange does: a pod created after the namespace's cutoff, whose one
+controller is a live Sandbox of the UID the pod names, on which the session watch recorded an Oh My
+Pi session id in `agent-session/recorded-omp-session`, enrols under that session id, and its grants
+follow its person, as the person's own session's grants do. The watch writes a moved session's id
+on its Sandbox only after Dispatch consumed that session's own move reservation, and admission lets
+only the watch write it. So a session moved from the person's dev box into a pod takes the live
+grants the box session held, and a replacement pod of the same Sandbox takes the live grants of the
+pod before it, each with no second approval. A Sandbox the cluster does not answer for refuses the
+enrolment `503 CLUSTER_UNAVAILABLE`, as a pod read does, so an outage never enrols a recorded pod
+under `pod/<UID>`. The broker reads the record at the enrolment alone and never renames an
+enrollment: a pod that enrolled before the watch wrote the record keeps `pod/<UID>` until a new
+enrollment of it is made, after the earlier one has ended. A dev box or sign-in session that names
+the session takes nothing from a pod of it whose enrollment is still live: only another pod of the
+session does, and a box takes the pod's grants only once the pod's enrollment has ended. Another
+person's pod recorded under that session takes none of its grants, since its grants follow its own
+person, and while the first person holds the session's name its enrolment is refused
+`403 SESSION_HELD`.
 
 Each renewal must carry the pod's token and asks the cluster again, so a deleted pod's enrollment
 lapses one lease later at most. A cluster that does not answer refuses the login, the enrolment or

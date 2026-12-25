@@ -397,7 +397,10 @@ A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names,
 account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
 `person`, and acts as above for the person its `agent-session/owner` label names, while the
 namespace's roster group lists them, under a session the broker names for the pod's UID
-(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+(`pod/<UID>`). Where the pod's cluster proves the session it runs
+(`BROKER_PERSON_POD_ATTESTED_AFTER`), the broker names it for that session's own id instead, and the
+pod takes the session's live grants from the person's dev box or from the session's earlier pod.
+The broker asks the pod's cluster about the pod at its login, its enrolment and each
 renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
 `PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
 which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
