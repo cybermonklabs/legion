@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "topologyrecord",
+    srcs = [
+        "configmap.go",
+        "held.go",
+        "name.go",
+        "record.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/topologyrecord",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/topology",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//util/retry",
+    ],
+)
+
+go_test(
+    name = "topologyrecord_test",
+    size = "small",  # keep
+    srcs = [
+        "api_test.go",
+        "configmap_test.go",
+        "export_test.go",
+        "held_test.go",
+        "hold_test.go",
+        "reasons_test.go",
+        "record_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":topologyrecord"],
+    deps = [
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/fake",
+        "@io_k8s_client_go//kubernetes/scheme",
+        "@io_k8s_client_go//rest",
+    ],
+)

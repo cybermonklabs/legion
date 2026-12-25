@@ -257,6 +257,28 @@ stream the deny read did not admit), or `topology job` (a declared consumer of s
 The end write is an update on the version the run read with its own run id; where another run's
 id stands, the run writes nothing, and where the record changed under its own id, it writes nothing
 and exits 1.
+An `apply` whose first write meets another write since its read exits 1 without acting.
+
+The record's other writer is a held run, a `streams update` inside a writer hold, which records
+through `StartHeld` and `Held.End` of `infra/topologyrecord`, the package `apply` records through.
+It uses the held command's own Kubernetes client, from the pod's ServiceAccount or `KUBECONFIG`,
+with the same get and update.
+It writes `run-id`, `digest`, `result`, `refused`, `owed` and `failure` as `apply` does, and keeps
+every other key, `job-hold` among them.
+Its end write also sets two keys that `apply` keeps and never writes: `lanes`, `on` where the run
+was given `--lanes`, and `session-max-age`, the session bucket's age the run applied, a Go duration
+such as `2h0m0s`.
+An end that failed sets neither, a run without `--lanes` leaves `lanes` as it is, and one that
+applied no age leaves `session-max-age` as it is.
+Each update of either writer names the resource version it read, so the API server refuses one that
+another write overtook, and no write drops a key the other writer set since that read.
+A held run then reads the record and writes again, up to five times in all, and fails if another
+write overtook each.
+Where another run's id stands at its end, it writes `lanes` and `session-max-age` alone.
+An end that did not fail is written only while the run's own hold stands, which each try reads from
+the hold's row after it reads the record: held, under the run's hold id.
+Under another hold, on a released row and on a row it cannot read, the run writes nothing and fails,
+so a held run whose hold was ended for it puts no older age over a later run's.
 
 Each create or update waits at most 10 seconds for the hub's answer.
 If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.
