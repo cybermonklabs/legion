@@ -1748,8 +1748,12 @@ api.statusChangeInput actor.proven none
 api.statusChangeInput actor.service none
 api.statusChangeInput dry_run none
 api.statusChangeInput expected_sequence none
+api.statusChangeInput external_links[].kind none
+api.statusChangeInput external_links[].url none
 api.statusChangeInput include_children none
 api.statusChangeInput include_parent none
+api.statusChangeInput parent issue
+api.statusChangeInput repo none
 api.statusChangeInput status none
 api.statusChangeInput unlink_children none
 api.stepCommitsInput actor.act.agent none

@@ -585,6 +585,9 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("POST /api/v2/issues/{key}/parent-approvals", "carries", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"verification_version": 1, "carries": map[string]any{"c1": "dispatch://$/verification-md#b-c1"},
 		})),
+		answered("POST /api/v1/issues/{key}/status-change", "parent", http.StatusOK, "", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
+			"status": "done", "dry_run": true, "parent": "$",
+		})),
 		refused("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
 			return map[string]any{"lens": lens}
 		}), setting(map[string]any{
