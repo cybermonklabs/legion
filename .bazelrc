@@ -37,6 +37,13 @@ test:ci --test_env=GOPATH
 test:ci --test_env=GOPROXY
 test:ci --test_env=GOROOT
 test:ci --test_env=LEGION_BASE_REQUIRED=1
+test:ci --jobs=4
+test:ci --local_test_jobs=1
+test:ci --test_output=all
+test:ci --test_sharding_strategy=disabled
+test:ci --test_env=TEST_TOTAL_SHARDS=24
+test:ci --test_env=TEST_SHARD_INDEX=19
+test:ci --test_env=TEST_SHARD_STATUS_FILE=/dev/null
 
 build:remote --keep_going
 build:remote --noremote_local_fallback

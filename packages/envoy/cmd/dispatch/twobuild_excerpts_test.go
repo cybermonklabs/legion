@@ -871,6 +871,20 @@ func largeListTail(items int) string {
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	prior := began
+	mark := func(phase string) {
+		at := time.Now()
+		t.Logf("reference timing: %s took %s, at %s", phase, at.Sub(prior), at.Sub(began))
+		prior = at
+	}
+	boot := func(side *excerptSide, phase string) {
+		for _, line := range strings.Split(side.process.Output.String(), "\n") {
+			if strings.Contains(line, "envoy nats connected") || strings.Contains(line, side.process.listeningLine()) {
+				t.Logf("reference boot: %s (%s): %s", phase, side.name, line)
+			}
+		}
+	}
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
@@ -878,10 +892,17 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	sameSource := prevBuild.commit == currentCommit
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+	mark("previous fixture")
 	curr := newExcerptSide(t, "current build", currBinary, "")
+	mark("current fixture")
 	dispatchSlots.reserve(t, 2)
+	mark("process slots")
 	prev.start(t)
+	mark("previous initial start and health")
+	boot(prev, "initial")
 	curr.start(t)
+	mark("current initial start and health")
+	boot(curr, "initial")
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -1111,10 +1132,14 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "same.md",
 	})
 
+	mark("compare before first index drain")
 	releaseCurr()
 	prev.releaseForIndex(t, releasePrev, sameSource)
+	mark("previous first index drain restart")
+	boot(prev, "first drain")
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
+	mark("first index drain settlement")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1215,8 +1240,11 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if createdFuture != futureKey {
 		t.Fatalf("created future target key = %q, want %q", createdFuture, futureKey)
 	}
+	mark("post-drain comparisons and rebuild setup")
 	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(prev.rebuildRefs(t)))
+	mark("previous rebuild-refs subprocess")
 	t.Logf("current rebuild-refs: %s", strings.TrimSpace(curr.rebuildRefs(t)))
+	mark("current rebuild-refs subprocess")
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1237,10 +1265,14 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
+	mark("compare rebuilt mention before drains")
 	releaseCurr()
 	prev.releaseForIndex(t, releasePrev, sameSource)
+	mark("previous second index drain restart")
+	boot(prev, "second drain")
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
+	mark("second index drain settlement")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention after drains",
 		toRef:           rebuiltRef,
@@ -1404,14 +1436,22 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockID:     true,
 	})
 
+	mark("compare deleted blocks and rewind")
 	prev.stop(t)
 	curr.stop(t)
+	mark("final shutdown of both processes")
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
+	mark("final boot backoff fixture")
 	prev.start(t)
+	mark("previous final restart and health")
+	boot(prev, "final")
 	curr.start(t)
+	mark("current final restart and health")
+	boot(curr, "final")
 	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	mark("compare final startup duties")
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1458,6 +1498,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	})
 	verifyInsertedArtifactMentionEvent(t, prev.name, prev.database, notesPrev.ID, tAdded, 4)
 	verifyInsertedArtifactMentionEvent(t, curr.name, curr.database, notesCurr.ID, tAdded, 4)
+	mark("compare after final restart and reconcile")
 }
 
 func compareBothBuildsOnShared(
