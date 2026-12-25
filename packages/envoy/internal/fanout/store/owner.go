@@ -59,7 +59,7 @@ type Owner struct {
 	record   listenerwire.FanoutOwner
 	revision uint64
 	// stopped is the owner's StopError once it stopped, nil before: set under mu (stopLocked), and
-	// read without it (Err), so a renewal and a reader learn of the stop while a write holds mu.
+	// read without it (Err), so a renewal and a reader learn of the stop while a write is under way.
 	stopped atomic.Pointer[StopError]
 	// damaged is the damage the owner key records while it is in the phase damaged, nil while it
 	// is active: set with the record under fences, and read without it (HoldDamaged).

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A fan-out owner's copies no longer wait for its state batches. A copy still waits for a write
+  that changes a fence or the owner key's revision until that write lands or the owner stops.
+  `store.Owner.Advance` and `Hold` take progress in memory, and `Checkpoint` lands progress over
+  more keys than one batch takes as batches in order, with the checkpoint in the last. A copy that
+  meets a foreign duplicate creates no nonce key while the write under another recorded nonce is
+  unconfirmed: it answers `store.ErrUndecided`, and copies that need no nonce go on.
+time: 2026-12-25T10:15:00Z
+custom:
+  Issue: INFRA-8633

@@ -1,0 +1,20 @@
+Control nonce-key-without-gate of fanout-v-engine: a copy that meets a foreign duplicate creates
+its nonce key while the write under another recorded nonce is unconfirmed.
+It must fail TestANewNonceKeyWaitsWhileAnotherNoncedWriteIsUnconfirmed:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestANewNonceKeyWaitsWhileAnotherNoncedWriteIsUnconfirmed$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/nonce.go
++++ b/packages/envoy/internal/fanout/store/nonce.go
+@@ -131,12 +131,6 @@
+ 		o.mu.Unlock()
+ 		return n.nonce, nil
+ 	}
+-	for other := range o.unconfirmed {
+-		if other != id {
+-			o.mu.Unlock()
+-			return "", fmt.Errorf("store: create partition %d's nonce key of %s: %w", o.cfg.Partition, id, errNonceGated)
+-		}
+-	}
+ 	o.unconfirmed[id] = true
+ 	record := recordedNonce{nonce: nonce, owning: owning}
+ 	if owning == 0 {

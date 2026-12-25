@@ -1,0 +1,17 @@
+Control copy-reads-fence-without-waiting of fanout-v-engine: the copy writer reads the mailbox
+fence without the owner's fence lock, so a copy during a fence write that has no answer yet goes
+on under the version the write replaces.
+It must fail TestACopyDuringAFenceWriteWaitsForItToLand:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACopyDuringAFenceWriteWaitsForItToLand$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -192,8 +192,6 @@
+ // sequence before it is written again under this one. It waits for a fence write under way, until
+ // it lands or the owner stops, and for no state batch.
+ func (o *Owner) MailboxFence() Fence {
+-	o.fences.RLock()
+-	defer o.fences.RUnlock()
+ 	f := mailboxFenceOf(o.cfg.Partition)
+ 	f.Seq = o.record.MailboxFenceSeq
+ 	return f
