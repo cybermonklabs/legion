@@ -82,6 +82,11 @@ const BODY_MAX = 1_200;
 const TREES_POLL_MS = 500;
 const TREES_BOUND_MS = 60_000;
 
+export interface LargeRecord {
+  readonly id: string;
+  readonly entries: readonly { readonly id: string; readonly words: string }[];
+}
+
 export interface LargeConversation {
   readonly key: string;
   readonly title: string;
@@ -89,6 +94,9 @@ export interface LargeConversation {
   readonly asks: readonly string[];
   readonly messages: readonly string[];
   readonly handoffs: readonly string[];
+  readonly listed: readonly string[];
+  readonly agentsOnly: readonly string[];
+  readonly largest: LargeRecord;
 }
 
 interface PlannedComment {
@@ -341,20 +349,65 @@ async function expectWritten(
   }
 }
 
+function threadFacts(
+  comments: readonly PlannedComment[],
+  asks: readonly { readonly id: string; readonly question: string }[]
+): Pick<LargeConversation, "agentsOnly" | "largest" | "listed"> {
+  const under = new Map<string, PlannedComment[]>();
+  for (const comment of comments) {
+    const parent = comment.replyTo ?? comment.askId;
+    if (parent === null) continue;
+    const replies = under.get(parent);
+    if (replies === undefined) under.set(parent, [comment]);
+    else replies.push(comment);
+  }
+  const entry = (comment: PlannedComment) => ({
+    id: comment.id,
+    words: comment.body.slice(0, comment.body.indexOf(":")),
+  });
+  const listed: string[] = [];
+  const agentsOnly: string[] = [];
+  const records: LargeRecord[] = [];
+  for (const root of comments) {
+    if (root.replyTo !== null || root.askId !== null) continue;
+    const thread = [root, ...(under.get(root.id) ?? [])];
+    if (!thread.some((comment) => comment.author.kind === "user")) {
+      agentsOnly.push(root.id);
+      continue;
+    }
+    listed.push(root.id);
+    records.push({ entries: thread.map(entry), id: root.id });
+  }
+  for (const ask of asks) {
+    records.push({
+      entries: [{ id: ask.id, words: ask.question }, ...(under.get(ask.id) ?? []).map(entry)],
+      id: ask.id,
+    });
+  }
+  const [first, ...rest] = records;
+  if (first === undefined) throw new Error("the seed plans no thread the Threads list draws");
+  return {
+    agentsOnly,
+    largest: rest.reduce(
+      (most, record) => (record.entries.length > most.entries.length ? record : most),
+      first
+    ),
+    listed,
+  };
+}
+
 export async function seedLargeConversation(): Promise<LargeConversation> {
   const started = Date.now();
   await createProject({ key: PROJECT, name: "The largest conversation" });
   const cursor = await awaitBlockIndexCursor();
   const title = "A conversation the size of the largest issue";
   const { key } = await createIssue({ project: PROJECT, title });
-  const asks = await tenAtATime(ASKS, async (index) => {
-    const ask = await createAsk(
-      key,
-      { question: `Which way does part ${index + 1} of ${nth(SUBJECTS, index)} go?` },
-      { actor: nth(SESSIONS, index), as: "agent" }
-    );
-    return ask.id;
+  const asked = await tenAtATime(ASKS, async (index) => {
+    const question = `Which way does part ${index + 1} of ${nth(SUBJECTS, index)} go?`;
+    const ask = await createAsk(key, { question }, { actor: nth(SESSIONS, index), as: "agent" });
+    return { id: ask.id, question };
   });
+  const asks = asked.map((ask) => ask.id);
   const messages = await tenAtATime(MESSAGES, async (index) => {
     const body = `Thread ${index + 1} on ${nth(SUBJECTS, index)}: ${nth(SENTENCES, index)}`;
     const message = await createMessage(
@@ -389,6 +442,7 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
   const events = await writeComments(key, comments);
   const sqlWritten = Date.now();
   const seed: LargeConversation = {
+    ...threadFacts(comments, asked),
     asks,
     handoffs,
     key,
