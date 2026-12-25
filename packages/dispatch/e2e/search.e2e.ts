@@ -149,6 +149,51 @@ test("a search term lists marked document, comment, ask, and issue-title results
   }
 });
 
+test("the palette moves to the reranked order after keyword results", async ({ browser }) => {
+  test.skip(process.env.DISPATCH_RERANKER !== "reverse", "requires the reverse search control");
+  const word = "stratocadence";
+  await createProject({ key: "CORE", name: "Core" });
+  const first = await createIssue({ project: "CORE", title: `${word} compass` });
+  const second = await createIssue({ project: "CORE", title: `${word} beacon` });
+  await searchable(word, "issue", first.key);
+  await searchable(word, "issue", second.key);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    const reading = (keywordsOnly: boolean) =>
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          response.ok() &&
+          searchPath(url) &&
+          url.searchParams.get("q") === word &&
+          (url.searchParams.get("keywords_only") === "true") === keywordsOnly
+        );
+      });
+    const keyword = reading(true);
+    const full = reading(false);
+    await page.getByRole("combobox", { name: "Search" }).fill(word);
+    const ids = async (response: Awaited<typeof keyword>): Promise<string[]> => {
+      const data = (await response.json()) as { results: { id: string; kind: string }[] };
+      return data.results.filter((row) => row.kind === "issue").map((row) => row.id);
+    };
+    const fused = await ids(await keyword);
+    expect([...fused].sort()).toEqual([first.key, second.key].sort());
+    const reranked = [...fused].reverse();
+    expect(await ids(await full)).toEqual(reranked);
+    const options = page.getByRole("dialog", { name: "Search" }).getByRole("option", {
+      name: /^issue /,
+    });
+    await expect(options).toHaveCount(2);
+    for (const [i, key] of reranked.entries()) {
+      await expect(options.nth(i)).toHaveAttribute("id", `search-option-issue-${key}`);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("an ask hit says whether it is answered, and an answered one shows its latest answer, who gave it and the options chosen", async ({
   browser,
 }) => {

@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch search response can report `rerank_fallback` with `timed_out` or `failed`, separately from meaning-search degradation.
+time: 2026-12-23T19:39:55Z
+custom:
+  Issue: INFRA-5540
