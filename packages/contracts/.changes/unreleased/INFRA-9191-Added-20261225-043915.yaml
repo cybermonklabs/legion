@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `CredentialSession` has the optional `recorded`: the agent session that a person's pod's Sandbox
+  records, which the cluster proved when the pod enrolled.
+time: 2026-12-25T04:39:15Z
+custom:
+  Issue: INFRA-9191

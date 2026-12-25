@@ -97,6 +97,10 @@ along:
 - **Requested by (verified by the broker)**: the enrollment asking, as kind, operator and runtime
   id. A `session` started on a machine has a runtime id that starts with the machine's host name; a
   `pod` enrollment also shows its worker slot when it has one.
+- **Agent session (recorded on the pod's Sandbox, verified by the cluster)**: shown for a person's
+  pod, whose session the broker names `pod/<pod UID>`. It is the agent session that the session
+  watch recorded on the pod's Sandbox, which the broker read from the cluster when the pod
+  enrolled. It is absent for a pod whose Sandbox carried no such record then.
 - **Session the request names (its own unsigned claim, not verified)**: shown only when the request
   names a session other than its enrollment's. The enrollment above is the one the broker checked.
 - **Reason**: the `--reason` the agent gave, shown as plain text. Every request you see here has

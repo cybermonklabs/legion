@@ -319,6 +319,7 @@ type wireDecided struct {
 type wireSession struct {
 	Request    *string `json:"request"`
 	Enrollment *string `json:"enrollment"`
+	Recorded   *string `json:"recorded"`
 }
 
 type wireRecord struct {

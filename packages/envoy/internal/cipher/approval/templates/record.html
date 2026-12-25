@@ -93,6 +93,10 @@
 <dt>Session (as the enrollment stated it)</dt>
 <dd><code>{{$r.EnrollmentSession}}</code></dd>
 {{- end}}
+{{- if $r.RecordedSession}}
+<dt>Agent session (recorded on the pod's Sandbox, verified by the cluster)</dt>
+<dd><code>{{$r.RecordedSession}}</code></dd>
+{{- end}}
 {{- if $r.RequestSession}}
 <dt>Session the request names (its own unsigned claim, not verified)</dt>
 <dd><code>{{$r.RequestSession}}</code></dd>

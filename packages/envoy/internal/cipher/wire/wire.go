@@ -270,12 +270,13 @@ const (
 	PersonSubjectSuperseded = "superseded"
 )
 
-// RecordSessionResp is a credential request's two possibly-differing session ids, read
+// RecordSessionResp is a credential request's possibly-differing session ids, read
 // independently (LEGION-587): Enrollment is the id the requesting session's own enrollment
 // stated when it enrolled, Request is the id the request itself stated as an unsigned override
-// in its body. Either is null when that id was never set; a machine login (which has no request
-// row and no requesting enrollment) always answers both null, so every record POST
-// /v1/machine-logins/lookup answers carries two nulls. GET /v1/pending's own
+// in its body, and Recorded is the agent session the cluster proved for a person's pod. Request
+// and Enrollment are null and Recorded is absent when that id was never set; a machine login
+// (which has no request row and no requesting enrollment) answers none of them, so every record
+// POST /v1/machine-logins/lookup answers carries two nulls. GET /v1/pending's own
 // PendingEntry.Session carries this same shape, where a secret request's row names the ids it
 // has.
 type RecordSessionResp struct {
@@ -285,6 +286,11 @@ type RecordSessionResp struct {
 	// The id the requesting session's own enrollment stated when it enrolled; null when it named
 	// none, or for a machine login, which has no requesting enrollment at all.
 	Enrollment *string `json:"enrollment"`
+	// The agent session the session watch recorded on a person's pod's Sandbox when that pod
+	// enrolled, which the cluster proved: the session that asks, where Enrollment holds the name
+	// the broker gives the pod (pod/<pod UID>). Absent for every other enrollment, for a pod whose
+	// Sandbox the cluster proved none of, and from a broker from before this field.
+	Recorded string `json:"recorded,omitempty"`
 }
 
 // RecordEnrollmentResp is a record's or a grant's requesting enrollment. Slot is a pod

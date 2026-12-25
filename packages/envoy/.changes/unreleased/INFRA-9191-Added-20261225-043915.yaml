@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A person's pod's approval card names the agent session that asks. When the pod enrolls, the broker
+  reads the agent session that the session watch recorded on the pod's Sandbox, which the cluster
+  proves, and stores it with the enrollment. The approval page shows it as "Agent session (recorded on
+  the pod's Sandbox, verified by the cluster)", and GET /v1/pending names it as `session.recorded`,
+  beside the session the broker names the pod (`pod/<pod UID>`). Store migration 0072 adds the
+  column `enrollments.recorded_session`.
+time: 2026-12-25T04:39:15Z
+custom:
+  Issue: INFRA-9191

@@ -2489,10 +2489,14 @@ func (m *Machine) JudgeHolds(ctx context.Context, recordID string) (bool, error)
 // Create time (requests.session_id). Either is empty when that id was never set; a machine login
 // (kind launcher_credential, which has no request row and no requesting enrollment) always answers
 // both empty. An id outlives its enrollment's revocation: enrollments.session_id is never cleared,
-// only revoked_at is set, so the join below still finds it.
+// only revoked_at is set, so the join below still finds it. Recorded is the agent session the
+// session watch recorded on a person's pod's Sandbox when that pod enrolled, which the cluster
+// proved (enrollments.recorded_session), so a reader of a pod's request is told which agent
+// session asks beside the broker's own name for the pod; empty for every other enrollment.
 type Session struct {
 	Request    string
 	Enrollment string
+	Recorded   string
 }
 
 func (s Session) id() string {

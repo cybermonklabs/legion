@@ -50,6 +50,9 @@ type recordView struct {
 	Enrollment *record.Enrollment
 	// EnrollmentSession is the session id that enrollment stated when it enrolled.
 	EnrollmentSession string
+	// RecordedSession is the agent session the session watch recorded on a person's pod's Sandbox
+	// when the pod enrolled, which the cluster proved; empty for every other enrollment.
+	RecordedSession string
 	// RequestSession is the session id the request itself named, its own unsigned claim, set only
 	// when it differs from EnrollmentSession.
 	RequestSession string

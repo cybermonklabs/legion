@@ -76,3 +76,30 @@ test("two lines, each naming where its id came from, when both are set and diffe
     { id: "sess-request", source: "request", status: { kind: "not-running" } },
   ]);
 });
+
+test("a person's pod's request names the agent session its Sandbox records after the pod's own, and drops the same id the request claims", () => {
+  const session: CredentialSession = {
+    enrollment: "pod/uid-1",
+    recorded: "sess-pod",
+    request: "sess-pod",
+  };
+  const lines = credentialSessionLines(session, [runningAgent({ session_id: "sess-pod" })], false);
+  expect(lines).toEqual([
+    { id: "pod/uid-1", source: "enrollment", status: { kind: "not-running" } },
+    { id: "sess-pod", source: "recorded", status: RUNNING },
+  ]);
+});
+
+test("a recorded session and a different claimed session each get their own line", () => {
+  const session: CredentialSession = {
+    enrollment: "pod/uid-1",
+    recorded: "sess-pod",
+    request: "sess-other",
+  };
+  const lines = credentialSessionLines(session, [], false);
+  expect(lines.map((line) => [line.id, line.source])).toEqual([
+    ["pod/uid-1", "enrollment"],
+    ["sess-pod", "recorded"],
+    ["sess-other", "request"],
+  ]);
+});

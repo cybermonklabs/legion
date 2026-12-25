@@ -59,10 +59,12 @@ type Pod struct {
 	UID               string
 	Labels            map[string]string
 	CreationTimestamp string
-	OwnerReferences   []podOwner
+	OwnerReferences   []PodOwner
 }
 
-type podOwner struct {
+// PodOwner is one owner reference of a Pod as the API server answers it: the broker follows the
+// controller reference to the pod's Sandbox.
+type PodOwner struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
@@ -201,6 +203,16 @@ func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod
 	return p.personOfPod(ctx, token, pod, &snapshot, nil)
 }
 
+// PersonAndSandboxOfPodWithSnapshot is PersonOfPodWithSnapshot with the pod's Sandbox and the
+// session the session watch recorded on it, as PersonOfPodForExchange reads them: empty wherever
+// the cluster does not prove both. A pod's enrollment records that session, which the approval
+// card of each of the pod's requests shows beside the session the broker names the pod.
+func (p *Persons) PersonAndSandboxOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, identity.SandboxAssignment, error) {
+	var sandbox identity.SandboxAssignment
+	person, err := p.personOfPod(ctx, token, pod, &snapshot, &sandbox)
+	return person, sandbox, err
+}
+
 func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
@@ -277,7 +289,7 @@ func sessionID(value string) bool {
 	return err == nil && parsed != uuid.Nil && parsed.String() == value
 }
 
-func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
+func (p Pod) controllerSandboxAfter(cutoff time.Time) *PodOwner {
 	if cutoff.IsZero() {
 		return nil
 	}
@@ -285,7 +297,7 @@ func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
 	if err != nil || !created.After(cutoff) {
 		return nil
 	}
-	var owner *podOwner
+	var owner *PodOwner
 	for i := range p.OwnerReferences {
 		ref := &p.OwnerReferences[i]
 		if !ref.Controller {
