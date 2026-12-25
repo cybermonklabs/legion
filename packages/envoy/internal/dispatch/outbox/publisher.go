@@ -742,45 +742,6 @@ type outcome struct {
 	recipients []eventRecipient
 }
 
-// lookupPathRecipients is the rows of event_recipients that the record of an event an older build
-// wrote with no rows (an unmarked event) adds, one for each destination of its list with a reason
-// that the event reached: one an earlier batch reached (pendingEvent.destinations, its
-// published_destinations) or this batch did (outcome.reached, which settleEvent set). A row
-// records a copy that reached its addressee, so a session's full read lists the event from the
-// row's write: a send that failed, was held back or waits on a mention writes no row of its
-// addressee until a later batch reaches it, and a destination NATS refused for good never does.
-func lookupPathRecipients(event *batchEvent) []eventRecipient {
-	if event.marked {
-		return nil
-	}
-	var rows []eventRecipient
-	for index, dest := range event.destinationsOf {
-		if dest.intent != nil || dest.reason == "" {
-			continue
-		}
-		if !slices.Contains(event.destinations, dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
-			continue
-		}
-		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Place: index + 1}
-		if dest.role == "" {
-			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
-			if !ok {
-				continue
-			}
-			row.Kind, row.Addressee = model.RecipientKindSession, session
-		}
-		// event_recipients_session keys a session's row by its addressee, and Postgres refuses an
-		// index row past about 2,704 bytes: one such row would fail the batch's one record
-		// statement and hold back every event of the owner. The write leaves the same sessions out
-		// of its rows; a role whose subject is past its cap is no destination at all (addRole).
-		if row.Kind == model.RecipientKindSession && len(row.Addressee) > store.MaxSessionAddresseeBytes {
-			continue
-		}
-		rows = append(rows, row)
-	}
-	return rows
-}
-
 // owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
@@ -1265,7 +1226,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		), recipients as (
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
-			       e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`, false, e.created_at
+			       `+model.PersonWordsSQL("e")+`, false, e.created_at
 			from unnest($19::bigint[], $20::text[], $21::text[], $22::text[], $23::bigint[]) as r(id, kind, addressee, reason, place)
 			join recorded c on c.event_id = r.id
 			join events e on e.id = r.id
@@ -1360,6 +1321,7 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
+	personWords    bool
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
@@ -1415,8 +1377,8 @@ func (d *destinations) addDestination(dest destination) {
 // pass that publishes it reads from the attempts as they stand then (destinations.leftTo,
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
-func (d *destinations) addSession(sessionID, label, id, route, reason string) {
-	d.addDirectSession(sessionID, label, id, route, reason, false)
+func (d *destinations) addSession(sessionID, label, id, reason string) {
+	d.addDirectSession(sessionID, label, id, reason, false)
 }
 
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
@@ -1445,13 +1407,13 @@ func (d *destinations) addSession(sessionID, label, id, route, reason string) {
 // unnamedForwardBound, two leases from the attempt's creation: past it the copy is held as a
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
-func (d *destinations) addWorkingSession(sessionID, label, id, route, reason string) {
-	d.addDirectSession(sessionID, label, id, route, reason, true)
+func (d *destinations) addWorkingSession(sessionID, label, id, reason string) {
+	d.addDirectSession(sessionID, label, id, reason, true)
 }
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
-func (d *destinations) addDirectSession(sessionID, label, id, route, reason string, waitForLiveUnnamedMention bool) {
+func (d *destinations) addDirectSession(sessionID, label, id, reason string, waitForLiveUnnamedMention bool) {
 	if !native.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
@@ -1459,7 +1421,7 @@ func (d *destinations) addDirectSession(sessionID, label, id, route, reason stri
 		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
 		return
 	}
-	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id, route: route, reason: reason}
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id, reason: reason}
 	if d.hasIntents && d.commentID != "" {
 		d.markPostIntentCopy(&dest)
 		d.addDestination(dest)
@@ -1493,9 +1455,9 @@ func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 	}
 	return d.mentions.decidesCopyFor(sessionID)
 }
-func (d *destinations) addSessions(sessionIDs []string, label, route, reason string) {
+func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 	for _, sessionID := range sessionIDs {
-		d.addSession(sessionID, label, sessionID, route, reason)
+		d.addSession(sessionID, label, sessionID, reason)
 	}
 }
 
@@ -1566,7 +1528,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, personWords: model.PersonWordsEvent(event.Actor.Kind, event.Type)}
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
@@ -1659,64 +1621,33 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addRole(parsed.ID, "publish route", *route, "1", model.RecipientReasonRoute)
+		d.addRole(parsed.ID, "publish route", *route, model.RecipientReasonRoute)
 	case "session":
-		d.addWorkingSession(parsed.ID, "publish route", *route, "1", model.RecipientReasonRoute)
+		d.addWorkingSession(parsed.ID, "publish route", *route, model.RecipientReasonRoute)
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
 	return nil
 }
 
-// addRole adds a copy to role, unless the subject the record of a person's event would append to
-// published_destinations for it is past model.MaxRoleSubjectBytes, which that column's index
-// sets: a refused subject fails the batch's record on every try and holds back every later event
-// of the owner.
-func (d *destinations) addRole(role, label, id, route, reason string) {
+// addRole adds a copy to role, unless the event is one events_person_words_destinations holds
+// (model.PersonWordsEvent) and the subject its record would append to published_destinations for
+// the role is past model.MaxRoleSubjectBytes, which that index sets: a refused subject fails the
+// batch's record on every try and holds back every later event of the owner. The index holds no
+// other event, so no other event's copy is held to the cap.
+func (d *destinations) addRole(role, label, id, reason string) {
 	subject := contracts.RoleTopicPrefix + role
-	if len(subject) > model.MaxRoleSubjectBytes {
+	if d.personWords && len(subject) > model.MaxRoleSubjectBytes {
 		return
 	}
 	dest := destination{
 		subject: subject, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
 		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
-		route: route, reason: reason,
+		reason: reason,
 	}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
-}
-
-// Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
-func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
-	for _, row := range rows {
-		label, id := recipientLabels[row.Reason], row.Addressee
-		if row.Kind == model.RecipientKindRole || row.Reason == model.RecipientReasonRoute {
-			id = row.Kind + ":" + row.Addressee
-		}
-		if row.Reason == model.RecipientReasonRoute && !d.hasIntents && suppressesCurrentRoute(event.Payload, &id, d) {
-			continue
-		}
-		switch {
-		case row.Kind == model.RecipientKindRole:
-			d.addRole(row.Addressee, label, id, "", row.Reason)
-		case row.Reason == model.RecipientReasonRoute || row.Reason == model.RecipientReasonClaimant:
-			d.addWorkingSession(row.Addressee, label, id, "", row.Reason)
-		default:
-			d.addSession(row.Addressee, label, id, "", row.Reason)
-		}
-	}
-}
-
-// Rows record no arm, so credits cannot distinguish primary-document and author-route labels.
-var recipientLabels = map[string]string{
-	model.RecipientReasonRoute:            "publish route",
-	model.RecipientReasonClaimant:         "publish claimant route to",
-	model.RecipientReasonCredit:           "publish author route to",
-	model.RecipientReasonAuthor:           "publish author route to",
-	model.RecipientReasonFollower:         "publish follower route to",
-	model.RecipientReasonAnswerParty:      "publish answer party route to",
-	model.RecipientReasonPreviousClaimant: "publish claim change to",
 }
 
 // addClaimantRoute delivers a person's answer, comment or untargeted message on an issue - and
@@ -1737,7 +1668,7 @@ func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 	if !takesClaimantRoute(event, claimant) {
 		return
 	}
-	d.addWorkingSession(claimant, "publish claimant route to", claimant, "2", model.RecipientReasonClaimant)
+	d.addWorkingSession(claimant, "publish claimant route to", claimant, model.RecipientReasonClaimant)
 }
 
 // addPreviousClaimant tells a session that lost an issue's claim, on its own topic: a takeover
@@ -1753,7 +1684,7 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to", "7", model.RecipientReasonPreviousClaimant)
+	d.addSessions([]string{sessionID}, "publish claim change to", model.RecipientReasonPreviousClaimant)
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1823,7 +1754,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		}
 		sessionIDs = append(sessionIDs, follower)
 	}
-	d.addSessions(sessionIDs, "publish follower route to", "5", model.RecipientReasonFollower)
+	d.addSessions(sessionIDs, "publish follower route to", model.RecipientReasonFollower)
 	return nil
 }
 
@@ -1852,9 +1783,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, "publish answer party route to", "6", model.RecipientReasonAnswerParty)
+			d.addSessions([]string{route.ID}, "publish answer party route to", model.RecipientReasonAnswerParty)
 		case "role":
-			d.addRole(route.ID, "publish answer party route to", target, "6", model.RecipientReasonAnswerParty)
+			d.addRole(route.ID, "publish answer party route to", target, model.RecipientReasonAnswerParty)
 		}
 	}
 }
@@ -1892,7 +1823,7 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 			targets = append(targets, sessionID)
 		}
 	}
-	d.addSessions(targets, "publish primary document author route to", "3", model.RecipientReasonCredit)
+	d.addSessions(targets, "publish primary document author route to", model.RecipientReasonCredit)
 	return nil
 }
 
@@ -2036,7 +1967,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// two arms that read credits ask it: no other event type leaves a session out.
 	var claimed bool
 	var failedMentions map[string]string
-	var route string
 	type authorTarget struct{ sessionID, reason string }
 	var targets []authorTarget
 	consider := func(sessionID, reason string) {
@@ -2113,7 +2043,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		case payloadString(event.Payload, "ask_id") != "":
 			// An ask's thread reaches the ask's followers (addFollowerRoutes).
 		case replyTo != "":
-			route = "4a"
 			recipients, err := look.commentRecipients(replyTo)
 			if err != nil {
 				return err
@@ -2142,7 +2071,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			}
 		default:
 			if document := commentedDocument(event); document != "" {
-				route = "4b"
 				credited, err := look.documentAuthors(document)
 				if err != nil {
 					return err
@@ -2169,7 +2097,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// still finds the root for legacy nested rows. A root author that left the thread hears
 		// neither (threadLeave).
 		if commentID := payloadString(event.Payload, "id"); commentID != "" {
-			route = "4c"
 			leave, err := readThreadLeave(event, look, d, readFailedMentions)
 			if err != nil {
 				return err
@@ -2184,7 +2111,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
 		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
-			route = "4d"
 			if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
 				return err
 			}
@@ -2194,12 +2120,10 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// The target is the unsubscribed, added, or removed session itself, carried directly
 		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
-			route = "4e"
 			consider(sessionID, model.RecipientReasonAuthor)
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
-			route = "4f"
 			authors, err := look.documentAuthors(document)
 			if err != nil {
 				return err
@@ -2211,7 +2135,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	}
 
 	for _, chosen := range targets {
-		d.addSession(chosen.sessionID, "publish author route to", chosen.sessionID, route, chosen.reason)
+		d.addSession(chosen.sessionID, "publish author route to", chosen.sessionID, chosen.reason)
 	}
 	return nil
 }

@@ -9,17 +9,40 @@ import (
 	"github.com/google/uuid"
 )
 
-// Rules are the rules that the arms and Statement read, since this package imports no package of
-// the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsEventTypesSQL;
-// store.MaxSessionAddresseeBytes, the longest session Statement records; and
-// contracts.RoleTopicPrefix and model.MaxRoleSubjectBytes, the prefix of a role's subject and the
-// longest subject of a role Statement records.
+// Rules are the rules of model that the arms and Statement read, since this package imports no
+// package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
+// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsSQL, the predicate
+// of events_person_words_destinations, which Statement writes as person_words and tests before it
+// holds a role to its cap; and model.MaxRoleSubjectBytes, that cap. events.StaticRecipientsRules
+// is the one value every caller passes. Arms and Statement refuse Rules that leave any of them
+// out, since a statement built from them would record no row, or the wrong rows, and say nothing.
 type Rules struct {
-	MentionSession, MentionAbandoned                        func(row string) string
-	RoleRoutePattern, SessionRoutePattern, PersonWordsTypes string
-	RoleSubjectPrefix                                       string
-	MaxSessionAddresseeBytes, MaxRoleSubjectBytes           int
+	MentionSession, MentionAbandoned, PersonWords func(row string) string
+	RoleRoutePattern, SessionRoutePattern         string
+	MaxRoleSubjectBytes                           int
+}
+
+func (r Rules) complete() error {
+	var missing []string
+	for _, field := range []struct {
+		name string
+		set  bool
+	}{
+		{"MentionSession", r.MentionSession != nil},
+		{"MentionAbandoned", r.MentionAbandoned != nil},
+		{"RoleRoutePattern", r.RoleRoutePattern != ""},
+		{"SessionRoutePattern", r.SessionRoutePattern != ""},
+		{"PersonWords", r.PersonWords != nil},
+		{"MaxRoleSubjectBytes", r.MaxRoleSubjectBytes > 0},
+	} {
+		if !field.set {
+			missing = append(missing, field.name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("recipients: the rules leave out %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // Event is what the arms read of an event: its type, whether it notifies (events.Broker.Notify),
@@ -127,8 +150,11 @@ type Arm struct {
 // applies them. The route, claimant and unrouted gates are SQL over owner, so they read the routing
 // at the commit, and the leave, claim and mention rules are SQL inside each Select. A payload id
 // that an arm reads as a uuid and that is no uuid adds no arm, so no stored value can fail the
-// statement; a session id is no uuid and is read as text.
-func Arms(event Event, rules Rules, bind func(value any) string) []Arm {
+// statement; a session id is no uuid and is read as text. It refuses rules that leave a rule out.
+func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) {
+	if err := rules.complete(); err != nil {
+		return nil, err
+	}
 	a := &armBuilder{event: event, rules: rules, bind: bind, bound: map[string]string{}}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") && event.Payload.Target != ""
 	if event.Notify && !targeted {
@@ -140,7 +166,24 @@ func Arms(event Event, rules Rules, bind func(value any) string) []Arm {
 	a.followers()
 	a.answerParties()
 	a.previousClaimant()
-	return a.arms
+	return a.arms, nil
+}
+
+// MayAdmitArm reports whether an event of eventType that notifies where notify can admit an arm
+// whatever its payload holds: arms 1 to 4f need it to notify, and arms 5 to 7 apply only to the
+// types of an ask, a comment and a claim change. Arms admits no arm for any other event, so its
+// writer need not decode its payload.
+func MayAdmitArm(eventType string, notify bool) bool {
+	if notify {
+		return true
+	}
+	switch eventType {
+	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
+		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
+		"issue.claimed", "issue.released":
+		return true
+	}
+	return false
 }
 
 type armBuilder struct {

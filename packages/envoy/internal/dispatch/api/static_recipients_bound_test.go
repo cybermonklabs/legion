@@ -133,6 +133,46 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 	}
 }
 
+// events_person_words_destinations, whose entry size sets model.MaxRoleSubjectBytes, holds a
+// person's events of the five word types alone, so a person's edit of a comment is no entry of it.
+func TestARolePastTheSubjectBoundGetsAPersonsEditAndNotTheirComment(t *testing.T) {
+	t.Parallel()
+	published := &recordingOutboxPublisher{}
+	handler, database, _ := newTestServer(t, testServerOptions{outboxPublisher: published, relay: true})
+	issue := createInteractionIssue(t, handler, "TEST", "A role past the subject cap", "A spec")
+	role := randText(2700)
+	if patched := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+		"route": "role:" + role, "actor": sessionActor(),
+	}); patched.Code != http.StatusOK {
+		t.Fatalf("a session routes the issue to a role of %d bytes: status=%d body=%.300s", len(role), patched.Code, patched.Body.String())
+	}
+	commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Who reads this?"}, "alice")
+	if commented.Code != http.StatusCreated {
+		t.Fatalf("a person's comment on the issue: status=%d body=%.300s", commented.Code, commented.Body.String())
+	}
+	comment := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, commented).ID
+	if edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Who reads this edit?"}, "alice"); edited.Code != http.StatusOK {
+		t.Fatalf("the person edits the comment: status=%d body=%.300s", edited.Code, edited.Body.String())
+	}
+	created, edited := boundEventOf(t, database, "comment.created", comment), boundEventOf(t, database, "comment.edited", comment)
+
+	if reason := recordedReasonOf(t, database, created, model.RecipientKindRole, role); reason != "" {
+		t.Errorf("the comment's event records the role of %d bytes with the reason %q, want no row", len(role), reason)
+	}
+	if reason := recordedReasonOf(t, database, edited, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
+		t.Errorf("the edit's event records the role of %d bytes with the reason %q, want %q", len(role), reason, model.RecipientReasonRoute)
+	}
+	awaitOutboxSettled(t, database, issue.Key, comment)
+	if forwardedTo(published, role, created) {
+		t.Errorf("the comment's event was forwarded to the holder of the role of %d bytes", len(role))
+	}
+	if !forwardedTo(published, role, edited) {
+		t.Errorf("the edit's event was forwarded to no holder of the role of %d bytes", len(role))
+	}
+}
+
 func forwardedTo(published *recordingOutboxPublisher, role string, event int64) bool {
 	return slices.ContainsFunc(published.handedOn(contracts.RoleTopicPrefix+role), func(item contracts.Envelope) bool {
 		return item.SourceEventID == strconv.FormatInt(event, 10)

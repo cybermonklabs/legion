@@ -73,10 +73,41 @@ func staticAddressee(dest destination) (kind, addressee string, ok bool) {
 	case dest.intent != nil:
 		return "", "", false
 	case dest.role != "":
-		return "role", dest.role, true
+		return model.RecipientKindRole, dest.role, true
 	}
 	session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
-	return "session", session, ok
+	return model.RecipientKindSession, session, ok
+}
+
+// labelArms is the arms of the route table each label of the lookup path names. One label names
+// the six author arms, of which recipients.Arms admits at most one for an event.
+var labelArms = map[string][]string{
+	"publish route":                            {"1"},
+	"publish claimant route to":                {"2"},
+	"publish primary document author route to": {"3"},
+	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f"},
+	"publish follower route to":                {"5"},
+	"publish answer party route to":            {"6"},
+	"publish claim change to":                  {"7"},
+}
+
+// armOf is the arm of the route table that chose dest: its label's arm, or, for the author label,
+// the one author arm admitted admits for its event.
+func armOf(dest destination, admitted map[string]bool) (string, bool) {
+	arms := labelArms[dest.label]
+	if len(arms) == 1 {
+		return arms[0], true
+	}
+	var chosen []string
+	for _, arm := range arms {
+		if admitted[arm] {
+			chosen = append(chosen, arm)
+		}
+	}
+	if len(chosen) != 1 {
+		return "", false
+	}
+	return chosen[0], true
 }
 
 // Distinct sessions keep earlier arms' deduplication from hiding a later arm.
@@ -168,6 +199,7 @@ func walkThePairs(t *testing.T) {
 				for _, routed := range pairRoutings {
 					event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
 					event.Notify = broker.Notify(event)
+					admitted := admittedArms(t, event)
 					walked := fmt.Sprintf("%s %s with %s, %s", actor.name, eventType, variant.name, routed.name)
 					item := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routed.routing}, delivered: map[string]struct{}{}}
 					selected, err := selectEventDestinations(item, probeLookup{})
@@ -179,11 +211,12 @@ func walkThePairs(t *testing.T) {
 						if !ok {
 							continue
 						}
-						if dest.route == "" || dest.reason == "" {
-							t.Errorf("%s reaches the %s %s by no arm (route %q, reason %q)", walked, kind, addressee, dest.route, dest.reason)
+						arm, ok := armOf(dest, admitted)
+						if !ok || dest.reason == "" {
+							t.Errorf("%s reaches the %s %s by no arm (label %q, reason %q)", walked, kind, addressee, dest.label, dest.reason)
 							continue
 						}
-						pair := staticPair{dest.route, dest.reason, eventType}
+						pair := staticPair{arm, dest.reason, eventType}
 						if _, ok := taken[pair]; !ok {
 							taken[pair] = walked
 						}
@@ -203,14 +236,6 @@ func walkThePairs(t *testing.T) {
 			t.Errorf("recipientstest.Rows lists %q, %s, which no event of the walk takes", listed[pair], pair)
 		}
 	}
-}
-
-var recipientRules = recipients.Rules{
-	MentionSession:      model.MentionSessionSQL,
-	MentionAbandoned:    model.MentionAbandonedSQL,
-	RoleRoutePattern:    model.RoleRoutePattern,
-	SessionRoutePattern: model.SessionRoutePattern,
-	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
 }
 
 func writtenEvent(t *testing.T, event model.Event) recipients.Event {
@@ -236,8 +261,12 @@ func admittedArms(t *testing.T, event model.Event) map[string]bool {
 		bound++
 		return "$" + strconv.Itoa(bound)
 	}
+	arms, err := recipients.Arms(writtenEvent(t, event), events.StaticRecipientsRules, bind)
+	if err != nil {
+		t.Fatalf("the arms of the %s: %v", event.Type, err)
+	}
 	routes := map[string]bool{}
-	for _, arm := range recipients.Arms(writtenEvent(t, event), recipientRules, bind) {
+	for _, arm := range arms {
 		routes[arm.Route] = true
 	}
 	return routes
@@ -251,6 +280,7 @@ func walkTheArms(t *testing.T) {
 				event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
 				event.Notify = broker.Notify(event)
 				walked := fmt.Sprintf("%s %s with %s", actor.name, eventType, variant.name)
+				admitted := admittedArms(t, event)
 				taken := map[string]bool{}
 				for _, routed := range pairRoutings {
 					item := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routed.routing}, delivered: map[string]struct{}{}}
@@ -259,12 +289,17 @@ func walkTheArms(t *testing.T) {
 						t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
 					}
 					for _, dest := range selected.list {
-						if _, _, ok := staticAddressee(dest); ok {
-							taken[dest.route] = true
+						if _, _, ok := staticAddressee(dest); !ok {
+							continue
 						}
+						arm, ok := armOf(dest, admitted)
+						if !ok {
+							t.Errorf("%s, %s: the lookup path takes the label %q, which names no arm recipients.Arms admits", walked, routed.name, dest.label)
+							continue
+						}
+						taken[arm] = true
 					}
 				}
-				admitted := admittedArms(t, event)
 				for _, route := range slices.Sorted(maps.Keys(admitted)) {
 					if !taken[route] {
 						t.Errorf("%s: recipients.Arms admits arm %s, which the lookup path takes under neither routing", walked, route)
@@ -487,6 +522,7 @@ func walkTheWholeSet(t *testing.T) {
 				t.Errorf("%s: the lookup path names the %s, which its write did not record", item.walked, key)
 			}
 		}
+		admitted := admittedArms(t, item.event)
 		var inList []recipientKey
 		for _, dest := range chosen[item.event.ID] {
 			kind, addressee, ok := staticAddressee(dest)
@@ -499,11 +535,16 @@ func walkTheWholeSet(t *testing.T) {
 			if !ok {
 				continue
 			}
+			arm, ok := armOf(dest, admitted)
+			if !ok {
+				t.Errorf("%s: the lookup path chose the %s by the label %q, which names no arm recipients.Arms admits", item.walked, key, dest.label)
+				continue
+			}
 			if reason != dest.reason {
 				t.Errorf("%s: its write recorded the %s for the reason %q, where the lookup path chose it by route %s for %q",
-					item.walked, key, reason, dest.route, dest.reason)
+					item.walked, key, reason, arm, dest.reason)
 			}
-			reached[staticPair{dest.route, dest.reason, item.event.Type}] = true
+			reached[staticPair{arm, dest.reason, item.event.Type}] = true
 		}
 		if !slices.Equal(inPlace, inList) {
 			t.Errorf("%s: its write recorded its rows in the place order %q, where the lookup path lists them %q", item.walked, inPlace, inList)
@@ -619,26 +660,29 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 		{"comment.created", worldWriter, "4a", "author"},
 		{"comment.edited", worldClaimant, "2", "claimant"},
 	}
+	appended := make([]model.Event, len(mentions))
 	ids := make([]int64, len(mentions))
 	for index, mention := range mentions {
-		event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new(w.key), Type: mention.eventType, Actor: alice, Payload: map[string]any{
+		appended[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new(w.key), Type: mention.eventType, Actor: alice, Payload: map[string]any{
 			"id": w.reply, "reply_to": w.root,
 			"mentions": []any{map[string]any{"target": "session:" + mention.session, "delivery": "steer", "session_id": mention.session}},
 		}})
-		insertPendingMentionIntent(t, database, event, w.reply, mention.session)
-		ids[index] = event.ID
+		insertPendingMentionIntent(t, database, appended[index], w.reply, mention.session)
+		ids[index] = appended[index].ID
 	}
 
 	chosen := lookupPathDestinations(t, database, ids)
 	for index, mention := range mentions {
+		admitted := admittedArms(t, appended[index])
 		copied := false
 		for _, dest := range chosen[ids[index]] {
 			kind, addressee, ok := staticAddressee(dest)
 			if !ok {
 				continue
 			}
-			if dest.route == "" || dest.reason == "" {
-				t.Errorf("the %s reaches the %s %s by no arm (route %q, reason %q)", mention.eventType, kind, addressee, dest.route, dest.reason)
+			arm, ok := armOf(dest, admitted)
+			if !ok || dest.reason == "" {
+				t.Errorf("the %s reaches the %s %s by no arm (label %q, reason %q)", mention.eventType, kind, addressee, dest.label, dest.reason)
 			}
 			if kind != "session" || addressee != mention.session {
 				continue
@@ -647,9 +691,9 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 			if dest.postIntentComment != w.reply {
 				t.Errorf("the %s's copy for %s is no copy behind its mention intent: %+v", mention.eventType, mention.session, dest)
 			}
-			if dest.route != mention.route || dest.reason != mention.reason {
+			if arm != mention.route || dest.reason != mention.reason {
 				t.Errorf("the %s's copy for %s carries route %q for %q, want route %s for %q",
-					mention.eventType, mention.session, dest.route, dest.reason, mention.route, mention.reason)
+					mention.eventType, mention.session, arm, dest.reason, mention.route, mention.reason)
 			}
 		}
 		if !copied {

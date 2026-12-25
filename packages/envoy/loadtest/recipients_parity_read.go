@@ -201,7 +201,7 @@ func parityChangeOf(r parityChangeRow) (parityChange, bool) {
 		return parityChange{}, false
 	}
 	c := parityChange{At: r.At, Issue: r.Issue}
-	bySession := r.ActorKind == parityKindSession && r.ActorID != ""
+	bySession := r.ActorKind == "session" && r.ActorID != ""
 	switch r.Type {
 	case "issue.claimed", "issue.released":
 		c.Kind = parityChangeClaim
@@ -213,7 +213,7 @@ func parityChangeOf(r parityChangeRow) (parityChange, bool) {
 					ID   string `json:"id"`
 				} `json:"actor"`
 			}
-			if json.Unmarshal(fields[side], &claim) == nil && claim.Actor.Kind == parityKindSession && claim.Actor.ID != "" {
+			if json.Unmarshal(fields[side], &claim) == nil && claim.Actor.Kind == "session" && claim.Actor.ID != "" {
 				c.Names = append(c.Names, paritySessionOf(claim.Actor.ID))
 				held[i] = true
 			}
@@ -273,7 +273,7 @@ func routeAddressee(route string) (parityAddressee, bool) {
 	if err != nil {
 		return parityAddressee{}, false
 	}
-	if parsed.Kind == parityKindRole {
+	if parsed.Kind == model.RecipientKindRole {
 		return parityRoleOf(parsed.ID), true
 	}
 	return paritySessionOf(parsed.ID), true

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
@@ -70,11 +71,6 @@ func readParityStep(dir string) (parityStep, error) {
 	return step, nil
 }
 
-const (
-	parityKindSession = "session"
-	parityKindRole    = "role"
-)
-
 // A role's ID is the canonical project.name form that every spelling of the role reads as
 // (contracts.CanonicalRole).
 type parityAddressee struct {
@@ -85,12 +81,12 @@ type parityAddressee struct {
 func (a parityAddressee) String() string { return a.Kind + ":" + a.ID }
 
 func paritySessionOf(id string) parityAddressee {
-	return parityAddressee{Kind: parityKindSession, ID: id}
+	return parityAddressee{Kind: model.RecipientKindSession, ID: id}
 }
 
 func parityRoleOf(role string) parityAddressee {
 	project, name, _ := contracts.CanonicalRole(role)
-	return parityAddressee{Kind: parityKindRole, ID: project + "." + name}
+	return parityAddressee{Kind: model.RecipientKindRole, ID: project + "." + name}
 }
 
 type parityRow struct {
@@ -99,7 +95,7 @@ type parityRow struct {
 }
 
 func (r parityRow) addressee() parityAddressee {
-	if r.Kind == parityKindRole {
+	if r.Kind == model.RecipientKindRole {
 		return parityRoleOf(r.Addressee)
 	}
 	return paritySessionOf(r.Addressee)
@@ -122,15 +118,6 @@ type parityEvent struct {
 	Taken                            []string
 }
 
-// recipients.Arms gets these rules only to report which arms an event admits.
-var parityRules = recipients.Rules{
-	MentionSession:      model.MentionSessionSQL,
-	MentionAbandoned:    model.MentionAbandonedSQL,
-	RoleRoutePattern:    model.RoleRoutePattern,
-	SessionRoutePattern: model.SessionRoutePattern,
-	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
-}
-
 func (ev parityEvent) routes() map[string]bool {
 	event := recipients.Event{Type: ev.Type, Notify: ev.Notify, ActorKind: ev.ActorKind, ActorID: ev.ActorID, Payload: ev.Payload}
 	if ev.IssueKey != "" {
@@ -139,8 +126,12 @@ func (ev parityEvent) routes() map[string]bool {
 	if ev.ArtifactID != "" {
 		event.ArtifactID = &ev.ArtifactID
 	}
+	arms, err := recipients.Arms(event, events.StaticRecipientsRules, func(any) string { return "$1" })
+	if err != nil {
+		panic("recipients parity: the production rules are incomplete: " + err.Error())
+	}
 	routes := map[string]bool{}
-	for _, arm := range recipients.Arms(event, parityRules, func(any) string { return "$1" }) {
+	for _, arm := range arms {
 		routes[arm.Route] = true
 	}
 	return routes
@@ -249,7 +240,7 @@ func subjectAddressee(subject string) (parityAddressee, bool) {
 			continue
 		}
 		if project, name, legacy := contracts.CanonicalRole(role); !legacy && name != "*" && name != ">" {
-			return parityAddressee{Kind: parityKindRole, ID: project + "." + name}, true
+			return parityAddressee{Kind: model.RecipientKindRole, ID: project + "." + name}, true
 		}
 	}
 	return parityAddressee{}, false
@@ -294,7 +285,7 @@ func takeOut(recorded, named map[parityAddressee]bool, taken []string) (sessions
 		}
 	}
 	for a := range named {
-		if a.Kind == parityKindRole && !recorded[a] {
+		if a.Kind == model.RecipientKindRole && !recorded[a] {
 			delete(named, a)
 			roles++
 		}
@@ -381,7 +372,7 @@ func (in parityInput) apart(b, h parityEvent, a parityAddressee) (string, bool) 
 			return c.String(), true
 		}
 	}
-	if a.Kind != parityKindSession {
+	if a.Kind != model.RecipientKindSession {
 		return "", false
 	}
 	headCredit := slices.ContainsFunc(h.Rows, func(r parityRow) bool {

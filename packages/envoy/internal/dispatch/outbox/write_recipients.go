@@ -102,7 +102,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			}
 			if dest.role == "" {
 				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
-					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+					answer.Items = append(answer.Items, model.WriteRecipient{Kind: model.RecipientKindSession, ID: id, State: "routed"})
 				}
 				continue
 			}
@@ -113,7 +113,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolved[dest.role] = resolution
 			}
 			forward := forwardOf(dest.role, item.item, resolution.resolution, resolution.err, resolution.at)
-			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
+			recipient := model.WriteRecipient{Kind: model.RecipientKindRole, ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
 			}

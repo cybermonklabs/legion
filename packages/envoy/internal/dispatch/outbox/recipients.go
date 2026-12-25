@@ -3,10 +3,13 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,6 +79,78 @@ func takesPrimaryAuthors(event model.Event, routing routing) bool {
 
 func takesClaimantRoute(event model.Event, claimant string) bool {
 	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
+}
+
+// lookupPathRecipients is the rows of event_recipients that the record of an event an older build
+// wrote with no rows (an unmarked event) adds, one for each destination of its list with a reason
+// that the event reached: one an earlier batch reached (pendingEvent.destinations, its
+// published_destinations) or this batch did (outcome.reached, which settleEvent set). A row
+// records a copy that reached its addressee, so a session's full read lists the event from the
+// row's write: a send that failed, was held back or waits on a mention writes no row of its
+// addressee until a later batch reaches it, and a destination NATS refused for good never does.
+func lookupPathRecipients(event *batchEvent) []eventRecipient {
+	if event.marked {
+		return nil
+	}
+	var rows []eventRecipient
+	for index, dest := range event.destinationsOf {
+		if dest.intent != nil || dest.reason == "" {
+			continue
+		}
+		if !slices.Contains(event.destinations, dest.subject) && !slices.Contains(event.outcome.reached, dest.subject) {
+			continue
+		}
+		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Place: index + 1}
+		if dest.role == "" {
+			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
+			if !ok {
+				continue
+			}
+			row.Kind, row.Addressee = model.RecipientKindSession, session
+		}
+		// event_recipients_session keys a session's row by its addressee, and Postgres refuses an
+		// index row past about 2,704 bytes: one such row would fail the batch's one record
+		// statement and hold back every event of the owner. The write leaves the same sessions out
+		// of its rows; a role whose subject is past its cap, in an event the cap holds, is no
+		// destination at all (addRole).
+		if row.Kind == model.RecipientKindSession && len(row.Addressee) > store.MaxSessionAddresseeBytes {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
+func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+	for _, row := range rows {
+		label, id := recipientLabels[row.Reason], row.Addressee
+		if row.Kind == model.RecipientKindRole || row.Reason == model.RecipientReasonRoute {
+			id = row.Kind + ":" + row.Addressee
+		}
+		if row.Reason == model.RecipientReasonRoute && !d.hasIntents && suppressesCurrentRoute(event.Payload, &id, d) {
+			continue
+		}
+		switch {
+		case row.Kind == model.RecipientKindRole:
+			d.addRole(row.Addressee, label, id, row.Reason)
+		case row.Reason == model.RecipientReasonRoute || row.Reason == model.RecipientReasonClaimant:
+			d.addWorkingSession(row.Addressee, label, id, row.Reason)
+		default:
+			d.addSession(row.Addressee, label, id, row.Reason)
+		}
+	}
+}
+
+// Rows record no arm, so credits cannot distinguish primary-document and author-route labels.
+var recipientLabels = map[string]string{
+	model.RecipientReasonRoute:            "publish route",
+	model.RecipientReasonClaimant:         "publish claimant route to",
+	model.RecipientReasonCredit:           "publish author route to",
+	model.RecipientReasonAuthor:           "publish author route to",
+	model.RecipientReasonFollower:         "publish follower route to",
+	model.RecipientReasonAnswerParty:      "publish answer party route to",
+	model.RecipientReasonPreviousClaimant: "publish claim change to",
 }
 
 type recipientFilter struct {

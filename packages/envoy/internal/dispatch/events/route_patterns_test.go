@@ -18,7 +18,6 @@ type routeReading struct{ kind, addressee string }
 func TestTheRoutePatternsReadARouteAsParseRouteDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	rules := recipients.Rules{RoleRoutePattern: model.RoleRoutePattern, SessionRoutePattern: model.SessionRoutePattern}
 	routes := []string{
 		"session:abc", "session:A-Z_az09", "session:-", "role:reviewer", "role:a-1", "role:-",
 		"", "garbage", "session:", "role:", "session", "role", "session::abc", "role:role:x",
@@ -37,9 +36,12 @@ func TestTheRoutePatternsReadARouteAsParseRouteDoes(t *testing.T) {
 			args = append(args, value)
 			return "$" + strconv.Itoa(len(args))
 		}
-		arms := recipients.Arms(recipients.Event{
+		arms, err := recipients.Arms(recipients.Event{
 			Type: "ask.answered", Notify: true, Payload: recipients.Payload{NamedTargets: []string{route}},
-		}, rules, bind)
+		}, StaticRecipientsRules, bind)
+		if err != nil {
+			t.Fatalf("the arms of an answer naming %q: %v", route, err)
+		}
 		routeOf := map[int]string{}
 		var admitted, branches []string
 		for _, arm := range arms {

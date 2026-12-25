@@ -3126,12 +3126,35 @@ func DeliveryTaken(state string) bool {
 // agents' answers read (sessionanswers.query, its reached_by_destination), which lists only the
 // declines among the resolutions (declinedResolution), and the rule for the window it is measured
 // over and its sessions (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery),
-// whose predicates test the type alone and so hold for every ask.resolved. The predicates of the
-// partial indexes on events that hold these events hold the same list in the same order, written
-// out in their migrations, which Go cannot reach (events_person_words_with_declines,
-// 20261111002444, events_person_words_destinations, 20261125131000, and
-// events_person_words_published, 20261223090103): a change of this list is a new index too.
+// whose predicates test the type alone and so hold for every ask.resolved, and the predicate of
+// the indexes below with its actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
+// predicates of the partial indexes on events that hold these events hold the same list in the
+// same order, written out in their migrations, which Go cannot reach
+// (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
+// 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
+// new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
+
+// PersonWordsSQL is the predicate of the partial indexes PersonWordsEventTypesSQL's doc names,
+// over the events row named alias: a person's event of one of its types. It answers false, never
+// null, for an actor with no kind, since person_words is not null. Both writers of
+// event_recipients.person_words read it, the write's statement through
+// events.StaticRecipientsRules and the outbox's record of an older build's event, so their rows
+// agree, and so does the role cap of each.
+func PersonWordsSQL(alias string) string {
+	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
+}
+
+// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote is in
+// the predicate of the partial indexes PersonWordsEventTypesSQL's doc names (PersonWordsSQL): a
+// person's (actorKind "user") event of one of its types.
+func PersonWordsEvent(actorKind, eventType string) bool {
+	switch eventType {
+	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
+		return actorKind == "user"
+	}
+	return false
+}
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a

@@ -319,7 +319,8 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 
 // T-1's events are edits: events_person_words_destinations refuses the subject of its 3,000-byte
 // session in a comment.created, and the lookup path still sends to that session. Each role's issue
-// gets a person's comments, whose subjects that index keys.
+// gets a person's comments, whose subjects that index keys, and the issue of the role past the cap
+// gets a person's edit too, which that index does not key.
 func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -356,6 +357,8 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	overCap := randRole(len(atCap) + 1)
 	routeIssue("T-3", 3, overCap)
 	pastCap := []int64{personsComment("T-3"), personsComment("T-3")}
+	edit := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-3"), Type: "comment.edited", Actor: alice,
+		Payload: map[string]any{"id": uuid.NewString()}}).ID
 
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -408,6 +411,20 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		if roleForwarded(publisher, id) {
 			t.Errorf("the comment %d was forwarded to the holder of the role of %d bytes", id, len(overCap))
 		}
+	}
+
+	row := readEventRow(t, database, edit)
+	if row.publishedAt == nil {
+		t.Fatalf("the batch did not publish the edit %d on the issue of the role of %d bytes", edit, len(overCap))
+	}
+	if !slices.Contains(row.destinations, contracts.RoleTopicPrefix+overCap) {
+		t.Errorf("the edit %d records no subject of the role of %d bytes among its destinations", edit, len(overCap))
+	}
+	if rows := rowsInBrief(t, database, edit); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
+		t.Errorf("the edit %d on the issue of the role of %d bytes has the rows %v, want its route's", edit, len(overCap), rows)
+	}
+	if !roleForwarded(publisher, edit) {
+		t.Errorf("the edit %d was forwarded to no holder of the role of %d bytes", edit, len(overCap))
 	}
 }
 

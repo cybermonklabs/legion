@@ -90,9 +90,7 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
-	// route identifies the lookup arm; marked rows preserve only reason, not the arm.
-	// Owner subjects and relay intents carry neither.
-	route  string
+	// Owner subjects and relay intents carry no reason.
 	reason string
 }
 

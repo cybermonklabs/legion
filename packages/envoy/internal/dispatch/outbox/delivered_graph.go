@@ -355,17 +355,11 @@ type graphReads struct {
 }
 
 func (r *graphReads) inRole(session string) bool {
-	if r == nil {
-		return false
-	}
 	_, held := r.inARole[session]
 	return held
 }
 
 func (r *graphReads) statesDeliveryOf(receipt int64) bool {
-	if r == nil {
-		return false
-	}
 	_, held := r.stated[receipt]
 	return held
 }

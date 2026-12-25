@@ -216,7 +216,12 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	if roles := addressedRoles(event); !slices.Equal(roles, []string{"answer-reviewer"}) {
 		t.Fatalf("the answer addresses the roles %#v, want answer-reviewer alone", roles)
 	}
-	write := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}}}, nil, time.Now())
+	answered := []*batchEvent{{pendingEvent: pendingEvent{event: event}}}
+	reads, err := readGraphFacts(t.Context(), Deps{lanes: newLanes(func() {})}, answered)
+	if err != nil {
+		t.Fatalf("read the graph facts of the answer: %v", err)
+	}
+	write := deliveredGraph(answered, reads, time.Now())
 	for _, node := range []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: "answer-reviewer"},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID("answer-reviewer")},

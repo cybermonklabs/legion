@@ -8,6 +8,8 @@
 // them to list a thread's followers (GET /api/v1/comments/{id}/followers, internal/dispatch/api),
 // so the list names what a reply reaches.
 //
-// It imports no package of the server, so events, the outbox and the API can all import it: the
-// model's rules come in as SQL text, and the session and role bounds as numbers (Rules).
+// It imports no package of the Dispatch server, so events, the outbox and the API can all import
+// it: the model's rules come in as SQL text, and its role cap as a number (Rules), which
+// events.StaticRecipientsRules holds; the role topic's prefix and Envoy's bound on a session id it
+// reads from contracts and listenerwire/native.
 package recipients
