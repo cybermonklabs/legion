@@ -853,6 +853,9 @@ func (s *Service) createHead(ctx context.Context, conn *bus.Client, h head) (hea
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, kindCreation, keyPrefix()+key, expected); err != nil {
+			return 0, err
+		}
 		return conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, expected)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrSubjectInFlight) || errors.Is(err, bus.ErrUnacknowledged) {
@@ -919,6 +922,9 @@ func (s *Service) validateSlot(ctx context.Context, conn *bus.Client, sid string
 	send := func(ctx context.Context, expected uint64) (uint64, error) {
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, writeKindAt(revision, kindSlotFirst, kindValidationWrite), keyPrefix()+key, expected); err != nil {
+			return 0, err
+		}
 		ack, err = conn.UpdateKeyAck(attempt, native.ContextRecordsBucket, key, body, expected)
 		return ack.Sequence, err
 	}
@@ -1081,6 +1087,12 @@ func (s *Service) commitWithSlot(ctx context.Context, conn *bus.Client, h head, 
 		}
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, writeKindAt(slotRevision, kindSlotFirst, kindSlotWrite), slotSubject, expected); err != nil {
+			return 0, err
+		}
+		if err := s.hooks.conditional(attempt, kindHeadCommit, headSubject, h.revision); err != nil {
+			return 0, err
+		}
 		seqs, err := conn.PublishBatch(attempt, contextRecordsStream, []bus.BatchMessage{
 			{Subject: slotSubject, Data: record, ExpectedSubjectSeq: expected},
 			{Subject: headSubject, Data: body, ExpectedSubjectSeq: h.revision},
