@@ -1,7 +1,7 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -235,7 +235,7 @@
+@@ -243,7 +243,7 @@
      else if (e.kind != "msg") []
      else COPY_ORDER.foldl([], (acc, c) =>
        if (not(recipient(p, c, i))) acc
@@ -9,4 +9,4 @@ diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/d
 +      else if (e.topic == "G" and freshness(i) == "stale") acc
        else acc.append(newItem(c, "copy", i, Set(), t, now)))
  
-   def heldInWindow(w: Item): bool =
+   // A rebuild's end-phase marker has an id of its own, apart from the registration's own marker.

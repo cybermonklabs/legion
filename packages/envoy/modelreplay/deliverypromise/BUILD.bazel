@@ -110,5 +110,6 @@ _REPLAY = model_go_case_cap(
         "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
         "delivery-promise-restart-fanout-restore-direct",
         "delivery-promise-restart-fanout-restore-topic",
+        "delivery-promise-restore-streams-again",
     ]
 ]

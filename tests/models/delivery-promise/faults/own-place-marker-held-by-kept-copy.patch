@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -254,7 +254,7 @@
+   // kept, at or below restored_through, holds no store of it.
+   def heldInWindow(w: Item): bool =
+     items.indices().exists(a => items[a].ctx == w.ctx and items[a].kind == w.kind and items[a].src == w.src and not(items[a].expired) and
+-      (w.kind != "register" or (a + 1 > mailbox.restoredThrough and not(endMarker(a)))))
++      (w.kind != "register" or not(endMarker(a))))
+ 
+   def isRepeat(b: int): bool =
+     items.indices().exists(a => a < b and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and items[a].src == items[b].src)
