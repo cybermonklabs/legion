@@ -144,7 +144,6 @@ type Options struct {
 	NATSURLs                                 []string
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
-	ControllerSlackChannels                  []string
 	Pod                                      Pod
 	RoleApps                                 appauth.RoleApps
 	RoleConfigFiles                          map[claim.Role][]string

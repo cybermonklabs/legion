@@ -635,10 +635,6 @@
     "dispatch_url": "https://dispatch.internal.example",
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -654,7 +650,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },

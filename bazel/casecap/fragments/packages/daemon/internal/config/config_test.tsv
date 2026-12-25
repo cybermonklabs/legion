@@ -135,8 +135,6 @@
 ["TestLoadReadsPostgresDSNFromTheEnvironment"]	300
 ["TestLoadReadsPrivateKeyCommand"]	300
 ["TestLoadReadsProjectCommitIssueTrailerRepos"]	300
-["TestLoadReadsProjectSlackChannels"]	300
-["TestLoadReadsProjectWatchedWorkflows"]	300
 ["TestLoadReadsRuntimeAsItsDiscriminator"]	300
 ["TestLoadReadsTheDaemonServiceTokenFileUnderTheConfigDirectory"]	300
 ["TestLoadReadsTheDesignGateSteps"]	300
@@ -150,9 +148,6 @@
 ["TestLoadRefusesEveryStage3Key"]	300
 ["TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM"]	300
 ["TestLoadRefusesProjectCommitIssueTrailerRepos"]	300
-["TestLoadRefusesProjectSlackChannels"]	300
-["TestLoadRefusesProjectWatchedWorkflows"]	300
-["TestLoadRefusesProjectWatchedWorkflowsThatAreNoList"]	300
 ["TestLoadResolvesPrivateKeySecretWithDaemonEnvironment"]	300
 ["TestLoadRunsTheShippedHookWithoutTheKey"]	300
 ["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300
@@ -236,7 +231,6 @@
 ["TestSandboxAnyMicroVMWhileAnIssuePodRunsInAMicroVM"]	300
 ["TestSessionEvidenceNeedsAnExactSessionIdentity"]	300
 ["TestSettledRequestFallsBackToTheDefaultsRequest"]	300
-["TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker"]	300
 ["TestStallBackstopRefusals"]	300
 ["TestStallDefaultsGolden"]	300
 ["TestStallMillisecondsReadsThePluginsOwnSetOfStrings"]	300
@@ -286,8 +280,6 @@
 ["TestVolumeTrimIsOnByDefaultForEveryKubernetesDeployment"]	300
 ["TestVolumeTrimRefusals"]	300
 ["TestVolumeTrimSettlesEachMemberTheFileLeavesOut"]	300
-["TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent"]	300
-["TestWatchedWorkflowsNeedNoControllerSetting"]	300
 ["TestWorkerBackendsChooseClaudePerRole"]	300
 ["TestWorkerBackendsDefaultEveryRoleToOmp"]	300
 ["TestWorkerBackendsRefusals"]	300

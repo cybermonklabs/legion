@@ -138,7 +138,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, "LEGION_BOOT_TOKEN")
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
 	delete(env, runtime.RoleIdentitiesVariable)
-	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")

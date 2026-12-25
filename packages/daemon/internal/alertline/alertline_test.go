@@ -36,7 +36,7 @@ func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	}
 	written.Reset()
 	Log(context.Background(), slog.New(slog.NewJSONHandler(&written, nil)),
-		Alert{Project: "LEGION", Kind: "workflow-run-failed", Issue: "LEGION", Key: "run/acme/gadgets/1/1", Text: "nightly failed"})
+		Alert{Project: "LEGION", Kind: "session-store-fault", Issue: "LEGION", Key: "outbox/8", Text: "the session store could not be asked"})
 	if strings.Contains(written.String(), `"role"`) {
 		t.Errorf("an alert of no role wrote %s, want no role field", written.String())
 	}
@@ -107,11 +107,9 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 	server := httptest.NewServer(topics)
 	defer server.Close()
 	var logged bytes.Buffer
-	route := routeTo(t, &logged, server, "projects/scratch-project/topics/alerts-to-slack")
-	const runURL = "https://github.com/acme/gadgets/actions/runs/41"
-	text := "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: " + runURL
-	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "workflow-run-failed", Issue: "LEGION",
-		Detail: "acme/gadgets/nightly.yaml", URL: runURL, Key: "run/acme/gadgets/41/1", Text: text}); err != nil {
+	route := routeTo(t, &logged, server, "projects/scratch-project/topics/legion-alerts")
+	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "session-store-fault", Issue: "LEGION",
+		Key: "outbox/8", Text: "the session store could not be asked"}); err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
 	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "provider-errors", Issue: "LEGION-208",
@@ -119,13 +117,13 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 		t.Fatalf("Deliver: %v", err)
 	}
 	paths, messages := topics.published()
-	if want := "POST /v1/projects/scratch-project/topics/alerts-to-slack:publish"; len(paths) != 2 || paths[0] != want || paths[1] != want {
+	if want := "POST /v1/projects/scratch-project/topics/legion-alerts:publish"; len(paths) != 2 || paths[0] != want || paths[1] != want {
 		t.Fatalf("the route sent %v, want two publishes, each %s", paths, want)
 	}
 	for i, want := range []map[string]string{
-		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION: acme/gadgets/nightly.yaml",
-			"url": runURL, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
-			"state": "firing", "summary": "workflow-run-failed on LEGION: acme/gadgets/nightly.yaml", "instructions": text},
+		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: session-store-fault on LEGION",
+			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/8",
+			"state": "firing", "summary": "session-store-fault on LEGION", "instructions": "the session store could not be asked"},
 		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
 			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
 			"state": "firing", "summary": "provider-errors on LEGION-208, role planner", "instructions": "the model answered 529 six turns in a row"},
@@ -154,10 +152,10 @@ func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	server := httptest.NewServer(topics)
 	defer server.Close()
 	var logged bytes.Buffer
-	route := routeTo(t, &logged, server, "projects/scratch-project/topics/alerts-to-slack")
+	route := routeTo(t, &logged, server, "projects/scratch-project/topics/legion-alerts")
 	alert := Alert{Project: "LEGION", Kind: "session-store-fault", Issue: "LEGION-9", Key: "outbox/9", Text: "the session store could not be asked"}
 	err := route.Deliver(context.Background(), alert)
-	if err == nil || !strings.Contains(err.Error(), "projects/scratch-project/topics/alerts-to-slack") {
+	if err == nil || !strings.Contains(err.Error(), "projects/scratch-project/topics/legion-alerts") {
 		t.Fatalf("Deliver on a refusing topic = %v, want an error naming the topic", err)
 	}
 	if !strings.Contains(logged.String(), `"msg":"`+Message+`"`) {
@@ -211,7 +209,7 @@ func TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt(t *tes
 
 func TestATopicThatIsNoTopicsFullNameIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, topic := range []string{"alerts-to-slack", "projects/scratch-project/topics/", "projects//topics/alerts",
+	for _, topic := range []string{"legion-alerts", "projects/scratch-project/topics/", "projects//topics/alerts",
 		"projects/scratch-project/subscriptions/alerts", " projects/scratch-project/topics/alerts"} {
 		if _, err := NewRoute(context.Background(), slog.New(slog.NewJSONHandler(io.Discard, nil)), "LEGION", topic); err == nil ||
 			!strings.Contains(err.Error(), TopicVariable) {

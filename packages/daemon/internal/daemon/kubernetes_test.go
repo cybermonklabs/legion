@@ -1248,26 +1248,6 @@ func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	}
 }
 
-func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.SlackChannels = []string{"C00000000", "G00000001"}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"C00000000", "G00000001"}; !slices.Equal(opts.ControllerSlackChannels, want) {
-		t.Fatalf("ControllerSlackChannels = %q, want %q", opts.ControllerSlackChannels, want)
-	}
-	project.SlackChannels = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
-		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
 func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")

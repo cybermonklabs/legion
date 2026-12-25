@@ -476,7 +476,6 @@
 ["TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt"]	300
 ["TestControllerSecretRefusesWithoutTheOperatorBearer"]	300
 ["TestControllerSecretResponseGolden"]	300
-["TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList"]	300
 ["TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent"]	300
 ["TestControllerStopNamesTheStoppedClaim"]	300
 ["TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode"]	300
@@ -712,7 +711,6 @@
 ["TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret"]	300
 ["TestSettingsOfAMinimalConfigurationResolvesTheDefaults"]	300
 ["TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories"]	300
-["TestSettingsOfLeavesOutTheWatchedWorkflows"]	300
 ["TestSettingsOfNamesAProjectsExperiments"]	300
 ["TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300

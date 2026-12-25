@@ -556,8 +556,8 @@ work it out from the order.
 An issue gets the label in one of three ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
-- **A person asks the controller to**, in a message, a Slack request, or the answer to one of its
-  asks, and the controller sets the label for them.
+- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+  controller sets the label for them.
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
 

@@ -899,7 +899,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[],"watchedWorkflows":[]}`))
+		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[]}`))
 	}))
 	defer server.Close()
 	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
@@ -1282,7 +1282,6 @@ func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *tes
 		"LEGION_BOOT_TOKEN":              "a-pane-boot-token",
 		"LEGION_BOOT_TOKEN_FILE":         filepath.Join(c.dir, "boot-token"),
 		runtime.RoleIdentitiesVariable:   `{"implementer":{"name":"legion-implementer[bot]","email":"7+legion-implementer[bot]@users.noreply.github.com"}}`,
-		"LEGION_SLACK_CHANNELS":          "C00000001",
 		runtime.SessionExclusiveVariable: runtime.SessionExclusiveValue,
 	}
 	for name, value := range inherited {
