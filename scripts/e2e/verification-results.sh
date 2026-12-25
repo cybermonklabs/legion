@@ -24,10 +24,10 @@ check=setup
 
 begin() {
   check=$1
-  echo "== $check"
+  echo "== $check $(date -u +%T.%3N)"
 }
 note() { echo "   $*"; }
-pass() { echo "ok $check"; }
+pass() { echo "ok $check $(date -u +%T.%3N)"; }
 fail() {
   echo "FAIL $check: $*" >&2
   exit 1
@@ -82,10 +82,18 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  echo "   timing: stop dispatch_pid from $(date -u +%T.%3N)"
   stop_pid "$dispatch_pid"
+  echo "   timing: stopped dispatch_pid at $(date -u +%T.%3N)"
+  echo "   timing: stop fake_github_pid from $(date -u +%T.%3N)"
   stop_pid "$fake_github_pid"
+  echo "   timing: stopped fake_github_pid at $(date -u +%T.%3N)"
+  echo "   timing: stop fake_envoy_pid from $(date -u +%T.%3N)"
   stop_pid "$fake_envoy_pid"
+  echo "   timing: stopped fake_envoy_pid at $(date -u +%T.%3N)"
+  echo "   timing: stop nats_pid from $(date -u +%T.%3N)"
   stop_pid "$nats_pid"
+  echo "   timing: stopped nats_pid at $(date -u +%T.%3N)"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -236,6 +244,8 @@ VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
   bun "$driver" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
+echo "   timing: driver returned $(date -u +%T.%3N)"
+[ -z "$work" ] || tail -n 40 "$work/logs/dispatch.log" | cut -c1-300 | sed "s/^/   dispatch.log: /"
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in
   0) ;;

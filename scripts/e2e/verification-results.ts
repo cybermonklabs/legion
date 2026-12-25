@@ -289,7 +289,8 @@ async function runCase(
     console.log(`not selected ${name}`);
     return;
   }
-  console.log(`== ${name}`);
+  console.log(`== ${name} ${new Date().toISOString()}`);
+  const caseStarted = performance.now();
   let failure: string | undefined;
   try {
     failure = await body();
@@ -298,6 +299,7 @@ async function runCase(
   }
   results.push({ name, ok: failure === undefined });
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
+  console.log(`   timing: ${name} took ${Math.round(performance.now() - caseStarted)} ms, ended ${new Date().toISOString()}`);
 }
 
 function summarise(): never {
@@ -399,6 +401,7 @@ for (const [key, name, defaultRepo] of [
   }).catch((error: unknown) => setupFailed(`default repository ${defaultRepo} of ${key}`, error));
 }
 
+console.log(`   timing: intake wait from ${new Date().toISOString()}`);
 await awaitDeliveryIntake(nats, intakeBindWaitMs, pollMs).catch((error: unknown) =>
   setupFailed("the delivery intake's bind", error)
 );
