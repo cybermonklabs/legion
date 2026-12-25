@@ -91,7 +91,10 @@ function uploadRoute() {
   }
   answerRequests(
     http.post("/api/v1/issues/CORE-1/artifacts", ({ request }) => record(request)),
-    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request))
+    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request)),
+    http.get("/api/v1/request-keys/:key/received", () =>
+      HttpResponse.json({ length: 0, received: 0 })
+    )
   );
   return {
     attempts,
