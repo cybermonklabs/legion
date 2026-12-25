@@ -513,9 +513,14 @@ theorem Adds.passAttested {a x : Stepping} {ti : Nat} (h : Adds P a x) :
   ok_unfold [Workflow.passAttested]
   repeat' mf_step
 
-theorem Adds.rejoinAttester {a x : Stepping} {ti : Nat} (h : Adds P a x) :
-    Adds P a (Workflow.rejoinAttester x ti) := by
-  ok_unfold [Workflow.rejoinAttester]
+theorem Adds.waitVerifying {a x : Stepping} {ti : Nat} (h : Adds P a x) :
+    Adds P a (Workflow.waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' mf_step
+
+theorem Adds.rejoinAttester {a x : Stepping} {ti : Nat} {carried : Bool} (h : Adds P a x) :
+    Adds P a (Workflow.rejoinAttester x ti carried) := by
+  ok_unfold [Workflow.rejoinAttester, Workflow.waitVerifying]
   repeat' mf_step
 
 end Functions
@@ -705,11 +710,11 @@ theorem mootOwed_rows_runs (st : Stepping) (m : Owed → Bool) (by_ : Core.Withd
   rw [mootOwed_eq]
   exact ⟨rfl, rfl⟩
 
-/-- A rejoin keeps a marked row: it clears the rows of the step it enters to `rejoinedRow`, which keeps a marked row
-whole. -/
-theorem rowAt_rejoin (x : Stepping) (j : Nat) {id : String} {p : Int64} {role : String}
+/-- A rejoin keeps a marked row: it writes no row where a task verifies (`waitVerifying`), and otherwise clears the
+rows of the step it enters to `rejoinedRow`, which keeps a marked row whole. -/
+theorem rowAt_rejoin (x : Stepping) (j : Nat) {id : String} {p : Int64} {role : String} {carried : Bool}
     (hm : (rowAt x.s.rows id p role).mainFailureRecorded = true) :
-    rowAt (rejoinAttester x j).s.rows id p role = rowAt x.s.rows id p role := by
+    rowAt (rejoinAttester x j carried).s.rows id p role = rowAt x.s.rows id p role := by
   have hfound : (rowOf x.s.rows id p role).2 = true ∧ (rowOf x.s.rows id p role).1.mainFailureRecorded = true := by
     unfold rowAt at hm
     rcases hr : rowOf x.s.rows id p role with ⟨row, ok⟩
@@ -721,19 +726,22 @@ theorem rowAt_rejoin (x : Stepping) (j : Nat) {id : String} {p : Int64} {role : 
   dsimp only [Id.run, pure, bind]
   split
   · rfl
-  · unfold rowAt
-    simp only [emit, clearRejoinedRound_eq, (mootOwed_rows_runs _ _ _).1]
-    rw [rowOf_map_marked _ (fun r => ?_) (fun r _ hr => ?_) _ hfound.1 hfound.2]
-    · unfold keyM
-      split
-      · unfold rejoinedRow
-        split <;> rfl
-      · rfl
-    · try dsimp only
-      split
-      · unfold rejoinedRow
-        simp only [hr, ↓reduceIte]
-      · rfl
+  · split
+    · unfold waitVerifying
+      split <;> rfl
+    · unfold rowAt
+      simp only [emit, clearRejoinedRound_eq, (mootOwed_rows_runs _ _ _).1]
+      rw [rowOf_map_marked _ (fun r => ?_) (fun r _ hr => ?_) _ hfound.1 hfound.2]
+      · unfold keyM
+        split
+        · unfold rejoinedRow
+          split <;> rfl
+        · rfl
+      · try dsimp only
+        split
+        · unfold rejoinedRow
+          simp only [hr, ↓reduceIte]
+        · rfl
 
 /-- The predicate `topOf` finds by, and the order it reads, read only the elements the predicate holds of. -/
 theorem find?_filter_and {α : Type} (q c : α → Bool) : ∀ l : List α,

@@ -2022,8 +2022,8 @@ theorem unjoined_of {s : State} {T : Task} (hr : T.state = TaskRunning) (hw : T.
 
 /-- A task waiting for attestation before its first join is in no other case of the rule: the stale join's rejoin reads a
 task with no wait, and the rejoin at a step whose work stands and the move on each read a work that stands. -/
-theorem unjoined_not {s : State} {T : Task} (h : RejoinsUnjoined s T) :
-    ¬ RejoinsIdle s T ∧ ¬ RejoinsWaiting s T ∧ ¬ MovesOn s T := by
+theorem unjoined_not {s : State} {T : Task} (h : RejoinsUnjoined s T) (x : State) :
+    ¬ RejoinsIdle s T ∧ ¬ RejoinsWaiting s x T ∧ ¬ MovesOn s x T := by
   obtain ⟨-, -, hr, hw, -, -, hn, -⟩ := h
   refine ⟨fun c => ?_, fun c => hn c.2.1.2.2.2.2, fun c => hn c.1.2.2.2.2⟩
   rcases c.2.2.2.1 with hp | ⟨-, hw', -⟩
@@ -2297,10 +2297,10 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   generalize hU : (finishAttested st).s.tasks.getD n default = U at hTU hUx hkeep hy
   have hGood : ∀ y, (Rejoins st.s x.s (st.s.tasks.getD n default) →
       (stepAt (st.s.tasks.getD n default) (firstAttesting (st.s.tasks.getD n default))).2 = true →
-      ((aTaskVerifies (settleAt st n).s.tasks = false →
+      ((aTaskVerifies x.s.tasks = false →
         y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
           ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) ∧
-        (aTaskVerifies (settleAt st n).s.tasks = true →
+        (aTaskVerifies x.s.tasks = true →
           DoneOrSame (verifyingHeld (st.s.tasks.getD n default)) (y.s.tasks.getD n default)))) →
       (MovesOn st.s x.s (st.s.tasks.getD n default) →
         ((¬ GateRead (st.s.tasks.getD n default) ∨ GateOpensAt (settleAt st n) n) →
@@ -2386,7 +2386,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       subst hUT
       rw [waiting_c1 (s := st.s) c.1.1 c.1.2.1] at hc1
       exact Bool.false_ne_true hc1
-    · rw [decide_eq_false (fun hu => (unjoined_not hu).1 hRI)]
+    · rw [decide_eq_false (fun hu => (unjoined_not hu x.s).1 hRI)]
       exact rejoin_full x n ((twin hxT []).1.trans hRI.1) (by rw [(twin hxT []).2.1]; exact hok)
     · exact rejoin_noop x n (by rw [(twin hxT []).2.1]; exact hok)
     · exfalso
@@ -2451,7 +2451,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           injection hy with hy
           subst hy
           have hRU : RejoinsUnjoined st.s T := unjoined_of hr hw hj ho hr1 hu
-          obtain ⟨-, -, hMno⟩ := unjoined_not hRU
+          obtain ⟨-, -, hMno⟩ := unjoined_not hRU x.s
           obtain ⟨hF, -⟩ := rejoin_frame x n true
           refine hQ.step (rejoin_step hQ.1 (fun _ _ _ _ => hSx n)) hF
             (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) hdn
@@ -2502,7 +2502,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           · exact held _ hRW.1 hok hv
           · exfalso
             rw [moves_r2 c] at hr2; exact Bool.false_ne_true hr2
-          · rw [decide_eq_false (fun hu => (unjoined_not hu).2.1 hRW)]
+          · rw [decide_eq_false (fun hu => (unjoined_not hu x.s).2.1 hRW)]
             exact rejoin_full x n (by rw [hxU]; exact hRW.1) (by rw [hxU]; exact hok)
           · exact rejoin_noop x n (by rw [hxU]; exact hok)
           · exfalso
