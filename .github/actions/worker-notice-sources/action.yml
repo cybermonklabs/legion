@@ -4,6 +4,8 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup-bazel
+      with:
+        restore-repository-cache: 'false'
     - name: Restore the worker notice repository cache
       id: notice-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -14,9 +16,11 @@ runs:
     - name: Build the worker notice source context
       shell: bash
       run: |
-        bazel build --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" //bazel/images:worker_notice_sources
+        prefix="$RUNNER_TEMP/worker-notice-bazel-"
+        bazel build --symlink_prefix="$prefix" --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" \
+          //bazel/images:worker_notice_sources
         mkdir "$RUNNER_TEMP/worker-notice-sources"
-        tar -xf bazel-bin/bazel/images/worker-notice-sources.tar -C "$RUNNER_TEMP/worker-notice-sources"
+        tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
     - name: Save the worker notice repository cache on main
       if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
