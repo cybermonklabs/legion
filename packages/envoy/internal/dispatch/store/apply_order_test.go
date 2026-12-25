@@ -692,6 +692,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
+	"outbox_role_given_up_notes.kind":      {meets: "outbox_role_given_up_notes_kind_check", literal: "'given_up'"},
 	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",

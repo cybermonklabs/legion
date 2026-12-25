@@ -26,16 +26,16 @@ const keptGivenUpNotices = bus.KeptGivenUpSubjectPrefix + ">"
 
 // The kinds of a stretch a role's holder is told of (outbox_role_given_up_notes.kind).
 const (
-	// givenUpStretch is a stretch of the role's kept lane a listener's drain gave up unread
+	// kindGivenUp is a stretch of the role's kept lane a listener's drain gave up unread
 	// (bus.KeptLaneGivenUp).
-	givenUpStretch = "given_up"
-	// expiryUnread and givenUpUnread are stretches of the stream the outbox passed unread for the
-	// expiry or given-up notices, because they lie below the read floor.
-	expiryUnread  = "expiry_unread"
-	givenUpUnread = "given_up_unread"
+	kindGivenUp = "given_up"
+	// kindExpiryUnread and kindGivenUpUnread are stretches of the stream the outbox passed unread
+	// for the expiry or given-up notices, because they lie below the read floor.
+	kindExpiryUnread  = "expiry_unread"
+	kindGivenUpUnread = "given_up_unread"
 )
 
-var RoleGivenUpNoteKinds = []string{givenUpStretch, expiryUnread, givenUpUnread}
+var RoleGivenUpNoteKinds = []string{kindGivenUp, kindExpiryUnread, kindGivenUpUnread}
 
 // recordKeptGivenUp records the given-up notice stored as stored, of the stream streamID, as one
 // note for the role's holder, with the store times of the stretch's first and last messages read
@@ -77,7 +77,7 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 			slog.Error("dispatch outbox: a given-up notice names no stretch of a role's kept lane; it is passed over",
 				"sequence", stored.Sequence, "subject", stored.Subject, "role", notice.Role, "error", refusal)
 		} else if err := noteGivenUp(ctx, tx, givenUpNote{
-			stream: streamID, kind: givenUpStretch, notice: stored.Sequence, role: notice.Role, keepFor: notice.KeepFor,
+			stream: streamID, kind: kindGivenUp, notice: stored.Sequence, role: notice.Role, keepFor: notice.KeepFor,
 			from: notice.From, through: notice.Through, fromAt: fromAt, throughAt: throughAt,
 			forwardUnconfirmed: notice.ForwardUnconfirmed != 0,
 		}); err != nil {
@@ -312,9 +312,9 @@ func givenUpNoteLine(note givenUpNote) string {
 		span = fmt.Sprintf("from %s (%s)", stamp(*note.fromAt), span)
 	}
 	switch note.kind {
-	case expiryUnread:
+	case kindExpiryUnread:
 		return fmt.Sprintf("- Dispatch did not read Envoy's expiry notices stored %s: a copy kept for the role whose keep ended then may have ended with no record.\n", span)
-	case givenUpUnread:
+	case kindGivenUpUnread:
 		return fmt.Sprintf("- Dispatch did not read Envoy's given-up notices stored %s: stretches of the role's kept lanes given up then are not listed here.\n", span)
 	}
 	lane := "default lane"
