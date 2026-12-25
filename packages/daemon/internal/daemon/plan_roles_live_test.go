@@ -191,3 +191,45 @@ func (l *planRolesLive) refused(text, reason string) {
 	}
 	l.note("register_plan of version 1 of %s on %s: %d %s; %s holds no plan rows", plan, l.key, status, strings.TrimSpace(body), l.key)
 }
+
+//nolint:paralleltest // fixtureenv.Live gives the test the operator's environment.
+func TestRegisterTaskPlanFromAnAuthoredDispatchDocument(t *testing.T) {
+	fixtureenv.Live(t)
+	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
+	proof.cfg.Models = []string{planProberModel}
+	root := liveCLICheckout(t)
+	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 1)
+	l := &planRolesLive{planRolesRig: rig}
+	l.on(rig.issues[0].key)
+	text := fmt.Sprintf(`:::plan_task{#a role="tester" agent="read-results" model="%s" merges="false" size="2"}
+Read and check the published results.
+:::
+`, planProberModel)
+	id := l.document("plan.md", text)
+	status, body := l.registerPlan(id, 1)
+	if status != http.StatusOK {
+		t.Fatalf("register plan version 1 of %s = %d %s", id, status, body)
+	}
+	var snapshot struct {
+		Plan *struct {
+			ArtifactID *string `json:"artifact_id"`
+			Tasks      []struct {
+				ID      string `json:"id"`
+				BlockID string `json:"block_id"`
+				Role    string `json:"role"`
+				Agent   string `json:"agent"`
+				Model   string `json:"model"`
+			} `json:"tasks"`
+		} `json:"plan"`
+	}
+	if err := l.personRead("/api/v2/issues/"+l.key+"/workflow", &snapshot); err != nil {
+		t.Fatalf("read the selected task plan after registration: %v", err)
+	}
+	if snapshot.Plan == nil || snapshot.Plan.ArtifactID == nil || *snapshot.Plan.ArtifactID != id || len(snapshot.Plan.Tasks) != 1 {
+		t.Fatalf("registered snapshot = %+v, want the single task from document %s", snapshot.Plan, id)
+	}
+	task := snapshot.Plan.Tasks[0]
+	if task.ID != "a" || task.BlockID == "" || task.Role != "tester" || task.Agent != "read-results" || task.Model != planProberModel {
+		t.Fatalf("registered task = %+v, want the authored role, agent, model and a stable block identity", task)
+	}
+}

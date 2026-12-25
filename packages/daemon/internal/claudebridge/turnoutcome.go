@@ -24,6 +24,7 @@ const reportTimeout = 15 * time.Second
 var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's bound of %s", reportTimeout)
 
 type turnReports struct {
+	daemonURL  string
 	url        string
 	bootToken  string
 	generation uint64
@@ -44,6 +45,7 @@ func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
 		return nil
 	}
 	return &turnReports{
+		daemonURL:  cfg.DaemonURL,
 		url:        strings.TrimSuffix(cfg.DaemonURL, "/") + "/legion/v1/claims/turn-outcome",
 		bootToken:  strings.TrimSpace(string(token)),
 		generation: cfg.Generation,
@@ -51,6 +53,19 @@ func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
 		clock:      cfg.clock(),
 		log:        logger,
 	}
+}
+
+func (r *turnReports) checkTaskDelivery(ctx context.Context, deliveryID string, launch claim.TaskLaunch) error {
+	if r == nil {
+		return fmt.Errorf("the daemon's task delivery authority is unavailable")
+	}
+	request := claim.TaskDeliveryRequest{
+		BootCaller: claim.BootCaller{BootToken: r.bootToken},
+		Generation: r.generation, DeliveryID: deliveryID, TaskLaunch: launch,
+	}
+	ctx, cancel := context.WithTimeout(ctx, reportTimeout)
+	defer cancel()
+	return request.Check(ctx, r.client, r.daemonURL)
 }
 
 var turnTLSTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}

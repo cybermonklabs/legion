@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ClaimTaskRequest is the body of POST /legion/v1/claims/task: the claim the asking session holds,
@@ -27,11 +29,15 @@ import (
 // (supervise.Machine.AskCarried), the only way a turn no prompt of the daemon's started is taken
 // for an answered task.
 type ClaimTaskRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	SessionID  string      `json:"sessionId"`
-	Secret     string      `json:"secret"`
-	Forget     string      `json:"forget,omitempty"`
-	Carried    string      `json:"carried,omitempty"`
+	ClaimToken claim.Token       `json:"claimToken"`
+	SessionID  string            `json:"sessionId"`
+	Secret     string            `json:"secret"`
+	Forget     string            `json:"forget,omitempty"`
+	Carried    string            `json:"carried,omitempty"`
+	BootToken  string            `json:"bootToken,omitempty"`
+	Generation uint64            `json:"generation,omitempty"`
+	DeliveryID string            `json:"deliveryId,omitempty"`
+	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
 // UnmarshalJSON reads the body strictly, a member the request does not name refused, and refuses
@@ -47,6 +53,15 @@ func (r *ClaimTaskRequest) UnmarshalJSON(data []byte) error {
 	var body wire
 	if err := decoder.Decode(&body); err != nil {
 		return err
+	}
+	if body.BootToken != "" || body.TaskLaunch != nil {
+		if body.BootToken == "" || body.Generation == 0 || body.DeliveryID == "" || body.TaskLaunch == nil ||
+			body.TaskLaunch.Issue == "" || body.TaskLaunch.Task == "" || body.TaskLaunch.Attempt == "" || body.TaskLaunch.Launch == 0 ||
+			body.ClaimToken != "" || body.SessionID != "" || body.Secret != "" || body.Forget != "" || body.Carried != "" {
+			return errors.New("an exact task delivery requires its launch, delivery and boot identity")
+		}
+		*r = ClaimTaskRequest(body)
+		return nil
 	}
 	for _, f := range []field{{"claimToken", string(body.ClaimToken)}, {"sessionId", body.SessionID}, {"secret", body.Secret}} {
 		if f.value == "" {
@@ -94,6 +109,10 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var req ClaimTaskRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+		return
+	}
+	if req.TaskLaunch != nil {
+		s.authorizeTaskDelivery(w, r, req)
 		return
 	}
 	m, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, AnswerClaimTask, ClaimTaskResponse{},
@@ -213,6 +232,54 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		rule = taskRuleNoTask
 	}
 	answer(rule, run, head, ClaimTaskResponse{Task: task})
+}
+
+func (s *server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request, req ClaimTaskRequest) {
+	_, machine, ok := s.claimByBootToken(w, r, claim.BootCaller{BootToken: req.BootToken}, req.Generation, bootTaskDelivery)
+	if !ok {
+		return
+	}
+	c := machine.View()
+	if !matchesTaskDelivery(c, req.Generation, req.DeliveryID, *req.TaskLaunch) {
+		s.writeFailure(w, r, http.StatusConflict, "TASK_DELIVERY_STALE", "the claim no longer holds that task delivery")
+		return
+	}
+	if err := s.currentTaskDelivery(r.Context(), c, *req.TaskLaunch); err != nil {
+		s.writeFailure(w, r, http.StatusConflict, "TASK_DELIVERY_STALE", err.Error())
+		return
+	}
+	current := machine.View()
+	if !matchesTaskDelivery(current, req.Generation, req.DeliveryID, *req.TaskLaunch) || current.Session != c.Session {
+		s.writeFailure(w, r, http.StatusConflict, "TASK_DELIVERY_STALE", "the claim changed while the daemon checked the delivery")
+		return
+	}
+	s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, ClaimTaskResponse{DeliveryID: req.DeliveryID})
+}
+
+func matchesTaskDelivery(c supervise.Claim, generation uint64, delivery string, launch claim.TaskLaunch) bool {
+	return c.Generation == generation && c.Issue == launch.Issue && c.Session != "" &&
+		c.Pending != nil && c.Pending.ID == delivery && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch
+}
+
+func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, launch claim.TaskLaunch) error {
+	client, ok := s.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok || s.pause == nil {
+		return errors.New("the daemon has no current task delivery authority")
+	}
+	eligible, err := client.TaskLaunchEligible(ctx, launch, c.Session)
+	if err != nil || !eligible {
+		return errors.New("Dispatch could not confirm this task delivery for the claim's session")
+	}
+	if s.projectRelease != nil {
+		release, found, err := s.projectRelease.Read(ctx)
+		if err != nil || found && release.EndedAt == nil {
+			return errors.New("the project's release does not permit task delivery")
+		}
+	}
+	if _, paused, err := s.pause.OpenPause(ctx); paused || err != nil {
+		return errors.New("the project's pause does not permit task delivery")
+	}
+	return nil
 }
 
 func taskAttempt(run *record.Run) string {

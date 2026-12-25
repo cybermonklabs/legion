@@ -147,6 +147,40 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 		return Done{}, err
 	}
 	r := e.enqueue(keys, t.Root)
+	return e.waitRun(ctx, r, &t, keys)
+}
+
+// Offer queues work without making a receiver hold a broker delivery through capacity or execution.
+func (e *Engine) Offer(ctx context.Context, t Task, completed func(Done, error)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if pg.CommitScoped(ctx) || scopeOf(ctx).holdsKeys() {
+		return false, fmt.Errorf("%w: cannot offer %q from another task's scope", ErrSelfWait, t.Name)
+	}
+	if err := checkTask(&t); err != nil {
+		return false, err
+	}
+	if err := checkFactOwner(e.owners, t.Fact); err != nil {
+		return false, err
+	}
+	select {
+	case e.places <- struct{}{}:
+	default:
+		return false, nil
+	}
+	keys := lockOrder(t.Keys)
+	r := e.enqueue(keys, t.Root)
+	go func() {
+		done, err := e.waitRun(ctx, r, &t, keys)
+		if completed != nil {
+			completed(done, err)
+		}
+	}()
+	return true, nil
+}
+
+func (e *Engine) waitRun(ctx context.Context, r *run, t *Task, keys []Key) (Done, error) {
 	select {
 	case <-r.start:
 	case <-ctx.Done():
@@ -157,7 +191,7 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 		e.release(r)
 		return Done{}, err
 	}
-	scope := newScope(e, r, &t, keys)
+	scope := newScope(e, r, t, keys)
 	defer e.release(r)
 	openCtx := pg.WithFirst(pg.InClass(ctx, pg.ClassFacts), scope.opening()...)
 	err := t.Open(withScope(openCtx, scope))

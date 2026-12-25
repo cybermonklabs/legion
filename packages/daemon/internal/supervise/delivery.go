@@ -82,6 +82,7 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 
 type Delivery struct {
 	ID                      string
+	TaskLaunch              *claim.TaskLaunch
 	Task                    string
 	Reason                  string
 	MinPluginContract       int
@@ -1115,6 +1116,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	prompt := m.composePrompt(d)
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
+	prompted.TaskLaunch = d.TaskLaunch
 	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})

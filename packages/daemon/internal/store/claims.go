@@ -65,7 +65,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, '')`
+	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), d.task_launch`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1070,6 +1070,11 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
 }
 
+type storedTaskLaunch struct {
+	DeliveryID string `json:"delivery_id"`
+	claim.TaskLaunch
+}
+
 func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
 	if d.Generation > math.MaxInt64 {
 		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: generation %d does not fit a bigint", d.ID, token, d.Generation)
@@ -1108,6 +1113,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
+	var taskLaunch *storedTaskLaunch
+	if d.TaskLaunch != nil {
+		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch}
+	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
 		if err := putBackARetakenConfirmation(ctx, tx, token, d.ID, kept); err != nil {
@@ -1133,10 +1142,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason, task_launch)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1155,14 +1164,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
 		shim_record = excluded.shim_record, plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
-		prompt_reason = excluded.prompt_reason`,
+		prompt_reason = excluded.prompt_reason, task_launch = excluded.task_launch`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, taskLaunch,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1342,6 +1351,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startObligation                                      []byte
 		pluginContractFloor                                  []byte
 		ownerStep                                            []byte
+		taskLaunch                                           *storedTaskLaunch
 		sessionAgent                                         string
 		roleEntries                                          []byte
 		deliveryRole                                         string
@@ -1386,7 +1396,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason)
+		&ownerStep, &promptReason, &taskLaunch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1564,6 +1574,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PlanTask:                planTask,
 			Branch:                  branch,
 			WaitID:                  waitID,
+		}
+		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
+			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0

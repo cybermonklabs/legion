@@ -12,8 +12,9 @@ import (
 )
 
 type Send struct {
-	Delivery string
-	ID       string
+	Delivery   string
+	ID         string
+	TaskLaunch *claim.TaskLaunch
 }
 
 const SendSeparator = "."

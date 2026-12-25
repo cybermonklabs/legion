@@ -187,7 +187,7 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 	if err := c.Negotiate(ctx); err != nil {
 		return err
 	}
-	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
+	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message, TaskLaunch: send.TaskLaunch}, send.ID, send.Delivery)
 	var written *writtenError
 	if errors.As(err, &written) {
 		if unansweredWait(err) {

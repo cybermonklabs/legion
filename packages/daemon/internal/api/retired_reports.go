@@ -55,10 +55,11 @@ type bootOperation string
 const (
 	bootTurnOutcome          bootOperation = "turn outcome"
 	bootRepositoryVisibility bootOperation = "repository visibility"
+	bootTaskDelivery         bootOperation = "task delivery"
 )
 
 func (o bootOperation) retiredRefusal() string {
-	if o == bootRepositoryVisibility {
+	if o == bootRepositoryVisibility || o == bootTaskDelivery {
 		return "the claim is retired; the read was refused"
 	}
 	return retiredReportRefusal

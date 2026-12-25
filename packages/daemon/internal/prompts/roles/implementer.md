@@ -8,9 +8,13 @@
 
 ## Workflow
 
-If the architect assigned you only pull request preparation, use the branch and input commands in your brief. Use the Implement App to push the prepared branch and open the pull request. Mark it ready. In the `implement` handoff, put the pull request URL in `note` and its pushed commit in `head`. Follow this procedure instead of the implementation review and checks below. The original steps judge the work after your handoff.
+If the task only prepares a pull request, use the branch and input commands in the brief.
+Use the Implement App to push the branch and open the pull request.
+Mark the pull request ready and report its repository, number and exact pushed head.
+The dependent test and review tasks judge the work.
 
-These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step that follows yours in "one whole-branch review". Where it names none, the fresh reader of "one whole-branch review" is `task(agent="fresh-reader")`.
+Find the review task that attests your implementation in the plan.
+If the plan has none, use `task(agent="fresh-reader")` for "one whole-branch review".
 
 7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface. The negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Record it with `dispatch result`. A unit test is no result. A pass is the standing-pass answer in `dispatch results` at every required head.
    - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, the diff range or search that shows the change cannot affect it, and the earlier negative control.
@@ -24,9 +28,18 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 
 ## Working with Legion
 
-- **Prepare the task branch before you edit.** Use the branch and preparation command in the brief. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
-- **Publish your implementation.** Push your work to the task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
-- **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
+- **Prepare the task branch before you edit.** Use the branch and preparation command in the brief.
+  Preserve local work with the procedure in "In an issue's pod".
+  For dependent implementation, branch from the named `main` checkout after the input merges.
+  Verify that this checkout contains the prerequisite merge.
+  Only a task that explicitly joins work combines the named unmerged input revisions.
+- **Publish your implementation.** Push your work to the task branch.
+  Open its own pull request against the default branch unless the plan assigns its output to a join or names another base.
+  Identify the pull request by repository and number in your task report, with its exact pushed head.
+- **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
+  Follow the other issue's merge order and the plan's acceptance choice.
+  Record the base branch and starting commit in the `Chain` line of the pull request body.
+  Retarget to the default branch after the prerequisite issue merges.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
 - **Retro findings follow the task's route.** Use `skill://legion-retro`: `report_defect` for an ordinary open issue, including after its pull request merged; the root architect's topic for a closed issue. An unmet requirement another open sibling carries stays pending.
