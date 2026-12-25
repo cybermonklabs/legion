@@ -161,7 +161,7 @@ func TestSessionTailRestoreBoundaryControlsMarkerActivation(t *testing.T) {
 
 func TestSessionTailRestoreRefusesMalformedBoundaryWithoutConsumingTheRequest(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"4", "-1", "1.5", "null"} {
+	for _, raw := range []string{"9007199254740992", "-1", "1.5", "null"} {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
 			r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 7), nil)
@@ -170,7 +170,7 @@ func TestSessionTailRestoreRefusesMalformedBoundaryWithoutConsumingTheRequest(t 
 			r.answerTail(tail, 7)
 			read := r.catchupRequest(r.requestOf(listenerwire.CatchupVerbCatchup, 1))
 			if read.MailboxSeq == nil || *read.MailboxSeq != 7 || read.ReadSeq != nil {
-				t.Fatalf("restored_through %s above tail 3 or not a whole number was accepted: read %+v, want the corrected answer's mailbox_seq 7", raw, read)
+				t.Fatalf("restored_through %s outside the sequence range or not a whole number was accepted: read %+v, want the corrected answer's mailbox_seq 7", raw, read)
 			}
 			var refused []nativeclient.Count
 			for _, c := range r.counts.all() {

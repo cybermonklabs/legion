@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Role catch-up answers accept an unavailable form with exactly `v`, `request`, `outcome` and
+  `retry_after_ms`. The interval ranges from 1 to `JSON_SEQUENCE_MAX` milliseconds without
+  clamping. `RoleCatchupAnswer` is a union with the unchanged successful page, exported as
+  `RoleCatchupPage`. Both codecs refuse malformed outcomes, mixed forms and retry intervals on
+  successful pages. Shared Go and TypeScript vectors cover both forms and their refusals.
+time: 2026-12-25T19:00:00Z
+custom:
+    Issue: INFRA-9024

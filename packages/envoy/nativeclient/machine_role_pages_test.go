@@ -2,9 +2,11 @@ package nativeclient_test
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -239,5 +241,247 @@ func TestAWholeRolePagePassesTheRangeItRead(t *testing.T) {
 				t.Fatalf("role read %+v after a page that read to 20, want the mailbox from 20", next.Request)
 			}
 		})
+	}
+}
+
+func (r *roleRig) unavailable(read nativeclient.SendRoleCatchup, ms uint64) []nativeclient.Effect {
+	r.t.Helper()
+	data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, Outcome: "unavailable", RetryAfterMs: ms}, read.Request)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	answer, err := native.DecodeRoleCatchupAnswer(data, read.Request)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return r.run(r.step(nativeclient.RoleCatchupAnswer{Now: r.now, Context: r.ctx, Answer: answer}))
+}
+
+func TestRoleRetentionCase10UnavailableRetriesOnlyAfterTheFullIntegerWait(t *testing.T) {
+	t.Parallel()
+	const maxArm = 9223372036854 * time.Millisecond
+	for _, tc := range []struct {
+		name     string
+		ms       uint64
+		fullArms int
+		lastArm  time.Duration
+	}{
+		{name: "floor", ms: 1, lastArm: nativeclient.DefaultRetry},
+		{name: "single-arm", ms: 3500, lastArm: 3500 * time.Millisecond},
+		{name: "above-ceiling", ms: 9223372040354, fullArms: 1, lastArm: 3500 * time.Millisecond},
+		{name: "json-sequence-max", ms: native.JSONSequenceMax, fullArms: 976, lastArm: 5188146771487 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.holdReads = true
+			read := one[nativeclient.SendRoleCatchup](t, r.connect())
+			effects := r.unavailable(read, tc.ms)
+			none[nativeclient.SendTail](t, effects)
+			none[nativeclient.SendRoleCatchup](t, effects)
+			r.wantShown()
+			for i := range tc.fullArms {
+				at := r.armedAt(effects, nativeclient.TimerRoleRead)
+				if want := r.now.Add(maxArm); !at.Equal(want) {
+					t.Fatalf("arm %d at %s, want %s", i+1, at, want)
+				}
+				none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at.Add(-time.Nanosecond)))
+				effects = r.fireRole(nativeclient.TimerRoleRead, at)
+				none[nativeclient.SendRoleCatchup](t, effects)
+				none[nativeclient.SendTail](t, effects)
+			}
+			at := r.armedAt(effects, nativeclient.TimerRoleRead)
+			if want := r.now.Add(tc.lastArm); !at.Equal(want) {
+				t.Fatalf("final arm at %s, want %s", at, want)
+			}
+			none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at.Add(-time.Nanosecond)))
+			again := one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at))
+			if again.Request.Position != 10 || again.Request.Request == read.Request.Request {
+				t.Fatalf("retry %+v after %+v, want a new request from 10", again.Request, read.Request)
+			}
+			r.run(r.answerRead(again, 0, 10, nil))
+			none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, r.now.Add(nativeclient.DefaultCatchupAnswer)))
+			if v := r.roleView(); v.Reading || v.Committed != 10 || v.Passed != 10 {
+				t.Fatalf("role view %+v after the empty final page, want the read ended at 10", v)
+			}
+		})
+	}
+}
+
+func TestRoleRetentionCase10AnUnavailableSecondPageKeepsItsReleasedHeadAndReleasesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.holdReads = true
+	first := one[nativeclient.SendRoleCatchup](t, r.connect())
+	second := one[nativeclient.SendRoleCatchup](t, r.run(r.answerRead(first, 0, 20, []native.FrameGap{scalarGap(native.GapKindExpired, 20)})))
+	r.wantShown("gap expired 20")
+	if v := r.roleView(); v.Committed != 10 || v.Passed != 20 || second.Request.Position != 20 {
+		t.Fatalf("role view %+v and second request %+v, want committed 10 and released 20", v, second.Request)
+	}
+	items := []stored{roleGap(21, 20, native.GapKindExpired, 19), roleCopy(22, 21)}
+	last := uint64(20)
+	for _, item := range items {
+		r.run(r.live(r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: second.Request.Request, LastSequence: last}, item)))
+		last = item.seq
+	}
+	r.wantShown("gap expired 20")
+	stale := r.unavailable(first, 1)
+	none[nativeclient.Arm](t, stale)
+	none[nativeclient.SendTail](t, stale)
+	none[nativeclient.SendRoleCatchup](t, stale)
+	before := r.now
+	effects := r.unavailable(second, 3500)
+	none[nativeclient.SendTail](t, effects)
+	none[nativeclient.SendRoleCatchup](t, effects)
+	r.wantShown("gap expired 20")
+	if v := r.roleView(); v.Committed != 10 || v.Passed != 20 || !v.Reading {
+		t.Fatalf("role view %+v after unavailable, want the read still owed from released 20", v)
+	}
+	stale = r.unavailable(first, 1)
+	none[nativeclient.Arm](t, stale)
+	none[nativeclient.SendTail](t, stale)
+	none[nativeclient.SendRoleCatchup](t, stale)
+	at := r.armedAt(effects, nativeclient.TimerRoleRead)
+	if !at.Equal(before.Add(3500 * time.Millisecond)) {
+		t.Fatalf("retry at %s, want the full 3500 ms after %s", at, before)
+	}
+	none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at.Add(-time.Nanosecond)))
+	again := one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at))
+	if again.Request.Position != 20 || again.Request.Request == second.Request.Request {
+		t.Fatalf("retry %+v, want a new request from released 20, not committed 10", again.Request)
+	}
+	late := r.run(r.live(r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: second.Request.Request, LastSequence: 20}, items[0])))
+	late = append(late, r.unavailable(second, 1)...)
+	none[nativeclient.Arm](t, late)
+	none[nativeclient.SendRoleCatchup](t, late)
+	r.wantShown("gap expired 20")
+	last = 20
+	for _, item := range items {
+		r.run(r.live(r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: again.Request.Request, LastSequence: last}, item)))
+		last = item.seq
+	}
+	r.wantShown("gap expired 20")
+	effects = r.run(r.answerRead(again, 2, 22, nil))
+	final := one[nativeclient.SendRoleCatchup](t, effects)
+	if final.Request.Position != 22 {
+		t.Fatalf("final request %+v, want released 22", final.Request)
+	}
+	r.run(r.answerRead(final, 0, 22, nil))
+	r.wantShown("gap expired 20", "gap expired 19", "copy 22")
+	r.noRecordNames(effects, 19, 20, 21)
+}
+
+func TestRoleRetentionCase10UnavailableKeepsIndependentlyReleasedLiveProgress(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.push(roleCopy(21, 10))
+	r.wantShown("copy 21")
+	if v := r.roleView(); v.Committed != 10 || v.Passed != 21 {
+		t.Fatalf("role view %+v, want independently released 21 and committed 10", v)
+	}
+	r.holdReads = true
+	_, tail := r.reconnect()
+	first := one[nativeclient.SendRoleCatchup](t, r.tailed(tail, streamA))
+	effects := r.unavailable(first, 3500)
+	at := r.armedAt(effects, nativeclient.TimerRoleRead)
+	again := one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at))
+	if first.Request.Position != 21 || again.Request.Position != 21 {
+		t.Fatalf("first request %+v and retry %+v, want the released head 21", first.Request, again.Request)
+	}
+}
+
+func TestRoleRetentionCase10ANewPairOrIdentityCancelsTheRemainingUnavailableWait(t *testing.T) {
+	t.Parallel()
+	const ceiling = uint64(math.MaxInt64 / int64(time.Millisecond))
+	for _, change := range []string{"pair", "identity", "end"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.holdReads = true
+			first := one[nativeclient.SendRoleCatchup](t, r.connect())
+			at := r.armedAt(r.unavailable(first, ceiling+3500), nativeclient.TimerRoleRead)
+			var next nativeclient.SendRoleCatchup
+			switch change {
+			case "pair":
+				next = one[nativeclient.SendRoleCatchup](t, r.claim(1, 8, 10))
+			case "identity":
+				r.stream = streamB
+				tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+				next = one[nativeclient.SendRoleCatchup](t, r.tailed(tail.Request.RequestID, streamB))
+			case "end":
+				r.step(nativeclient.EndSession{Now: r.now})
+			}
+			if change != "end" {
+				if next.Request.Request == first.Request.Request {
+					t.Fatalf("new %s reused request %s", change, first.Request.Request)
+				}
+				retryAt := r.armedAt(r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbCatchup, RequestID: next.Request.Request}), nativeclient.TimerRoleRead)
+				next = one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, retryAt))
+				r.run(r.answerRead(next, 0, 10, nil))
+			}
+			effects := r.fireRole(nativeclient.TimerRoleRead, at)
+			none[nativeclient.SendRoleCatchup](t, effects)
+			none[nativeclient.Arm](t, effects)
+		})
+	}
+}
+
+func TestRoleRetentionCase10UnavailableRetriesFromTheHeadCurrentWhenItsWaitEnds(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.holdReads = true
+	first := one[nativeclient.SendRoleCatchup](t, r.connect())
+	at := r.armedAt(r.unavailable(first, 3500), nativeclient.TimerRoleRead)
+	none[nativeclient.SendRoleCatchup](t, r.claim(1, 7, 25))
+	if v := r.roleView(); v.Committed != 25 || v.Passed != 25 {
+		t.Fatalf("same-pair claim left role view %+v, want the released head at 25", v)
+	}
+	again := one[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at))
+	if again.Request.Position != 25 {
+		t.Fatalf("retry %+v, want the head 25 at the end of the wait, not the old request's 10", again.Request)
+	}
+}
+
+func TestRoleRetentionCase10AReconnectKeepsTheKnownUnavailableWait(t *testing.T) {
+	t.Parallel()
+	const ceiling = uint64(math.MaxInt64 / int64(time.Millisecond))
+	for _, ms := range []uint64{3500, ceiling + 3500} {
+		for _, reconnectAfterWait := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/after=%t", ms, reconnectAfterWait), func(t *testing.T) {
+				t.Parallel()
+				r := newRoleRig(t, 10)
+				r.holdReads = true
+				first := one[nativeclient.SendRoleCatchup](t, r.connect())
+				effects := r.unavailable(first, ms)
+				at := r.armedAt(effects, nativeclient.TimerRoleRead)
+				r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+				reconnect := func() []nativeclient.Effect {
+					tail := one[nativeclient.SendTail](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx}))
+					return r.tailed(tail.Request.RequestID, streamA)
+				}
+				if !reconnectAfterWait {
+					none[nativeclient.SendRoleCatchup](t, reconnect())
+				}
+				none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerRoleRead, at.Add(-time.Nanosecond)))
+				effects = r.fireRole(nativeclient.TimerRoleRead, at)
+				if ms > ceiling {
+					none[nativeclient.SendRoleCatchup](t, effects)
+					next := r.armedAt(effects, nativeclient.TimerRoleRead)
+					if !next.Equal(at.Add(3500 * time.Millisecond)) {
+						t.Fatalf("reconnect changed the remaining wait: %s after %s", next, at)
+					}
+					effects = r.fireRole(nativeclient.TimerRoleRead, next)
+				}
+				if reconnectAfterWait {
+					none[nativeclient.SendRoleCatchup](t, effects)
+					effects = reconnect()
+				}
+				again := one[nativeclient.SendRoleCatchup](t, effects)
+				if again.Request.Request == first.Request.Request || again.Request.Position != 10 {
+					t.Fatalf("retry %+v, want a new attempt from 10 after the full wait", again.Request)
+				}
+			})
+		}
 	}
 }

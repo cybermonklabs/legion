@@ -527,11 +527,11 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		r := start(t)
 		subject := r.serviceSubject(listenerwire.CatchupVerbDeadLetter)
 		p := r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{
-			RequestID: vectorRequestID, MailboxStreamID: "m4Hs8vBnYe2cXqRu", MailboxSeq: 1187, Reason: "agent_input_refused", Detail: "role_mailbox",
+			RequestID: vectorRequestID, MailboxStreamID: "m4Hs8vBnYe2cXqRu", MailboxSeq: 1187, StoredAt: time.Date(2026, 12, 25, 16, 13, 20, 117206123, time.UTC), Reason: "agent_input_refused", Detail: "role_mailbox",
 		}}, subject, 1)
 		sameBody(t, "a dead letter", p, catchupVector(t, "CatchupDeadLetterRequest", "an agent-input refusal with its case"))
 		r.requireTaken("the dead letter's answer", p, catchupVector(t, "CatchupDeadLetterAnswer", "the dead letter's sequence"))
-		p = r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{RequestID: vectorRequestID, MailboxStreamID: "m4Hs8vBnYe2cXqRu", MailboxSeq: 1, Reason: "host_refused"}}, subject, 2)
+		p = r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{RequestID: vectorRequestID, MailboxStreamID: "m4Hs8vBnYe2cXqRu", MailboxSeq: 1, StoredAt: time.Date(2026, 12, 25, 16, 13, 20, 117206123, time.UTC), Reason: "host_refused"}}, subject, 2)
 		sameBody(t, "a dead letter with no detail", p, catchupVector(t, "CatchupDeadLetterRequest", "a refusal with no detail"))
 		r.requireTaken("the dead letter's refusal", p, catchupVector(t, "CatchupDeadLetterAnswer", "copy_not_found"))
 	})
@@ -749,6 +749,9 @@ func TestTheLibraryCodecsOfTheRoleRequestsAndAnswers(t *testing.T) {
 			"an answer naming the end of the range its page read, carrying an expired gap, a lost gap, a scalar retention gap, an expired gap at or below the requested position and the retention descriptor (10, 30]",
 			"an answer of a read that sent no frame, naming the requested position, with no gap",
 			"an answer of a page of expired copies alone, which sent no frame and read past the requested position",
+			"unavailable with retry_after_ms 1",
+			"unavailable with retry_after_ms 1000",
+			"unavailable with retry_after_ms JSON_SEQUENCE_MAX",
 		} {
 			if i > 0 {
 				p = r.applied(read, subject, i+1)

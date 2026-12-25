@@ -706,11 +706,7 @@ func TestAFoundRecordKeepsTheRestoreBoundAcrossAPairChange(t *testing.T) {
 				t.Fatalf("precondition: the read after the pair change is %+v; want the merged view from read_seq 0 under %s", reread, streamB)
 			}
 
-			effects = r.live(serviceFrame(t, registrationMarkerHeader(streamB, pair.Seq), r.mailbox, 8, streamB, reread.RequestID, 0, nil))
-			if point, known := r.activation(); known {
-				t.Errorf("restore boundary lost: the new pair's registration marker at 8, which the restore kept, activated the context at %d; no marker at or below restored_through 10 activates it", point)
-			}
-			r.written(oneAt[nativeclient.WritePosition](t, "the write of the marker at 8", effects).Write)
+			r.restoredMarker(reread.RequestID, registrationMarkerHeader(streamB, pair.Seq), 8, 0, false)
 
 			effects = r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, 9), r.siblingMailbox, 9, streamB, reread.RequestID, 8, envelopeBody(t, 9)))
 			if gaps := all[nativeclient.ReportGap](effects); len(gaps) == 1 && gaps[0].Gap.Kind == native.GapKindRetention {

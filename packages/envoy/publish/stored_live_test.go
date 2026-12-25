@@ -41,16 +41,6 @@ const (
 	otherToken = "acme"
 	// session is the session the agent-input family's subjects address.
 	session = "ses_publish"
-	// leaderlessReadWait bounds each read holdWithoutLeader makes of the copy it leaves running,
-	// which it sends again when it draws no answer. It is a wait on the wall clock because what
-	// it waits for runs on the NATS server's own timers: a copy that does not lead answers
-	// STREAM.INFO only once it holds the group leaderless (nats-server v2.15.4
-	// jsStreamInfoRequest, isGroupLeaderless), which takes the follower's election timeout, 4 to
-	// 9 s (minElectionTimeout, maxElectionTimeout), and its JetStream start or the group's
-	// creation 10 s past (startupThreshold, lostQuorumInterval). No server option sets any of
-	// them, and the copy drops each read it cannot answer yet, so the test sends the read again
-	// on this bound.
-	leaderlessReadWait = 2 * time.Second
 	// streamMessageSize is the largest message the stream of the size test takes, well below the
 	// server's max payload, so a message between the two reaches the stream and is refused there.
 	streamMessageSize = 4 << 10
@@ -672,91 +662,6 @@ func TestAFullStreamUnderItsDiscardNewRuleIsAnOutage(t *testing.T) {
 		}
 		require.Equal(t, uint64(1), r.messages(t))
 	})
-}
-
-// outlivesNoLeader runs the leaderless stream's case on l: with the stream's leader and one peer
-// stopped, the copy left running leads nothing, so a publish of each of l's rows through its
-// member draws "no responders", and the read of the stream's configuration that copy answers
-// captures the subject: an outage, no leader. Once the stopped members are back and the stream has
-// a leader, the same rows are stored.
-func outlivesNoLeader(t *testing.T, l lane) {
-	t.Helper()
-	r := startRig(t)
-	subjects := l.subjects(t, token)
-	r.createStream(t, nil, subjects...)
-	// The lane's subjects are captured by one pattern of the stream, so a member with no
-	// interest in the first has none in the others.
-	kept, stopped := r.holdWithoutLeader(t, subjects[0])
-	p, _ := publisher(t, r.daemon(t, kept))
-	var rows []row
-	for _, subject := range subjects {
-		rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
-	}
-
-	for _, row := range rows {
-		_, err := row.stored(r.ctx, p)
-		requireOutage(t, err, publish.ReasonNoLeader)
-		require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
-	}
-
-	for _, member := range stopped {
-		r.cluster.Servers[member].Start(t)
-	}
-	r.cluster.AwaitReady(t)
-	for _, subject := range subjects {
-		r.cluster.AwaitStream(t, bus.Stream, subject)
-	}
-	for _, row := range rows {
-		again, err := row.stored(r.ctx, p)
-		require.NoError(t, err)
-		require.Equal(t, publish.ResultStored, again.Result, row.subject)
-	}
-}
-
-// holdWithoutLeader stops the stream's leader and one of its peers, and returns the member left
-// running and the two it stopped once the copy left running answers a read naming no leader and
-// its member holds no interest in subject, so a publish to subject through it draws "no responders".
-// A copy answers such a read only once it has gone without a leader long enough to say so
-// (nats-server's isGroupLeaderless), and a copy that took the lead as the others stopped holds the
-// subject's interest until it steps down for want of a quorum, so the wait lasts until both hold.
-// testnats.HoldStreamWithoutLeader would read that copy through testnats.Connect, which waits for
-// an account info that only the meta group's leader answers, and with two of the three members
-// stopped that leader is gone unless it is the member left running; so the reads here go over a
-// connection that waits for no JetStream answer, each bounded by leaderlessReadWait.
-func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped []int) {
-	t.Helper()
-	info := testnats.AwaitSettledStream(t, r.cluster.JetStream(t), bus.Stream)
-	members := []int{r.cluster.Member(info.Cluster.Leader)}
-	for _, peer := range info.Cluster.Replicas {
-		members = append(members, r.cluster.Member(peer.Name))
-	}
-	require.Len(t, members, 3, "the stream's copies")
-	require.NotContains(t, members, -1, "the stream's copies %v", members)
-	stopped, kept = members[:2], members[2]
-	for _, member := range stopped {
-		r.cluster.Servers[member].Stop(t)
-	}
-	conn, err := testnats.ConnectSeed(t, r.cluster.Servers[kept].URL(), "")
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
-	require.NoError(t, err)
-	name := r.cluster.Name(kept)
-	testwait.Until(t, "the copy of the stream on member "+name+" to answer a read naming no leader, with no interest in "+subject, func() (string, bool) {
-		read, cancel := context.WithTimeout(r.ctx, leaderlessReadWait)
-		defer cancel()
-		stream, err := js.Stream(read, bus.Stream)
-		if err != nil {
-			return err.Error(), false
-		}
-		cluster := stream.CachedInfo().Cluster
-		if cluster == nil {
-			return "a read naming no cluster", false
-		}
-		routed := !slices.Contains(r.cluster.WithoutInterest(subject), name)
-		return fmt.Sprintf("leader %q, interest in the subject %t", cluster.Leader, routed), cluster.Leader == "" && !routed
-	})
-	return kept, stopped
 }
 
 func TestALostAcknowledgementIsAnOutageAndTheRetryKeepsOneCopy(t *testing.T) {

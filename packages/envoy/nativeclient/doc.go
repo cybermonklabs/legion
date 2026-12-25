@@ -12,6 +12,12 @@
 // before that page's answer. Each hold of a mailbox at a pair at which the context did not hold it
 // reads the mailbox to its tail from the handled position the claim answer names, and so does each
 // reconnect and each new mailbox identity, from where the mailbox's stored order is passed.
+// An unavailable role page releases none of its frames or gaps and keeps that read owed.
+// Its retry starts from the then-current released head under a new request id, after at least
+// retry_after_ms and Periods.Retry. The full integer interval is retained across timer arms bounded
+// by the largest whole milliseconds a time.Duration holds. A disconnect keeps a known unavailable
+// wait, including its current deadline and remaining arms, until it elapses or a new pair or stream
+// identity ends that traversal.
 // It moves the session from one context to another in the scope change's order, a role mailbox
 // that the new context holds only once the old one has sent the receipts it owes for it, and
 // retires every context when the session itself ends.
@@ -38,6 +44,10 @@
 // stream or registration pair, and at a further marker of its own pair once it is activated: the
 // pair can have moved and come back since, and the copies that only the merged view holds stand
 // before the marker that fan-out then stores again.
+// Before activation, a marker or excluded copy with no host work advances read_seq but keeps
+// mailbox_seq. A genuinely host-handled own copy or frame gap may advance mailbox_seq before
+// activation; the activation marker itself moves both cursors. Sibling and predecessor work never
+// advances the context's own mailbox floor.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
 //
@@ -58,19 +68,26 @@
 // Its frames are accepted only as catch-up frames of that pending request, for the predecessors its
 // answer covers, in its sequence chain. Each copy goes through the host's durable record, or a
 // refusal through catch-up's dead-letter intake, before the next tail check or inherited read
-// reports that predecessor's progress past it, unless catch-up refused its dead letter for good;
-// catch-up writes the progress key. Predecessor copies move neither read_seq nor mailbox_seq. A
+// reports that predecessor's progress past it. An explicit bad_request or copy_not_found answer
+// instead completes that copy as excluded; catch-up writes the progress key through its existing
+// sent-through validation. Predecessor copies move neither read_seq nor mailbox_seq. A
 // predecessor's retention gap item, which catch-up sends in place of a copy that is not for the
 // successor, is reported as a retention gap of that predecessor's mailbox at the item's sequence,
 // and that predecessor's progress passes it only once the host answers. A page larger than the live
 // buffer is taken as handled prefixes, each followed by the same page from its reported progress.
+// A truncated prefix that moved no progress waits Periods.Retry before the next attempt. During that
+// wait a wanted own-mailbox read can run; it finishes before the inherited retry sends.
 //
 // A refused copy holds the context's later copies until its dead letter is durable. Where catch-up
 // refuses the dead letter with an answer no retry can change, as copy_not_found once the copy has
 // left the stream or bad_request, the context goes on with no record of the copy:
 // CountDeadLetterRefused counts the answer by its code, SessionConfig.Logger gets one error that
-// names the copy, no position is written for it, and the next write passes it. A predecessor's copy
-// passed so is never reported as progress of its own.
+// names the copy, no position is written for it, and the next write passes it. A predecessor's
+// completed contiguous prefix, including that excluded copy alone, is reported as progress without
+// a handled/refused record or role receipt. Pending host work and nonterminal dead-letter answers
+// remain barriers.
+// A lost progress request leaves the same completed prefix reportable in a later tail check or
+// inherited read, including when the predecessor returns the excluded copy again.
 //
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with
@@ -90,6 +107,8 @@
 // key and confirm a stored record at the stream's leader. A return to an earlier scope recovers
 // that surviving key through its registration pair and mailbox identity, not a fresh position.
 // A first write after an absent read reconciles a conflicting stored record before it retries.
+// A conflicting record under another mailbox identity requires a fresh tail check of its pair
+// before any read; an answer to a tail requested before the record was found cannot confirm it.
 // Every position write is conditional on the revision held (positions.UpdateNative). The session
 // writes presence and redials lost connections on its own periods, moves scope (ChangeScope), and
 // ends by retiring every context at once (EndSession) or suspends with every context registered.

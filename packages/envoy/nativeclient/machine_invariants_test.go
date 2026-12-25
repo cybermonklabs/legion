@@ -38,11 +38,12 @@ import (
 //     have reached the point, and nowhere else, and lowers no mailbox_seq under one
 //     mailbox_stream_id (wrote);
 //   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
-//     triples (mailbox_stream_id, seq, at) for one registration of a context (capture), or a
-//     rebuild_complete stored above a restore's restored_through with no registration marker of
-//     the context stored above restored_through before it, where fan-out's rebuild stores the
-//     marker of the registration in force at the restore boundary, unless that registration never
-//     resolved (stored);
+//     triples (mailbox_stream_id, seq, at) for one registration of a context (capture), a
+//     registration marker of a registration captured under a restored identity stored at or below
+//     that identity's restored_through, or a rebuild_complete stored above a restore's
+//     restored_through with no registration marker of the context stored above restored_through
+//     before it, where fan-out's rebuild stores the marker of the registration in force at the
+//     restore boundary, unless that registration never resolved (stored);
 //   - no PositionFound is one the Session cannot send: the Session sends one only for a write of a
 //     context whose start read no record, until a write of that context is confirmed or meets a
 //     record (foundRecord).
@@ -100,9 +101,9 @@ type invariants struct {
 	captures   map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark
 	faults     map[any]bool
 	unresolved map[string]bool
-	// unmarked and retripled, when set, are told of each rig input that stored and capture fail.
-	unmarked  func(rebuildFault)
-	retripled func(tripleFault)
+	belowBound func(boundFault)
+	unmarked   func(rebuildFault)
+	retripled  func(tripleFault)
 	// confirmed says why the Session sends no PositionFound for each context it names: the
 	// context's start read a record, a write of it was confirmed, or one met a record already.
 	// unsent, when set, is told of each PositionFound that foundRecord fails.
@@ -124,6 +125,12 @@ type activationMiss struct {
 	context    string
 	took, want uint64
 	waiting    bool
+}
+
+type boundFault struct {
+	context, identity string
+	pair              native.ContextRetirementPair
+	marker, through   uint64
 }
 
 // rebuildFault is a rebuild_complete that a rig stored at rebuild under identity, which a restore
@@ -438,6 +445,9 @@ func (v *invariants) foundRecord(in nativeclient.PositionFound) {
 	if in.Position.MailboxSubject != rec.MailboxSubject || !native.ValidStreamID(in.Position.MailboxStreamID) {
 		v.hold(in.Context, in.Write)
 		return
+	}
+	if in.Position.MailboxStreamID != rec.MailboxStreamID {
+		v.unmatched[in.Context] = true
 	}
 	v.settle(in.Context, in.Write)
 	v.found = map[string]native.NativePosition{in.Context: in.Position}
@@ -807,15 +817,31 @@ func markerPair(f native.Frame) (native.ContextRetirementPair, bool) {
 	return native.ContextRetirementPair{Seq: src.Seq, Stream: stream}, err == nil
 }
 
-// stored fails each rebuild_complete that a rig stored under a restored identity of context id
-// above that identity's restored_through with no registration marker of the context stored above
-// restored_through before it. Fan-out's rebuild stores, before each rebuild_complete, the marker of
-// the registration in force at the restore boundary, at the pair it has resolved to by then,
-// unless that registration never resolved (unresolved).
+// A registration captured under a restored identity committed after the restore, so fan-out must
+// store its marker above restored_through. A registration captured before the restore can have a
+// kept marker below that bound. Fan-out's rebuild must store a registration marker above the bound
+// before rebuild_complete, unless the registration at the restore boundary never resolved.
 func (v *invariants) stored(id string) {
 	v.t.Helper()
 	r, bounded := v.bounds[id]
-	if !bounded || v.unresolved[id] {
+	if !bounded {
+		return
+	}
+	for _, f := range v.markers[id] {
+		pair, ok := markerPair(f)
+		triple, known := v.captures[id][pair]
+		if !ok || !known || f.MailboxStreamID != r.stream || triple.MailboxStreamID != r.stream || f.Sequence > r.through {
+			continue
+		}
+		if fault := (boundFault{context: id, identity: r.stream, pair: pair, marker: f.Sequence, through: r.through}); v.first(fault) {
+			v.fail("invariant: impossible rig input: context %s's registration marker of pair %d/%s, captured under %s, is stored at %d, at or below its restored_through %d, where fan-out stores the marker of a registration committed after the restore",
+				id, pair.Seq, pair.Stream, r.stream, f.Sequence, r.through)
+			if v.belowBound != nil {
+				v.belowBound(fault)
+			}
+		}
+	}
+	if v.unresolved[id] {
 		return
 	}
 	for _, f := range v.markers[id] {
@@ -945,7 +971,7 @@ func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Eff
 		for lane, p := range v.pages {
 			if lane.context == in.Context && p.id == in.Answer.Request {
 				delete(v.pages, lane)
-				if in.Answer.LastSeq == p.from {
+				if in.Answer.Outcome == "" && in.Answer.LastSeq == p.from {
 					delete(v.toTail, lane)
 				}
 			}

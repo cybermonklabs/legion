@@ -221,8 +221,8 @@ type contextState struct {
 	written native.NativePosition
 
 	registered bool
-	// unmatched says pos is the start's record, whose pair no registered answer has been compared
-	// with yet.
+	// unmatched says pos is a start's or found record whose pair still needs confirmation by a
+	// registered tail answer.
 	unmatched bool
 	// registrations counts the registration results the context took and the registration_moved
 	// refusals it met, so a tail answer to a request sent before a registration committed is told
