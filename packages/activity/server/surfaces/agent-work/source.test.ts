@@ -545,8 +545,9 @@ test("keeps the prefix, records both moved quarters, and deletes a reset session
         wholeSession: 0,
         launchTouched: 0,
       });
-    } else if (sql.includes("FROM transcripts.resets FINAL") && phase === "reset") {
-      yield decode({ host: recipient[0], sessionId: recipient[1] });
+    } else if (sql.includes("FROM transcripts.resets FINAL")) {
+      expect(params.hosts).toEqual(["host-a", "host-b"]);
+      if (phase === "reset") yield decode({ host: recipient[0], sessionId: recipient[1] });
     }
   };
   try {

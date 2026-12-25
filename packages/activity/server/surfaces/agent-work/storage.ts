@@ -215,7 +215,7 @@ async function prepare(
 ): Promise<WriteGeneration> {
   signal.throwIfAborted();
   const window = completeCut(cut);
-  const hosts = sessionHosts(sessions.values());
+  const peerHosts = sessionHosts(sessions.values());
   const dirty = indexKeys(changed);
   const factStarts = new Map<string, number>();
   const launchStarts = new Map<string, number>();
@@ -244,7 +244,7 @@ async function prepare(
     for await (const { host, sessionId } of readAgentWorkResets(
       store,
       window,
-      [...hosts.keys()],
+      [...new Set(Array.from(sessions.values(), ([host]) => host))],
       signal
     )) {
       const key = sessionKey(host, sessionId);
@@ -378,7 +378,7 @@ async function prepare(
             if (!sessions.has(sessionKey(row.host, row.sessionId))) continue;
             append(2, [row.host, row.sessionId, row.childSession, row.at, row.endedAt, row.name]);
           } else if (row.kind === "message") {
-            const candidates = row.peerSession ? hosts.get(row.peerSession) : undefined;
+            const candidates = row.peerSession ? peerHosts.get(row.peerSession) : undefined;
             const peerHost = candidates?.length === 1 ? (candidates[0] ?? null) : null;
             append(1, [
               row.host,
@@ -431,7 +431,7 @@ async function prepare(
         throw new Error("The published Agent work generation changed during refresh.");
       const attributedPeer = db.query(`SELECT 1 FROM agent_work_deliveries
         WHERE peer_session = ? AND peer_host IS NOT NULL LIMIT 1`);
-      for (const [peer, candidates] of hosts) {
+      for (const [peer, candidates] of peerHosts) {
         if (candidates.length > 1 && !peerChanges.has(peer) && attributedPeer.get(peer))
           peerChanges.add(peer);
       }
@@ -452,9 +452,9 @@ async function prepare(
       for (const row of batch) insert.run(...row);
     }
     if (warmScope) {
-      publishWarmScope(db, warmScope, hosts);
+      publishWarmScope(db, warmScope, peerHosts);
     } else {
-      attributeDeliveries(db, "agent_work_deliveries", peerChanges, hosts);
+      attributeDeliveries(db, "agent_work_deliveries", peerChanges, peerHosts);
       db.exec(createIndexes);
     }
     db.run("DELETE FROM agent_work_generation");
