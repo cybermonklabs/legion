@@ -23,8 +23,9 @@ const (
 )
 
 type nativeCheckout struct {
-	dir, bin string
-	started  bool
+	dir, bin   string
+	outputBase string
+	started    bool
 }
 
 func newNative(t *testing.T) *nativeCheckout {
@@ -58,12 +59,12 @@ func newNative(t *testing.T) *nativeCheckout {
 	fetch(parent, "init", "-q", "-b", "main", dir)
 	fetch(dir, "fetch", "-q", "--depth=1", "--no-tags", source, bazelGraph)
 	fetch(dir, "checkout", "-q", "-B", "main", bazelGraph)
-	c := &nativeCheckout{dir: dir, bin: bin}
+	c := &nativeCheckout{dir: dir, bin: bin, outputBase: filepath.Join(parent, "output-base")}
 	t.Cleanup(func() {
 		if !c.started {
 			return
 		}
-		if code, _, stderr := nativeRun(dir, "bazel", "clean", "--expunge"); code != 0 {
+		if code, _, stderr := c.bazel("clean", "--expunge"); code != 0 {
 			t.Errorf("bazel clean --expunge in the test's checkout: exit %d\n%s", code, stderr)
 		}
 	})
@@ -97,7 +98,7 @@ func tail(s string) string {
 
 func (c *nativeCheckout) bazel(args ...string) (int, string, string) {
 	c.started = true
-	return nativeRun(c.dir, "bazel", args...)
+	return nativeRun(c.dir, "bazel", append([]string{"--output_base=" + c.outputBase}, args...)...)
 }
 
 func (c *nativeCheckout) requireGazelleClean(t *testing.T) {
