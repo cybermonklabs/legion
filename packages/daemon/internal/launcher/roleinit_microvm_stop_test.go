@@ -302,7 +302,7 @@ func writeReady(path string, pids map[string]int) error {
 }
 
 func (s *microVMStage) roleTmp(role, name string) string {
-	return filepath.Join(s.cover.RolesDir, RoleHomesDir, role, "tmp", name)
+	return filepath.Join(s.cover.TempDir, role, "tmp", name)
 }
 
 func (s *microVMStage) awaitReady(role string, ended <-chan struct{}) (map[string]int, error) {
@@ -565,7 +565,7 @@ func (s *microVMStage) state() error {
 
 func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	row := s.plan.Row
-	roleHome, roleHomeMounts, roleFixedRoot = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot
+	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot, s.cover.TempDir
 	if err := os.Chdir(s.plan.Mount); err != nil {
 		return err
 	}

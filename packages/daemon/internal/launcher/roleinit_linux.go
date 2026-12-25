@@ -152,14 +152,18 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
 		dirs = []string{memory, stage}
 	}
-	for _, replaced := range cfg.replaced() {
-		if replaced.inHomes {
-			dirs = append(dirs, replaced.from(role, homes))
-		}
-	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("make the role's own %s directory: %w", filepath.Base(dir), err)
+		}
+	}
+	for _, replaced := range cfg.replaced() {
+		if !replaced.temporary {
+			continue
+		}
+		own := filepath.Base(replaced.from(role, homes))
+		if err := makeUnlinked(cfg.TempDir, cfg.Role, own); err != nil {
+			return fmt.Errorf("make the role's own %s directory: %w", own, err)
 		}
 	}
 	if layer.memory == "" {
@@ -873,6 +877,9 @@ const (
 func containCovered(cover RoleCover, proc procCover) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold the deletions' mounts to themselves: %w", err)
+	}
+	if err := makeUnlinked(cover.TempDir); err != nil {
+		return fmt.Errorf("make the roles' temporary directory before covering it: %w", err)
 	}
 	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
 		switch {

@@ -107,17 +107,20 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	return dir
 }
 
-func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
+func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousHome, previousMounts, previousFixed, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleInitLaunch
-	roleHome, roleHomeMounts, roleFixedRoot = home, homeMounts, fixed
+	if err := os.MkdirAll(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previousHome, previousMounts, previousFixed, previousTemp, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleInitLaunch
+	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir = home, homeMounts, fixed, temp
 	roleInitLaunch = roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")
 	t.Cleanup(func() {
-		roleHome, roleHomeMounts, roleFixedRoot, roleInitLaunch = previousHome, previousMounts, previousFixed, previousLaunch
+		roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleInitLaunch = previousHome, previousMounts, previousFixed, previousTemp, previousLaunch
 	})
 }
 

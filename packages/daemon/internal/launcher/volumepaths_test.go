@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,5 +96,45 @@ func TestTheProtectedPathsAndTheReclaimableRootsNestOnlyAsExceptions(t *testing.
 	}
 	if pairs == 0 {
 		t.Fatal("the case compared no pair of paths at all")
+	}
+}
+
+func TestEachRolesTmpAndVarTmpAreItsOwnDirectoriesOnThePodsVolumeHiddenFromEveryOtherRole(t *testing.T) {
+	t.Parallel()
+	const rolesDir = "/var/run/legion/roles"
+	cover := roleCoverFor(rolesDir, false)
+	var hidden []string
+	for _, replaced := range cover.replaced() {
+		if replaced.kind == roleHidden {
+			hidden = append(hidden, replaced.path)
+		}
+	}
+	sources := map[string]string{}
+	for _, replaced := range cover.replaced() {
+		if replaced.path != "/tmp" && replaced.path != "/var/tmp" {
+			continue
+		}
+		for _, role := range []string{"implementer", "tester"} {
+			source := replaced.from(filepath.Join(rolesDir, role), filepath.Join(rolesDir, RoleHomesDir, role))
+			what := fmt.Sprintf("the %s role's %s, bound from %s,", role, replaced.path, source)
+			if !strings.HasPrefix(source, VolumeRoot+"/") || filepath.Clean(source) != source {
+				t.Errorf("%s is not a clean path on the pod's volume %s, which no ephemeral-storage limit counts", what, VolumeRoot)
+			}
+			if earlier, ok := sources[source]; ok {
+				t.Errorf("%s is %s too", what, earlier)
+			}
+			sources[source] = what
+			if !slices.ContainsFunc(hidden, func(path string) bool { return strings.HasPrefix(source, path+"/") }) {
+				t.Errorf("%s is under no path the cover hides (%v), so another role reads it", what, hidden)
+			}
+			for _, root := range ReclaimableRoots {
+				if source == root.Path || strings.HasPrefix(source, root.Path+"/") {
+					t.Errorf("%s is under the reclaimable root %s, which the trimmer empties", what, root.Path)
+				}
+			}
+		}
+	}
+	if len(sources) != 4 {
+		t.Errorf("the cover binds %d role temporary directories for two roles, want each role's /tmp and /var/tmp: %v", len(sources), sources)
 	}
 }

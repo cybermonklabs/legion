@@ -2425,7 +2425,7 @@ func (r *issueLiveRun) startPod() string {
 	if err := layOutRoles(rolesDir, fixed, tokens); err != nil {
 		return err.Error()
 	}
-	useRoleLayout(r.t, home, homeMounts, fixed)
+	useRoleLayout(r.t, home, homeMounts, fixed, filepath.Join(scratch, "role-tmp"))
 	if reason := r.outsideRoleCover(rolesDir, scratch); reason != "" {
 		return reason
 	}

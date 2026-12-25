@@ -256,6 +256,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
+        "//packages/daemon:docker/bazel.bazelrc",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
     ],

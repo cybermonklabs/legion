@@ -531,14 +531,14 @@ func newWorkspace(t *testing.T) string {
 }
 
 type fleet struct {
-	t                     *testing.T
-	listener              *daemonEnd
-	tokens                map[string]string
-	rolesDir, home, fixed string
-	cancel                context.CancelFunc
-	result                chan error
-	stderr                *lockedBuffer
-	conns                 map[string]*roleConn
+	t                           *testing.T
+	listener                    *daemonEnd
+	tokens                      map[string]string
+	rolesDir, home, fixed, temp string
+	cancel                      context.CancelFunc
+	result                      chan error
+	stderr                      *lockedBuffer
+	conns                       map[string]*roleConn
 }
 
 func newFleet(t *testing.T, grace time.Duration, roles ...string) *fleet {
@@ -565,7 +565,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	scratch := namespaceScratch(t, "")
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
-		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
+		fixed: filepath.Join(scratch, "fixed"), temp: filepath.Join(scratch, "role-tmp"), result: make(chan error, 1), stderr: &lockedBuffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
@@ -586,7 +586,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	if err := os.MkdirAll(filepath.Join(f.rolesDir, RoleHomesDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed)
+	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed, f.temp)
 	listener := listenForLauncher(t, tokens...)
 	f.listener = listener
 	ctx, cancel := context.WithCancel(context.Background())
@@ -644,7 +644,7 @@ func (f *fleet) role(name string) *roleConn {
 }
 
 func (f *fleet) roleTmp(role, name string) string {
-	return filepath.Join(f.rolesDir, RoleHomesDir, role, "tmp", name)
+	return filepath.Join(f.temp, role, "tmp", name)
 }
 
 func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {

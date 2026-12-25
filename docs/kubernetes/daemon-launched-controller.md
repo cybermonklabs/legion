@@ -110,7 +110,7 @@ The roles-dir form changes six things for the controller:
 - The orphans the controller's shim and Oh My Pi leave are reaped by role-init, inside the process group the shim shares with role-init, and the shim is not given `--reap-orphans` (`runRoleShim`).
   In the single-role form the shim reaps them itself.
 
-- The controller's home overlay, its `/tmp` and `/var/tmp` and its own config home are on the role homes volume, a disk `emptyDir` that counts against the controller pod's ephemeral storage ([Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)), but in a microVM the home overlay's upper and work directories are on a 256 MiB memory filesystem of the controller's own, which counts against the pod's memory and lasts one generation.
+- The controller's home overlay and its own config home are on the role homes volume, a disk `emptyDir` that counts against the controller pod's ephemeral storage ([Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)), but in a microVM the home overlay's upper and work directories are on a 256 MiB memory filesystem of the controller's own, which counts against the pod's memory and lasts one generation; its `/tmp` and `/var/tmp` are its own directories under `/legion/.role-tmp` on the controller's volume, which outlives the pod, so they keep what the controller left there across its pods.
 
 Without the member, the controller's pod is the pod this section describes above.
 A writer audience added, dropped or changed is a moved session store (`movedSessionStore`), so the next launch into the controller's pod replaces it.
