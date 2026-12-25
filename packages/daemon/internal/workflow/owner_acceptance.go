@@ -265,6 +265,12 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if architectStartQueued(run, s.at()) {
 		return ownerStartQueued, nil
 	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		waiting, err := e.RootWaitsOnDeclaredAsk(ctx, tx, issue, run)
+		if err != nil || waiting {
+			return ownerElsewhere, err
+		}
+	}
 	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
 		return ownerLeft, err

@@ -29,14 +29,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		waiting, err := RootWaitsOnDeclaredAsk(ctx, e.store, tx, *issue)
-		if err != nil {
+		if _, err := e.restartFailedOwner(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
-		}
-		if !waiting {
-			if _, err := e.restartFailedOwner(ctx, tx, *issue); err != nil {
-				return intake.Result{}, err
-			}
 		}
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, diedNotice(fact, issue.Phase))
 	}

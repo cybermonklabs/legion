@@ -579,6 +579,7 @@ type Store interface {
 
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
+	HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
 

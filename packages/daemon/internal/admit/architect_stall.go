@@ -83,7 +83,7 @@ func (a *Admission) failedArchitects(ctx context.Context, tx pgx.Tx, read slotRe
 			slices.ContainsFunc(run.Queued, func(row record.QueuedSupervise) bool { return workflow.StartsWork(row.Request) }) {
 			continue
 		}
-		waiting, err := workflow.RootWaitsOnDeclaredAsk(ctx, a.store, tx, held.issue)
+		waiting, err := a.engine.RootWaitsOnDeclaredAsk(ctx, tx, held.issue, run)
 		if err != nil {
 			return nil, err
 		}
