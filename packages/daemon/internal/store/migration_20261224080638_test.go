@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -85,5 +86,66 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 		"legion-legion-legion-2-tester ready",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the way back the claims are %q, want %q", got, want)
+	}
+}
+
+// The checker of a done issue keeps its claim: the over mark says the workflow left the claim
+// behind, and a production check that is still open is work the issue's close waits for (R22). A
+// queued claim marked over is read as no live claim of that role, so a boot replays nothing for
+// the checker and the open check is never looked at again, whatever the live read then decides.
+func TestAQueuedCheckerOfADoneIssueIsNotOverWhileItsCheckIsOpen(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, claimsOverVersion-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-1', 'LEGION-1', 'LEGION', 'a checked root', 'verifying', 1, 'in_progress', 'A', 1),
+		('LEGION-2', 'LEGION-2', 'LEGION', 'a checked root whose check closed', 'verifying', 1, 'in_progress', 'B', 1)`)
+	execAll(t, st, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, closed_at, outcome) values
+		('LEGION-1', 'LEGION', 'LEGION-1', 'acme/legion', 41, 'c0ffee', now(), now(), 'tester', null, null),
+		('LEGION-2', 'LEGION', 'LEGION-2', 'acme/legion', 42, 'decaf0', now(), now(), 'tester', now(), 'recorded')`)
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		select token, 'legion', issue, issue, role, 1, 'retired', 'ses_' || token, 'ses_' || token || '.jsonl', 0, 0, 0, 0
+		from (values ('legion-legion-legion-1-tester', 'LEGION-1', 'tester'),
+			('legion-legion-legion-1-architect', 'LEGION-1', 'architect'),
+			('legion-legion-legion-2-tester', 'LEGION-2', 'tester')) seed(token, issue, role)`)
+	execAll(t, st, `update issues set status = 'done' where key in ('LEGION-1', 'LEGION-2')`)
+
+	migrateThrough(t, st, claimsOverVersion)
+
+	const marks = `select token || ' ' || (case when over then 'over' else 'live' end) from claims order by token`
+	live := []string{
+		"legion-legion-legion-1-architect over",
+		"legion-legion-legion-1-tester live",
+		"legion-legion-legion-2-tester over",
+	}
+	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, live) {
+		t.Fatalf("the upgrade's backfill marks %q, want %q: only the checker of the open check stays live", got, live)
+	}
+	execAll(t, st, `update issues set status = 'in_progress' where key = 'LEGION-1'`)
+	execAll(t, st, `update issues set status = 'done' where key = 'LEGION-1'`)
+	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, live) {
+		t.Fatalf("after the issue's return and close the marks are %q, want %q: the status trigger spares the open check's checker", got, live)
+	}
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		('legion-legion-legion-1-tester-2', 'legion', 'LEGION-1', 'LEGION-1', 'tester', 1, 'queued', 'ses_two', '', 0, 0, 0, 0),
+		('legion-legion-legion-1-reviewer', 'legion', 'LEGION-1', 'LEGION-1', 'reviewer', 1, 'queued', 'ses_reviewer', '', 0, 0, 0, 0)`)
+	written := append([]string{"legion-legion-legion-1-reviewer over", "legion-legion-legion-1-tester-2 live"}, live...)
+	slices.Sort(written)
+	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, written) {
+		t.Fatalf("after the writes the marks are %q, want %q: the row trigger spares the open check's checker", got, written)
+	}
+	execAll(t, st, `update production_checks set closed_at = now(), outcome = 'recorded' where issue = 'LEGION-1'`)
+	execAll(t, st, `update claims set state = 'queued' where token = 'legion-legion-legion-1-tester'`)
+	closed := []string{
+		"legion-legion-legion-1-architect over",
+		"legion-legion-legion-1-reviewer over",
+		"legion-legion-legion-1-tester over",
+		"legion-legion-legion-1-tester-2 live",
+		"legion-legion-legion-2-tester over",
+	}
+	if got := rowsAsText(t, st, marks); !reflect.DeepEqual(got, closed) {
+		t.Fatalf("after the check closed and the claim was written the marks are %q, want %q: nothing waits for a closed check", got, closed)
 	}
 }
