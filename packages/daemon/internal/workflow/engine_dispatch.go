@@ -246,7 +246,12 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
+		// The park takes the same stop as every other, rather than ending the claims itself: it
+		// releases the processes, and it marks the issue, so a later stop of an issue above this
+		// one finds it already marked and does not reach its checker a second time. What stays the
+		// park's own is above: the queued status writes are dropped, the flow run ends with the
+		// park status, and the status is kept, so the issue still reads as parked, not as left.
+		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: movedBy(fact), Cause: record.StopBacklog})
 	case resumesPark(issue, fact):
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)

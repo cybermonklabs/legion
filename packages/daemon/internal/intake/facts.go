@@ -1497,6 +1497,23 @@ type LingerExpired struct {
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
+// StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
+// The same-project stop needs no fact: the Dispatch leave walks the tree itself. This one carries a
+// stop whose own issue this daemon does not record, which is a cross-project descendant or a child
+// closed as cancelled, so that the daemon stops its issue through the one stop entry rather than a
+// second path. The supplier of the fact is another lane's route; this release's own tests feed it.
+//
+// BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
+// sequence: the two run in different projects, and this issue's is routinely the higher.
+type StopReached struct {
+	Issue string
+	By    string
+	Cause record.StopCause
+	BySeq int64
+}
+
+func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
+
 type DaemonBooted struct {
 	Boot  int64
 	Links *BootLinks
