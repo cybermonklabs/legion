@@ -40,7 +40,7 @@ const servedFenceBucket = "example-fence-files"
 
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issue_sessions", "issues", "legion_fences", "message_block_state",
+	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
 	"message_blocks", "messages", "project_role_holder_marks", "projects", "request_keys",
 }
 
@@ -278,24 +278,24 @@ type servedDaemonWrite struct {
 
 // TestTheServedFenceRefusesADeposedDaemonsWrites tests the served binary's fence enforcement:
 // FENCEA's daemon raises its fence to 2, and then each of its writes, a role-holder set, a status
-// PATCH, a close PATCH of an issue whose spec holds a person's live edit
-// that only a settlement versions, a keyed message POST at /api/v2, an upload of a file, a
-// gated-steps PUT that changes nothing and a status PATCH of an issue of FENCEB, whose fence stands
-// at 5, is sent at FENCEA/1 and with no header (409 STALE_EPOCH), at FENCEA/3 (409
-// EPOCH_NOT_RAISED), and at FENCEB/2, FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT).
-// After each refusal every row of the tables the writes store in is as it stood before the write's
-// first refusal (servedFenceWriteTables: the business rows, request_keys and the document versions
-// among them), the bucket was asked to store no object, and each write's own rows, read by name,
-// are absent: no tester, no status, no new version of the spec and its settlement still owed, no
-// row of the message's key, no object or version of the refused bytes. A control upload first shows
-// that an upload's object does reach the bucket. Then each is sent at FENCEA/2 and answers as today,
+// PATCH, a close PATCH of an issue whose spec holds a person's live edit that only a settlement
+// versions, a keyed message POST at /api/v2, an upload of a file, a gated-steps PUT that changes
+// nothing and a status PATCH of an issue of FENCEB, whose fence stands at 5, is sent at FENCEA/1
+// and with no header (409 STALE_EPOCH), at FENCEA/3 (409 EPOCH_NOT_RAISED), and at FENCEB/2,
+// FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT). After each refusal every row of the
+// tables the handlers write by name is as it stood before the write's first refusal
+// (servedFenceWriteTables: the business rows, request_keys and the document versions among them),
+// the bucket was asked to store no object, and each write's own rows, read by name, are absent: no
+// tester, no status, no new version of the spec and its settlement still owed, no row of the
+// message's key, no object or version of the refused bytes. A control upload first shows that an
+// upload's object does reach the bucket. Then each is sent at FENCEA/2 and answers as today,
 // storing what it writes, the FENCEB issue's status among them: the writer's fence decides, not the
 // fence of the issue's project. A daemon of FENCEC, which has no fence, has a write at FENCEC/1
 // refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon write that no route
-// serves, the daemon's client's direct reply (api's daemonClientWritesBeforeTheirRoute), answers 404
-// NO_ROUTE at FENCEA/2 and stores nothing, and a person's write that
-// carries FENCEA/1 is stored. Around each request /metrics is read: envoy_dispatch_legion_fence_checks_total
-// moves by one under check="request" and the request's outcome, by one under check="transaction"
+// serves, the daemon's client's direct reply (api's daemonClientWritesBeforeTheirRoute), answers
+// 404 NO_ROUTE at FENCEA/2 and stores nothing, and a person's write that carries FENCEA/1 is
+// stored. Around each request /metrics is read: envoy_dispatch_legion_fence_checks_total moves by
+// one under check="request" and the request's outcome, by one under check="transaction"
 // outcome="passed" for each transaction of a passed daemon write that wrote, and by nothing else; a
 // raise, and the write that no route serves, which no layer of a route reaches, move it by nothing.
 //
