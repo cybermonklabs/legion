@@ -441,7 +441,7 @@ func backgroundRemoval(reconnect bool) backgroundCensusCase {
 				f.invoke("")
 				run = f.nextTurn()
 			}
-			holder, err := f.database.Pool.Begin(f.ctx)
+			holder, err := f.database.Pool.Begin(poolguard.ForConcurrentWorker(f.ctx))
 			if err != nil {
 				f.t.Fatal(err)
 			}
