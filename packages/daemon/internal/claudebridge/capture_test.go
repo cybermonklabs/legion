@@ -115,17 +115,35 @@ type captureRigOptions struct {
 
 type captureHangingStore struct {
 	*journalStore
-	after time.Duration
-	hang  atomic.Bool
+	after  time.Duration
+	mu     sync.Mutex
+	lifted chan struct{}
+}
+
+func (s *captureHangingStore) setHang(hang bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case hang && s.lifted == nil:
+		s.lifted = make(chan struct{})
+	case !hang && s.lifted != nil:
+		close(s.lifted)
+		s.lifted = nil
+	}
 }
 
 func (s *captureHangingStore) Append(ctx context.Context, batch []byte) error {
-	if !s.hang.Load() {
+	s.mu.Lock()
+	lifted := s.lifted
+	s.mu.Unlock()
+	if lifted == nil {
 		return s.journalStore.Append(ctx, batch)
 	}
 	select {
 	case <-time.After(s.after):
 		return errors.New("the store did not answer within its call's timeout")
+	case <-lifted:
+		return s.journalStore.Append(ctx, batch)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -1677,17 +1695,17 @@ func TestCaptureLetsALaterAnswerThroughAStoreThatHangs(t *testing.T) {
 		t.Fatal(err)
 	}
 	captureTurn(t, client, rig)
-	rig.hanging.hang.Store(true)
+	rig.hanging.setHang(true)
 	captureTurn(t, client, rig)
 	later := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
 	if got := captureThroughWithin(t, client, later, callTimeout/3, "a later model answer while the store hangs"); got.err != nil || got.body != captureModelAnswer {
 		t.Fatalf("the later model call got %q (%v), want %q", got.body, got.err, captureModelAnswer)
 	}
-	seq, _, err := rig.handOver("during-the-outage", &atomic.Int64{}, func() { rig.hanging.hang.Store(false) })
+	seq, _, err := rig.handOver("during-the-outage", &atomic.Int64{}, func() { rig.hanging.setHang(false) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.hanging.hang.Store(true)
+	rig.hanging.setHang(true)
 	before := received.Load()
 	held := make(chan captureAnswer, 1)
 	req := captureCallTo(t, rig, http.MethodPost, "/v1/messages?beta=true", captureTurnCall)
@@ -1695,7 +1713,7 @@ func TestCaptureLetsALaterAnswerThroughAStoreThatHangs(t *testing.T) {
 	if testwait.Holds(callTimeout/3, testwait.Poll, func() bool { return received.Load() != before }) {
 		t.Fatalf("%d bytes of the first model answer after the hand-over reached Claude Code while the store hung", received.Load()-before)
 	}
-	rig.hanging.hang.Store(false)
+	rig.hanging.setHang(false)
 	if got := testwait.Receive(t, "the first model answer once the store answers", held); got.err != nil || got.body != captureModelAnswer {
 		t.Fatalf("the first model call after the hand-over got %q (%v), want %q", got.body, got.err, captureModelAnswer)
 	}

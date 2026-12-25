@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load(":test_parts.bzl", "PART_TESTS", "claudebridge_test_parts")  # keep
 
 # gazelle:build_tags e2e
 
@@ -126,7 +127,10 @@ go_test(
         "undecidedpass_test.go",
         "wallhold_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudebridge/claudebridge_test.tsv",
+    args = [
+        "-test.skip",
+        anchored(PART_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:fixtures/claude-mid-turn-message.json",  # keep
@@ -138,8 +142,9 @@ go_test(
         "//packages/contracts:fixtures/legion-inbox-protocol.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
+    deadline = 60,  # keep
     embed = [":claudebridge"],
-    shards = 24,
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
@@ -170,6 +175,8 @@ go_test(
         "//conditions:default": [],
     }),
 )
+
+claudebridge_test_parts()
 
 # keep
 exports_files(
