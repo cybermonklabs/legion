@@ -85,46 +85,63 @@ func TestATaskHeldForAStalePluginIsLoggedOnce(t *testing.T) {
 
 func TestATaskHeldBelowItsPluginFloorForARelaunchIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	h := floorHarness(t)
-	h.m.deps.PluginRelaunchable = true
-	wantHeld := func(deliveries ...string) {
-		t.Helper()
-		h.wantPrompts(0)
-		h.wantCalls("Resume", 0)
-		wantHoldLines(t, h, floorHoldLine, func(delivery string) map[string]string {
-			return map[string]string{
-				"claim":          string(h.token),
-				"delivery":       delivery,
-				"pluginContract": strconv.Itoa(olderContract),
-				"required":       strconv.Itoa(floorContract),
+	for _, tc := range []struct {
+		name         string
+		round        string
+		relaunchable bool
+	}{
+		{name: "no update round is open", relaunchable: true},
+		{name: "an update round is open on the claim", round: testRound, relaunchable: true},
+		{name: "an update round is open where this daemon installs no plugin at the floor", round: testRound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := floorHarness(t)
+			h.m.deps.PluginRelaunchable = tc.relaunchable
+			if tc.round != "" {
+				h.openUpdate(tc.round, testReasons)
 			}
-		}, deliveries...)
-	}
+			wantHeld := func(deliveries ...string) {
+				t.Helper()
+				h.wantRound(tc.round)
+				h.wantPrompts(0)
+				h.wantCalls("Resume", 0)
+				wantHoldLines(t, h, floorHoldLine, func(delivery string) map[string]string {
+					return map[string]string{
+						"claim":          string(h.token),
+						"delivery":       delivery,
+						"pluginContract": strconv.Itoa(olderContract),
+						"required":       strconv.Itoa(floorContract),
+					}
+				}, deliveries...)
+			}
 
-	h.must(RequestDeliver{Claim: h.token, Task: markedTask, ID: "outbox:42", Row: 42, MinPluginContract: floorContract,
-		Phase: phase.Implementing, Generation: 7, Entry: 3})
-	for range 3 {
-		h.observe(runtime.Alive)
-	}
-	first := h.pending().ID
-	wantHeld(first)
-	refuseAClaimWrite(t, h)
-	for range 3 {
-		h.observe(runtime.Alive)
-	}
-	wantHeld(first)
+			h.must(RequestDeliver{Claim: h.token, Task: markedTask, ID: "outbox:42", Row: 42, MinPluginContract: floorContract,
+				Phase: phase.Implementing, Generation: 7, Entry: 3})
+			for range 3 {
+				h.observe(runtime.Alive)
+			}
+			first := h.pending().ID
+			wantHeld(first)
+			refuseAClaimWrite(t, h)
+			for range 3 {
+				h.observe(runtime.Alive)
+			}
+			wantHeld(first)
 
-	if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 7, 3); err != nil || !retired {
-		t.Fatalf("the retirement of the held task = %t, %v; want it retired", retired, err)
+			if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 7, 3); err != nil || !retired {
+				t.Fatalf("the retirement of the held task = %t, %v; want it retired", retired, err)
+			}
+			h.must(RequestDeliver{Claim: h.token, Task: markedTask, ID: "outbox:43", Row: 43, MinPluginContract: floorContract,
+				Phase: phase.Implementing, Generation: 7, Entry: 4})
+			for range 3 {
+				h.observe(runtime.Alive)
+			}
+			second := h.pending().ID
+			if second == first {
+				t.Fatalf("the claim holds %s again, want the next task in its place", first)
+			}
+			wantHeld(first, second)
+		})
 	}
-	h.must(RequestDeliver{Claim: h.token, Task: markedTask, ID: "outbox:43", Row: 43, MinPluginContract: floorContract,
-		Phase: phase.Implementing, Generation: 7, Entry: 4})
-	for range 3 {
-		h.observe(runtime.Alive)
-	}
-	second := h.pending().ID
-	if second == first {
-		t.Fatalf("the claim holds %s again, want the next task in its place", first)
-	}
-	wantHeld(first, second)
 }

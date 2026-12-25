@@ -464,10 +464,46 @@ type issuedSend struct {
 }
 
 func (m *Machine) issueSend(delivery, request string, generation uint64) {
+	m.addIssued(issuedSend{delivery: delivery, request: request, generation: generation})
+	m.recordIssued()
+}
+
+func (m *Machine) addIssued(s issuedSend) {
 	if len(m.issued) == maxIssuedSends {
 		m.issued = slices.Delete(m.issued, 0, 1)
 	}
-	m.issued = append(m.issued, issuedSend{delivery: delivery, request: request, generation: generation})
+	m.issued = append(m.issued, s)
+}
+
+func (m *Machine) recordIssued() {
+	p := m.claim.Pending
+	if p == nil {
+		return
+	}
+	var sends []IssuedSend
+	for _, s := range m.issued {
+		if s.delivery == p.ID {
+			sends = append(sends, IssuedSend{Request: s.request, Generation: s.generation, Answered: s.answered})
+		}
+	}
+	p.IssuedSends = sends
+}
+
+func (m *Machine) restoreIssued(row *Delivery) {
+	if row == nil {
+		return
+	}
+	for _, s := range row.IssuedSends {
+		i := slices.IndexFunc(m.issued, func(held issuedSend) bool {
+			return held.delivery == row.ID && held.request == s.Request && held.generation == s.Generation
+		})
+		if i < 0 {
+			m.addIssued(issuedSend{delivery: row.ID, request: s.Request, generation: s.Generation, answered: s.Answered})
+			continue
+		}
+		m.issued[i].answered = m.issued[i].answered || s.Answered
+	}
+	m.recordIssued()
 }
 
 func (m *Machine) issuedAt(delivery, request string) int {
@@ -496,6 +532,7 @@ func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool)
 		return a, true
 	}
 	m.issued[i].answered = true
+	m.recordIssued()
 	a.issued = true
 	return a, false
 }

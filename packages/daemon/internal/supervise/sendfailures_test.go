@@ -742,6 +742,28 @@ func TestARepeatedAnswerChangesNoWaitNoRunAndNoCount(t *testing.T) {
 	}
 }
 
+func TestAnAnswerToASendIssuedBeforeARestartCountsOnce(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+	sent := h.wantPrompts(1)[0]
+	refusal := func() {
+		t.Helper()
+		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent.DeliveryID, SendID: sent.SendID, Error: agentRefusal,
+			Outcome: runtime.OutcomePromptRefused, ConnSequence: h.conn.Sequence()})
+	}
+
+	h.restart()
+	refusal()
+	wantAnsweredFailures(t, h, 1, false)
+	refusal()
+	wantAnsweredFailures(t, h, 1, false)
+
+	h.restart()
+	refusal()
+	wantAnsweredFailures(t, h, 1, false)
+}
+
 func TestAnAnswersCountAndItsEndOfTheSilentRunAreOneWrite(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)

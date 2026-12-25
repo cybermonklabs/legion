@@ -9,7 +9,8 @@ body: >-
   starts, the agent's own turn included, so a claim whose silent runs reach `prompt_retire_limit`
   is still failed, answers between them or not. Every failed send is recorded on the pending task
   (`sendFailures`, `lastSendFailureAt`, `lastSendError`). Each answered failure other than a busy
-  answer is counted on the delivery itself, which a restart keeps, and when a task's count reaches
+  answer is counted on the delivery itself, which a restart keeps, as it keeps the sends this
+  daemon issued, so an answer to a send issued before a restart counts once; when a task's count reaches
   `prompt_failure_limit`, the issue's architect gets one `worker-stalled` notice for the life of
   the task, naming the claim, the task and the last failed send's error; a notice whose write
   fails is told at a later sweep.

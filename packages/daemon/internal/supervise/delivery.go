@@ -112,6 +112,7 @@ type Delivery struct {
 	LastSendError           string
 	AnsweredFailures        int
 	AnsweredTold            bool
+	IssuedSends             []IssuedSend
 	Kept                    []byte
 	Resume                  []byte
 	News                    []byte
@@ -124,6 +125,15 @@ type Delivery struct {
 	RoundNamed              bool
 	Agent                   plan.AgentID
 	StartAt                 StartAt
+}
+
+// IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
+// started after it counts the send's first answer and no repeat of it. A delivery keeps at most
+// maxIssuedSends of them, and the slice is replaced, never changed in place.
+type IssuedSend struct {
+	Request    string
+	Generation uint64
+	Answered   bool
 }
 
 type StartAt struct {

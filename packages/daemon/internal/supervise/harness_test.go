@@ -545,7 +545,7 @@ func (s *memStore) TellAnsweredFailures(ctx context.Context, token claim.Token, 
 	if err := tell(ctx); err != nil {
 		return false, err
 	}
-	held.AnsweredFailures, held.AnsweredTold = d.AnsweredFailures, true
+	held.AnsweredFailures, held.AnsweredTold, held.IssuedSends = d.AnsweredFailures, true, d.IssuedSends
 	s.deliveries[token] = held
 	if s.loseTold {
 		s.loseTold = false

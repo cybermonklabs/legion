@@ -1876,7 +1876,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   Nothing to do: the lines stop once the tree has closed.
 - **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
-  starts. **`supervise: the far side keeps answering the pending task's sends with a failure; the
+  starts, the pending task is delivered (a turn took it), or a production check look's report is
+  recorded. **`supervise: the far side keeps answering the pending task's sends with a failure; the
   issue's architect is told`** (WARN) means `prompt_failure_limit` sends of one task failed with an
   answer other than a busy answer since it was queued, and the notice's row is written: the issue's
   architect gets a `worker-stalled` notice once for the task, the worker is kept, and the task is

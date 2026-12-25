@@ -1568,6 +1568,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			LastSendError:           *lastSendError,
 			AnsweredFailures:        answered.Failures,
 			AnsweredTold:            answered.Told,
+			IssuedSends:             answered.issuedSends(),
 			Kept:                    keptDecisions(kept),
 			Resume:                  wait,
 			News:                    designNews(news),
@@ -1696,19 +1697,38 @@ func pluginContractFloorOf(column []byte, delivery string) (int, error) {
 }
 
 type storedAnsweredFailures struct {
-	Delivery string `json:"delivery"`
-	Failures int    `json:"failures"`
-	Told     bool   `json:"told,omitempty"`
+	Delivery string             `json:"delivery"`
+	Failures int                `json:"failures"`
+	Told     bool               `json:"told,omitempty"`
+	Sends    []storedIssuedSend `json:"sends,omitempty"`
+}
+
+type storedIssuedSend struct {
+	Request    string `json:"request"`
+	Generation uint64 `json:"generation"`
+	Answered   bool   `json:"answered,omitempty"`
+}
+
+func (s storedAnsweredFailures) issuedSends() []supervise.IssuedSend {
+	var sends []supervise.IssuedSend
+	for _, send := range s.Sends {
+		sends = append(sends, supervise.IssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
+	}
+	return sends
 }
 
 func answeredFailuresColumn(d supervise.Delivery) ([]byte, error) {
-	if d.AnsweredFailures == 0 && !d.AnsweredTold {
+	if d.AnsweredFailures == 0 && !d.AnsweredTold && len(d.IssuedSends) == 0 {
 		return nil, nil
 	}
 	if d.AnsweredFailures < 0 {
 		return nil, fmt.Errorf("negative answered failures %d", d.AnsweredFailures)
 	}
-	return json.Marshal(storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold})
+	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold}
+	for _, send := range d.IssuedSends {
+		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
+	}
+	return json.Marshal(stored)
 }
 
 func answeredFailuresOf(column []byte, delivery string) (storedAnsweredFailures, error) {
