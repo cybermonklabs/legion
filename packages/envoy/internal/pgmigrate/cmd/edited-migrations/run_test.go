@@ -75,6 +75,11 @@ func TestRuntimeOwnership(t *testing.T) {
 		{"new function calls writer", `create function later() returns int language sql as $$ select b_purge() $$`, "b_table"},
 		{"transient helper", `create function helper() returns int language sql as $$ delete from b_table returning 1 $$; select helper(); drop function helper()`, "b_table"},
 		{"drop cascade", "drop table a_table cascade", "cascade"},
+		{"cascade untaken alter", `do $$ begin if false then alter table a_table drop column n cascade; end if; end $$`, "cascade"},
+		{"cascade constant execute", `do $$ begin if false then execute 'alter table a_table drop column n cascade'; end if; end $$`, "cascade"},
+		{"cascade format execute", `do $$ begin if false then execute format('alter table a_table drop column n cascade, add column extra int default %s', 1); end if; end $$`, "cascade"},
+		{"cascade created function", `create function later() returns int language plpgsql as $$ begin if false then alter table a_table drop column n cascade; end if; return 1; end $$`, "cascade"},
+		{"cascade function execute", `create function later() returns int language plpgsql as $$ begin if false then execute 'alter table a_table drop column n cascade'; end if; return 1; end $$`, "cascade"},
 		{"grant another table", "grant insert on b_table to owner_alpha", "no privileges were granted"},
 		{"drop another trigger", "drop trigger b_on_b on b_table", "b_table"},
 		{"disable all another table", "alter table b_table disable trigger all", "b_table"},
@@ -91,6 +96,12 @@ func TestRuntimeOwnership(t *testing.T) {
 		{"own insert fires other trigger", "insert into a_table(n) values(1)", ""},
 		{"old and new trigger when", "create trigger a_when before update on a_table for each row when(old.n is distinct from new.n) execute function a_touch()", ""},
 		{"own foreign key", "create table new_table(id bigint references b_table(id))", ""},
+		{"own cascading foreign key", "create table new_table(id bigint references b_table(id) on delete cascade on update cascade)", ""},
+		{"own deferred cascading foreign key", `do $$ begin alter table a_table add constraint a_reference foreign key(id) references b_table(id) on delete cascade; end $$`, ""},
+		{"own untaken alter drop", `do $$ begin if false then alter table a_table drop column n; end if; end $$`, ""},
+		{"own constant execute drop", `do $$ begin execute 'alter table a_table drop column n restrict'; end $$`, ""},
+		{"own format execute drop", `do $$ begin execute format('alter table a_table drop column n restrict, add column extra int default %s', 1); end $$`, ""},
+		{"own deferred function drop", `create function later() returns int language plpgsql as $$ begin if false then alter table a_table drop column n restrict; end if; return 1; end $$; select later()`, ""},
 		{"own trigger on other table", "create trigger a_other after update on b_table for each row execute function a_touch()", ""},
 		{"format with fixed table", `do $$ begin execute format('update a_table set n=%s', 1); end $$`, ""},
 		{"format alter fixed table", `do $$ begin execute format('alter table a_table add constraint ceiling check(n<%s) not valid', 4); end $$`, ""},
@@ -155,6 +166,53 @@ func TestRuntimeOwnership(t *testing.T) {
 				if _, err = beta.Exec(ctx, "insert into b_table(n) values(1)"); err != nil {
 					t.Fatalf("the replaced trigger function: %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestRefusedShapeDropBehavior(t *testing.T) {
+	for _, tc := range []struct {
+		name, sql string
+		refused   bool
+	}{
+		{"drop table cascade", "drop table a_table cascade", true},
+		{"alter table cascade", "alter table a_table drop column n cascade", true},
+		{"alter domain cascade", "alter domain a_domain drop constraint positive cascade", true},
+		{"drop owned cascade", "drop owned by owner_alpha cascade", true},
+		{"drop subscription cascade", "drop subscription a_subscription cascade", true},
+		{"revoke privilege cascade", "revoke select on a_table from owner_alpha cascade", true},
+		{"revoke role cascade", "revoke owner_beta from owner_alpha cascade", true},
+		{"truncate cascade", "truncate a_table cascade", true},
+		{"drop table restrict", "drop table a_table restrict", false},
+		{"alter table restrict", "alter table a_table drop column n restrict", false},
+		{"alter domain restrict", "alter domain a_domain drop constraint positive restrict", false},
+		{"drop owned restrict", "drop owned by owner_alpha restrict", false},
+		{"drop subscription restrict", "drop subscription a_subscription restrict", false},
+		{"revoke privilege restrict", "revoke select on a_table from owner_alpha restrict", false},
+		{"revoke role restrict", "revoke owner_beta from owner_alpha restrict", false},
+		{"truncate restrict", "truncate a_table restrict", false},
+		{"default restrict", "alter domain a_domain drop constraint positive", false},
+		{"foreign key actions", "create table new_table(id bigint references b_table(id) on delete cascade on update cascade)", false},
+		{"alter foreign key action", "alter table a_table add constraint a_reference foreign key(id) references b_table(id) on delete cascade", false},
+		{"cascade literal", "select 'drop table a_table cascade'", false},
+		{"cascade identifier", `alter table a_table add column "cascade" int`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts, err := statements(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(parts) != 1 {
+				t.Fatalf("parsed %d statements, want one", len(parts))
+			}
+			err = refusedShape(parts[0].node)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "cascade") {
+					t.Fatalf("got %v; want cascade refusal for %s", err, tc.sql)
+				}
+			} else if err != nil {
+				t.Fatalf("got %v for %s", err, tc.sql)
 			}
 		})
 	}

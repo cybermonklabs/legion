@@ -147,13 +147,23 @@ SQL statements and calls that execute SQL belong in the file owner's store packa
 A store may write only its module's tables, and each call's SQL must be readable as a constant.
 A package explicitly named in a table record's `readers` may hold read-only SQL for that table.
 `github.com/jackc/pgx/v5` imports belong in store packages, except in the `platform` module.
-Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, which may only shrink.
+Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, with schema-function writes in `_functions.txt`.
+CI permits only smaller counts and write sets, moves of listed functions, the first lines of a new rule, changes of table ownership, and the numbered additions below the cutoff.
 
-After removing or moving listed sites, lower the list from `packages/envoy`:
+After removing listed sites, lower the list from `packages/envoy`:
 
 ```sh
 go run ./internal/dispatch/tables/cmd/sqllint -baseline
 ```
+
+After moving a listed function to another package or receiver, regenerate each affected rule's lines:
+
+```sh
+go run ./internal/dispatch/tables/cmd/sqllint -baseline-init <rule>
+```
+
+The refusal prints the affected rule.
+CI still compares the regenerated lines with the base, so this command admits no unrelated new site.
 
 A pull request whose number is below the base's `internal/dispatch/tables/baseline/_cutoff.txt` may record sites in files it adds or changes.
 Write the files' paths from the repository root to a file, one per line, and give that file and the pull request number to the command:
@@ -176,7 +186,7 @@ Files the base already holds at or above the version cutoff also need an owner.
 An owner may read and reference another owner's table and install its own trigger on it, but may not change another owner's objects.
 The check also reads deferred SQL in function bodies and expressions, refuses `CREATE RULE` and every `CASCADE` drop, and checks each new object's recorded owner.
 
-A migration that drops, renames, replaces or changes the type of a table or column (other than attaching the old table as a partition of its replacement) is a contraction.
+A migration that drops, renames, replaces or changes the type of a non-partition table or its column (other than attaching the old table as a partition of its replacement) is a contraction.
 Every contraction requires `-- contract: legion-envoy-v<version>`, where `<version>` is no newer than `PREVIOUS_RELEASE_TAG` in `packages/envoy/scripts/dispatch-build-pins.txt`.
 A Squawk exception stays statement-local with `-- squawk-ignore <rule>` beside the statement.
 File-wide `-- squawk-ignore-file` directives are refused.
