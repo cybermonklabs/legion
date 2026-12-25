@@ -1,6 +1,6 @@
 import "../agent-view/interrupt-write";
 import "../agents/broadcast-queue";
-import "../artifacts/document-delete-write";
+import "../artifacts/document-delete-kind";
 import "../conversation/held-sends";
 import "../inbox/define-write";
 import "../issue/issue-field-writes";

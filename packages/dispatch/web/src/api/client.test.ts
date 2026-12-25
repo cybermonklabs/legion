@@ -51,17 +51,26 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
 test("a delete-mode check gets a fresh by-ID answer without asking for trees or asks", async () => {
   const text = { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 };
   const stub = scriptedFetch([
-    () => Response.json({ ...text, document_delete: false }),
+    () => Response.json({ ...text, document_delete: false, delete_count: 4 }),
+    () => Response.json({ ...text, document_delete: true, delete_count: 5 }),
     () => Response.json({ ...text, document_delete: true }),
     () => Response.json(text),
   ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
   const { signal } = new AbortController();
 
-  expect(await api.getArtifactDeleteMode("notes-1", signal)).toBe(false);
-  expect(await api.getArtifactDeleteMode("notes-1", signal)).toBe(true);
-  expect(await api.getArtifactDeleteMode("notes-1", signal)).toBeUndefined();
-  expect(stub.requests).toHaveLength(3);
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toEqual({
+    recoverable: false,
+    deleteCount: 4,
+  });
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toEqual({
+    recoverable: true,
+    deleteCount: 5,
+  });
+  for (let missing = 0; missing < 2; ++missing) {
+    expect(await api.getArtifactDeleteMode("notes-1", signal)).toBeUndefined();
+  }
+  expect(stub.requests).toHaveLength(4);
   for (const { path, init } of stub.requests) {
     const headers = new Headers(init?.headers);
     expect(path).toBe("/api/v1/artifacts/notes-1/text");

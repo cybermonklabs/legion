@@ -511,6 +511,11 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
 
+export interface ArtifactDeleteMode {
+  readonly recoverable: boolean;
+  readonly deleteCount: number;
+}
+
 export type CreateArtifactReviewInput = Body<"/api/v1/artifacts/{id}/reviews", "post">;
 
 export type DeclineAskInput = Body<"/api/v1/asks/{id}/decline", "post">;
@@ -2091,13 +2096,25 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
-  async getArtifactDeleteMode(id: string, signal?: AbortSignal): Promise<boolean | undefined> {
+  async getArtifactDeleteMode(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<ArtifactDeleteMode | undefined> {
     const text = await this.get("/api/v1/artifacts/{id}/text", { id }, undefined, {
       cache: "no-store",
       signal,
       trees: false,
     });
-    return typeof text.document_delete === "boolean" ? text.document_delete : undefined;
+    const { document_delete: recoverable, delete_count: deleteCount } = text;
+    if (
+      typeof recoverable !== "boolean" ||
+      typeof deleteCount !== "number" ||
+      !Number.isSafeInteger(deleteCount) ||
+      deleteCount < 0
+    ) {
+      return undefined;
+    }
+    return { recoverable, deleteCount };
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {

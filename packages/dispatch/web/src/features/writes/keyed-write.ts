@@ -289,7 +289,8 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
           throw stoppedErrorFor(first?.method ?? underKey);
         }
-        const gone = error instanceof ApiError && error.status === 404;
+        const gone =
+          error instanceof ApiError && error.status === 404 && error.code?.endsWith("_NOT_FOUND");
         if (gone && unanswered && first?.method === "DELETE") return null;
         if (regained) {
           regained = false;

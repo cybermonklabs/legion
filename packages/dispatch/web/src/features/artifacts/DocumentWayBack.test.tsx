@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
+import { documentDeleteMode } from "../../__tests__/document-delete-mode";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { details } from "../../__tests__/issue-picks";
@@ -27,7 +28,7 @@ beforeAll(async () => {
 
 const readDeleteMode = spyOn(api, "getArtifactDeleteMode");
 beforeEach(() => {
-  readDeleteMode.mockResolvedValue(false);
+  readDeleteMode.mockResolvedValue(documentDeleteMode(false));
 });
 afterEach(() => {
   readDeleteMode.mockReset();
@@ -413,7 +414,7 @@ test("a pointer press of Cancel that puts the focus on the page's main element, 
 
 async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("button", { name: "Delete" }));
-  const dialog = screen.getByRole("dialog", { name: /^Delete / });
+  const dialog = await screen.findByRole("dialog", { name: /^Delete / });
   await user.click(within(dialog).getByRole("button", { name: "Delete" }));
   return dialog;
 }
@@ -433,7 +434,7 @@ test.each([
   "$mode asks first, sends the confirmed delete, and leaves the person on the document's address",
   async ({ enabled, explanation }) => {
     const user = userEvent.setup();
-    readDeleteMode.mockResolvedValue(enabled);
+    readDeleteMode.mockResolvedValue(documentDeleteMode(enabled));
     let stored: Artifact[] = [document()];
     const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
       Promise.resolve(stored)
@@ -621,29 +622,24 @@ test("while the delete is out, the dialog stays open and its Delete is held", as
   }
 });
 
-test("Delete after a stopped delete that landed takes the not-found as done", async () => {
+test("Delete after a stopped delete that landed checks the missing document without resending", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve(stored)
   );
-  const held = heldAnswers();
   let answering = false;
+  readDeleteMode.mockImplementation(() =>
+    answering
+      ? Promise.reject(new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND" }))
+      : Promise.resolve(documentDeleteMode(false))
+  );
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
-    if (!answering) {
-      stored = [];
-      return Promise.reject(
-        new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
-      );
-    }
-    if (stored.length === 0) {
-      return held.answer(() => {
-        throw new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" });
-      });
-    }
     stored = [];
-    return held.answer(() => undefined);
+    return Promise.reject(
+      new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+    );
   });
   const view = renderPage(documentPath);
   view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -653,16 +649,13 @@ test("Delete after a stopped delete that landed takes the not-found as done", as
     await deleteThrough(user);
     await stopTheLateWrite(view.queryClient);
     expect(screen.getByRole("alert")).not.toBeNull();
-    const stoppedKey = deleteArtifact.mock.calls[0]?.[1]?.key;
     const stopped = deleteArtifact.mock.calls.length;
 
     answering = true;
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
-    await held.give();
     await tick(1_000);
 
-    expect(deleteArtifact).toHaveBeenCalledTimes(stopped + 1);
-    expect(deleteArtifact.mock.calls.at(-1)?.[1]?.key).toBe(stoppedKey);
+    expect(deleteArtifact).toHaveBeenCalledTimes(stopped);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull();
   } finally {

@@ -19,6 +19,7 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { DeleteModeRefused } from "../artifacts/document-delete-write";
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
@@ -50,6 +51,9 @@ function checkFailure(refusal: Error): string {
 }
 function refusedLine(write: RowWrite, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
+  if (refusal instanceof DeleteModeRefused && refusal.recoverable !== undefined) {
+    return `${write.label} — ${refusal.message} Open the document and confirm Delete again.`;
+  }
   if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
   return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
 }
@@ -243,6 +247,10 @@ export function PendingWritesIndicator(): ReactNode {
             {named.map((row) => {
               const uploaded = uploadedPercent(row);
               const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
+              const needsDeleteConfirmation =
+                row.status === "refused" &&
+                row.refusal instanceof DeleteModeRefused &&
+                row.refusal.recoverable !== undefined;
               const checking = checkingEdit(row);
               const notHeld =
                 checking !== undefined &&
@@ -267,7 +275,7 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {conflict === undefined && !notHeld && !needsDeleteConfirmation ? (
                         <button
                           className={secondaryButtonCompact}
                           onClick={() => writes.retry(row.id)}

@@ -13,13 +13,13 @@ import { ConfirmDialog } from "../project/ConfirmDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
+import { documentDeleteWrite } from "./document-delete-kind";
 import {
   DELETE_MODE_UNAVAILABLE,
   DeleteModeRefused,
   type DocumentDeleteAttempt,
   type DocumentDeleteDecision,
   deleteConfirmedDocument,
-  documentDeleteWrite,
 } from "./document-delete-write";
 import { TitleForm } from "./TitleForm";
 
@@ -241,10 +241,6 @@ export function RemoveDocument({
   }
 
   function openConfirmation() {
-    if (documentDelete !== undefined) {
-      setPrompt(confirmationFor(documentDelete));
-      return;
-    }
     submitGuard.guard(() => {
       const check = new AbortController();
       modeRead.current = check;
@@ -255,7 +251,9 @@ export function RemoveDocument({
           if (check.signal.aborted) return;
           modeRead.current = undefined;
           submitGuard.release();
-          setPrompt(mode === undefined ? refuse(DELETE_MODE_UNAVAILABLE) : confirmationFor(mode));
+          setPrompt(
+            mode === undefined ? refuse(DELETE_MODE_UNAVAILABLE) : confirmationFor(mode.recoverable)
+          );
         },
         (error: unknown) => {
           if (check.signal.aborted) return;
@@ -273,6 +271,7 @@ export function RemoveDocument({
       if (
         remove.isError &&
         previous?.decision.recoverable === recoverable &&
+        !(remove.error instanceof DeleteModeRefused && remove.error.recoverable !== undefined) &&
         !previous.check.signal.aborted
       ) {
         modeRead.current = previous.check;

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
+import { documentDeleteMode } from "../../__tests__/document-delete-mode";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -330,7 +331,7 @@ test("a project's delete keeps its dialog when the address read returns 410 befo
     token: "sha256:design-notes",
   });
   const projectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getMode = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(true);
+  const getMode = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(documentDeleteMode(true));
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
   const getSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   let liveListReads = 0;
