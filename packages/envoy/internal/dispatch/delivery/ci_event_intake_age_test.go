@@ -203,6 +203,54 @@ func TestCIGapEpisodesCloseOnlyAtQuietChecks(t *testing.T) {
 	}
 }
 
+// A gap whose extent the intake cannot measure, a consumer or a stream re-created under it, is
+// recorded unmeasured, and so is an open row such a finding extends, so no covered loss range clears
+// it (ci_lane_gap_to); a measured prefix and an oldest-uncommitted marker, which a prefix measures
+// once its messages leave, record a measured row.
+// Mutant: a re-creation recorded measured (the merged row reads measured; fails).
+func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := func(gap ciGap) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		gap.count, gap.from, gap.to = 1, base, base.Add(time.Minute)
+		if _, _, _, err := storeCIGaps(ctx, tx, ciGapFinding{gaps: []ciGap{gap}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unmeasured := func(epoch int64) bool {
+		t.Helper()
+		var got bool
+		if err := pool.QueryRow(ctx, `select unmeasured from ci_event_gaps where stream_epoch = $1`, epoch).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	store(ciGap{epoch: 1, firstSeq: 5, lastSeq: 7, reason: ciGapRetentionPrefix})
+	store(ciGap{epoch: 3, firstSeq: 9, lastSeq: 9, reason: ciGapOldestUncommitted})
+	if unmeasured(1) || unmeasured(3) {
+		t.Fatalf("a measured prefix or an oldest-uncommitted marker recorded an unmeasured row")
+	}
+	store(ciGap{epoch: 1, firstSeq: 6, lastSeq: 6, reason: ciGapConsumerRecreated})
+	if !unmeasured(1) {
+		t.Errorf("a re-created consumer that extends the open row left it measured")
+	}
+	store(ciGap{epoch: 2, firstSeq: 3, lastSeq: 3, reason: ciGapStreamRecreated})
+	if !unmeasured(2) {
+		t.Errorf("a re-created stream recorded a measured row")
+	}
+}
+
 func TestOpenMessagesBecomeQuietAfterLostHandbackIsRecorded(t *testing.T) {
 	t.Parallel()
 	var open ciOpenMessages

@@ -3,6 +3,9 @@
 create table ci_lane_receipt_first (generation bigint primary key);
 insert into ci_lane_receipt_first select coalesce(max(generation), 0) from ci_lane_controls;
 
+-- A gap the intake recorded for a consumer or a stream re-created under it: its extent is unknown.
+alter table ci_event_gaps add column unmeasured boolean not null default false;
+
 -- A loss range of the copy stream is covered once its receipt coverage was proved at or after the
 -- range was observed. The listener stores each delivery's receipt before its copy, so a covered
 -- range holds a receipt for every copy it lost.

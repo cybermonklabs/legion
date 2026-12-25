@@ -236,13 +236,15 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // at (ci_lane_receipt_first) and came before the range's earliest copy.
 // A gap that no covered range holds whole keeps the mark: a waiting, unknown or legacy range,
 // coverage proved before the range was observed or with no receipt stream epoch, a range of another
-// stream epoch or that misses part of the gap, an older or a later gap with no range, an activation
-// no newer than the migration or after the range's earliest copy, and a suspended lane.
+// stream epoch or that misses part of the gap, an older or a later gap with no range, a gap of
+// unknown extent (a consumer or stream re-created under it), an activation no newer than the
+// migration or after the range's earliest copy, and a suspended lane.
 // Mutants: the covered range left out of the rule (ci/y stays marked; fails); the observed time not
 // compared (the early coverage clears it; fails); the gap read as covered by a range that holds
 // part of it (fails); the stamp left on every gap (its end stays; fails); the latest gap taken
 // before the covered ones are left out (the older gap's end is lost; fails); the activation not
-// compared with the migration's generation or the range's earliest copy (fails).
+// compared with the migration's generation or the range's earliest copy (fails); a gap of unknown
+// extent read as covered (fails).
 func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -319,6 +321,13 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 		exec(`delete from ci_loss_recovery`)
 	}
 	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
+	exec(`update ci_event_gaps set unmeasured = true`)
+	if !marked("ci/y") || stamped() == nil {
+		t.Errorf("a gap of unknown extent that a covered range holds no longer marks ci/y")
+	}
+	exec(`update ci_event_gaps set unmeasured = false`)
+	exec(`delete from ci_loss_recovery`)
+	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
 	exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
 		stream_epoch, raw_seq, received_at, raw_stream) values (lower($1), 1, $2, 'status', 0, 'ci/x', 0, 'lost-status', $3, 6, $4, $5)`,
 		testRepo, sha, testEpoch, at(150), cievidence.CopiesStream)
@@ -372,6 +381,54 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	laneControl(3, "suspend", at(300))
 	if !marked("ci/y") {
 		t.Errorf("a covered range while the lane is suspended clears the gap")
+	}
+}
+
+// The merge window's view of a head is current only while the lane gap end it was read at still
+// marks the same statuses: a view read before a covered loss range cleared the gap no longer is, so
+// a delayed write of it cannot replace the view read after the clear, which is current.
+// Mutant: only a later gap end checked (the view read before the clear stays current; fails).
+func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	sha := strings.Repeat("8", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, 1))
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
+		values ($1, 5, 7, $2, $3, $3)`, testEpoch, at(100), at(200)); err != nil {
+		t.Fatal(err)
+	}
+	view := func() string {
+		t.Helper()
+		var v string
+		if err := pool.QueryRow(ctx, `select jsonb_build_object('evidence', to_jsonb(e), 'stream_epoch', 0)::text
+			from ci_window_evidence_stamp($1, $2) e`, testRepo, sha).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	current := func(v string) bool {
+		t.Helper()
+		var ok bool
+		if err := pool.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3::jsonb)`, testRepo, sha, v).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	before := view()
+	if !current(before) {
+		t.Fatalf("control: the view read under the gap is not current while the gap stands: %s", before)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
+		receipt_covered_at, receipt_covered_epoch) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5)`, testEpoch, at(100), at(200), at(260), testEpoch+1); err != nil {
+		t.Fatal(err)
+	}
+	after := view()
+	if current(before) {
+		t.Errorf("the view read before the covered range cleared the gap is still current: %s", before)
+	}
+	if !current(after) {
+		t.Errorf("the view read after the covered range cleared the gap is not current: %s", after)
 	}
 }
 
