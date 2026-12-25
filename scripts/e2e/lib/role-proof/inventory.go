@@ -205,18 +205,22 @@ func (a *activity) end() {
 	}
 }
 
-// memoryLimit is the limit of the cgroup the run is in, as cgroup v2's memory.max gives it, so a
-// run's peak resident memory can be read beside the limit of the Job it ran in.
+// memoryLimit is the limit of the cgroup the run is in, as cgroup v2's memory.max or cgroup v1's
+// memory.limit_in_bytes gives it, so a run's peak resident memory can be read beside the limit of
+// the Job it ran in.
 func memoryLimit() string {
-	data, err := os.ReadFile("/sys/fs/cgroup/memory.max")
-	if err != nil {
-		return "unknown"
+	for _, file := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		limit := strings.TrimSpace(string(data))
+		if n, err := strconv.ParseInt(limit, 10, 64); err == nil {
+			return fmt.Sprintf("%dkB", n/1024)
+		}
+		return limit
 	}
-	limit := strings.TrimSpace(string(data))
-	if n, err := strconv.ParseInt(limit, 10, 64); err == nil {
-		return fmt.Sprintf("%dkB", n/1024)
-	}
-	return limit
+	return "unknown"
 }
 
 func peakResident() string {
