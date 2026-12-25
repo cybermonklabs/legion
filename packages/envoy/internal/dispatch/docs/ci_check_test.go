@@ -31,6 +31,9 @@ func TestCICheckPreservesBazelJobNames(t *testing.T) {
 	}{
 		{name: "bazel: lint", valid: true},
 		{name: "bazel://pkg:test#TestCase", valid: true},
+		{name: "bazel:///pkg:test", valid: false},
+		{name: "bazel://pkg/../other:test", valid: false},
+		{name: "bazel://:root_test", valid: true},
 		{name: "bazel://pkg", valid: false},
 	} {
 		check := CheckAttributes{When: CheckWhenBeforeMerge, CICheck: row.name, NegativeControl: "Break the job."}

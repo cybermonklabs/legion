@@ -264,6 +264,6 @@ func buildTargetBatch(s Staging, push int, plan []buildTarget, reports []BuildTa
 	}
 	return &BuildTargetReportBatch{
 		Run: BuildTargetRun(s, push), Commit: s.SHA, Reports: reports,
-		Selection: &BuildTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: reached, NotSelected: []string{}, Members: members},
+		Selection: &BuildTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: slices.Clone(reached), NotSelected: []string{}, Members: members},
 	}
 }

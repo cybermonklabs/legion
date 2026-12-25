@@ -312,15 +312,13 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 				}
 				return false, "", l.failFor(ctx, m, err.Error())
 			}
-			if first && l.s.Tester == TesterBuild && len(checks) > 0 {
-				targets = append(targets, memberGroupTargets{member: m, checks: checks})
-			}
+			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
 		if wait {
 			return false, "", nil
 		}
-		if len(targets) > 0 {
-			ok, err := l.proveGroupTargets(ctx, targets)
+		if l.s.Tester == TesterBuild {
+			ok, err := l.bindGroupTargets(ctx, targets, first)
 			if err != nil || !ok {
 				return false, "", err
 			}

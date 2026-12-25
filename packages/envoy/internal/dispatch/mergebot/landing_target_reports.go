@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -20,6 +21,30 @@ type GroupTargetEvidence interface {
 type memberGroupTargets struct {
 	member Member
 	checks []GroupTargetCheck
+}
+
+func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTargets, first bool) (bool, error) {
+	if first && slices.ContainsFunc(members, func(m memberGroupTargets) bool { return len(m.checks) > 0 }) {
+		ok, err := l.proveGroupTargets(ctx, members)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	checks := make(map[int][]GroupTargetCheck, len(members))
+	for _, m := range members {
+		ordered := append([]GroupTargetCheck{}, m.checks...)
+		slices.SortFunc(ordered, func(a, b GroupTargetCheck) int { return strings.Compare(a.ID, b.ID) })
+		checks[m.member.Number] = ordered
+	}
+	push, _ := stagingPushPosition(l.s.Pushes)
+	same, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
+	if err != nil {
+		return false, err
+	}
+	if !same {
+		return false, l.fail(ctx, "the remaining members' staging checks no longer match the proof recorded before landing")
+	}
+	return true, nil
 }
 
 func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) (bool, error) {

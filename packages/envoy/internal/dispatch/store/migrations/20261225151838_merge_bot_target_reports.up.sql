@@ -10,3 +10,6 @@ create table merge_bot_target_report_chunks (
     check (chunk_index >= 0 and chunk_index < chunk_count),
     primary key (repo, commit_sha, staging, push, digest, chunk_index)
 );
+
+-- The checked members and selectors let a resumed landing verify the same obligations.
+alter table merge_bot_stagings add column landing_target_checks jsonb;

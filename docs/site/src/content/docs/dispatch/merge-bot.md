@@ -253,11 +253,14 @@ with the check, the read that decided it (`at head`) and the `cause` that read c
 
 For a check that the build-service staging run must prove, set
 `ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in
-`ci_check="bazel://package:target#TestCase"`. The check still needs a `negative_control`.
+`ci_check="bazel://package:target#TestCase"`. Use the case name from the target report,
+including its class prefix when present. The check still needs a `negative_control`.
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before its first merge, it reads each applicable check whose target the accepted staging run selected.
 A reached failure or missing result holds the member at its tested head.
+If landing resumes after a merge, it stops when a remaining member's staging checks differ
+from the checks recorded before the first merge.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names

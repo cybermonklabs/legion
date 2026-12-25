@@ -16,6 +16,28 @@ import (
 
 var _ mergebot.LandStore = (*Store)(nil)
 
+func (s *Store) BindLandingTargetChecks(ctx context.Context, staging mergebot.Staging, push int, checks map[int][]mergebot.GroupTargetCheck, first bool) (bool, error) {
+	const scope = `
+		where repo=$1 and id=$2 and ended_at is null and tester='build' and landing_failure='' and discarded_at is null
+		  and $3::integer = (select max(n) from merge_bot_staging_pushes where repo=$1 and staging=$2)
+		  and exists (select 1 from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=$3 and sent_at is not null)`
+	if first {
+		tag, err := s.pool.Exec(ctx, `update merge_bot_stagings
+			set landing_target_checks=jsonb_build_object('push',$3::integer,'members',$4::jsonb)`+scope, staging.Repo, staging.ID, push, checks)
+		return tag.RowsAffected() == 1, err
+	}
+	var same bool
+	err := s.pool.QueryRow(ctx, `select coalesce((landing_target_checks->>'push')::integer=$3, false)
+		and not exists (
+			select 1 from jsonb_each($4::jsonb) c
+			where landing_target_checks->'members'->c.key is distinct from c.value
+		) from merge_bot_stagings`+scope, staging.Repo, staging.ID, push, checks).Scan(&same)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return same, err
+}
+
 func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main string) (int64, error) {
 	if repo == "" || staging == uuid.Nil || len(unit) == 0 || main == "" {
 		return 0, errors.New("invalid merge intent")

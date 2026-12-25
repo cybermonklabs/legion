@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"strings"
 	"time"
@@ -38,8 +39,9 @@ func StagingTargetSelector(value string) (label, test string, ok bool) {
 		return "", "", false
 	}
 	local, test, hasCase := strings.Cut(selector, "#")
-	_, target, named := strings.Cut(local, ":")
-	if !named || target == "" || strings.Contains(target, ":") || strings.ContainsAny(local, " \t\r\n") {
+	pkg, target, named := strings.Cut(local, ":")
+	if !named || target == "." || !fs.ValidPath(target) || strings.Contains(target, ":") ||
+		pkg != "" && (pkg == "." || !fs.ValidPath(pkg)) || strings.ContainsAny(local, " \t\r\n\\") {
 		return "", "", false
 	}
 	if hasCase && (test == "" || strings.TrimSpace(test) != test || strings.ContainsAny(test, "#\r\n")) {
