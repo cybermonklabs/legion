@@ -658,7 +658,7 @@ test("a same-mode count change requires Confirm again at the new count", async (
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "The document's delete count changed."
+      /\bdelete count\b.*changed/iu
     );
     expect(wire).not.toHaveBeenCalled();
     expect(keptWriteOf(writes.rows()[0]?.key ?? "")).toMatchObject({

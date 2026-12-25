@@ -31,8 +31,10 @@ import {
   type DeleteIntent,
   DOCUMENT_DELETE,
   type DurableDeleteRecord,
+  deleteAbortsReadOnRevoke,
   deleteActive,
-  deleteMayHaveSent,
+  deleteCanVerifyOnRestore,
+  deleteIsPrunableCancel,
   deleteWasSent,
   isDocumentDeleteRequest,
   newDeleteRecord,
@@ -1336,8 +1338,7 @@ export class Writes {
       return false;
     }
     managed.slot = saved;
-    if (event.type === "revoke" && !(next.phase === "S" && next.revoked === "cancel"))
-      entry.stop.abort();
+    if (event.type === "revoke" && deleteAbortsReadOnRevoke(next)) entry.stop.abort();
     if (deleteActive(next) || (managed.awaitingReply && event.type === "revoke")) {
       this.#show(entry, this.#deleteProjection(entry, managed));
       return true;
@@ -1354,8 +1355,7 @@ export class Writes {
       this.#landed(entry, undefined);
     } else {
       this.#endDelete(entry, managed);
-      if (next.phase === "A" && !next.priorPossible && this.#kept.removeManaged(saved))
-        this.#remove(entry);
+      if (deleteIsPrunableCancel(next) && this.#kept.removeManaged(saved)) this.#remove(entry);
       const { outcome } = next;
       if (
         outcome?.kind === "api" &&
@@ -1452,7 +1452,7 @@ export class Writes {
           ? slot
           : this.#kept.replaceManaged(slot, next);
     const record = saved?.record ?? next ?? original;
-    if (record.phase === "C" || (record.phase === "A" && !record.priorPossible)) {
+    if (record.phase === "C" || deleteIsPrunableCancel(record)) {
       if (record.phase === "C") this.#replaceDeleteNotice(record);
       if (saved !== undefined) this.#kept.removeManaged(saved);
       return;
@@ -1466,12 +1466,9 @@ export class Writes {
       entry,
       this.#deleteProjection(entry, managed, saved === undefined ? DELETE_NOT_KEPT : undefined)
     );
-    if (original.phase === "U" && original.approval !== null) return;
     if (
       saved === undefined ||
-      record.phase !== "U" ||
-      record.revoked !== undefined ||
-      !deleteMayHaveSent(record) ||
+      !deleteCanVerifyOnRestore(original, record) ||
       !resumesOnItsOwn(record.pressedAt, now) ||
       !this.#starts(entry)
     )

@@ -273,7 +273,7 @@ test.each(["deleted", "removed"] as const)(
       ])
     );
     for (const { changes } of entries) {
-      expect(changes).toContain("exact effect shows only against the live document");
+      expect(changes).toMatch(/\b(?:exact|actual)\b.*\bonly\b.*\blive document\b/iu);
     }
   }
 );

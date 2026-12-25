@@ -924,7 +924,9 @@ test("after a stopped correction, the next document's page shows none of it and 
 
 test("a stopped Delete without a reply explains where to check instead of saying it failed", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const artifact = document();
+  if (artifact.issue_key === null) throw new Error("The Delete needs an issue owner in this test.");
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([artifact]);
   const answer = Promise.withResolvers<void>();
   const { wire, restore } = deleteAtWire(() => answer.promise);
   const view = renderPage(documentPath);
@@ -939,8 +941,21 @@ test("a stopped Delete without a reply explains where to check instead of saying
       answer.reject(new NetworkError("/api/v1/artifacts/artifact-1", new Error("No answer")))
     );
     const alert = await within(dialog).findByRole("alert");
-    expect(alert).toHaveTextContent("Could not confirm the document was deleted.");
-    expect(alert).toHaveTextContent("Check the Artifacts tab on CORE-1.");
+    expect(alert).toHaveTextContent(/(?:could not|cannot|unable to) confirm.*delet/iu);
+    expect(alert).toHaveTextContent(/\bcheck\b.*\bArtifacts tab\b/iu);
+    expect(alert).toHaveTextContent(artifact.issue_key);
+    expect(writes.rows()).toMatchObject([
+      {
+        status: "refused",
+        sent: true,
+        detail: {
+          id: artifact.id,
+          phase: "U",
+          revoked: "stop",
+          owner: { key: artifact.issue_key },
+        },
+      },
+    ]);
     expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();

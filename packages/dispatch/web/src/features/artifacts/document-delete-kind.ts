@@ -159,6 +159,29 @@ export function deleteHoldsUnload(record: DurableDeleteRecord): boolean {
   return deleteActive(record) || stoppedWithReply(record);
 }
 
+export function deleteIsPrunableCancel(record: DurableDeleteRecord): boolean {
+  return record.phase === "A" && !record.priorPossible;
+}
+
+export function deleteAbortsReadOnRevoke(record: DurableDeleteRecord): boolean {
+  return record.phase !== "S" || record.revoked !== "cancel";
+}
+
+function acceptsRestoredProof(record: DurableDeleteRecord): boolean {
+  return record.phase === "U" && record.revoked === undefined;
+}
+
+export function deleteCanVerifyOnRestore(
+  original: DurableDeleteRecord,
+  restored: DurableDeleteRecord
+): boolean {
+  return (
+    (original.phase !== "U" || original.approval === null) &&
+    acceptsRestoredProof(restored) &&
+    deleteMayHaveSent(restored)
+  );
+}
+
 export function projectDelete(
   record: DurableDeleteRecord,
   activity: {
@@ -304,7 +327,7 @@ export function transitionDelete(
       if (!deleteMayHaveSent(record)) return undefined;
       if (
         event.wire === undefined
-          ? phase !== "U" || revoked !== undefined
+          ? !acceptsRestoredProof(record)
           : phase !== "S" || record.wireRevision !== event.wire
       )
         return undefined;
