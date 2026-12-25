@@ -12,6 +12,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
+  GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
+  GitHub reports merge conflicts and does not start this job until they are resolved.
   Bazel-diff selects the affected targets.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
