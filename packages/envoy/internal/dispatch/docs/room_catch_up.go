@@ -479,10 +479,7 @@ func (c *roomCatchUps) wakeIn() time.Duration {
 			earliest = at
 		}
 	}
-	if earliest.IsZero() {
-		return 0
-	}
-	return max(earliest.Sub(now), time.Nanosecond)
+	return roomSyncDelay(now, earliest)
 }
 
 func (c *roomCatchUps) dueRooms() []string {

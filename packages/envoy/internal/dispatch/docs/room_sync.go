@@ -66,9 +66,10 @@ func roomSyncMemberIDs(names []string) []string {
 type roomSyncHandler struct {
 	channels  []roomSyncChannel
 	connected func(ctx context.Context)
-	nextWake  func() time.Duration
-	woke      func(ctx context.Context)
-	attach    func(lane *roomSyncLane)
+	// nextWake returns zero with no pending wake and a negative duration once it is due.
+	nextWake func() time.Duration
+	woke     func(ctx context.Context)
+	attach   func(lane *roomSyncLane)
 }
 
 type roomSyncChannel struct {
@@ -169,26 +170,26 @@ func (r *removedRoomCloser) close(ctx context.Context, room string, doc *crdt.Do
 	r.pending[room] = removedRoomRetry{doc: weak.Make(doc), delay: delay, due: time.Now().Add(delay)}
 }
 
-func (r *removedRoomCloser) wakeIn() time.Duration {
-	var earliest time.Time
-	for _, pending := range r.pending {
-		if earliest.IsZero() || pending.due.Before(earliest) {
-			earliest = pending.due
+func (r *removedRoomCloser) earliestRetry() (string, removedRoomRetry) {
+	var room string
+	var earliest removedRoomRetry
+	for id, pending := range r.pending {
+		if earliest.due.IsZero() || pending.due.Before(earliest.due) {
+			room, earliest = id, pending
 		}
 	}
-	if earliest.IsZero() {
-		return 0
-	}
-	return max(time.Until(earliest), time.Nanosecond)
+	return room, earliest
+}
+
+func (r *removedRoomCloser) wakeIn() time.Duration {
+	_, pending := r.earliestRetry()
+	return roomSyncDelay(time.Now(), pending.due)
 }
 
 func (r *removedRoomCloser) woke(ctx context.Context) {
-	now := time.Now()
-	for room, pending := range r.pending {
-		if !pending.due.After(now) {
-			r.close(ctx, room, pending.doc.Value(), pending.delay)
-			return
-		}
+	room, pending := r.earliestRetry()
+	if !pending.due.IsZero() && !pending.due.After(time.Now()) {
+		r.close(ctx, room, pending.doc.Value(), pending.delay)
 	}
 }
 
@@ -265,25 +266,45 @@ func (l *roomSyncLane) pop() func(context.Context) {
 	return work
 }
 
+func roomSyncDelay(now, deadline time.Time) time.Duration {
+	if deadline.IsZero() {
+		return 0
+	}
+	if wait := deadline.Sub(now); wait > 0 {
+		return wait
+	}
+	return -time.Nanosecond
+}
+
 func (l *roomSyncLane) run(ctx context.Context) {
 	for ctx.Err() == nil {
+		var wait time.Duration
+		if l.handler.nextWake != nil && l.handler.woke != nil {
+			wait = l.handler.nextWake()
+			if wait < 0 {
+				l.handler.woke(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+			}
+		}
 		if work := l.pop(); work != nil {
 			work(ctx)
 			continue
 		}
+		if wait < 0 {
+			continue
+		}
 		var timer *time.Timer
 		var wake <-chan time.Time
-		if l.handler.nextWake != nil && l.handler.woke != nil {
-			if wait := l.handler.nextWake(); wait > 0 {
-				timer = time.NewTimer(wait)
-				wake = timer.C
-			}
+		if wait > 0 {
+			timer = time.NewTimer(wait)
+			wake = timer.C
 		}
 		select {
 		case <-ctx.Done():
 		case <-l.ready:
 		case <-wake:
-			l.handler.woke(ctx)
 		}
 		if timer != nil {
 			timer.Stop()
