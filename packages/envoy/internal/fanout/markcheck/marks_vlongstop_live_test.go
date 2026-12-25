@@ -1332,15 +1332,21 @@ func setupHeldD(t *testing.T, r *Rig, turns *longStopTurns) (*fanouttest.HeadCon
 	const sessionD = "ses_longstop_d"
 	dCtx := r.Context(sessionD, 1, 1)
 	registerContexts(t, r, dCtx)
+	heldSeq, heldAt := holdDSource(t, r, turns, dCtx)
+	return dCtx, heldSeq, heldAt
+}
+
+func holdDSource(t *testing.T, r *Rig, turns *longStopTurns, dCtx *fanouttest.HeadContext) (uint64, time.Time) {
+	t.Helper()
 	var heldSeq uint64
 	turns.call(t, func(ctx context.Context, p *scan.Partition) {
 		var err error
-		heldSeq, err = r.Senders.Daemon(ctx, sessionD, []byte(`{"test":"D held source"}`))
+		heldSeq, err = r.Senders.Daemon(ctx, dCtx.SID, []byte(`{"test":"D held source"}`))
 		if err != nil {
 			t.Errorf("publish D's held source: %v", err)
 			return
 		}
-		p.HoldSession(sessionD, protocol.HoldUnavailable, dCtx.Ctx, protocol.Position{StreamID: p.Identity(), Seq: heldSeq}, time.Now())
+		p.HoldSession(dCtx.SID, protocol.HoldUnavailable, dCtx.Ctx, protocol.Position{StreamID: p.Identity(), Seq: heldSeq}, time.Now())
 	})
 	heldAt := sourceStoredAt(t, r, heldSeq)
 	afterSeq, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_after_d", []byte(`{"test":"after D held source"}`))
@@ -1348,7 +1354,7 @@ func setupHeldD(t *testing.T, r *Rig, turns *longStopTurns) (*fanouttest.HeadCon
 		t.Fatalf("publish a source after D's held source: %v", err)
 	}
 	r.AwaitCheckpointPast(t, 0, afterSeq)
-	return dCtx, heldSeq, heldAt
+	return heldSeq, heldAt
 }
 
 func TestMarksVLongStop10(t *testing.T) {
@@ -1566,38 +1572,138 @@ func TestMarksVLongStop10NewIdentity(t *testing.T) {
 	_, p := r.MarkApplied(t, heldSession, 1, 1)
 	r.AwaitCheckpointPast(t, 0, p)
 
-	snap, err := testnats.SnapshotStream(testnats.Context(t), r.Ops.Conn(bus.Stream), bus.Stream)
-	if err != nil {
-		t.Fatalf("snapshot %s before D's source: %v", bus.Stream, err)
-	}
-	dCtx, heldSeq, _ := setupHeldD(t, r, turns1)
-
 	h.scraper.Watch(t, nil)
 	h.f.Stop(t)
-	record := h.undecodable(t)
-	plantLowestHeld(t, r, heldSeq)
 
 	holder := h.holder()
 	var faults fanouttest.StoredTimeFaults
 	answer := fanouttest.FailStoredTimeReads(t, &faults, holder)
+	var refuseInfo atomic.Bool
+	refuseInfo.Store(true)
+	var storedReads atomic.Int32
+	failStoredTime := faults.Hook(holder)
 	turns2 := newLongStopTurns()
 	opts2 := r.FanoutOptions(holder)
 	opts2.AuthorityPassEvery = 10 * time.Minute
 	opts2.FenceRefreshEvery = 10 * time.Minute
 	opts2.HoldHooks.Turn = turns2.turn
-	opts2.LagReadHooks.BeforeStoredTime = faults.Hook(holder)
+	opts2.LagReadHooks.BeforeOwedInfo = func(context.Context, uint32) (*bus.StreamStatus, error) {
+		if refuseInfo.Load() {
+			return nil, errors.New("the test refuses owed info while the partition may owe nothing")
+		}
+		return nil, nil
+	}
+	opts2.LagReadHooks.BeforeStoredTime = func(ctx context.Context, partition uint32, seq uint64) error {
+		storedReads.Add(1)
+		return failStoredTime(ctx, partition, seq)
+	}
 	h.f = h.start(t, opts2)
+	r.AwaitMarksOn(t, h.f)
+	testwait.Until(t, "the activation's hold to end with no frontier carried", func() (listenerwire.FanoutCheckpoint, bool) {
+		cp, ok := checkpointRecord(t, r, 0)
+		return cp, ok && cp.EndsFrontierAt.IsZero()
+	})
+	var ownerBefore *scan.Partition
+	turns2.call(t, func(_ context.Context, p *scan.Partition) {
+		ownerBefore = p
+	})
+	if read, ok := ownerBefore.LastOwedRead(); ok || read.Answered != scan.OwedUnknown {
+		t.Fatalf("before D's source, the observer has an answered owed read %+v (answered %t)", read, ok)
+	}
+
+	dCtx := r.Context("ses_longstop_d", 1, 1)
+	registerContexts(t, r, dCtx)
+	oldIdentity := r.StreamIdentity(t, bus.Stream)
+	ownerKey := fanouttest.OwnerKey(t, r.Ops, 0)
+	fence, err := r.Ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.CopyFenceSubject(0))
+	if err != nil {
+		t.Fatalf("read the observer's copy fence before the snapshot: %v", err)
+	}
+	fenceExpires := fence.Time.Add(r.Settings.NotificationsAge)
+	requireObserver := func(what string) {
+		t.Helper()
+		if owner := h.f.Owner(0); owner != ownerBefore {
+			t.Fatalf("%s: partition 0 re-activated, replacing the observing owner", what)
+		}
+		key := fanouttest.OwnerKey(t, r.Ops, 0)
+		if key.Term != ownerKey.Term || key.Holder != holder || key.CopyFenceSeq != fence.Sequence {
+			t.Fatalf("%s: owner key is %+v, want holder %s at term %d with copy fence %d", what, key, holder, ownerKey.Term, fence.Sequence)
+		}
+		current, err := r.Ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.CopyFenceSubject(0))
+		if err != nil {
+			t.Fatalf("%s: read the observer's actual copy fence: %v", what, err)
+		}
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](current.Data)
+		if err != nil || current.Sequence != fence.Sequence || value.Term != ownerKey.Term || value.Holder != holder {
+			t.Fatalf("%s: copy fence is %+v (%v) at %d, want %s at term %d and sequence %d", what, value, err, current.Sequence, holder, ownerKey.Term, fence.Sequence)
+		}
+		if !time.Now().Before(fenceExpires) {
+			t.Fatalf("%s: the snapshotted copy fence expired at %s", what, fenceExpires.Format(time.RFC3339Nano))
+		}
+	}
+	requireObserver("before the snapshot")
+	snap, err := testnats.SnapshotStream(testnats.Context(t), r.Ops.Conn(bus.Stream), bus.Stream)
+	if err != nil {
+		t.Fatalf("snapshot %s after the observer acquired and before D's source: %v", bus.Stream, err)
+	}
+	heldSeq, heldAt := holdDSource(t, r, turns2, dCtx)
+	requireHeldPair := func(what string, withoutFrontier bool) {
+		t.Helper()
+		cp, ok := checkpointRecord(t, r, 0)
+		if !ok || cp.SourceSeq <= heldSeq || cp.LowestHeldStreamID != oldIdentity || cp.LowestHeldSeq == nil || *cp.LowestHeldSeq != heldSeq {
+			t.Fatalf("%s: committed checkpoint is %+v (found %t), want D's held source %s/%d below its committed source", what, cp, ok, oldIdentity, heldSeq)
+		}
+		if withoutFrontier && !cp.EndsFrontierAt.IsZero() {
+			t.Fatalf("%s: checkpoint carries frontier %s before A's hold", what, cp.EndsFrontierAt)
+		}
+	}
+	requireHeldPair("after D's source and a later source committed", true)
+	refuseInfo.Store(false)
+	record := h.undecodable(t)
+	r.Mark(t, heldSession, 1, 1)
 	h.awaitMarkheld(t, true)
 	frontier := awaitFrontier(t, r, "A's hold with no answered read to set EarliestFrontierAt", 0)
 	if !frontier.Equal(marks.EarliestFrontierAt) {
 		t.Fatalf("while reads fail, frontier is %s, want EarliestFrontierAt", frontier)
 	}
-	var ownerBefore *scan.Partition
+	requireHeldPair("when A's hold began", false)
+	testwait.Until(t, "a real owed-info read to reach the refused stored-time read while A and D are held", func() (int32, bool) {
+		attempts := storedReads.Load()
+		return attempts, attempts > 0
+	})
+	if read, ok := ownerBefore.LastOwedRead(); ok || read.Answered != scan.OwedUnknown || storedReads.Load() == 0 {
+		t.Fatalf("when A's hold began, the observer's owed read is %+v (answered %t) after %d stored-time attempts, want a real failed stored-time read and no answered read", read, ok, storedReads.Load())
+	}
+	refuseInfo.Store(true)
 	turns2.call(t, func(_ context.Context, p *scan.Partition) {
-		ownerBefore = p
 		p.EndHoldCause(dCtx.SID, protocol.HoldUnavailable, dCtx.Ctx)
 	})
+	afterRelease, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_10_5_after", []byte(`{"test":"after D released"}`))
+	if err != nil {
+		t.Fatalf("publish a source after D's release: %v", err)
+	}
+	r.AwaitCheckpointPast(t, 0, afterRelease)
+	testwait.Span(t, time.Until(heldAt.Add(l.threshold+2*judgeStep)), "D's source to be older than T before the restore and reads answer")
+	whileFailing := time.Now()
+	if since := whileFailing.Sub(heldAt); since >= l.keep {
+		t.Fatalf("the restore begins %s after D's source, not before K (%s)", since, l.keep)
+	}
+	l.requireFiring(t, "while reads fail before the restore", h.scraper.Samples(), map[time.Time]bool{whileFailing: true})
+	requireObserver("before the writer hold")
+	renewed := fanouttest.AwaitRenewal(t, r.Ops, 0)
+	fanouttest.RequireRenewal(t, r.Ops, 0, holder, ownerKey.Term)
+	reconnects := h.f.conn.Stats().Reconnects
+	h.f.Proxy.Cut()
+	h.f.Proxy.RefuseConnects()
+	defer h.f.Proxy.Restore()
+	testwait.Until(t, "the observer's storage connection to drop for the restore", func() (natsgo.Status, bool) {
+		status := h.f.conn.Status()
+		return status, status != natsgo.CONNECTED
+	})
 	link := restoreNotificationsAt(t, r, snap)
+	if link.From != oldIdentity || link.To == oldIdentity || r.StreamIdentity(t, bus.Stream) != link.To {
+		t.Fatalf("the real restore produced recovery link %+v, want %s replaced by a new stream identity", link, oldIdentity)
+	}
 	const replacement = `{"test":"replacement source at kept sequence"}`
 	for seq := uint64(0); seq < heldSeq; {
 		seq, err = r.Senders.Daemon(testnats.Context(t), "ses_longstop_10_5_new", []byte(replacement))
@@ -1609,7 +1715,26 @@ func TestMarksVLongStop10NewIdentity(t *testing.T) {
 	if err != nil || string(reused.Data) != replacement {
 		t.Fatalf("restored sequence %d holds %q (%v), want the replacement source %q", heldSeq, reused.Data, err, replacement)
 	}
+	requireObserver("after the restore and replacement publications under the writer hold")
+	fanouttest.RequireRenewal(t, r.Ops, 0, holder, ownerKey.Term)
+	if until := renewed.Add(topology.FanoutLivenessFixedSettings().Bucket.TTL); !time.Now().Before(until) {
+		t.Fatalf("the restore and replacement publications exceeded the observer's liveness renewal expiry %s", until.Format(time.RFC3339Nano))
+	}
+	if h.f.conn.IsConnected() || h.f.conn.Stats().Reconnects != reconnects {
+		t.Fatalf("the observer reconnected during the sustained writer hold: status %s, reconnects %d, want no connection and %d", h.f.conn.Status(), h.f.conn.Stats().Reconnects, reconnects)
+	}
+	h.f.Proxy.Restore()
+	testwait.Until(t, "the observer's storage connection to reconnect after the restore", func() (uint64, bool) {
+		return h.f.conn.Stats().Reconnects, h.f.conn.IsConnected() && h.f.conn.Stats().Reconnects > reconnects
+	})
+	fanouttest.AwaitRenewal(t, r.Ops, 0)
+	fanouttest.RequireRenewal(t, r.Ops, 0, holder, ownerKey.Term)
+	requireObserver("after the writer hold")
+	if since := time.Since(heldAt); since >= l.keep {
+		t.Fatalf("reads answer %s after D's source, not before K (%s)", since, l.keep)
+	}
 	answer()
+	refuseInfo.Store(false)
 	testwait.Until(t, "an owed read to answer under ENVOY_NOTIFICATIONS' new identity", func() (scan.OwedRead, bool) {
 		owner := h.f.Owner(0)
 		if owner == nil {
@@ -1618,16 +1743,21 @@ func TestMarksVLongStop10NewIdentity(t *testing.T) {
 		if owner != ownerBefore {
 			t.Fatalf("partition 0 re-activated across the restore, dropping the kept move before the read answered")
 		}
+		if since := time.Since(heldAt); since >= l.keep {
+			t.Fatalf("no owed read answered under the new identity before D's source reached K (%s); age %s", l.keep, since)
+		}
 		read, ok := owner.LastOwedRead()
-		return read, ok && (read.StreamID == link.To || read.NothingOwedStreamID == link.To)
+		return read, ok && (read.Answered == scan.OwedSource && read.StreamID == link.To || read.Answered == scan.OwedNothing && read.NothingOwedStreamID == link.To)
 	})
 	testwait.Span(t, 5*time.Second, "the frontier to stay at EarliestFrontierAt after the new identity's read")
 	ended := time.Now()
+	requireObserver("after the new identity's read")
 	if cp, ok := checkpointRecord(t, r, 0); !ok || !cp.EndsFrontierAt.Equal(marks.EarliestFrontierAt) {
 		t.Fatalf("after ENVOY_NOTIFICATIONS changed identity, checkpoint is %+v (found %t), want EarliestFrontierAt kept", cp, ok)
 	}
 	samples := h.scraper.Samples()
 	l.requireFiring(t, "while the frontier stays at EarliestFrontierAt under the new identity", samples, map[time.Time]bool{
+		whileFailing:               true,
 		ended.Add(-LagScrapeEvery): true,
 	})
 	requireLagLabels(t, samples, 1)
