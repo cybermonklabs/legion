@@ -550,7 +550,7 @@ tools:
     primary_digest_of: the release tarball gh_2.98.0_linux_amd64.tar.gz, whole
     primary_member: gh_2.98.0_linux_amd64/bin/gh
     second_source: ghcr-mirror
-    max_time: 60
+    max_time: 61
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
     mirror_member: gh_2.98.0_linux_amd64/bin/gh
 
