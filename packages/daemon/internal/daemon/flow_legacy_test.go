@@ -93,6 +93,8 @@ func TestFlowLegacyMergeIsUnknown(t *testing.T) {
 	r.now = first.Add(10 * time.Hour)
 	r.fact("second-boot", intake.DaemonBooted{Boot: 2})
 	r.wantLegacyRepositories(first, want...)
+	r.now = first.Add(24*time.Hour - time.Second)
+	r.wantLegacyRepositories(first, want...)
 	r.now = first.Add(24 * time.Hour)
 	r.wantLegacyRepositories(first)
 
