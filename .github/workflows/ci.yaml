@@ -207,9 +207,15 @@ jobs:
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
         run: |
-          source .github/scripts/ci-build-and-test.sh
-          ci_bazel_prepare 1190
-          bazel() { ci_bazel_run "$@"; }
+          set -euo pipefail
+          if [[ -f .github/scripts/ci-build-and-test.sh ]]; then
+            source .github/scripts/ci-build-and-test.sh
+            ci_bazel_prepare 1190
+            bazel() { ci_bazel_run "$@"; }
+          else
+            mkdir -p "$BEP_DIR"
+            .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          fi
           # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
@@ -385,7 +391,12 @@ jobs:
         timeout-minutes: 2
         env:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
-        run: bash .github/scripts/ci-build-and-test.sh record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+        run: |
+          if [[ -f .github/scripts/ci-build-and-test.sh ]]; then
+            bash .github/scripts/ci-build-and-test.sh record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+          elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
+            mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
+          fi
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
