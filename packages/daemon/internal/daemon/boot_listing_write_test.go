@@ -188,13 +188,15 @@ func applyGivenUpBootSnapshots(t *testing.T, w *workflowRuntime, revisions map[s
 }
 
 func historyAtConfirmedListing(t *testing.T, identity writeIdentity, writeID, status string, revision int64,
-	history []json.RawMessage, initial *record.Issue) []json.RawMessage {
+	history []json.RawMessage, initial *record.Issue, want *intake.StatusChange) []json.RawMessage {
 	t.Helper()
 	t.Run("later mutation pending", func(t *testing.T) {
 		ctx := t.Context()
-		want, err := intake.StatusChangeOf(history[0])
-		if err != nil || want.Seq != revision {
-			t.Fatalf("first event of %s = %+v (%v), want the listing's revision %d", writeChild, want, err, revision)
+		var first struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(history[0], &first); err != nil || first.Seq != revision {
+			t.Fatalf("first event of %s has revision %d (%v), want the listing's revision %d", writeChild, first.Seq, err, revision)
 		}
 		later, err := intake.StatusChangeOf(history[1])
 		if err != nil || !later.Changed || later.Seq <= revision {
@@ -209,7 +211,7 @@ func historyAtConfirmedListing(t *testing.T, identity writeIdentity, writeID, st
 			t.Fatalf("%s has no record before reading the listing's history", writeChild)
 		}
 		got, err := pending.listedWrite(ctx, *recorded, intake.ListedIssue(client.listed[1]), false)
-		if err != nil || want.Changed && (got == nil || *got != want) || !want.Changed && got != nil {
+		if err != nil || want == nil && got != nil || want != nil && (got == nil || *got != *want) {
 			t.Fatalf("write selected at revision %d with a later status change present = %+v (%v), want the listed revision's attribution %+v",
 				revision, got, err, want)
 		}
@@ -344,6 +346,10 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
+	markedListing := &intake.StatusChange{
+		Seq: 2, Changed: true, Actor: dispatch.Actor{Kind: "session", ID: "legion-daemon:CAPTURE"},
+		DaemonActor: true, WriteID: write,
+	}
 	kept := func(seq int64) func(*testing.T, *record.Issue) {
 		return func(t *testing.T, got *record.Issue) {
 			t.Helper()
@@ -404,15 +410,16 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		reasserted int64
 		parked     bool
 		laterWrite bool
+		wantWrite  *intake.StatusChange
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a person's later todo is the newest status change", identity: openIdentity, status: "todo", seq: 4,
 			log:   []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")},
 			reads: 1, matched: 0, child: guarded(4), reasserted: 4},
-		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2, laterWrite: true,
+		{name: "a person's backlog after the listing", identity: openIdentity, status: "todo", seq: 2, laterWrite: true, wantWrite: markedListing,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "person", "backlog", "")}, reads: 1, matched: 2, child: kept(2)},
-		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2, laterWrite: true,
+		{name: "the promotion's in_progress after the listing", identity: openIdentity, status: "todo", seq: 2, laterWrite: true, wantWrite: markedListing,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", "")}, reads: 1, matched: 2, child: kept(2)},
 		{name: "the status source is read without an identity", identity: noIdentity, status: "todo", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
@@ -440,7 +447,7 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			history := tc.log
 			if tc.laterWrite {
-				history = historyAtConfirmedListing(t, tc.identity, write, tc.status, tc.seq, tc.log, nil)
+				history = historyAtConfirmedListing(t, tc.identity, write, tc.status, tc.seq, tc.log, nil, tc.wantWrite)
 			}
 			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, history, tc.readErr)
 			if tc.parked {
@@ -537,14 +544,17 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 		after      int64
 		child      func(*testing.T, *record.Issue)
 		laterWrite bool
+		wantWrite  *intake.StatusChange
 	}{
 		{name: "the daemon's own testing is the newest status change", status: "testing", seq: 2,
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", "")}, reads: 1, child: kept(2, "testing")},
 		{name: "a person's in_progress after the daemon's testing is the newest", status: "in_progress", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: applied(3, "in_progress")},
 		{name: "a person's in_progress after the listing", status: "testing", seq: 2, laterWrite: true,
+			wantWrite: &intake.StatusChange{Seq: 2, Changed: true, Actor: dispatch.Actor{Kind: "session", ID: "legion-daemon:CAPTURE"}, DaemonActor: true},
 			log: []json.RawMessage{writeEvent(2, "daemon", "testing", ""), writeEvent(3, "person", "in_progress", "")}, reads: 1, child: kept(2, "testing")},
 		{name: "the daemon's testing after a person's listed in_progress", status: "in_progress", seq: 2, laterWrite: true,
+			wantWrite: &intake.StatusChange{Seq: 2, Changed: true, Actor: dispatch.Actor{Kind: "user", ID: "a-person"}},
 			log: []json.RawMessage{writeEvent(2, "person", "in_progress", ""), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "in_progress")},
 		{name: "the daemon's testing after a listed comment", status: "testing", seq: 2, laterWrite: true,
 			log: []json.RawMessage{commentEvent(2), writeEvent(3, "daemon", "testing", "")}, reads: 1, child: applied(2, "testing")},
@@ -581,7 +591,7 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 			}
 			history := tc.log
 			if tc.laterWrite {
-				history = historyAtConfirmedListing(t, noIdentity, write, tc.status, tc.seq, tc.log, &closed)
+				history = historyAtConfirmedListing(t, noIdentity, write, tc.status, tc.seq, tc.log, &closed, tc.wantWrite)
 			}
 			w, client, logs := writeBoard(t, noIdentity, write, tc.status, tc.seq, history, nil)
 			putOutboxIssue(t, w.pool, w.records, closed)

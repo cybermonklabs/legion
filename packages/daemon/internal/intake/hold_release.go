@@ -174,8 +174,6 @@ func (c *Consumers) confirmNonWorkflowParent(ctx context.Context, floor int64, k
 	if err != nil || pending {
 		return false, err
 	}
-	// Reading the parent before the root's grant and confirming it afterward
-	// ensures the checked parent revision was still current at the root's grant.
 	return confirm(ctx, key, seq)
 }
 
