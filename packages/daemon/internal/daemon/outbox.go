@@ -1853,7 +1853,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 	err := r.postMessage(ctx, row, payload.Posted(row.ID))
 	var refusal *dispatch.Error
 	if dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
-		// An ordinary comment gets another marker read after a key conflict.
 		return errors.New(err.Error())
 	}
 	return err

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -69,7 +70,8 @@ func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotic
 			if row.notice {
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", row.post, now))
 			} else {
-				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.Notice{
+				registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.ControllerNotice{
 					Kind: "held", Role: claim.RoleArchitect, Phase: phase.Implementing, Reason: "A report nobody can take."}, now))
 			}
 			id := noticeRowID(t, pool)
@@ -80,7 +82,8 @@ func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotic
 				now:           func() time.Time { return now },
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 			}
-			listener := &holderPublisher{}
+			listener := &outboxPublisher{err: notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "notice too large"}}
+			listener.holds(legionController, "ses_controller")
 			runner.project, runner.notices = "legion", listener
 			alertSink := &pubsubStandin{}
 			runner.alerts = alertRouteTo(t, logged, alertSink)
@@ -108,8 +111,8 @@ func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotic
 			if rows := outboxRows(t, pool); rows != 0 {
 				t.Fatalf("%d rows after Dispatch permanently refused row %d's issue post, want none", rows, id)
 			}
-			if attempts, delivered := listener.snapshot(); attempts != 0 {
-				t.Fatalf("%d Envoy publish attempts, delivered %+v; want no copy to any role", attempts, delivered)
+			if got := listener.topics(); len(got) != 1 || got[0] != controllerRoleTopic {
+				t.Fatalf("Envoy publish attempts %v, want only the refused controller publish", got)
 			}
 			requireNoFallbackAlerts(t, alertSink)
 		})
