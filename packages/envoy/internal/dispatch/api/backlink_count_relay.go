@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,7 +93,7 @@ func newBacklinkCountRelay(s *server, lifetime context.Context) *backlinkCountRe
 	return &backlinkCountRelay{server: s, lifetime: lifetime}
 }
 
-func (s *server) startBacklinkCountView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+func (s *server) startBacklinkCountView(ctx context.Context, stream liveStreamer, sub string, view live.LiveView, _ *live.EventsLiveResume) (liveSubscription, *live.LiveError) {
 	if view.Window != nil || view.Query != nil || view.At != nil || view.Project != nil || view.SessionID != nil {
 		refusal := liveRefusal(sub, "INVALID_FRAME", "a backlink_count view names its kind and its issue and nothing else")
 		return nil, &refusal

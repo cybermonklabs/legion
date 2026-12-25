@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -379,8 +380,8 @@ func shotLiveViews(issue string) map[string]LiveView {
 		deliveryLiveTimeline:  {DeliveryLiveView: timelineRange(from, to, "")},
 		deliveryLiveMeasures:  {DeliveryLiveView: measuresRange(from, to, "")},
 		deliveryLivePipeline:  {DeliveryLiveView: livePipelineView(&at)},
-		legionIssueView:       {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
-		liveBacklinkCountView: {DeliveryLiveView: DeliveryLiveView{Kind: liveBacklinkCountView, Issue: issueMember(issue)}},
+		legionIssueView:       {DeliveryLiveView: live.DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
+		liveBacklinkCountView: {DeliveryLiveView: live.DeliveryLiveView{Kind: liveBacklinkCountView, Issue: issueMember(issue)}},
 		liveEventsView:        eventsView(),
 	}
 }
