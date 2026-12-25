@@ -34,6 +34,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { controlRow } from "./filters";
 import {
   binaryB,
   type DispatchProcess,
@@ -264,6 +265,7 @@ interface Visit {
   readonly url: string;
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
+  readonly press?: (page: Page) => Locator;
   readonly outline?: true;
 }
 
@@ -302,6 +304,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      loads: ["compose"],
+      press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
+      route: "/",
+      shows: (page) => [
+        page
+          .getByRole("dialog", { exact: true, name: "New message" })
+          .getByRole("button", { name: /^Recipients/ }),
+      ],
+      url: "/",
+    },
     {
       route: "/answers",
       shows: (page) => [
@@ -787,6 +800,7 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
+        if (visit.press !== undefined) await visit.press(page).click();
         await expect
           .poll(async () => {
             if (problems.length > 0) return true;
