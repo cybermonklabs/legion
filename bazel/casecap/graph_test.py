@@ -284,6 +284,34 @@ class CaseGraphTests(unittest.TestCase):
                     if problems:
                         self.assertIn("TestReused", problems[0])
 
+    def test_a_capped_case_is_found_at_base_in_test_files_another_package_exports(self):
+        capped = rows(row(case='["TestCapped"]', limit=300))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "b").mkdir()
+            (root / "b/b_test.go").write_text("package b\nfunc TestCapped(t *testing.T) {}\n")
+            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "-C", root, "add", "b/b_test.go"], check=True)
+            subprocess.run(
+                ["git", "-C", root, "-c", "user.name=Fixture", "-c",
+                 "user.email=fixture@example.invalid", "commit", "-qm", "base"],
+                check=True,
+            )
+            base = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+            for files, want in (([], 1), (["b/b_test.go"], 0)):
+                with (
+                    self.subTest(files=files),
+                    mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": files}),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(["TestCapped"]) + "\n") * 2),
+                ):
+                    problems, warnings = [], []
+                    stale.check_go(
+                        RuleGraph([test_rule(A)]), root, capped,
+                        {"b/b_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=capped,
+                    )
+                    self.assertEqual(len(problems), want, problems)
+
     def test_bun_row_for_deleted_target_warns_but_cannot_grant_a_new_target_a_cap(self):
         case = '["a/test.test.ts","example"]'
         retained = rows(row(case=case, runner="bun"))
