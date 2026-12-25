@@ -7,14 +7,13 @@ Claude Envoy or Codex Envoy publication failures do not stop the worker.
 For a new worker image it publishes the commit and Legion version tags from that verified archive, without reading a newly uploaded manifest back from the registry.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 
-For a test image, run `gh workflow run worker-image-build.yaml --ref <branch>`.
-It publishes `test-<full commit SHA>` without a production attestation.
-Use `-f publish=false` to build without publishing.
+For a test image, [run the release workflow on your ref](../deployment.md).
+The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
-the context's `.dockerignore`; and the production and test image workflows.
+the context's `.dockerignore`; and the release workflow.
 The Dockerfile probes the image before the final browser payload scan.
 Both must pass before the workflow publishes the image.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
