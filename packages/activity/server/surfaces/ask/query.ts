@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { AskInput, AskResult } from "../../../shared/ask";
-import { experimentIdSchema, type Selection } from "../../../shared/contract";
+import {
+  experimentIdSchema,
+  type Selection,
+  workNotMeasuredSource,
+  workRemeasurementSource,
+} from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { StaleSessionSpansError } from "../../model/session-spans";
@@ -41,7 +46,6 @@ import {
   sessionTimeTableName,
   shown,
   statements,
-  type TimeCoverage,
   timeTables,
   transcriptEvidence,
   transcriptOrUnknown,
@@ -616,7 +620,7 @@ export function createQuery({
 
   async function explore(run: QueryRun, initial?: ReturnType<typeof experimentRead>) {
     const { scope } = run.selection;
-    const copiedTime: { coverage?: TimeCoverage; table?: string } = {};
+    const copiedTime: { coverage?: Coverage[]; table?: string } = {};
     function selectionTables(read: SelectionRead) {
       const { db } = run.deps.model;
       const { tables, unavailable } = exploreTables(db, read, run.focus);
@@ -760,10 +764,14 @@ export function createQuery({
     }
     const used = readsPulls ? pulls : undefined;
     const timeCoverage = copiedTime.coverage;
-    const verb = timeCoverage?.unmeasured === 1 ? "is" : "are";
-    const timeNote = timeCoverage?.unmeasured
-      ? `${timeCoverage.unmeasured} of ${timeCoverage.sessions} sessions in this selection ${verb} not measured yet and ${verb} not in this answer. `
-      : "";
+    const notMeasured = timeCoverage?.find(({ source }) => source === workNotMeasuredSource);
+    const measuringAgain = timeCoverage?.find(({ source }) => source === workRemeasurementSource);
+    const hostNotes = timeCoverage?.filter(
+      ({ host, state }) => host !== null && state !== "complete"
+    );
+    const timeNotes = [notMeasured, measuringAgain, ...(hostNotes ?? [])].flatMap((note) =>
+      note?.detail ? [note.detail] : []
+    );
     // SQLite integer and real cells arrive as numbers. A text cell counts neither as zero nor as
     // nonzero, even when it holds a number, such as an ID "42" or printf's "35.00".
     const known = explored.rows.some((row) =>
@@ -772,14 +780,14 @@ export function createQuery({
       )
     );
     let text: string;
-    if (timeNote && !known) {
+    if (notMeasured && !known) {
       text = "So the result is unknown.";
     } else {
       const prompt = scope.kind === "experiments" ? experimentSummaryPrompt : summaryPrompt;
       const summary = summarySchema.safeParse(
         await complete(
           timeCoverage
-            ? `${prompt} Rows from ${copiedTime.table} cover measured sessions only. A missing session is never zero. The server reports the number left out.`
+            ? `${prompt} Rows from ${copiedTime.table} hold recorded time, including measured parts of incomplete sessions. The server gives the coverage notes before your answer.`
             : prompt,
           JSON.stringify({
             question: run.parsed.text,
@@ -790,7 +798,7 @@ export function createQuery({
             rows: explored.rows,
             truncated: explored.truncated,
             pullRowsTruncated: used?.truncated,
-            timeCoverage,
+            timeCoverage: timeCoverage && timeNotes,
           }),
           run.signal
         )
@@ -819,18 +827,15 @@ export function createQuery({
           truncated: false,
         },
         text: "",
-        coverage: copied.some(({ name }) =>
-          [
-            "session_links",
-            "experiment_sessions",
-            "session_activity",
-            "issue_events",
-            sessionTimeTableName,
-            issueSessionTimeTableName,
-          ].includes(name)
-        )
-          ? linkedHostCoverage(run, read)
-          : [],
+        coverage:
+          timeCoverage ??
+          (copied.some(({ name }) =>
+            ["session_links", "experiment_sessions", "session_activity", "issue_events"].includes(
+              name
+            )
+          )
+            ? linkedHostCoverage(run, read)
+            : []),
       });
     parts.push({
       query: {
@@ -850,7 +855,10 @@ export function createQuery({
       read,
       countOf(result.results.count),
       "exploratory",
-      `${timeNote}${text}${truncatedNote}${scope.kind === "experiments" ? missingExperimentNote(result.results.count) : ""}`,
+      [
+        ...timeNotes,
+        `${text}${truncatedNote}${scope.kind === "experiments" ? missingExperimentNote(result.results.count) : ""}`,
+      ].join(" "),
       parts
     );
   }
