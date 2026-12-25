@@ -1,5 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+filegroup(
+    name = "lint_markers",
+    srcs = glob(["lint-packages/**"]) + glob(
+        ["lint-packages.txt"],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/envoy/cmd/dispatch-modules:__pkg__"],
+)
+
 go_library(
     name = "tables",
     srcs = [
