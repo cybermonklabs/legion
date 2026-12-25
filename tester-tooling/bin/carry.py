@@ -70,13 +70,14 @@ def resolve(name, path, sha):
         ind = m.group(1)
         return text[:m.end()] + '%sif g.end.IsZero() {\n%s\tg.end = g.clock.Now().Add(g.bound)\n%s}\n' % (ind, ind, ind) + text[m.end():]
     if name == 'audit-no-outbox-event':
-        return re.sub(r'(\n\t+)driven = append\(driven, "role-routed-outbox: "\+c\.claimRole\([^\n]*\)\)\n',
-                      r'\1driven = append(driven, "role-routed-outbox: not driven")\n', text, count=1)
+        return once(text, 'if claimed, err = c.claimRole(t, acc); err == nil {', 'if claimed = "not driven"; false {', path)
     if name == 'list-copied-msg':
         new = [l for l in show(sha, path).splitlines() if l.startswith('var ErrBucketMissing')][0]
         return re.sub(r'(?m)^var ErrBucketMissing = .*$', lambda _: new, text, count=1)
     if name == 'rows-no-presence':
         return once(text, re.search(r'\n\t\t\{\n\t\t\tStream: presenceStream\(\),\n.*?\n\t\t\},', text, re.S).group(0), '', path)
+    if name == 'f8-holder-create-second-listed':
+        return json_carry(path, sha)
     if name in ('audit-dl-health503', 'audit-start-waits-newbucket'):
         if path.endswith('sites.json'):
             return json_carry(path, sha)

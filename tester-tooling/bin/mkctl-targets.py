@@ -18,6 +18,7 @@ assert not subprocess.run(['git', '-C', WT, 'status', '--porcelain', '--untracke
 TRUE = {'linux', 'unix', 'amd64', 'gc', 'cgo'}
 
 SA, BUS, TOP, BKT = 'internal/storeaudit', 'internal/bus', 'infra/topology', 'infra/buckets'
+LST, DLV = 'cmd/listener', 'internal/dispatch/delivery'
 FIRST = r'^TestNoSwitchedProcessWritesOnTheFirstHubIn%s'
 WL, DSP, RB, DL = 'TheWebhookListener', 'Dispatch', 'TheReachBackJob', 'TheListenerBesideDispatch'
 REL = 'UnderTheReleasesGrant'
@@ -43,6 +44,26 @@ TESTS = {
     'msg-mergestate-bare': [(SA, r'^TestEachNeededStoreMissingAloneIsNamedIn' + DSP + r'Store\d+.*"KV_envoy_merge_state"')],
     'f8-holder-create-second-listed': [(SA, r'^TestEachNeededStoreMissingAloneIsNamedIn' + DSP + r'Store\d+.*"KV_envoy_sessions"')],
     'msg-cistate-nomaker': [(SA, r'^TestEachNeededStoreMissingAloneIsNamedIn' + DSP + r'Store\d+.*"KV_envoy_ci_state"')],
+    'once-pp-writer': [(SA, r'MissingAlone.*\(t, Dispatch, "KV_envoy_private_projects", untagged')],
+    'once-agents': [(SA, r'MissingAlone.*\(t, WebhookListener, "KV_legion_agents", untagged'),
+                    (SA, r'MissingAlone.*\(t, DispatchListener, "KV_legion_agents", untagged')],
+    'once-relays': [(SA, r'MissingAlone.*\(t, WebhookListener, "ENVOY_CI_COPIES", untagged')],
+    'health-copies': [(SA, FIRST % (DL + REL) + 'Untagged')],
+    'added-stops-serving': [(SA, FIRST % (DSP + REL) + 'Untagged')],
+    'added-skips-writer': [(SA, FIRST % (DSP + REL) + 'Untagged')],
+    'run-target-gone': [(SA, r'^TestEachRunHasATopLevelTestOfItsOwn \|')],
+    'register-no-agents': [(SA, r'^TestEachRunHasATopLevelTestOfItsOwn \|')],
+    't9-before-lacks': [(SA, FIRST % (WL + REL) + 'Untagged')],
+    't10-audited-exits': [(SA, r'^TestTheMakersMakeEveryNeededStoreIn' + WL + REL + 'Storeaudit'),
+                          (SA, r'^TestEachSwitchedProcessNamesAStoreOnTheEmptyHubIn' + WL + REL + 'Storeaudit')],
+    't22-restart-crashes': [(SA, r'^TestEachSwitchedProcessNamesAStoreOnTheEmptyHubIn' + WL + REL)],
+    't11-no-reads': [(SA, r'^TestServesOnItsOwnHubIn' + WL + 'Run1' + REL + 'Untagged')],
+    't12-no-floor': [(SA, r'^TestServesOnItsOwnHubIn' + DSP + 'Run1' + REL + 'Untagged')],
+    't13-blind-reader': [(SA, r'^TestTheAuditRequiresObservedRequestsAndCompleteRuns \|')],
+    't16-window-unscaled': [(DLV, r'^TestAShorterPeriodBringsTheWindowsCompleteReadsNoSooner \|')],
+    't17-owed-capped': [(DLV, r'^TestAShorterTickLeavesAnOwedDeliverysWaitsAtProductionsInterval \|')],
+    't20-no-cap-line': [(SA, r'^TestTheMakersMakeEveryNeededStoreIn' + DSP + REL + 'Untagged')],
+    'reduced-grant-rule': [(SA, r'^TestTheAuditRequiresObservedRequestsAndCompleteRuns \|')],
     'own-ensure-nocreate': [(BUS, r'^TestAWatchersStopEndsAtTheDrop \|')],
     'own-keeper-off': [(BUS, r'^TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies \|')],
     'r1-second-lookup': [(BUS, r'^TestAnOperatorMadeHandleOpenNamesAMissingBucketsMaker \|')],
@@ -52,6 +73,12 @@ TESTS = {
     'apply-drop-subject': [(TOP, r'^TestTopologyApplyKeepsItsLastGrantRefusalWhenAdmissionEnds \|')],
 }
 FIXED = {
+    't15-receipt-capped': ['//packages/envoy/cmd/listener:listener_group1_test_shard_2'],  # GROUPS[0] index 529, 8 parts
+    'once-pp-refresh': ['//packages/envoy/cmd/listener:listener_missing_store_line_test'],
+    'each-session-repeats': ['//packages/envoy/cmd/listener:listener_missing_store_line_test'],
+    'once-presence': ['//packages/envoy/cmd/dispatch:dispatch_missing_stream_line_test'],
+    'cap-dispatch-bound': ['//packages/envoy/cmd/dispatch:dispatch_period_cap_test'],
+    'cap-listener-shorter': ['//packages/envoy/cmd/listener:listener_period_cap_test'],
     'rows-presence-rollup': ['//packages/envoy/topology:topology_test'],
     'list-streaminfo': ['//packages/envoy:code_rules_vet'], 'list-rawinfo': ['//packages/envoy:code_rules_vet'],
     'list-stale': ['//packages/envoy:code_rules_vet'], 'list-rawsnapshot': ['//packages/envoy:code_rules_vet'],
@@ -60,8 +87,9 @@ FIXED = {
     'list-copied-msg': ['//packages/envoy/internal/storesites:storesites_test'],
     'list-nomode': ['//packages/envoy/internal/storesites:storesites_test'],
 }
-POD = {'list-release-byte', 'list-tag-mgx', 'rows-no-mergestate', 'rows-no-presence', 'scope-msg', 'scope-holdrecord'}
-TARGET = {SA: 'storeaudit_test', BUS: 'bus_test', TOP: 'topology_test', BKT: 'buckets_test'}
+POD = {'list-release-byte', 'list-tag-mgx', 'rows-no-mergestate', 'rows-no-presence', 'scope-msg', 'scope-holdrecord',
+       'clist-filters', 'clist-compat', 'clist-inventory-moderate', 'clist-inventory-shards'}
+TARGET = {SA: 'storeaudit_test', BUS: 'bus_test', TOP: 'topology_test', BKT: 'buckets_test', LST: 'listener_test', DLV: 'delivery_test'}
 
 
 def read(path):

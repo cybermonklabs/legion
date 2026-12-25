@@ -1,15 +1,31 @@
 #!/usr/bin/env bash
-# rt ARGS...: the remote-test runner holding one of N build-Job slots (default 12).
+# rt ARGS...: the remote-test runner holding one of RT_SLOTS (12) build-Job slots for its whole run, and one of
+# RT_STAGE (4) staging slots until its client log (the --out path plus .client) says that its source bundle is
+# staged, or it ends: the pod has 2 CPUs, and staging starts several gcloud and git processes a client.
 lockdir="$TMPDIR/tester9444/locks"
-n=${RT_SLOTS:-12}
-while :; do
-  for s in $(seq 1 "$n"); do
-    exec {fd}>"$lockdir/rt-slot-$s.lock"
-    if flock -n "$fd"; then
-      "$LEGION_REMOTE_TEST" "$@"
-      exit $?
-    fi
-    exec {fd}>&-
+out= prev=
+for a in "$@"; do [ "$prev" = --out ] && out=$a; prev=$a; done
+slot() { # slot PREFIX N VAR: take the first free lock of PREFIX-1..N into the descriptor VAR
+  local s fd
+  while :; do
+    for s in $(seq 1 "$2"); do
+      exec {fd}>"$lockdir/$1-$s.lock"
+      if flock -n "$fd"; then printf -v "$3" %s "$fd"; return; fi
+      exec {fd}>&-
+    done
+    sleep 5
   done
-  sleep 10
+}
+slot rt-slot "${RT_SLOTS:-12}" run
+slot rt-stage "${RT_STAGE:-4}" stage
+"$LEGION_REMOTE_TEST" "$@" {stage}>&- &
+child=$!
+trap 'kill -TERM $child 2>/dev/null' TERM INT
+while kill -0 $child 2>/dev/null; do
+  grep -a -q 'source bundle: staged' "$out.client" 2>/dev/null && break
+  sleep 3
 done
+exec {stage}>&-
+wait $child; rc=$?
+while kill -0 $child 2>/dev/null; do wait $child; rc=$?; done
+exit $rc

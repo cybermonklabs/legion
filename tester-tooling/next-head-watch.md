@@ -60,3 +60,8 @@
 - switch-ensure-create now fails the three per-merge missing-alone targets; its scratch commit has no start-reordering hunk (checked: kv_ensure.go only).
 - Once-only controls: fewer than two lines.
 - New c-list control: the register no longer lists KV_legion_agents as needed by the listener beside Dispatch, generated files brought into line -> the small test of the runs (storeaudit_test) fails and names the run that is gone.
+
+# Candidate heads after 267247b8 (12:30Z): bb6e31b1 (r5-head-2, my T21-T24 in comment 6208124a), 7fac399b (r5-head-3: bb6e31b1 + #13661's bazel/casecap fix; reaches c-list's inventory check and bazel/casecap tests only)
+- Reviewer's points on reading reports (PR comment 8066128057): naming_lines_after_serving is 0 in every run that is no missing-alone run, whatever its lines; the per-merge runs without KV_legion_agents and KV_envoy_webhook_redelivery say "may stop" though the judge requires them to serve; a passing first-hub pair does NOT show that Dispatch's CI reconcile pass or its CI verification read ran without the added settings: look for those in the untagged run's output or requests before passing c-switch's "driven too" condition.
+- T21-T24 to verify at the pushed head; T22 control: storeaudit and untagged builds that panic after connecting (empty hub, start 2) -> fail.
+- New controls by rule: bin/newctl.py HEAD OUT; carried ones: ctl-index.txt (s10 copies) with bin/rebase-ctl.sh, then bin/carry.py. Pushed at bb6e31b1: scratch/INFRA-9444-tester-tr12-controls. Pod has 2 CPUs: run at most 8 runner clients at once.
