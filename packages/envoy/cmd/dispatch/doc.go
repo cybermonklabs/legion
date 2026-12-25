@@ -16,7 +16,8 @@
 // Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
 // is 200 and ok is true.
 //
-// The probe uses the dedicated health pool, not the shared pool.
+// The database check uses the dedicated health pool. The roster uses the shared request pool
+// within the same time limit but does not decide readiness.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
 // Dispatch logs the reason.
@@ -53,6 +54,11 @@
 // fleet_commit is the commit of the latest server.started announcement that all live processes
 // serve one build. It is null before the first announcement or the process’s first read. Each
 // announcement's insert wakes every process's announcer, which reads it then.
+//
+// fleet_pods reads live registrations for each response, independently of fleet_commit.
+// fleet_pods_age_ms measures from the start of that read to the response. Both fields are null
+// if the roster cannot be read.
+// An individual document_delete value is null if the pod's report is missing or has expired.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
