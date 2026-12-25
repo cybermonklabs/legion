@@ -1,0 +1,8 @@
+place func Sender.confirm sites=1 writes=
+place func Sender.failed sites=1 writes=push_subscriptions
+place func Sender.reconcile sites=1 writes=push_deliveries,push_waits
+place func Sender.sendDue sites=3 writes=push_deliveries
+place func Sender.sendOne sites=4 writes=push_deliveries,push_subscriptions
+place func deferDelivery sites=1 writes=push_deliveries
+place func deleteDelivery sites=1 writes=push_deliveries
+place func scheduleRetry sites=1 writes=push_deliveries

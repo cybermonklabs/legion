@@ -1,6 +1,7 @@
 dynamic func QueueHeldAnswer sites=1 writes=
 dynamic func queueFollow sites=1 writes=
 dynamic func readHeldAnswer sites=1 writes=
+import package . sites=2 writes=
 place decl followersStatement sites=1 writes=
 place func CatchUpFollower sites=2 writes=ask_followers
 place func Followers sites=1 writes=

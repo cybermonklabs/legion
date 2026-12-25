@@ -1,0 +1,12 @@
+owner decl revokeSessionsSQL sites=1 writes=user_sessions
+owner func PgPeopleStore.Confirm sites=1 writes=people
+owner func PgPeopleStore.ConfirmSubject sites=1 writes=people
+owner func PgPeopleStore.End sites=1 writes=people
+owner func PgPeopleStore.EndSubject sites=2 writes=people,user_sessions
+owner func PgPeopleStore.Record sites=1 writes=people
+owner func PgPeopleStore.RecordRequest sites=1 writes=people
+owner func PgPeopleStore.retire sites=1 writes=people
+owner func PgPeopleStore.signIn sites=4 writes=people,user_sessions
+owner func PgSessionStore.EnsureSession sites=1 writes=user_sessions
+owner func PgSessionStore.RevokeSessions sites=1 writes=user_sessions
+owner func writePrincipal sites=1 writes=browser_principals

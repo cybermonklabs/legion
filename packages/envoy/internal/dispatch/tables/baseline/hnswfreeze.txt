@@ -1,0 +1,4 @@
+dynamic func vacuum sites=1 writes=
+place decl catalog sites=1 writes=
+place func Worker.Pass sites=4 writes=
+place func vacuum sites=5 writes=

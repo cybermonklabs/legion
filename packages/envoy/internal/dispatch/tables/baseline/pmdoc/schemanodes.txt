@@ -1,4 +1,5 @@
 dynamic func queueAttributeTies sites=1 writes=
+import package . sites=2 writes=
 place func Read sites=1 writes=
 place func StoreTypesIn sites=1 writes=
 place func queueAttributeTies sites=1 writes=

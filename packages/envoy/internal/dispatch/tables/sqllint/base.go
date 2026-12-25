@@ -72,8 +72,12 @@ func readBase(tablesState, sourcesState string, required bool) (*base, error) {
 		}
 		read.owners[strings.TrimSuffix(path.Base(name), ".yaml")] = record.Owner
 	}
-	if state, err := readState(sourcesState); err != nil || state != "base" {
-		return nil, fmt.Errorf("%s holds %q beside a base of the tables: %w", sourcesState, state, err)
+	state, err = readState(sourcesState)
+	if err != nil {
+		return nil, err
+	}
+	if state != "base" {
+		return nil, fmt.Errorf("%s holds %q beside a base of the tables", sourcesState, state)
 	}
 	blobs, err := os.ReadFile(filepath.Join(filepath.Dir(sourcesState), "blobs"))
 	if err != nil {

@@ -107,11 +107,7 @@ func byIdentity(files map[string]tables.Baseline) map[tables.BaselineKey][]listL
 	groups := map[tables.BaselineKey][]listLine{}
 	for _, file := range slices.Sorted(maps.Keys(files)) {
 		for key, line := range files[file] {
-			identity := key
-			identity.Name = key.Name[strings.LastIndex(key.Name, ".")+1:]
-			if key.Rule == "import" {
-				identity = tables.BaselineKey{Rule: key.Rule}
-			}
+			identity := identityOf(key)
 			groups[identity] = append(groups[identity], listLine{Entry{file, key}, line})
 		}
 	}
@@ -121,6 +117,27 @@ func byIdentity(files map[string]tables.Baseline) map[tables.BaselineKey][]listL
 		})
 	}
 	return groups
+}
+
+func identityOf(key tables.BaselineKey) tables.BaselineKey {
+	if key.Kind == "func" {
+		key.Name = key.Name[strings.LastIndex(key.Name, ".")+1:]
+	}
+	if key.Rule == "import" {
+		return tables.BaselineKey{Rule: key.Rule}
+	}
+	return key
+}
+
+func (j judge) numberedAtBase(line listLine) bool {
+	for _, lines := range j.base.files {
+		for key, old := range lines {
+			if identityOf(key) == identityOf(line.Key) && old.PullRequest == line.PullRequest {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // unmatched gives each line that no number admits a base line of its own, and returns the lines that
@@ -228,7 +245,7 @@ func (j judge) unnumbered(line listLine) string {
 		return fmt.Sprintf("pr=%d is not below the base's cutoff %d", number, cutoff)
 	case !slices.Contains(j.numbers, number):
 		return fmt.Sprintf("pr=%d is no pull request of this run", number)
-	case j.base.files[line.File][line.Key].PullRequest == number:
+	case j.numberedAtBase(line):
 		return fmt.Sprintf("the base holds the line with pr=%d, and such a line may only shrink", number)
 	case !slices.ContainsFunc(j.census.Sites[line.Entry], j.changed):
 		return "the file that holds it equals the base's copy"

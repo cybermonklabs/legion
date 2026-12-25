@@ -2,12 +2,13 @@ dynamic func copyRows sites=1 writes=
 dynamic func count sites=1 writes=
 dynamic func resetConsumers sites=1 writes=
 dynamic func writeDelivery sites=2 writes=
+import package . sites=2 writes=
 owner func keywordFillCaughtUp sites=1 writes=search_text_versions_fill
 owner func settleNumbers sites=1 writes=projects
 owner func writeDelivery sites=3 writes=delivery_pull_requests,delivery_run_jobs,delivery_runs
 owner func writeInfra sites=1 writes=projects
-place func Load sites=1 writes=
 place func StandInState sites=1 writes=
+place func analyzeLoaded sites=2 writes=
 place func checkEmpty sites=1 writes=
 place func copyRows sites=1 writes=
 place func count sites=1 writes=

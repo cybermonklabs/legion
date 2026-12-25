@@ -103,7 +103,8 @@ func inventoryKind(id typeName, method string, p *types.Var) (argumentKind, bool
 		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendPrepare" && p.Name() == "name",
 		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendDeallocate" && p.Name() == "name",
 		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendQueryPrepared" && p.Name() == "stmtName",
-		id == (typeName{storePath, "WriteBatch"}) && p.Name() == "what":
+		id == (typeName{storePath, "WriteBatch"}) && p.Name() == "what",
+		id == (typeName{storePath, "WriteBatch"}) && method == "QueueLast" && p.Name() == "key":
 		return 0, false
 	}
 	return statementArg, true
