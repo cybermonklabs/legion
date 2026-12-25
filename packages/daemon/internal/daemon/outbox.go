@@ -1268,15 +1268,17 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 			return fmt.Errorf("ask Dispatch to close %s: %w", row.Issue, err)
 		}
 		closed := answer.Outcome == closedOutcome
-		message := "outbox close request answered: Dispatch closed the issue at this request, and the daemon takes the close from its event"
+		message := closeAnsweredLine + "Dispatch closed the issue at this request, and the daemon takes the close from its event"
 		if !closed {
-			message = "outbox close request answered: another close had closed the issue, and the daemon takes the close from its event"
+			message = closeAnsweredLine + "another close had closed the issue, and the daemon takes the close from its event"
 		}
 		r.log.Info(message, "row", row.ID, "issue", row.Issue, "request", request.RequestID, "revision", answer.Revision, "outcome", answer.Outcome)
 		return r.closeTaken(row, payload, closed)
 	}
 	return fmt.Errorf("ask Dispatch to close %s: the issue changed under each of the %d reads this attempt made", row.Issue, statusWriteReads)
 }
+
+const closeAnsweredLine = "outbox close request answered: "
 
 func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, error) {
 	if r.closeState == nil {

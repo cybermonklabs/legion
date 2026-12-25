@@ -201,12 +201,12 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt)
+		ended, left, err := records.CloseDefectsAtClose(ctx, tx, issue.Key, "alice", DefectClosedByPerson, doneAt)
 		if want := []int64{ids["reported"], ids["failed"]}; err != nil || !reflect.DeepEqual(ended, want) || len(left) != 0 {
 			t.Fatalf("the person's done ended %v and left %+v open, %v, want the 2 still open ended, %v, and none left: the reported defect and the check's reason",
 				ended, left, err, want)
 		}
-		if again, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt.Add(time.Minute)); err != nil || len(again) != 0 || len(left) != 0 {
+		if again, left, err := records.CloseDefectsAtClose(ctx, tx, issue.Key, "alice", DefectClosedByPerson, doneAt.Add(time.Minute)); err != nil || len(again) != 0 || len(left) != 0 {
 			t.Fatalf("a second done ended %v and left %+v open, %v, want none of either", again, left, err)
 		}
 	})
@@ -301,7 +301,7 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 		{name: "the asker's own done", person: "alice", ends: []int64{ids["named"]}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
-			ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))
+			ended, left, err := records.CloseDefectsAtClose(ctx, tx, issue.Key, step.person, DefectClosedByPerson, at.Add(time.Hour))
 			if err != nil || !reflect.DeepEqual(ended, step.ends) {
 				t.Fatalf("%s ended the requests %v, %v, want %v", step.name, ended, err, step.ends)
 			}

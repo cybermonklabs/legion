@@ -22,11 +22,6 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
-const (
-	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
-)
-
 type architectAct string
 
 const actStopTask architectAct = "stop_task"

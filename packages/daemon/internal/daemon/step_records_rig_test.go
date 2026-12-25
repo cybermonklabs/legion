@@ -653,10 +653,7 @@ func (r *stepRecordsRig) merge() {
 	}
 }
 
-const (
-	closeRefusedLine  = "outbox close request refused by Dispatch; its architect is told"
-	closeAnsweredLine = "outbox close request answered: Dispatch closed the issue, and the daemon takes the close from its event"
-)
+const closeRefusedLine = "outbox close request refused by Dispatch; its architect is told"
 
 func (r *stepRecordsRig) closeAsAPerson(issue string) {
 	t := r.t

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -9,6 +10,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -98,6 +102,157 @@ func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchE
 	release := sync.OnceFunc(func() { close(hold.release) })
 	b.t.Cleanup(release)
 	return hold.written, release
+}
+
+// liveCloseRefusal is one refusal the stand-in gives the next close request of an issue, as
+// Dispatch's verified close refuses a close its own basis blocks.
+type liveCloseRefusal struct {
+	status  int
+	code    string
+	message string
+}
+
+// refuseNextCloseRequest arms the stand-in to refuse the next close request of the issue once.
+func (b *liveDispatch) refuseNextCloseRequest(key string, status int, code, message string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closeRefusals[key] = append(b.closeRefusals[key], liveCloseRefusal{status: status, code: code, message: message})
+}
+
+// closeRequestsOf is every close request the stand-in took of the issue, in the order it took them.
+func (b *liveDispatch) closeRequestsOf(key string) []dispatch.CloseRequest {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.closeAsks[key])
+}
+
+// askedClose says whether the daemon has asked Dispatch's verified close for the issue. That ask
+// is what the daemon's own close reaches Dispatch as: the daemon writes no done of its own.
+func (b *liveDispatch) askedClose(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.closeAsks[key]) > 0
+}
+
+// takeCloseRequest answers POST /api/v2/issues/{key}/close, Dispatch's verified close. It refuses
+// a request whose expected revision is not the issue's current one, as the real route does, and
+// otherwise commits done itself and publishes the issue.closed event under the daemon's own
+// session, since the daemon takes the close from that event and writes no status of its own.
+func (b *liveDispatch) takeCloseRequest(key string, req *http.Request, w http.ResponseWriter) {
+	var ask dispatch.CloseRequest
+	if err := json.NewDecoder(req.Body).Decode(&ask); err != nil {
+		b.t.Errorf("decode the close request of %s: %v", key, err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	issue, held := b.issues[key]
+	if !held {
+		b.mu.Unlock()
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue "+key+" is not on the board")
+		return
+	}
+	b.closeAsks[key] = append(b.closeAsks[key], ask)
+	if armed := b.closeRefusals[key]; len(armed) > 0 {
+		refusal := armed[0]
+		b.closeRefusals[key] = armed[1:]
+		b.mu.Unlock()
+		answerRefusal(w, refusal.status, refusal.code, refusal.message)
+		return
+	}
+	if ask.ExpectedRevision != b.lastSeq(key) {
+		b.mu.Unlock()
+		answerRefusal(w, http.StatusConflict, dispatch.CloseRevisionStale,
+			fmt.Sprintf("the close request names revision %d; %s is at revision %d", ask.ExpectedRevision, key, b.lastSeq(key)))
+		return
+	}
+	outcome := closedOutcome
+	if issue.status == record.DoneStatus {
+		outcome = "already_closed"
+	}
+	changed := issue.status != record.DoneStatus
+	issue.status = record.DoneStatus
+	b.issues[key] = issue
+	b.appendEvent(key, "issue.closed", map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, func() map[string]any {
+		payload := b.issueBody(key)
+		if changed {
+			payload["changed"] = []string{"status"}
+		}
+		return payload
+	})
+	// A close request is not a status write: Dispatch commits done itself, so it is kept apart
+	// from the writes the daemon PATCHes, which statusWritesOf reads.
+	answer := dispatch.CloseRecord{Issue: key, RequestID: ask.RequestID, ExpectedRevision: ask.ExpectedRevision,
+		Outcome: outcome, Revision: b.lastSeq(key)}
+	b.closeRecords[key] = answer
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the close record of %s: %v", key, err)
+	}
+}
+
+// showCloseState answers GET /api/v2/issues/{key}/close, which the daemon reads when it finds the
+// issue already closed in Dispatch and asks whether its own request closed it.
+func (b *liveDispatch) showCloseState(key string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	issue, held := b.issues[key]
+	if !held {
+		b.mu.Unlock()
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue "+key+" is not on the board")
+		return
+	}
+	state := dispatch.CloseState{Issue: key, Revision: b.lastSeq(key), State: "open"}
+	if issue.status == record.DoneStatus {
+		state.State = "closed"
+	}
+	if answer, asked := b.closeRecords[key]; asked {
+		kept := answer
+		state.Request = &kept
+		if issue.status == record.DoneStatus && answer.Outcome == closedOutcome {
+			state.Disposition = "verified"
+		}
+	}
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(state); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the close state of %s: %v", key, err)
+	}
+}
+
+// takeRunReport answers PUT /api/v2/issues/{key}/runs/{run}/report, the submit of a worker's
+// handoff report, with an accepted receipt, and keeps it for the read of the same run.
+func (b *liveDispatch) takeRunReport(key, run string, req *http.Request, w http.ResponseWriter) {
+	var submitted report.Submission
+	if err := json.NewDecoder(req.Body).Decode(&submitted); err != nil {
+		b.t.Errorf("decode the run report of %s: %v", key, err)
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	receipt := report.Receipt{ID: uuid.NewString(), Issue: key, Run: run, Launch: submitted.Launch,
+		Session: submitted.Session, Status: report.Accepted, Facts: submitted.Facts}
+	b.mu.Lock()
+	if b.runReports == nil {
+		b.runReports = map[string]report.Receipt{}
+	}
+	b.runReports[key+"/"+run] = receipt
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(receipt); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the run report receipt of %s: %v", key, err)
+	}
+}
+
+// showRunReport answers GET /api/v2/issues/{key}/runs/{run}/report with the receipt the run's
+// submit left, or Dispatch's refusal when no report was submitted for it.
+func (b *liveDispatch) showRunReport(key, run string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	receipt, submitted := b.runReports[key+"/"+run]
+	b.mu.Unlock()
+	if !submitted {
+		answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no report was submitted for this run")
+		return
+	}
+	if err := json.NewEncoder(w).Encode(receipt); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the run report of %s: %v", key, err)
+	}
 }
 
 func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.ResponseWriter) {

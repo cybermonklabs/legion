@@ -108,11 +108,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.Status == record.DoneStatus && !ownClose {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.personClosedPast(ctx, tx, issue, fact); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
-				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
+				if err := e.doneOnClosed(ctx, tx, *issue, fact); err != nil {
 					return intake.Result{}, err
 				}
 			}
@@ -125,13 +125,17 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		left := *issue
 		left.Status = fact.Status
-		if lingers, err := e.closedInLinger(ctx, tx, left); err != nil || lingers {
-			if err != nil {
-				return intake.Result{}, err
-			}
+		lingered, err := closedInLinger(left)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if lingered {
 			e.logOnCommit(ctx, "workflow: Dispatch closed a lingering tree's member that closed on its checks; it already ended there",
 				"issue", issue.Key, "tree", issue.Tree, "sequence", fact.Seq)
 			return intake.Result{}, e.keepStatus(ctx, tx, left, fact)
+		}
+		if err := e.closeStoredWait(ctx, tx, &left); err != nil {
+			return intake.Result{}, err
 		}
 		if err := e.WriteIssue(ctx, tx, left); err != nil {
 			return intake.Result{}, err
@@ -156,11 +160,31 @@ func runsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
 }
 
-func (e *Engine) closedInLinger(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+func closedInLinger(issue record.Issue) (bool, error) {
 	if issue.Phase != phase.Done || issue.ClosedOnChecksAt == nil {
 		return false, nil
 	}
-	return record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	stored, err := storedWaitOf(issue)
+	if err != nil {
+		return false, err
+	}
+	return stored.ClosedInLinger != nil, nil
+}
+
+func (e *Engine) closeStoredWait(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
+	stored, err := storedWaitOf(*issue)
+	if err != nil {
+		return err
+	}
+	if stored.Closed != nil {
+		return nil
+	}
+	closed := e.now()
+	stored.Closed = &closed
+	if err := putStoredWait(issue, stored); err != nil {
+		return err
+	}
+	return e.publishWait(ctx, tx, *issue)
 }
 
 func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {

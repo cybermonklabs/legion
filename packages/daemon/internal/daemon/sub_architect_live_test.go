@@ -222,28 +222,22 @@ func (r *subArchitectLive) ownershipStep() {
 		r.note("drove POST /legion/v1/children/rerun of %s with a grant of %s's architect: %d %s — %s; the stand-in took no write",
 			key, r.child, status, failure.Code, failure.Error)
 	}
-	for _, key := range []string{r.sibling, r.tree} {
-		before := r.issue(key)
+	// Ownership gates the rerun_child route, not a status write: a lifecycle status a session
+	// writes in Dispatch stands, and the daemon takes the issue out of the workflow at it,
+	// whether or not the session's architect owns the issue. The root is left out of this step
+	// because the steps after it need the live tree.
+	for _, key := range []string{r.sibling, r.grandchild} {
 		writes := len(r.board.writes())
 		r.sessionWrite(r.childArchitect, key, "backlog")
 		r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, key, r.childArchitect.session)
-		setBack := liveDispatchWrite{Issue: key, Status: before.Status}
-		testwait.Eventually(t, fmt.Sprintf("the daemon's write of %s back to %s over the backlog of %s's architect", key, before.Status, r.child), func() bool {
-			return slices.Contains(r.board.writes()[writes:], setBack)
+		got := r.waitFor(key+" out of the workflow in backlog", key, func(got api.Issue) bool {
+			return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 		})
-		if got := r.issue(key); got.Phase != before.Phase || got.Status != before.Status {
-			t.Fatalf("%s after the backlog of %s's architect = phase %s, status %s; want it set back, still phase %s, status %s",
-				key, r.child, got.Phase, got.Status, before.Phase, before.Status)
+		if wrote := r.board.writes()[writes:]; len(wrote) != 0 {
+			t.Fatalf("the backlog of %s wrote %+v to Dispatch, want nothing: Dispatch's status stands", key, wrote)
 		}
-		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
+		r.note("read back: after that write's event %s is %s, status %s, with no slot, and the daemon wrote nothing back", key, got.Phase, got.Status)
 	}
-	g := r.grandchild
-	r.sessionWrite(r.childArchitect, g, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
-	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
-		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
-	})
-	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
 
 func (r *subArchitectLive) todoStep() {

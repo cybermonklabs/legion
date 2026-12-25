@@ -265,7 +265,6 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 		return state.Issues[r.child].Phase == phase.Verifying && root.Phase == phase.Implementing && root.Slot != nil &&
 			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
 	})
-	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
 }
 
 func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {
@@ -299,15 +298,16 @@ func (r *parentWaitsCloseLive) closeKeepsTheParent() {
 	r.holdReads.Store(false)
 	testwait.Receive(r.t, "the committed close's done write to reach its outbox barrier", r.closeBlocked)
 	child, mirror := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != "done" || child.ClosedOnChecksAt == nil ||
+	if child == nil || child.Phase != phase.Done || child.Status == record.DoneStatus || child.ClosedOnChecksAt == nil ||
 		child.DispatchStatus != "testing" || mirror.Status != "testing" || mirror.Seq != child.LastDispatchSeq {
-		r.t.Fatalf("at the close barrier: child %+v, mirror %+v; want a committed checks close with its testing mirror unchanged", child, mirror)
+		r.t.Fatalf("at the close barrier: child %+v, mirror %+v; want a checks close committed with its status kept until Dispatch closes it, and its testing mirror unchanged",
+			child, mirror)
 	}
 	r.note("committed close before echo: %s phase %s, status %s, DispatchStatus %s, applied sequence %d; mirror %s at %d",
 		r.child, child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, mirror.Status, mirror.Seq)
 	r.undisturbed(before, mark, "testing", mirror.Seq)
 	r.releaseClose()
-	testwait.Eventually(r.t, "the child's committed done write to reach Dispatch", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(r.t, "the child's committed close to reach Dispatch", func() bool { return r.board.askedClose(r.child) })
 	r.undisturbed(before, mark, "testing", mirror.Seq)
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(r.t, "the close echo to reach the record and mirror", func() bool {
@@ -327,7 +327,7 @@ func (r *parentWaitsCloseLive) undisturbed(before parentWaitsWork, mark int64, s
 			r.t.Fatalf("the committed child close changed the parent's persisted work: got %+v, want %+v", got, before)
 		}
 		child, mirror := r.childAndMirror(r.child)
-		if child == nil || child.Status != "done" || mirror.Status != status || mirror.Seq != seq {
+		if child == nil || child.Phase != phase.Done || mirror.Status != status || mirror.Seq != seq {
 			r.t.Fatalf("during the close interval: child %+v, mirror %+v; want done recorded and mirror %s at %d", child, mirror, status, seq)
 		}
 		state := r.d.state()

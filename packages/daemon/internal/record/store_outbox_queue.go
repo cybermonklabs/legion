@@ -214,6 +214,18 @@ func (s *Postgres) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, i
 	return nil
 }
 
+func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...StatusRowKind) error {
+	named := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		named = append(named, string(kind))
+	}
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = any($3)",
+		string(OutboxKindDispatchStatus), issue, named); err != nil {
+		return fmt.Errorf("drop the queued %v status writes of %s: %w", named, issue, err)
+	}
+	return nil
+}
+
 func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
 	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and kind = $2 and issue = $3", row.ID, string(row.Kind), row.Issue)
 	if err != nil {

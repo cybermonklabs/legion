@@ -138,6 +138,3 @@ parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held
 parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
 parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive
 parent_case retry-echo retry-after-close-echo 'retry after close echo' parent-waits-retry-close-echo TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive
-parent_case mirror-reads stale-marked-todo 'stale marked todo' parent-waits-marked-todo TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive
-parent_case mirror-reads unmarked-mirror-todo 'unmarked mirror todo' parent-waits-unmarked-todo TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive
-parent_case mirror-reads rerun-before-apply 'rerun before apply' parent-waits-rerun-todo TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive

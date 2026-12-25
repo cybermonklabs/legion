@@ -101,7 +101,10 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return InWorkflow(*recorded)
 	}
-	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
+	// A child the daemon closed on its checks has finished its work, and the daemon no longer
+	// commits done itself: its status stays at the phase it ended in until Dispatch's close
+	// arrives. Its parent is not held through that interval.
+	if recorded != nil && (recorded.Status == DoneStatus || recorded.Phase == phase.Done && recorded.ClosedOnChecksAt != nil) && child.Seq > 0 {
 		if child.Status == "todo" {
 			return ClosedMemberTodo(*recorded, child.Status, child.Seq)
 		}

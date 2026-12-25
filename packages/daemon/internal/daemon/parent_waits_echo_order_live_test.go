@@ -24,12 +24,12 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
 	r.releaseClose()
-	testwait.Eventually(t, "the child's done write to reach Dispatch", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(t, "the child's close to reach Dispatch", func() bool { return r.board.askedClose(r.child) })
 	reopen := r.seq + 2
 	r.board.place(r.child, "todo", r.key, false)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "todo", Seq: reopen})
 	child, mirror := r.childAndMirror(r.child)
-	if child == nil || child.Status != "done" || child.DispatchStatus != "testing" || mirror.Status != "todo" || mirror.Seq != reopen {
+	if child == nil || child.ClosedOnChecksAt == nil || child.DispatchStatus != "testing" || mirror.Status != "todo" || mirror.Seq != reopen {
 		t.Fatalf("the reopen-before-close-echo ordering was not established: child %+v, mirror %+v", child, mirror)
 	}
 	r.note("reopen in the mirror before the close echo: record done, DispatchStatus %s at %d; mirror todo at %d; parent %+v",

@@ -1180,9 +1180,16 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
 	stored := e.waitOf(s.issue, view, old, now)
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	stored.Closed = &now
+	if lingers {
+		stored.ClosedInLinger = &now
+	}
 	if err := putStoredWait(&s.issue, stored); err != nil {
 		return err
 	}
@@ -1197,10 +1204,6 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
 	if lingers {
 		return e.closeLingeringMember(ctx, tx, s, row)
 	}
@@ -1412,7 +1415,7 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
+func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
@@ -1425,11 +1428,11 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 			items = append(items, named)
 		}
 	}
-	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, now)
+	ended, left, err := e.store.CloseDefectsAtClose(ctx, tx, issue.Key, fact.DispatchUser(), withdrawnAtClose(fact), now)
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue.Key)
+	body := fmt.Sprintf("%s closed %s before the checks of its goal closed it.", closerNamed(fact), issue.Key)
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
@@ -1446,23 +1449,38 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 		return err
 	}
 	issue.NextChange = 0
-	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
-		"person", person, "ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: a close past the checks of an issue's goal took it out of the workflow", "issue", issue.Key, "waited", items,
+		"closed_by", closerNamed(fact), "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
-	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
+func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	ended, left, err := e.store.CloseDefectsAtClose(ctx, tx, issue.Key, fact.DispatchUser(), withdrawnAtClose(fact), e.now())
 	if err != nil || len(ended) == 0 && len(left) == 0 {
 		return err
 	}
 	lines, ids := leftOpen(left)
-	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "person", person,
+	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "closed_by", closerNamed(fact),
 		"ended", ended, "requests_left_open", ids)
 	if len(left) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("A person closed %s while a request for new work on it was open.", issue.Key) + lines})
+	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("%s closed %s while a request for new work on it was open.", closerNamed(fact), issue.Key) + lines})
+}
+
+func closerNamed(fact intake.DispatchIssue) string {
+	if fact.DispatchUser() != "" {
+		return "A person"
+	}
+	named := movedBy(fact)
+	return strings.ToUpper(named[:1]) + named[1:]
+}
+
+func withdrawnAtClose(fact intake.DispatchIssue) string {
+	if fact.DispatchUser() != "" {
+		return record.DefectClosedByPerson
+	}
+	return record.DefectClosedOutOfWorkflow
 }
 
 func leftOpen(left []record.Defect) (string, []int64) {

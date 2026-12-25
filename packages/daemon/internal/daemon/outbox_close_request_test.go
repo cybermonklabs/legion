@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -52,6 +53,35 @@ func queuedCloseRequest(t *testing.T, reason string, answers ...closeAnswer) (*o
 	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: board, requestClose: closes.request,
 		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	return runner, board, closes
+}
+
+func TestEachCloseAnswerLogsTheLineTheRigReadsForACommittedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, outcome, says string
+	}{
+		{name: "the close this request made", outcome: closedOutcome, says: "Dispatch closed the issue at this request"},
+		{name: "a close another request made", outcome: "already_closed", says: "another close had closed the issue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, _, _ := queuedCloseRequest(t, "Closed at its architect's request: moot",
+				closeAnswer{answer: dispatch.CloseRecord{Outcome: tc.outcome, Revision: 5}})
+			logs := &syncBuffer{}
+			runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatalf("run the close request: %v", err)
+			}
+			answered := loggedMessages(t, logs.String(), closeAnsweredLine)
+			if len(answered) != 1 {
+				t.Fatalf("the lines of %q the rig reads = %v, want the one %s's answer logs", closeAnsweredLine, answered, closeRequestIssue)
+			}
+			said, _ := answered[0]["msg"].(string)
+			if answered[0]["issue"] != closeRequestIssue || !strings.Contains(said, tc.says) {
+				t.Fatalf("the line the rig reads = %v, want it on %s and saying %q", answered[0], closeRequestIssue, tc.says)
+			}
+		})
+	}
 }
 
 func TestACloseRowAsksDispatchsVerifiedCloseAndWritesNoStatus(t *testing.T) {

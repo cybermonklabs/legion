@@ -180,7 +180,7 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		seedAcceptingAncestor(t, pool)
 		seedOwnApprovalChild(t, pool)
 
-		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
+		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), "SIGNOFF_CHILD_OPEN", "LEGION-301 (in_progress)")
 		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
 			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
 			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
@@ -241,16 +241,16 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		seedMirrorChild(t, pool, gatedRoot, "in_progress", basisAncestor)
 		seedOwnApprovalChild(t, pool)
 
-		message := refusedWith(t, signOffNow(t, pool, "signoff-beneath", basisAncestor), signOffChildInWorkflow, restingMember)
+		message := refusedWith(t, signOffNow(t, pool, "signoff-beneath", basisAncestor), "SIGNOFF_CHILD_IN_WORKFLOW", restingMember)
 		if strings.Contains(message, gatedRoot) || strings.Contains(message, restingOwnChild) {
 			t.Fatalf("the refusal %q names the holds that come after the first", message)
 		}
 		standsAgainAt(t, pool, restingMember, phase.Done, "done")
 
-		refusedWith(t, signOffNow(t, pool, "signoff-open-two", basisAncestor), signOffChildOpen, gatedRoot, restingOwnChild)
+		refusedWith(t, signOffNow(t, pool, "signoff-open-two", basisAncestor), "SIGNOFF_CHILD_OPEN", gatedRoot, restingOwnChild)
 		closeIssue(t, pool, engine, gatedRoot, basisAncestor, "done", 20)
 
-		message = refusedWith(t, signOffNow(t, pool, "signoff-open", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
+		message = refusedWith(t, signOffNow(t, pool, "signoff-open", basisAncestor), "SIGNOFF_CHILD_OPEN", "LEGION-301 (in_progress)")
 		if strings.Contains(message, gatedRoot) {
 			t.Fatalf("the refusal %q names R, which is done", message)
 		}
