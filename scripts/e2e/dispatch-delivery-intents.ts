@@ -4,7 +4,7 @@
 // real Envoy listener - the relay frames the listener publishes on
 // `notifications.envoy.deliver.<session>`, which this driver answers as a plugin does.
 //
-//   DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_URL=<dsn> \
+//   DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> \
 //     DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json file> \
 //     DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> \
 //     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<keeper socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> \
@@ -38,7 +38,7 @@ import { connect, StringCodec } from "nats";
 
 const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
-const databaseUrl = process.env.DELIVERY_INTENTS_E2E_DATABASE_URL ?? "";
+const databaseHelper = process.env.DELIVERY_INTENTS_E2E_DATABASE_HELPER ?? "";
 const dispatchBin = process.env.DELIVERY_INTENTS_E2E_DISPATCH_BIN ?? "";
 const dispatchEnvFile = process.env.DELIVERY_INTENTS_E2E_DISPATCH_ENV ?? "";
 const dispatchLogFile = process.env.DELIVERY_INTENTS_E2E_DISPATCH_LOG ?? "";
@@ -56,7 +56,7 @@ if (
   natsUrl === undefined ||
   listenerUrl === undefined ||
   !agentToken ||
-  !databaseUrl ||
+  !databaseHelper ||
   !dispatchBin ||
   !dispatchEnvFile ||
   !dispatchLogFile ||
@@ -67,7 +67,7 @@ if (
   !listenerToken
 ) {
   process.stderr.write(
-    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_URL=<dsn> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
+    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
   );
   process.exit(2);
 }
@@ -473,50 +473,16 @@ const publisherHold = "dispatch-outbox";
 /** The holder this run records when it takes that hold for itself: a uuid no process draws. */
 const runHolder = "dddddddd-0000-4000-8000-000000000001";
 
-/** The run's connection string without its password, and the password: psql takes the string on
- *  its command line and the password in PGPASSWORD, so no process list holds the password. The
- *  script hands over keyword/value pairs, each value quoted (lib/loopback-dsn.py's
- *  connection_string), and a string of any other form is refused rather than passed on. */
-function withoutPassword(dsn: string): { connection: string; password: string | undefined } {
-  const kept: string[] = [];
-  let password: string | undefined;
-  let end = 0;
-  for (const pair of dsn.matchAll(/(\w+)='((?:[^'\\]|\\.)*)'/g)) {
-    if (dsn.slice(end, pair.index).trim() !== "") break;
-    end = pair.index + pair[0].length;
-    if (pair[1] === "password") password = (pair[2] ?? "").replace(/\\(.)/g, "$1");
-    else kept.push(pair[0]);
-  }
-  if (kept.length === 0 || dsn.slice(end).trim() !== "") {
-    throw new Error("it is not the keyword/value connection string the script writes");
-  }
-  return { connection: kept.join(" "), password };
-}
-
-const { connection: psqlConnection, password: psqlPassword } = (() => {
-  try {
-    return withoutPassword(databaseUrl);
-  } catch (error) {
-    return setupFailed("the read of DELIVERY_INTENTS_E2E_DATABASE_URL", error);
-  }
-})();
-
-/** What `statement` answers, read with psql: no startup file (`-X`, as every other psql call of
- *  the run passes), unaligned and untitled (`-At`), and the first failure refuses the run
- *  (`ON_ERROR_STOP=1`). `doing` names the read in the error a failure throws. */
-function psql(statement: string, doing: string): string {
-  const read = Bun.spawnSync(
-    ["psql", psqlConnection, "-X", "-At", "-v", "ON_ERROR_STOP=1", "-c", statement],
-    { env: psqlPassword === undefined ? process.env : { ...process.env, PGPASSWORD: psqlPassword } }
-  );
-  if (!read.success) throw new Error(`psql could not ${doing}: ${read.stderr.toString().trim()}`);
+function sql(statement: string, doing: string): string {
+  const read = Bun.spawnSync([python, databaseHelper, "json", dispatchEnvFile, "-c", statement]);
+  if (!read.success) throw new Error(`libpq could not ${doing}: ${read.stderr.toString().trim()}`);
   return read.stdout.toString().trim();
 }
 
 /** How many delivery intents the database holds: a write that rolled back, and one a kill ended
  *  before its commit, leave this number where it was. */
 function intentsHeld(): number {
-  return Number(psql("select count(*) from delivery_intents", "count the delivery intents"));
+  return Number(sql("select count(*) from delivery_intents", "count the delivery intents"));
 }
 
 /** The rows a write marked `marker` left behind: the comments whose body carries it and the
@@ -525,13 +491,11 @@ function intentsHeld(): number {
  *  with no intent is sent by no path of this build until the relay's adoption takes it, a claim
  *  lease after the write, which is longer than a case that expects no copy listens. */
 function writeRowsOf(marker: string): { comments: number; attempts: number } {
-  // psql runs no variable interpolation in a -c command, so the marker goes in as a literal; it
-  // is this run's own name (markerFor), which holds nothing to quote.
   if (!/^[a-z0-9-]+$/.test(marker)) {
     throw new Error(`the marker ${JSON.stringify(marker)} is no plain name`);
   }
   const like = `'${marker}%'`;
-  const read = psql(
+  const read = sql(
     `select (select count(*) from comments where body like ${like}), ` +
       `(select count(*) from comment_deliveries d join comments c on c.id = d.comment_id ` +
       `where c.body like ${like})`,
@@ -556,7 +520,7 @@ function writeRowsOf(marker: string): { comments: number; attempts: number } {
  *  duty.TryHold's without its "absent, lapsed or already mine" guard, which is what lets it take
  *  a live hold. */
 function takeOutboxHold(): void {
-  psql(
+  sql(
     `insert into duty_holds (name, holder, token, expires_at) values ` +
       `('${publisherHold}', '${runHolder}', 'dispatch-delivery-intents e2e', now() + interval '10 minutes') ` +
       `on conflict (name) do update set holder = excluded.holder, token = excluded.token, ` +
@@ -569,7 +533,7 @@ function takeOutboxHold(): void {
  *  takes the name at once (duty.Release deletes its own row the same way). Sending it again
  *  deletes nothing. */
 function releaseOutboxHold(): void {
-  psql(
+  sql(
     `delete from duty_holds where name = '${publisherHold}' and holder = '${runHolder}'`,
     "release the outbox's publisher hold"
   );
@@ -578,7 +542,7 @@ function releaseOutboxHold(): void {
 /** Whether any process holds the outbox's publisher hold: a row of its name, whoever's. */
 function outboxHoldRow(): boolean {
   return (
-    psql(
+    sql(
       `select exists (select 1 from duty_holds where name = '${publisherHold}')`,
       "read the outbox's publisher hold"
     ) === "t"
@@ -621,7 +585,7 @@ const registeredLine = "dispatch: registered this server process";
  *  LiveWindow, by the database's now()). It registers at this build's owner lock protocol
  *  (store.OwnerLockProtocol), so only the keys refuse. Answers the row's instance. */
 function addRefusingPeer(): string {
-  return psql(
+  return sql(
     "with peer as (insert into server_processes " +
       "(instance, commit, signing_keys, heartbeat_at, owner_lock_protocol) " +
       "values (gen_random_uuid(), 'dintents-refusing-peer', '{a-fingerprint-no-server-here-holds}', now(), 1) " +
@@ -639,7 +603,7 @@ const refusedHeartbeat = "2s";
  *  however slowly the server boots, and 4 s lets it lapse about 2 s later, well inside the 8 s
  *  that a server booted with refusedHeartbeat waits for it. */
 function stampRefusingPeer(peer: string, age: string): void {
-  psql(
+  sql(
     `update server_processes set heartbeat_at = now() - interval '${age}' where instance = '${peer}'`,
     "stamp the refusing peer's heartbeat"
   );
@@ -649,9 +613,9 @@ function stampRefusingPeer(peer: string, age: string): void {
  *  one `<name> <open> open, <idle> idle` a pool: a separate pool's connections name themselves by
  *  its application_name (store's openPoolLocked, the relay's `dispatch-relay` among them), and the
  *  shared pool's carry none, so `(no name)` counts the shared pool with any other pool that names
- *  none. The psql session that reads them is left out. */
+ *  none. The session that reads them is left out. */
 function poolCounts(): string {
-  return psql(
+  return sql(
     `select name || ' ' || open || ' open, ' || idle || ' idle' from (` +
       `select coalesce(nullif(application_name, ''), '(no name)') as name, count(*) as open, ` +
       `count(*) filter (where state = 'idle') as idle from pg_stat_activity ` +
@@ -1004,7 +968,7 @@ await runCase("message-direct-during-registration", async () => {
       await Bun.sleep(20);
     }
   } finally {
-    psql(`delete from server_processes where instance = '${peer}'`, "remove the refusing peer");
+    sql(`delete from server_processes where instance = '${peer}'`, "remove the refusing peer");
   }
   const [answer] = await create;
   if (earlyHold) {

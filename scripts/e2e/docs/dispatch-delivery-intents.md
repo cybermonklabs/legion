@@ -9,9 +9,10 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
 Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
 So the run builds nothing and unpacks no dependency install, and the Dispatch server log goes to the test's undeclared outputs.
+Under Bazel, the script puts the declared PostgreSQL client's library directory first in `LD_LIBRARY_PATH` before the loopback guard or SQL helper loads libpq.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
-Runs on any Linux host with `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
+Runs on any Linux host with `bun`, `curl`, `python3` and libpq (for [`lib/held-port.py`](lib/held-port.md), [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
 It is the live proof of Dispatch's delivery intents:
 every mention, direct message and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
 Nothing here is a stand-in for Envoy:
@@ -22,7 +23,11 @@ Each item below names an input and its default, then what it means.
 - `LEGION_TEST_PG_DSN` — required
 
   a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, as Dispatch's migrations need, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run creates a database of its own there, which every process it starts is given, and drops it on exit
+  The run creates a database of its own there, which every process it starts is given, and drops it on exit.
+  Shell create/drop reads this variable by name through [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md).
+  The driver uses the same helper to read `DATABASE_URL` from the private `dispatch-env.json`.
+  The helper validates the loopback address with the existing libpq parser and gives the unchanged connection string directly to libpq, so passwords and TLS key passphrases retain their quoting and never reach a process's arguments.
+  SQL or connection failures exit nonzero; result rows use `|` between fields, a newline between rows, and empty text for NULL.
 
 - `DELIVERY_INTENTS_E2E_BASE_REPO` — this checkout
 
@@ -58,6 +63,7 @@ The listener serves on a port the kernel chose, held from that choice until it s
 each of the nine or so starts the driver makes serves on a copy of that one listening socket (`held-port.py exec --from`, `DISPATCH_LISTEN_FD`), so no other process can take the port between two servers.
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
+Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks and a loopback address natsd claims, both read back from its log), provisions it with the buckets a listener copies (`internal/testnats/cmd/fixturebuckets`; no listener creates one, and a listener that finds one missing answers `/healthz` 503 `waiting` until it appears), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
@@ -88,7 +94,7 @@ Each item below names a case and how it is driven, then what each session's cons
   the role's holder at delivery is handed the comment, and the holder at the write is handed nothing.
   The hold is what makes that certain rather than likely:
   the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
-  The case takes the hold through `psql` and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
+  The case takes the hold through the SQL helper and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
 - `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
 
@@ -140,8 +146,10 @@ one that expects none waits until the restarted server reports that it holds the
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer, the listener and every server the driver started:
-removed when the run passes, kept (without the binaries) and named when it fails.
+The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer, the listener and every server the driver started.
+It is removed when the run passes and named when it fails.
+Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json` and the run-created listener identity token.
+Shell tracing stops before the listener token, agent token and signing key are generated.
 Every process the run started is stopped on any exit, the server the driver owns among them, and the run's database is dropped.
 
 **The timing run.**

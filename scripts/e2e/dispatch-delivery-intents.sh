@@ -95,11 +95,6 @@
 # the whole run, so each of the driver's restarts serves that same port and nothing else can take
 # it between two servers.
 #
-# No inherited DISPATCH_*, ENVOY_* or NATS_* variable (nor PGHOSTADDR, PGSERVICE or PGSERVICEFILE)
-# reaches anything the run starts, so a Legion pane's real listener, Dispatch and NATS credentials
-# reach none of it. The work directory, under TMPDIR, holds the binaries and every process's log:
-# removed when the run passes, kept without the binaries and named when it fails.
-#
 # Exit status: 0 every case passed; 1 a case failed, or a step failed (`FAIL <step>: …`), a
 # missing input or tool among them; 2 an argument is not understood; 130, 143 on SIGINT, SIGTERM.
 set -euo pipefail
@@ -175,6 +170,13 @@ for name in "${inherited[@]}"; do
   esac
 done
 
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  libpq_files=("${PGBIN:?the Bazel target declares the postgresql tool}"/../root/usr/lib/*/libpq.so.5)
+  [ "${#libpq_files[@]}" = 1 ] && [ -f "${libpq_files[0]}" ] ||
+    fail "the declared PostgreSQL client holds no single libpq.so.5"
+  export LD_LIBRARY_PATH="${libpq_files[0]%/*}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 # The work directory is made once the prerequisites hold, so a refused run leaves nothing behind.
 work=''
 database=''
@@ -207,7 +209,7 @@ cleanup() {
     git -C "$base_repo" worktree prune >/dev/null 2>&1
   fi
   if [ -n "$database_created" ]; then
-    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 \
+    python3 "$root/scripts/e2e/lib/delivery-intents-db.py" env LEGION_TEST_PG_DSN \
       -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       echo "the run's database $database was not dropped" >&2
   fi
@@ -219,6 +221,7 @@ cleanup() {
     fi
   fi
   if [ -n "$work" ]; then
+    rm -f "$work/dispatch-env.json" "$work/dispatch-listener-token"
     if run_passed "$rc"; then
       rm -rf "$work"
     else
@@ -236,7 +239,7 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL with pgvector and pg_textsearch preloaded (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable), where this run creates a database of its own"
-tools=(bun curl psql python3)
+tools=(bun curl python3)
 [ -n "$binaries" ] || tools+=(go)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -293,7 +296,7 @@ fi
 pass
 
 begin database
-psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
+python3 "$root/scripts/e2e/lib/delivery-intents-db.py" env LEGION_TEST_PG_DSN -c "create database \"$database\"" >/dev/null ||
   fail "could not create the database $database"
 database_created=1
 pass
@@ -324,6 +327,7 @@ begin listener
 # together). It serves on a port the kernel chose, held from that choice until it serves on it
 # (lib/rig.sh's start_held). Settings pass through its environment, not process arguments; the
 # helper names descriptor 3 itself.
+set +x
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 listener_settings=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
@@ -352,10 +356,9 @@ keep_port dispatch_keeper dispatch_port
 agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 dispatch_url=http://127.0.0.1:$dispatch_port
-# The environment is written through python3, so no DSN, token or key reaches a command line, and
-# a run under `bash -x` traces none of them.
 (
   set +x
+  umask 077
   DISPATCH_ENV_JSON=$(
     DINTENTS_PATH="$PATH" \
       DINTENTS_TMPDIR="$work" \
@@ -407,7 +410,7 @@ status=0
 (
   set +x
   DELIVERY_INTENTS_E2E_AGENT_TOKEN=$agent_token \
-    DELIVERY_INTENTS_E2E_DATABASE_URL=$database_url \
+    DELIVERY_INTENTS_E2E_DATABASE_HELPER=$root/scripts/e2e/lib/delivery-intents-db.py \
     DELIVERY_INTENTS_E2E_DISPATCH_BIN=$dispatch_bin \
     DELIVERY_INTENTS_E2E_DISPATCH_ENV=$work/dispatch-env.json \
     DELIVERY_INTENTS_E2E_DISPATCH_LOG=$work/logs/dispatch.log \
@@ -418,7 +421,7 @@ status=0
     DELIVERY_INTENTS_E2E_MODE=$([ -n "$timing" ] && echo timing || echo cases) \
     DELIVERY_INTENTS_E2E_PYTHON=$(command -v python3) \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
-    bun "$driver" "$dispatch_url" "$nats_url" "$listener_url"
+    bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?
 kill -0 "$listener_pid" 2>/dev/null || fail "the Envoy listener exited during the run; see $work/logs/listener.log"
 kill -0 "$nats_pid" 2>/dev/null || fail "natsd exited during the run; see $work/logs/nats.log"
