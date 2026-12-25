@@ -14,13 +14,12 @@ import (
 )
 
 const (
-	speedCorpusProjects   = 18
-	speedCorpusIssues     = 2500
-	speedCorpusPriorities = 20
-	speedCorpusSpread     = 16
-	speedCorpusRelations  = 400
-	speedCorpusEvents     = 2 * speedCorpusIssues
-	// (refuseParentTooDeep) and the deepest the inheritance walk climbs.
+	speedCorpusProjects      = 18
+	speedCorpusIssues        = 2500
+	speedCorpusPriorities    = 20
+	speedCorpusSpread        = 16
+	speedCorpusRelations     = 400
+	speedCorpusEvents        = 2 * speedCorpusIssues
 	speedCorpusChain         = refs.IssueDepthCap + 1
 	speedCorpusFanout        = 4
 	speedCorpusPage          = 250

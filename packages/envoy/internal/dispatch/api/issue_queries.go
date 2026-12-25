@@ -47,7 +47,6 @@ var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
-// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
 var (
 	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
 	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
@@ -421,7 +420,6 @@ const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 
-// it is bounded by parentDepthCap, which no chain passes (refuseParentTooDeep), so a descendant
 var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`)
 

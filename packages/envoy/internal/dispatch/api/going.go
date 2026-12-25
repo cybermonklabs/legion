@@ -93,7 +93,6 @@ func (s *server) readGoingRequest(ctx context.Context, id string) (goingRequest,
 	`, id))
 }
 
-// readLiveGoingRun is the run id names as a write made for it reads it (withinGoingRun): its
 func (s *server) readLiveGoingRun(ctx context.Context, id string) (model.Actor, bool, error) {
 	var stored []byte
 	var live bool

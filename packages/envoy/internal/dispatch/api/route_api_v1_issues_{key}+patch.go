@@ -75,7 +75,6 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
 		Refusals: []routeAnswer{
-			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 		},

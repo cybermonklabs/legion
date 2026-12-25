@@ -261,7 +261,6 @@ func startSettlingProcess(t *testing.T, rig *checkStatesRig, caller string) http
 	return handler
 }
 
-// refuseSettlesOf makes every settle of issue fail at its commit: a trigger on check_states_owed
 func refuseSettlesOf(t *testing.T, rig *checkStatesRig, issue string) {
 	t.Helper()
 	if strings.ContainsAny(issue, `'\`) {

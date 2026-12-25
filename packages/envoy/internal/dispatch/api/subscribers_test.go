@@ -78,8 +78,7 @@ type fakeListener struct {
 	calls           []unsubscribeCall
 	failUnsubscribe bool
 	filterInterests bool
-	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
-	refuseList func(w http.ResponseWriter, path string) bool
+	refuseList      func(w http.ResponseWriter, path string) bool
 }
 
 type unsubscribeCall struct {

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// refuseSpecForm refuses, at its two call sites: the opening or hand-back of an approval request
-
 const specFormFindingsHeld = 500
 
 const termsSlug = "terms-md"
@@ -432,7 +430,6 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 	return result, nil
 }
 
-// (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
 func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {

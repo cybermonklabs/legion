@@ -168,7 +168,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 					t.Errorf("claim/freed: the key holds digest=%q attempt=%d leased=%t, want digest, 1, true", digest, attempt, leased)
 				}
 			},
-			// The failed insert is answered through refuseKeyed, which for a route with no refusal of
 			expired: func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
 				if !end.answered || end.claim.attempt != 0 || response.Code != http.StatusInternalServerError ||

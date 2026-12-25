@@ -16,7 +16,6 @@ const (
 	compressibleMinimum = 1024
 )
 
-// command sets it around its whole root handler too (refuseContentSniffing), which is what
 func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")

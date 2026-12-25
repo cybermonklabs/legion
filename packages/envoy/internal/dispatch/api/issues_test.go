@@ -1160,7 +1160,6 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	}
 }
 
-// the first write (refuseTakenExternalLinks), and the request's own repeat is refused there, in
 func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1247,7 +1246,6 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	}
 }
 
-// are read before the patch's first write (refuseTakenExternalLinks), and the components in its
 func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing.T) {
 	t.Parallel()
 	handler, _ := newComponentTreeServer(t)
@@ -1297,7 +1295,6 @@ func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing
 	}
 }
 
-// write (refuseTakenExternalLinks): a URL that is no absolute HTTP(S) URL ahead of one another
 func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

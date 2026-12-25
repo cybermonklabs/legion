@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// (refuseUploadBeforeItsObject) only where a store stands, and its comment says that check makes
 func forEachFileStore(t *testing.T, check func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, memory *filestest.Memory)) {
 	t.Helper()
 	for _, withStore := range []bool{false, true} {
@@ -51,7 +50,6 @@ func TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFi
 	})
 }
 
-// before its object is written (refuseUploadBeforeItsObject), so no object is left that no row
 func TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten(t *testing.T) {
 	t.Parallel()
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, _ *store.Store, issueKey string, memory *filestest.Memory) {

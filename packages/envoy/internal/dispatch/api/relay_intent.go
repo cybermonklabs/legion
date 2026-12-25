@@ -148,12 +148,11 @@ func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
 }
 
 type relayAttemptState struct {
-	done        bool
-	doneState   string
-	doneError   *string
-	heldByOther bool
-	heldUntil   time.Time
-	// refuseReason is non-empty when the attempt cannot be sent and must be settled failed with
+	done         bool
+	doneState    string
+	doneError    *string
+	heldByOther  bool
+	heldUntil    time.Time
 	refuseReason string
 	claim        attemptClaim
 }

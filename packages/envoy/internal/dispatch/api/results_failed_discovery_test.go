@@ -1824,7 +1824,6 @@ func (r *discoveryRig) storeHead(t *testing.T, repo string, number int, issue st
 	}
 }
 
-// refuseHeadWrites makes the test's own database refuse every write of a pull_request_heads row of
 func refuseHeadWrites(t *testing.T, database *store.Store, number int) {
 	t.Helper()
 	for _, statement := range []string{

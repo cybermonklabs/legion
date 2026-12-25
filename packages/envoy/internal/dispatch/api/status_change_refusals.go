@@ -1,7 +1,5 @@
 package api
 
-// (writeStatusChangeRefusal, refuseStatusChangeKey). Every layer register puts outside the keyed
-
 import (
 	"bytes"
 	"encoding/json"

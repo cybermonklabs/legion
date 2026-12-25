@@ -370,7 +370,6 @@ func viewerReadRefusal(err error) error {
 	return err
 }
 
-// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
 	if holdsEveryCaller(route) {
@@ -413,7 +412,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return s.holdOpenViewer(name+" is served to no restricted member", next)
 	case sightPath, sightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
-			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		read, addressed := s.sightOf(route.ProjectOf)

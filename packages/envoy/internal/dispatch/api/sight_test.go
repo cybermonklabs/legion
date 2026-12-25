@@ -108,7 +108,6 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
-						// The hidden-target check outside the gate (withinSeenTarget) is the one check
 						if runs != 0 && !marked || refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -128,7 +127,6 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							name, route.Sight, path, login, response.Code, response.Body.String())
 					case hiddenPrivate && login == sightOutsider && route.Sight == sightUntilPrivate &&
 						documentPathOf(route) == projectPathArtifact && !strings.Contains(route.Pattern, "{kind}"):
-						// route the gate does not hold (withinSeenDocument) answers a document it
 						byID := readsDocumentByID(route, documentRowOf(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the document check's answer of a missing document",

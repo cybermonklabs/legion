@@ -65,8 +65,6 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-// now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
-// again. withinSeenDocument asks it for a route the sight gate admits every full member to whose
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
 	r = s.withResolvedCaller(r)
 	caller, _, err := s.optionalActor(r)

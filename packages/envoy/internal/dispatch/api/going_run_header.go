@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withinGoingRun runs a write route's handler for the run of the command bar its request names in
-// is put on the context for the key layer and the handler, as refuseChangedLogin does, so it is
-// (requestKeyAnswersItself, the look refuseUploadToAClosedIssue takes for its refusal too) goes on
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)
@@ -71,7 +68,6 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 	}
 }
 
-// withinGoingRun admits it and writeRequestFields digests it: the parsed uuid's own spelling, where
 func goingRunNamed(named []string) (string, bool) {
 	if len(named) != 1 {
 		return "", false
@@ -83,8 +79,6 @@ func goingRunNamed(named []string) (string, bool) {
 	return parsed.String(), true
 }
 
-// goingRunRefused is a request whose run withinGoingRun refused and left to its Idempotency-Key,
-// key, which login's key row held an answer for when withinGoingRun looked: the key layer answers
 type goingRunRefused struct{ login, key string }
 
 type goingRunRefusedKey struct{}

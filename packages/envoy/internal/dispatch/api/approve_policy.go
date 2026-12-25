@@ -1,7 +1,5 @@
 package api
 
-//     credential it reads (refuseLimitedToken): a route outside the approve list and the
-
 import (
 	"context"
 	"errors"
@@ -22,7 +20,6 @@ type approveRoute struct {
 	approvalsOnly bool
 }
 
-// (refuseLimitedToken), so a route added later stays closed to it until its file states
 func approveList(declared []routeDecl) []approveRoute {
 	var list []approveRoute
 	for _, route := range declared {
@@ -100,7 +97,6 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 	return nil
 }
 
-// (refuseLimitedToken, server.approveRefusal): the approve list in words, the /api/v1 routes it
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -242,7 +238,6 @@ func personPodRequest(r *http.Request) bool {
 	return credential != nil && credential.PersonPod
 }
 
-// refusePersonPodDecision writes 403 PERSON_POD_TOKEN and answers true for a request under a
 func refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
 	if !personPodRequest(r) {
 		return false

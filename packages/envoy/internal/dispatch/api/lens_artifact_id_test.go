@@ -156,7 +156,6 @@ func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 	}
 }
 
-// as refuseGoneNode names a gone document, and the store holds no new lens node and no new part_of
 func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

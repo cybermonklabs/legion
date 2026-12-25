@@ -70,7 +70,6 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 	return findEndUnderIssue(ctx, q, who, key, address)
 }
 
-// ARTIFACT_DELETED (refuseDeletedStandingDocument). A far end is no node the write writes on, so
 func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	var input pointerInput
 	if err := decodeJSON(r, &input); err != nil {

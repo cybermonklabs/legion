@@ -278,7 +278,6 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 	}
 }
 
-// refuseAdvancesOnAnIssueNobodyHas reads the fourth refusal of the field: a relation stated on an
 func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, priority string) {
 	t.Helper()
 	ctx := context.Background()

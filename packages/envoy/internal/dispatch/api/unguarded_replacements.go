@@ -43,8 +43,6 @@ func (s *server) noteDocumentRepair(artifact model.Artifact) {
 	s.log().Info(documentRepairMessage, "kind", "repair", "artifact", artifact.ID, "document", artifact.RefKey)
 }
 
-// replaces in the same way, and Dispatch checks it under the owner's lock (refuseFileBase). One
-
 const unguardedFileReplacementsMetric = "envoy_dispatch_file_replacements_unguarded_total"
 
 const unguardedFileReplacementMessage = "dispatch: an upload replaced a file naming no token for the version it replaces; taken unchecked until every client sends one"

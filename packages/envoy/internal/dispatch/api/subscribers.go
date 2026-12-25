@@ -135,7 +135,6 @@ func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Art
 	return artifact, true
 }
 
-// its refusal (refuseNoProjectDocument).
 func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
 	if err := refuseNoProjectDocument(r, artifact); err != nil {
 		s.writeHandlerError(w, r, err)

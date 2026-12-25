@@ -87,7 +87,6 @@ func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(content)
 }
 
-// another build's asset with one (refuseRetainedAssetAtCap in routes/router.go).
 func (s *server) writeSourceMapsBusy(w http.ResponseWriter, r *http.Request, why string) {
 	busy := errorf(apicode.SourceMapsBusy, "%s; try again in %d second", why, sourceMapsBusyRetryAfterSeconds)
 	busy.retryAfter = sourceMapsBusyRetryAfterSeconds

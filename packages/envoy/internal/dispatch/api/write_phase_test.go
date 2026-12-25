@@ -38,7 +38,6 @@ func (g *gatedProjectMark) ProjectMark(ctx context.Context, artifactID, markID s
 	return g.API.ProjectMark(ctx, artifactID, markID, record, actor)
 }
 
-// (refuseClosed, refusedWhenClosed): a comment and a message it takes, so neither would say
 func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})

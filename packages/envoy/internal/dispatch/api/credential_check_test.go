@@ -433,7 +433,6 @@ func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	}
 }
 
-// socket (403 READ_ONLY_TOKEN, refuseLimitedToken), so its row is its requests on B.
 func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
