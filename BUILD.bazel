@@ -16,6 +16,17 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 gazelle(name = "gazelle")
 
 # keep
+harness_test(
+    name = "check_dispatch_openapi_tracking_test",
+    size = "small",
+    src = ".github/scripts/check-dispatch-openapi-tracking.test.sh",
+    data = [
+        ".github/scripts/check-dispatch-openapi-tracking.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+# keep
 tool_harness_test(
     name = "check_release_credentials",
     size = "small",

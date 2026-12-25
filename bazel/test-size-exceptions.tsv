@@ -885,7 +885,6 @@
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	medium	moderate	-
 //packages/envoy/internal/dispatch/modelrun:modelrun_test	medium	moderate	-
 //packages/envoy/internal/dispatch/modeltest:modeltest_test	medium	moderate	-
-//packages/envoy/internal/dispatch/openapifiles:openapifiles_test	medium	moderate	-
 //packages/envoy/internal/dispatch/outbox:outbox_alone_test	large	long	600
 //packages/envoy/internal/dispatch/outbox:outbox_expects_reply_test	medium	moderate	300
 //packages/envoy/internal/dispatch/outbox:outbox_test	medium	moderate	300

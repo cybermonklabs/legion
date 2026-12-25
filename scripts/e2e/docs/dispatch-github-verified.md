@@ -5,7 +5,7 @@
   repeats five before-merge checks against local builds of the two commits production serves, Dispatch's and the GitHub webhook listener's:
   `c-snippet`, `c-github-account`, `c-snippet-events` and `c-snippet-lifetimes` (GitHub line snippets, the GitHub account link and the snippet cache) and `c-sublist-editor` (a sublist kept under its item in the Proof editor).
   An after-merge check runs it from a checkout of the `main` commit that merged it, with the serving commits as its inputs.
-  It builds each commit as CI builds it, starts a PostgreSQL and a file store of the run's own, runs each check's Go tests and each check's specs alone in Chromium, and exits 0 only when every step met its wanted exit and the driver itself is at a merged commit of `main`
+  It builds each commit in a scratch worktree, starts a PostgreSQL and a file store of the run's own, runs each check's Go tests and each check's specs alone in Chromium, and exits 0 only when every step met its wanted exit and the driver itself is at a merged commit of `main`
 
 ```sh
 bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listener-commit <commit>
@@ -65,9 +65,9 @@ Each item below names an input and its default, then what it means.
 ## What it builds
 
 The run fetches each commit from `origin` into the repository it runs from (`git fetch origin <commit>`) and checks it out in a worktree of its own under `TMPDIR`, so the checkout's own files are never touched.
-At the Dispatch commit it builds what CI's browser jobs run:
+The replay builds the browser inputs from the pinned Dispatch worktree rather than using the current checkout's Bazel outputs:
 
-- `bun install --frozen-lockfile --ignore-scripts` at the root, as CI's browser jobs install
+- `bun install --frozen-lockfile --ignore-scripts` at the root of the pinned worktree
 
 - the contracts, `bun run build:dispatch` in `packages/contracts`
 

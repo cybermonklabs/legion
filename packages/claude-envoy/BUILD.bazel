@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -106,9 +106,14 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tags = ["resources:memory:1200"],
     tools = ["node"],
 )

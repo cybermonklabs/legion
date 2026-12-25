@@ -198,6 +198,8 @@ else
 fi
 readonly src=$out/src
 
+unset GOWORK
+
 if [[ -n "$node_modules" ]]; then
   tar -xf "$node_modules" -C "$src" || fail "the install $node_modules did not extract into the archive of $sha."
 else

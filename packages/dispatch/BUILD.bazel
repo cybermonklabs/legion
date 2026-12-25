@@ -138,13 +138,18 @@ bun_test(
     name = "stub_recordings_test",
     size = "small",
     srcs = ["e2e/stub/recordings-contract.test.ts"],
-    bun_args = ["e2e/stub/recordings-contract.test.ts"],
+    bun_args = [
+        "--parallel=4",
+        "--timeout",
+        "60000",
+        "e2e/stub/recordings-contract.test.ts",
+    ],
     data = _LANE_DATA + [
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
     ],
     overlay = API_GENERATED,
-    script = "test:harness",
+    script = None,
 )
 
 _STUB_ENGINE_TESTS = [
@@ -185,17 +190,26 @@ bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
-    bun_args = ["e2e/heavy-bodies-digests.test.ts"],
+    bun_args = [
+        "--parallel=4",
+        "--timeout",
+        "60000",
+        "e2e/heavy-bodies-digests.test.ts",
+    ],
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
-    script = "test:harness",
+    script = None,
 )
 
-_TYPECHECK_DATA = _LANE_DATA + glob([
+_TYPECHECK_DATA = [
+    path
+    for path in _LANE_DATA
+    if path != "//packages/envoy-client:test_support"
+] + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
 ]) + [
-    "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
+    "//packages/envoy-client:test_support_srcs",
 ]
 
 _TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/")]
@@ -211,6 +225,7 @@ bun_build(
     srcs = _TYPECHECK_WEB_DATA,
     memory = 2300,
     out_dir = ".tsbuild",
+    overlay = API_GENERATED,
     script = "typecheck:declarations",
 )
 
@@ -322,11 +337,16 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
+_BUILD_DATA = [
+    path
+    for path in _LANE_DATA
+    if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA and path != "//packages/envoy-client:test_support"
+] + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
     "e2e/tsconfig.json",
+    "//packages/envoy-client:srcs",
     "//packages/proof-editor:LICENSE",
 ]
 
@@ -561,7 +581,8 @@ filegroup(
     srcs = [
         ":e2e_group_inputs",
         "//:bun_install_inputs",
-        "//packages/contracts:api_documents",
+        "//packages/contracts:dispatch_openapi_document",
+        "//packages/contracts:dist",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
     ],
@@ -602,8 +623,6 @@ _BUILT_DATA = [
 ]
 
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
-
-_HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
     "node",
@@ -754,8 +773,6 @@ filegroup(
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",
-        "//packages/contracts:dispatch_openapi_document",
-        "//packages/contracts:dist",
         "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
         "//packages/dispatch:e2e/tools/dispatch-browser-shard-record.sh",
         "//packages/dispatch:e2e/tools/dispatch-browser-shard-suite.sh",
@@ -951,7 +968,6 @@ _SEALED_BROWSER_ENV = [
 bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -965,7 +981,6 @@ bun_script_test(
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "e2e-project:chromium-alone",
@@ -979,7 +994,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -993,7 +1007,6 @@ bun_script_test(
     data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "e2e-project:chromium-bus",
@@ -1007,7 +1020,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1021,7 +1033,6 @@ bun_script_test(
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:16",
@@ -1040,7 +1051,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_webkit_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1054,7 +1064,6 @@ bun_script_test(
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:16",
@@ -1073,7 +1082,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1090,7 +1098,6 @@ bun_script_test(
     directory = "packages/dispatch",
     env = _WITNESS_SERVER_ENV,
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -1102,7 +1109,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1116,7 +1122,6 @@ bun_script_test(
     data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -1222,7 +1227,6 @@ test_suite(
 
 bun_script_test(
     name = "e2e_verified_github",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1247,7 +1251,6 @@ bun_script_test(
         "LANG",
         "LC_ALL",
     ],
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -1284,7 +1287,6 @@ bun_script_test(
 bun_script_test(
     name = "e2e_github_bodies",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1306,7 +1308,6 @@ bun_script_test(
     deadline = 59,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -1328,7 +1329,6 @@ visual_runtime(
 bun_script_test(
     name = "e2e_visual",
     size = "medium",
-    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1344,11 +1344,11 @@ bun_script_test(
         "e2e/visual-sandbox.sh",
         ":e2e_harness_data",
         ":e2e_visual_runtime",
+        "//packages/contracts:dispatch_openapi_v2_document",
     ] + glob(["e2e/__screenshots__/**"]),
     deadline = 210,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -1386,7 +1386,6 @@ _LAYOUT_DATA = _BUILT_DATA + [
     "e2e/layout-shard-run.sh",
     ":e2e_harness_data",
     ":layout_postgres_template",
-    "//packages/contracts:dist",
 ] + E2E_LAYOUT_SPECS
 
 _LAYOUT_SHARDS = 26
@@ -1407,7 +1406,6 @@ _LAYOUT_SHARDS = 26
             "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
         },
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
         tags = [
             "browser",
             "cpu:16",

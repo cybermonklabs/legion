@@ -84,8 +84,6 @@ _MANIFESTS = {
     "packages/test-fixtures": "//packages/test-fixtures:package.json",
 }
 
-BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
-
 API_GENERATED = "//packages/contracts:api_generated"
 
 def same_test_script(package, want):
@@ -235,6 +233,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     for path in output_files:
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
+    if overlay and _canonical(overlay) == API_GENERATED:
+        env["DISPATCH_OPENAPI_PREBUILT"] = "1"
 
     if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
@@ -511,6 +511,9 @@ def _bun_build_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
     overlay = ctx.file.overlay
+    env = dict(ctx.attr.env, PATH = "/usr/bin:/bin")
+    if overlay and ctx.attr.overlay.label == Label(API_GENERATED):
+        env["DISPATCH_OPENAPI_PREBUILT"] = "1"
     ctx.actions.run(
         executable = ctx.executable._build,
         arguments = [
@@ -529,7 +532,7 @@ def _bun_build_impl(ctx):
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
-        env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
+        env = env,
         mnemonic = "BunBuild",
         progress_message = "Building %%{label} (%s in %s)" % ("bun run " + ctx.attr.script if ctx.attr.script else " ".join(ctx.attr.command), directory),
         resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
@@ -574,6 +577,17 @@ def _bun_output_impl(ctx):
             fail("%s: %s is built by another target, and bun_output copies source files by their paths from the root" % (ctx.label, file.short_path))
         sources[file.path] = file
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    generated = ctx.files.generated_srcs
+    for file in generated:
+        if file.is_source or file.is_directory or file.short_path.startswith("../"):
+            fail("%s: generated_srcs requires generated files in this workspace, not %s" % (ctx.label, file.short_path))
+    generated_listing = None
+    if generated:
+        generated_listing = ctx.actions.declare_file(ctx.label.name + ".generated-files")
+        ctx.actions.write(generated_listing, "".join([
+            "%s\t%s\n" % (file.path, file.short_path)
+            for file in generated
+        ]))
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run(
@@ -584,9 +598,11 @@ def _bun_output_impl(ctx):
             ctx.file._install_archive.path,
             listing.path,
             output.path,
+            generated_listing.path if generated_listing else "",
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools,
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools +
+            (generated + [generated_listing] if generated_listing else []),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -606,6 +622,10 @@ bun_output = rule(
             allow_files = True,
             mandatory = True,
             doc = "Every file the command reads, each a source file, copied under its path from the root.",
+        ),
+        "generated_srcs": attr.label_list(
+            allow_files = True,
+            doc = "Declared generated files of this workspace, copied under their paths from the root.",
         ),
         "command": attr.string_list(
             mandatory = True,

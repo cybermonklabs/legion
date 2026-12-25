@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -257,11 +257,11 @@ bun_script_test(
         "tests/**/*.ts",
     ]) + [
         "tsconfig.json",
-        "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

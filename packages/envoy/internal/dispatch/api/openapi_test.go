@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -14,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 var openAPIVersions = []apiVersion{apiV1, apiV2}
@@ -66,9 +64,43 @@ func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersio
 	}
 }
 
-// The documents are committed artifacts and a generator's input, so two runs on one tree must
-// write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
+func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
+	const sentence = "Edit those, never this document: the build writes it, and git does not track it."
+	const v2Opening = "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. " +
+		"A server without test hooks omits them. " +
+		"With DISPATCH_TEST_HOOKS=1, the response matches the v2 build output byte for byte."
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document struct {
+			Info struct {
+				Description string `json:"description"`
+			} `json:"info"`
+			Paths map[string]map[string]struct {
+				Description string `json:"description"`
+			} `json:"paths"`
+		}
+		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+			t.Fatalf("read the emitted /api/v%d document: %v", version, err)
+		}
+		if got := strings.Count(document.Info.Description, sentence); got != 1 {
+			t.Errorf("info.description contains the build sentence %d times, want 1", got)
+		}
+		if strings.Contains(document.Info.Description, "it is committed") {
+			t.Error(`info.description contains the obsolete clause "it is committed"`)
+		}
+		if version == apiV2 {
+			description := document.Paths[OpenAPIV2Path]["get"].Description
+			if !strings.HasPrefix(description, v2Opening+" ") || strings.Count(description, v2Opening) != 1 {
+				t.Error("GET /api/v2/openapi description does not begin with the build output wording exactly once")
+			}
+			if strings.Contains(description, "committed entries") {
+				t.Error(`GET /api/v2/openapi description contains the obsolete clause "committed entries"`)
+			}
+		}
+	})
+}
+
+// The TypeScript generator reads the emitted documents. Repeated renders of the same tree
+// must write identical bytes so a consumer can distinguish a contract change from map order.
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	t.Parallel()
 	first, err := RenderOpenAPI()
@@ -290,28 +322,6 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	})
 }
 
-var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
-	documents := make(map[apiVersion][]byte, len(openAPIVersions))
-	for _, version := range openAPIVersions {
-		path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-		data, err := openapifiles.Read(path)
-		if err != nil {
-			return nil, err
-		}
-		documents[version] = data
-	}
-	return documents, nil
-})
-
-func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
-	t.Helper()
-	documents, err := committedOpenAPIEntries()
-	if err != nil {
-		t.Fatalf("read the committed /api/v%d document: %v", version, err)
-	}
-	return documents[version]
-}
-
 // An `enum` tag states the values a field takes, and for a slice field those are the values of
 // its elements. jsonschema-go puts the tag's enum on the schema of the field it is written on,
 // which for a []string is the array, and a document that said so would promise a client one of
@@ -453,8 +463,8 @@ func openAPIAnyOfRefs(schema map[string]any) []string {
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(renderOpenAPI(t, apiV2), &document); err != nil {
+		t.Fatalf("decode the /api/v2 document: %v", err)
 	}
 	resolve := func(schema map[string]any) map[string]any {
 		for {
@@ -486,7 +496,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	}
 }
 
-// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
+// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both rendered OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
 // fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
 // required.
@@ -496,8 +506,8 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		var document map[string]any
-		if err := json.Unmarshal(committedOpenAPIOf(t, version), &document); err != nil {
-			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+			t.Fatalf("decode the /api/v%d document: %v", version, err)
 		}
 		resolve := func(schema map[string]any) map[string]any {
 			for {

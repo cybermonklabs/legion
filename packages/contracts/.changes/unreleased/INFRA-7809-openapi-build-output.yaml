@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The build generates Dispatch's v1 and v2 OpenAPI documents from the Go route table.
+  Neither document is checked in, and installing Bun dependencies does not generate API types.
+time: 2026-12-23T00:18:15Z
+custom:
+  Issue: INFRA-7809

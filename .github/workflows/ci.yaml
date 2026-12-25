@@ -47,6 +47,8 @@ jobs:
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
+      - name: Refuse tracked Dispatch OpenAPI outputs
+        run: .github/scripts/check-dispatch-openapi-tracking.sh
 
       - name: Find the comparison base
         env:

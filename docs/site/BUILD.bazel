@@ -69,7 +69,6 @@ bun_script_test(
         ":reference_binaries",
         "//:.github/scripts/repo-paths.sh",
         "//:deploy_kubernetes",
-        "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon/internal/config:keytable.go",
         "//packages/dispatch:docs_screenshot_inputs",

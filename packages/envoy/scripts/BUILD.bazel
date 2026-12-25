@@ -534,7 +534,6 @@ static_binaries(
 )
 
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
-    "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
     "//packages/dispatch:count_filters_reads",
     "//packages/envoy-client:test_support",

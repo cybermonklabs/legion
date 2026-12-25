@@ -9,8 +9,7 @@
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
 // with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both ignored aggregates and their committed
-// per-path/component entries; --check holds those entries to the emitter.
+// `envoy-dispatch openapi --version 1|2 --out FILE` writes one whole document.
 package api
 
 import (
@@ -34,25 +33,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs,
-// from the repository root. Their committed entries live in the directories
-// with the same names without .json.
-const (
-	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
-)
-
 const openAPISchemaPrefix = "#/components/schemas/"
 
 const openAPISessionParameter = "the session the caller's credential acts for, where that " +
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
-// aggregate output path, and bytes.
+// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version and bytes.
 type OpenAPIFile struct {
 	Version int
-	Path    string
 	Bytes   []byte
 }
 
@@ -73,7 +62,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
+		files = append(files, OpenAPIFile{Version: int(version), Bytes: rendered})
 	}
 	return files, nil
 }
@@ -87,13 +76,6 @@ func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error)
 		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
 	}
 	return rendered.Bytes(), nil
-}
-
-func openAPIDocumentPathOf(version apiVersion) string {
-	if version == apiV2 {
-		return OpenAPIV2DocumentPath
-	}
-	return OpenAPIDocumentPath
 }
 
 type openAPIEmitter struct {

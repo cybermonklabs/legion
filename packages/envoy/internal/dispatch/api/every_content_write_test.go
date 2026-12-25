@@ -131,7 +131,7 @@ type contentWriteFixture struct {
 	notes, projectNotes model.Artifact
 	counts              map[string]int64
 	written             int
-	committed           openAPIDocumentForTest
+	rendered            openAPIDocumentForTest
 }
 
 func newContentWriteFixture(t *testing.T) *contentWriteFixture {
@@ -146,8 +146,8 @@ func newContentWriteFixture(t *testing.T) *contentWriteFixture {
 		projectNotes: uploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact,
 	}
 	f.counts = map[string]int64{f.spec: 0, f.notes.ID: 0, f.projectNotes.ID: 0}
-	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &f.committed); err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+	if err := json.Unmarshal(renderOpenAPI(t, apiV2), &f.rendered); err != nil {
+		t.Fatalf("read the rendered /api/v2 document: %v", err)
 	}
 	return f
 }
@@ -359,7 +359,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		}
 		if route.operation != "" {
 			for _, code := range []string{"DOCUMENT_DELETED_SINCE_READ", "EARLIER_PAGE_REFUSED"} {
-				if listed := f.committed.Paths[route.operation][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(http.StatusConflict) {
+				if listed := f.rendered.Paths[route.operation][strings.ToLower(route.method)].RefusalCodes[code]; listed != float64(http.StatusConflict) {
 					t.Errorf("%s %s lists %s at %v in its x-refusal-codes, want 409", route.method, route.operation, code, listed)
 				}
 			}

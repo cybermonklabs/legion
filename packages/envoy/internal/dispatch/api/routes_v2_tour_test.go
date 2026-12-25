@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -106,7 +105,7 @@ func tourSteps() []tourStep {
 // and holds each step to what every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
-//     committed /api/v2 document for that operation and status: required members, declared
+//     rendered /api/v2 document for that operation and status: required members, declared
 //     members and content type.
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
@@ -651,22 +650,19 @@ type tourContract struct {
 
 func newTourContract(t *testing.T) *tourContract {
 	t.Helper()
-	location, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(OpenAPIV2DocumentPath)))
+	const location = "https://dispatch.invalid/api/v2/openapi"
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(renderOpenAPI(t, apiV2)))
 	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
-	if err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+		t.Fatalf("decode the /api/v2 document: %v", err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		t.Fatalf("the committed /api/v2 document is no JSON object")
+		t.Fatal("the /api/v2 document is no JSON object")
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		t.Fatalf("load the /api/v2 document: %v", err)
 	}
 	return &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 }

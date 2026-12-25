@@ -198,7 +198,7 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 }
 
 // Every route the table declares WritesContent takes delete_count, the count of deletes its
-// caller made the content at, in each body it takes, as the committed documents a generated
+// caller made the content at, in each body it takes, as the generated documents a
 // client is written from describe it: the component schema of a JSON body and the form of a
 // multipart one. No other route's body names it, so a route that stores no caller's content in a
 // document, an agent's upload among them, offers no count it would never read. A content write
@@ -209,8 +209,8 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	documents := map[apiVersion]contentWriteDocument{}
 	for _, version := range openAPIVersions {
 		var document contentWriteDocument
-		if err := json.Unmarshal(committedOpenAPIOf(t, version), &document); err != nil {
-			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+			t.Fatalf("read the rendered /api/v%d document: %v", version, err)
 		}
 		documents[version] = document
 	}
@@ -230,7 +230,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		declared++
 		if !held || len(operation.RequestBody.Content) == 0 {
-			t.Errorf("%s writes content and its committed operation takes no request body", name)
+			t.Errorf("%s writes content and its rendered operation takes no request body", name)
 			continue
 		}
 		for media, body := range operation.RequestBody.Content {
@@ -254,7 +254,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	if declared == 0 || bodies == 0 {
 		t.Fatalf("UNKNOWN: %d routes declared WritesContent and %d bodies of the others were read, so the field was not held to both", declared, bodies)
 	}
-	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
+	t.Logf("%d routes declared WritesContent, each read in the rendered documents, and %d request bodies of the other routes", declared, bodies)
 }
 
 type contentWriteProbe struct {

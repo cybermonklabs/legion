@@ -250,11 +250,17 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
-        "//packages/contracts:api_documents",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
@@ -489,14 +495,22 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support",
+    name = "test_support_srcs",
     srcs = glob(
         ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = [
+        ":test_support_srcs",
+        "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
 )

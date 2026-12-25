@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import document from "../schemas/dispatch-openapi.json";
+import document from "../generated/dispatch-api-v1/openapi.json";
 import * as contract from "./dispatch-api";
 
 function fieldsOf(schema: unknown, seen = new Set<unknown>()): Set<string> | undefined {

@@ -19,7 +19,10 @@ interface OpenApiDocument {
 }
 
 const document = JSON.parse(
-  readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
+  readFileSync(
+    new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url),
+    "utf8"
+  )
 ) as OpenApiDocument;
 
 interface Version {
@@ -45,7 +48,7 @@ function versionOf(route: string): Version {
     "dispatch-v2",
     JSON.parse(
       readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+        new URL("../../contracts/generated/dispatch-api-v2/openapi.json", import.meta.url),
         "utf8"
       )
     ) as OpenApiDocument

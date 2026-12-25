@@ -131,7 +131,6 @@ COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
-RUN bun packages/contracts/scripts/gen-api.ts
 
 ARG PI_ENVOY_VERSION
 WORKDIR /repo/packages/pi-envoy

@@ -27,7 +27,7 @@
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
-    "test": "bun run test:main && bun run test:omp",
+    "test": "bun ../contracts/scripts/gen-api.ts && bun run test:main && bun run test:omp",
     "test:main": "bun test --timeout 50000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
     "test:omp": "bun test --timeout 50000 omp.test.ts",
     "test:omp-long": "bun run ./test/live-stop-long-session-full.ts",

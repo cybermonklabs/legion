@@ -62,8 +62,10 @@ say "Go $gover and bun $(bun --version) installed"
 
 t=$(date +%s)
 (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) > "$W/bun-install.log" 2>&1 || { tail -n 40 "$W/bun-install.log"; fail_setup "bun install"; }
-(cd "$tree" && bun packages/contracts/scripts/gen-api.ts) > "$W/gen-api.log" 2>&1 || { tail -n 40 "$W/gen-api.log"; fail_setup "gen-api.ts"; }
-(cd "$tree/packages/dispatch" && bun run build:contracts && DISPATCH_BUILD=bazel bun run build:web) > "$W/build-web.log" 2>&1 \
+(cd "$tree" && DISPATCH_OPENAPI_PREBUILT=0 bun packages/contracts/scripts/gen-api.ts) > "$W/gen-api.log" 2>&1 \
+  || { tail -n 60 "$W/gen-api.log"; fail_setup "generate Dispatch OpenAPI documents"; }
+(cd "$tree/packages/dispatch" && DISPATCH_OPENAPI_PREBUILT=1 bun run build:contracts &&
+  DISPATCH_BUILD=bazel bun run build:web) > "$W/build-web.log" 2>&1 \
   || { tail -n 60 "$W/build-web.log"; fail_setup "build:contracts and build:web"; }
 dist=$tree/packages/dispatch/web/dist
 say "web dist built in $(( $(date +%s) - t )) s: $(find "$dist" -type f | wc -l) files, $(find "$dist" -name '*.map' | wc -l) maps"

@@ -44,7 +44,7 @@ interface OpenApiOperation {
 }
 
 function readDocument(file: string): OpenApiDocument {
-  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
+  const path = fileURLToPath(new URL(`../../../contracts/generated/${file}`, import.meta.url));
   return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
 }
 
@@ -72,8 +72,8 @@ function contractOf(id: string, prefix: string, document: OpenApiDocument): Cont
   return { document, eventRefs, id, prefix, routes };
 }
 
-const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-openapi.json"));
-const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-openapi-v2.json"));
+const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-api-v1/openapi.json"));
+const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-api-v2/openapi.json"));
 const contracts: readonly Contract[] = [v1, v2];
 
 function contractFor(path: string): Contract | undefined {

@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-
-
 # shellcheck disable=SC2016 # single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
 set +x
@@ -68,7 +66,7 @@ readonly repo_root
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly head_tree="${WRITER_REFUSALS_HEAD_TREE:-$repo_root}"
 readonly main_ref="${WRITER_REFUSALS_MAIN_REF:-origin/main}"
-readonly base_commit=51af16d8
+readonly base_commit=51af16d8b5343eae4b6f9a01722cda73ccc455a2
 
 work_dir
 cli_env
@@ -1861,44 +1859,36 @@ run_reads() {
 }
 
 
-readonly -a openapi_documents=(
-  packages/contracts/schemas/dispatch-openapi.json
-  packages/contracts/schemas/dispatch-openapi-v2.json
-)
-
-openapi_snapshot() {
-  local tree="$1" document="$2" out="$3" commit="${4:-}" listed snapshot
-  if [[ -n "$commit" ]]; then
-    listed="$(git -C "$tree" ls-tree --name-only "$commit" -- "$document" 2>"$work/openapi-error")" ||
-      fixture_fail "find ${document} at ${commit}" "$(<"$work/openapi-error")"
-    if [[ -n "$listed" ]]; then
-      git -C "$tree" show "${commit}:${document}" >"$out" 2>"$work/openapi-error" ||
-        fixture_fail "read ${document} at ${commit}" "$(<"$work/openapi-error")"
-      [[ -s "$out" ]] ||
-        fixture_fail "read ${document} at ${commit}" "empty snapshot"
-      return
-    fi
-    require_commands tar
-    snapshot="$(mktemp -d "$work/openapi-source.XXXXXX")"
-    if ! { git -C "$tree" archive "$commit" -- "${document%.json}" | tar -x -C "$snapshot"; } \
-      2>"$work/openapi-error"; then
-      fixture_fail "read ${document%.json} at ${commit}" "$(<"$work/openapi-error")"
-    fi
-    tree="$snapshot"
+render_openapi_revision() {
+  local role="$1" commit="$2" source="$work/openapi-source-$1" binary="$work/openapi-$1"
+  local version out toolchain
+  mkdir -p "$source"
+  if ! { git -C "$head_tree" archive "$commit" | tar -x -C "$source"; } 2>"$work/openapi-error"; then
+    fixture_fail "extract ${role} OpenAPI sources at ${commit}" "$(<"$work/openapi-error")"
   fi
-  if [[ -d "$tree/${document%.json}" ]]; then
-    bun -e '
-      const { openAPISource } = await import(process.argv[1]);
-      process.stdout.write(openAPISource(process.argv[2]));
-    ' "$head_tree/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
-      >"$out" 2>"$work/openapi-error" ||
-      fixture_fail "assemble ${document} in ${tree}" "$(<"$work/openapi-error")"
-  else
-    cat "$tree/$document" >"$out" 2>"$work/openapi-error" ||
-      fixture_fail "read ${document} in ${tree}" "$(<"$work/openapi-error")"
+  toolchain="$(awk '
+    $1 == "go" { version = "go" $2 }
+    $1 == "toolchain" && $2 ~ /^go/ { version = $2; exit }
+    END { print version }
+  ' "$source/go.work")" || fixture_fail "read ${role} Go toolchain at ${commit}" "cannot read go.work"
+  [[ -n "$toolchain" ]] ||
+    fixture_fail "read ${role} Go toolchain at ${commit}" "go.work names no Go version"
+  if ! (cd "$source/packages/envoy" &&
+    GOWORK="$source/go.work" GOTOOLCHAIN="$toolchain" GOFLAGS= \
+      go build -buildvcs=false -o "$binary" ./cmd/dispatch
+  ) >"$work/openapi-error" 2>&1; then
+    fixture_fail "build ${role} OpenAPI emitter at ${commit}" "$(<"$work/openapi-error")"
   fi
-  [[ -s "$out" ]] ||
-    fixture_fail "read ${document} in ${tree}" "empty snapshot"
+  for version in 1 2; do
+    out="$work/openapi-${role}-v${version}.json"
+    (cd "$source/packages/envoy" && "$binary" openapi --version "$version" --out "$out") \
+      >"$work/openapi-error" 2>&1 ||
+      fixture_fail "emit ${role} OpenAPI v${version} at ${commit}" "$(<"$work/openapi-error")"
+    if [[ ! -s "$out" ]] || ! jq -e --arg prefix "/api/v${version}/" \
+      "$openapi_units_filter"' | any(.[]; .op | split(" ")[1] | startswith($prefix))' "$out" >/dev/null; then
+      fixture_fail "read ${role} OpenAPI v${version} at ${commit}" "no v${version} routes in ${out}"
+    fi
+  done
 }
 
 readonly -a openapi_expected_losers=(
@@ -2034,9 +2024,9 @@ openapi_failures() {
 
 openapi_control() {
   local row="$1"
-  jq "$2" "$work/head-${openapi_documents[0]##*/}" >"$work/${row}.json" 2>"$work/jq" ||
+  jq "$2" "$work/openapi-head-v1.json" >"$work/${row}.json" 2>"$work/jq" ||
     fixture_fail "change the head's /api/v1 document for ${row}" "$(<"$work/jq")"
-  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/head-${openapi_documents[1]##*/}"
+  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/openapi-head-v2.json"
   if openapi_compare "$row" "$work/${row}.units"; then
     row_fail "$row" "openapi" "CONTROL_PASSED" "the comparison took a head document changed by ${2}"
   elif ! grep -qxF "FAIL"$'\t'"$3" "$work/openapi-${row}.diff"; then
@@ -2047,23 +2037,22 @@ openapi_control() {
 }
 
 kept_openapi() {
-  local document verdict text main_commit
-  local -a base_documents=() head_documents=() main_documents=()
-  main_commit="$(git -C "$head_tree" merge-base HEAD "$main_ref" 2>"$work/git")" ||
-    fixture_fail "read the merge base of HEAD and ${main_ref} in ${head_tree} (WRITER_REFUSALS_MAIN_REF sets the ref)" \
+  local verdict text base_at head_at main_commit
+  require_commands go tar awk
+  base_at="$(git -C "$head_tree" rev-parse --verify "${base_commit}^{commit}" 2>"$work/git")" ||
+    fixture_fail "read the base commit ${base_commit} in ${head_tree}" "$(<"$work/git")"
+  head_at="$(git -C "$head_tree" rev-parse --verify HEAD 2>"$work/git")" ||
+    fixture_fail "read HEAD in ${head_tree}" "$(<"$work/git")"
+  main_commit="$(git -C "$head_tree" merge-base "$head_at" "$main_ref" 2>"$work/git")" ||
+    fixture_fail "read the merge base of ${head_at} and ${main_ref} in ${head_tree} (WRITER_REFUSALS_MAIN_REF sets the ref)" \
       "$(<"$work/git")"
   openapi_main_commit="${main_commit:0:8}"
-  for document in "${openapi_documents[@]}"; do
-    openapi_snapshot "$head_tree" "$document" "$work/base-${document##*/}" "$base_commit"
-    base_documents+=("$work/base-${document##*/}")
-    openapi_snapshot "$head_tree" "$document" "$work/main-${document##*/}" "$main_commit"
-    main_documents+=("$work/main-${document##*/}")
-    openapi_snapshot "$head_tree" "$document" "$work/head-${document##*/}"
-    head_documents+=("$work/head-${document##*/}")
-  done
-  openapi_units "$work/openapi-base.units" "${base_documents[@]}"
-  openapi_units "$work/openapi-main.units" "${main_documents[@]}"
-  openapi_units "$work/openapi-head.units" "${head_documents[@]}"
+  render_openapi_revision base "$base_at"
+  render_openapi_revision main "$main_commit"
+  render_openapi_revision head "$head_at"
+  openapi_units "$work/openapi-base.units" "$work/openapi-base-v1.json" "$work/openapi-base-v2.json"
+  openapi_units "$work/openapi-main.units" "$work/openapi-main-v1.json" "$work/openapi-main-v2.json"
+  openapi_units "$work/openapi-head.units" "$work/openapi-head-v1.json" "$work/openapi-head-v2.json"
 
   local row="openapi-compare" compared=0
   openapi_compare "$row" "$work/openapi-head.units" || compared=1

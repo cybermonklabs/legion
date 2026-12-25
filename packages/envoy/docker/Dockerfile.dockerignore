@@ -4,10 +4,11 @@
 **/dist
 **/build
 **/coverage
-packages/contracts/schemas/dispatch-openapi.json
-packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
 *.log
 **/.env
 **/.env.*

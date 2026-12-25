@@ -17,6 +17,7 @@ _GO_READS = [
 
 _GENERATED = [
     "dist/**",
+    "generated/**",
     "schemas/dispatch-openapi.json",
     "schemas/dispatch-openapi-v2.json",
     "src/dispatch-api.generated.ts",
@@ -43,6 +44,12 @@ bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(["**/*.test.ts"]),
+    bun_args = [
+        "--timeout",
+        "20000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+    ],
     data = _IMPORTED_TEST_FIXTURES + glob([
         "fixtures/approval-readers/*.json",
         "fixtures/daemon-api/**",
@@ -53,7 +60,6 @@ bun_test(
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
-        "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
@@ -61,6 +67,7 @@ bun_test(
         "//packages/test-fixtures:srcs",
     ],
     overlay = API_GENERATED,
+    script = None,
 )
 
 filegroup(
@@ -127,14 +134,29 @@ bun_script_test(
     tools = ["gofmt"],
 )
 
+_DISPATCH = "//packages/envoy/cmd/dispatch:dispatch"
+
+genrule(
+    name = "dispatch_openapi_document",
+    outs = ["generated/dispatch-api-v1/openapi.json"],
+    cmd = "\"$(execpath %s)\" openapi --version 1 --out \"$@\"" % _DISPATCH,
+    tools = [_DISPATCH],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "dispatch_openapi_v2_document",
+    outs = ["generated/dispatch-api-v2/openapi.json"],
+    cmd = "\"$(execpath %s)\" openapi --version 2 --out \"$@\"" % _DISPATCH,
+    tools = [_DISPATCH],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "api_documents",
-    srcs = glob([
-        "schemas/dispatch-openapi/**",
-        "schemas/dispatch-openapi-v2/**",
-    ]) + [
-        "scripts/gen-api.ts",
-        "scripts/openapi-files.ts",
+    srcs = [
+        ":dispatch_openapi_document",
+        ":dispatch_openapi_v2_document",
     ],
     visibility = ["//visibility:public"],
 )
@@ -142,22 +164,17 @@ filegroup(
 bun_output(
     name = "api_generated",
     srcs = [
+        "scripts/gen-api.ts",
         "tsconfig.json",
-        ":api_documents",
     ],
     command = [
+        "env",
+        "DISPATCH_OPENAPI_PREBUILT=1",
         "bun",
         "packages/contracts/scripts/gen-api.ts",
     ],
+    generated_srcs = [":api_documents"],
     visibility = ["//visibility:public"],
-)
-
-genrule(
-    name = "dispatch_openapi_document",
-    srcs = [":api_generated"],
-    outs = ["schemas/dispatch-openapi.json"],
-    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
-    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 filegroup(
@@ -263,6 +280,7 @@ filegroup(
     ) + [
         "bunfig.toml",
         "package.json",
+        "scripts/gen-api.ts",
         "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
@@ -806,16 +824,6 @@ filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_schemas_dispatch_openapiany_all",
-    srcs = glob(["schemas/dispatch-openapi*/**"]),
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

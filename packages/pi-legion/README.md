@@ -110,6 +110,7 @@ From this directory:
 ```sh
 bun run test
 bun test src/tools.test.ts   # one file
+bun ../contracts/scripts/gen-api.ts   # before running a scenario test that reads the OpenAPI files
 bun run typecheck
 bunx biome check extensions/ src/ preload/
 ```

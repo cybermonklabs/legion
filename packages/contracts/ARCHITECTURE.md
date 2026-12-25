@@ -16,14 +16,16 @@ The side that defines a shape holds its source; the other side is generated from
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `receipt.go` of `envoy-native-receipts.ts`; and `role_chain.go` of `envoy-native-role-chain.ts`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
-  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
+  `bun run gen:api` in this package writes both whole OpenAPI documents with Dispatch's Go emitter,
+  then renders their TypeScript types.
+  Bazel supplies the same documents as inputs to the renderer.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
-The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
-The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
+The Go that `gen-go.ts` writes and `src/block-schema.generated.ts` are committed.
+The Dispatch OpenAPI documents, `src/dispatch-api*.generated.ts` and `dist/` are build outputs.
 
 ## Invariants
 
@@ -51,7 +53,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 ## Build and deploy
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
-In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+`bun run check:go` checks the committed Go outputs.
 
 ## Where to start
 

@@ -1,5 +1,19 @@
 # Envoy diagnostic scripts
 
+## served-openapi.sh
+
+Capture the exact body of `GET /api/v2/openapi` from a Dispatch executable:
+
+```sh
+packages/envoy/scripts/served-openapi.sh ./envoy-dispatch 0 openapi-v2.json
+```
+
+Set `DATABASE_URL` to a PostgreSQL administrator URL on a server with the extensions Dispatch
+requires. The script starts Dispatch on loopback, creates and drops a scratch database, and
+stops the server when it exits. Pass `0` to run without test hooks, or `1` with a binary built
+with `-tags testhooks` to enable them. The script needs `curl`, `psql`, `python3`, and `timeout`.
+It writes the response body to the output file only after receiving a nonempty HTTP 200 response.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
@@ -2141,7 +2155,7 @@ A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `d
 the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
-`--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
+`--web-only` builds only `web/` and `COMMIT`, without the server binary, CLI bundle, or server floor-release check. The archived web build may still use Go to generate the Dispatch API.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this

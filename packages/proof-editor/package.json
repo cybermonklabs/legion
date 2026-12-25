@@ -117,7 +117,7 @@
     "test: Ordinary rows and hooks use the 47-second timeout. The parser cost tests use the ceiling in tests/cpu-time.ts."
   ],
   "scripts": {
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "if [ \"${DISPATCH_OPENAPI_PREBUILT:-}\" != 1 ]; then bun ../contracts/scripts/gen-api.ts; fi && bunx tsc --noEmit",
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",

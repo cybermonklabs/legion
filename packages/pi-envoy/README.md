@@ -511,6 +511,7 @@ From this directory:
 
 ```sh
 bun run test
+bun ../contracts/scripts/gen-api.ts   # before running tests that use the Dispatch reply fixtures directly
 bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
 bun run typecheck
 bun run lint

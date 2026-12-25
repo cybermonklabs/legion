@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import v1Document from "../generated/dispatch-api-v1/openapi.json";
+import v2Document from "../generated/dispatch-api-v2/openapi.json";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
@@ -84,20 +84,10 @@ const V1_ONLY: Record<string, string> = {
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
 
-const documents = new Map<string, unknown>();
+const documents = { v1: v1Document, v2: v2Document };
 
-function readOpenAPI(file: string): unknown {
-  if (!documents.has(file)) {
-    documents.set(
-      file,
-      JSON.parse(readFileSync(resolve(import.meta.dir, "../schemas", file), "utf8"))
-    );
-  }
-  return documents.get(file);
-}
-
-function readPaths(file: string): OpenApiPaths {
-  const document = readOpenAPI(file);
+function readPaths(version: keyof typeof documents): OpenApiPaths {
+  const document: unknown = documents[version];
   if (
     typeof document !== "object" ||
     document === null ||
@@ -106,7 +96,7 @@ function readPaths(file: string): OpenApiPaths {
     document.paths === null ||
     Array.isArray(document.paths)
   ) {
-    throw new Error(`${file}: paths must be an object`);
+    throw new Error(`OpenAPI ${version}: paths must be an object`);
   }
   return document.paths as OpenApiPaths;
 }
@@ -118,7 +108,7 @@ test("setting declarations hold their validation constraints", () => {
 });
 
 function settingOperations(paths?: OpenApiPaths): string[] {
-  const catalogue = paths ?? readPaths("dispatch-openapi.json");
+  const catalogue = paths ?? readPaths("v1");
   const projectResource = /^\/api\/v1\/projects\/\{key\}\//;
   const nestedSetting =
     /^\/api\/v1\/projects\/\{key\}\/(?:legion\/daemon|architecture-source|spec-source)/;
@@ -205,7 +195,7 @@ function undeclaredV2Operations(v2: OpenApiPaths): string[] {
 }
 
 test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
-  const v2 = readPaths("dispatch-openapi-v2.json");
+  const v2 = readPaths("v2");
   const candidates = v2Candidates(v2);
   expect(candidates.length).toBeGreaterThan(10);
   expect(candidates).toContain("GET /api/v2/settings/text-model");
@@ -226,7 +216,7 @@ test("v2 setting and project write routes have a declared v1 twin or an explicit
 });
 
 test("every declared v1 operation is present in the server catalogue", () => {
-  const v1 = readPaths("dispatch-openapi.json");
+  const v1 = readPaths("v1");
   const missing = (operations: Iterable<string>) =>
     [...operations].filter((operation) => {
       const [method = "", path = ""] = operation.split(" ");
@@ -240,16 +230,8 @@ test("every declared v1 operation is present in the server catalogue", () => {
 });
 
 test("new-issue write schema requires non-null label and session strings", () => {
-  for (const file of ["dispatch-openapi.json", "dispatch-openapi-v2.json"]) {
-    const doc = readOpenAPI(file) as {
-      components: {
-        schemas: Record<
-          string,
-          { properties: Record<string, { type?: unknown }>; required?: string[] }
-        >;
-      };
-    };
-    const schema = doc.components.schemas["PutNewIssueSettingsInput"];
+  for (const doc of Object.values(documents)) {
+    const schema = doc.components.schemas.PutNewIssueSettingsInput;
     expect(schema).toBeDefined();
     expect(schema?.required).toContain("label");
     expect(schema?.required).toContain("session");
@@ -282,11 +264,11 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
 }
 
 test("object settings declare their write and read-only members in v1 and v2", () => {
-  for (const [file, prefix] of [
-    ["dispatch-openapi.json", "/api/v1"],
-    ["dispatch-openapi-v2.json", "/api/v2"],
+  for (const [version, prefix] of [
+    ["v1", "/api/v1"],
+    ["v2", "/api/v2"],
   ] as const) {
-    const doc = readOpenAPI(file) as SettingsOpenApi;
+    const doc = documents[version] as unknown as SettingsOpenApi;
     for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
       if (entry.shape !== "object") continue;
       const read =
@@ -294,23 +276,23 @@ test("object settings declare their write and read-only members in v1 and v2", (
           ?.schema;
       const write =
         doc.paths[`${prefix}${entry.write}`]?.put?.requestBody?.content["application/json"]?.schema;
-      const writeMembers = schemaMembers(doc, write, `${name} write in ${file}`);
+      const writeMembers = schemaMembers(doc, write, `${name} write in ${version}`);
       expect(
         writeMembers.filter((member) => member !== "actor").sort(),
-        `${name} write in ${file}`
+        `${name} write in ${version}`
       ).toEqual([...entry.fields].sort());
       expect(
-        schemaMembers(doc, read, `${name} read in ${file}`)
+        schemaMembers(doc, read, `${name} read in ${version}`)
           .filter((member) => !writeMembers.includes(member) && member !== "write_recipients")
           .sort(),
-        `${name} read in ${file}`
+        `${name} read in ${version}`
       ).toEqual([...entry.readOnlyFields].sort());
     }
   }
 });
 
 test("each declared setting has its v2 route or an explicit v1-only reason", () => {
-  const paths = readPaths("dispatch-openapi-v2.json");
+  const paths = readPaths("v2");
   const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
   const missing = (paths: OpenApiPaths) =>
     [...declared].filter((operation) => {
@@ -414,8 +396,8 @@ function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): st
 }
 
 test("every write of a declared setting needs the settings scope, in v1 and v2, and gated steps do not", () => {
-  const v1 = readPaths("dispatch-openapi.json");
-  const v2 = readPaths("dispatch-openapi-v2.json");
+  const v1 = readPaths("v1");
+  const v2 = readPaths("v2");
   expect(settingsWritesWithoutScope(v1, v2)).toEqual([]);
   expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
 
@@ -464,11 +446,8 @@ test("every write of a declared setting needs the settings scope, in v1 and v2, 
 });
 
 test("the new-issue write route declares INVALID_BODY in v1 and v2", () => {
-  for (const [version, file] of [
-    ["v1", "dispatch-openapi.json"],
-    ["v2", "dispatch-openapi-v2.json"],
-  ] as const) {
-    const doc = readOpenAPI(file) as {
+  for (const version of ["v1", "v2"] as const) {
+    const doc = documents[version] as unknown as {
       paths: Record<
         string,
         {
