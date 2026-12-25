@@ -187,6 +187,9 @@ func mergeRepoKey(repo string, linked bool) string {
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
+		for _, pull := range set.pulls {
+			c.rememberHeadProof(issueKey, pull.Repo, pull.HeadSHA, pull.Number, pull.Proven)
+		}
 		c.met(set.causes...)
 		return set
 	}
@@ -208,6 +211,9 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 		set.pulls, set.read = pulls, true
 	})
 	c.mergeSets[key] = set
+	for _, pull := range set.pulls {
+		c.rememberHeadProof(issueKey, pull.Repo, pull.HeadSHA, pull.Number, pull.Proven)
+	}
 	return set
 }
 
@@ -245,6 +251,7 @@ func (c *comparisonReader) mergedNotKnown(set mergeSet, linkedRepos []string) bo
 
 type afterMergeSelection struct {
 	branch      string
+	uncertainOn string
 	merge       mergeAnswer
 	unread      string
 	storeFailed bool
@@ -282,7 +289,7 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	merge := c.newestAfterMerge(ctx, repo, branch, set.pulls)
 	if len(unproven) > 0 && c.newestAfterMerge(ctx, repo, branch, provenMerges(set.pulls)) != merge {
 		c.metUnproven(unproven)
-		return afterMergeSelection{merge: unknown, unread: model.ReasonReadFailed}
+		return afterMergeSelection{merge: unknown, unread: model.ReasonReadFailed, uncertainOn: branch}
 	}
 	return afterMergeSelection{branch: branch, merge: merge}
 }
@@ -425,24 +432,36 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 	if !set.read {
 		return unknown
 	}
-	merge := c.newestMergeOn(ctx, repo, branch, set.pulls)
-	unproven := c.unprovenMerges(set.pulls)
-	if len(unproven) > 0 && c.newestMergeOn(ctx, repo, branch, provenMerges(set.pulls)) != merge {
-		c.metUnproven(unproven)
+	pulls := slices.Clone(set.pulls)
+	if !c.inMergeOrder(ctx, pulls) {
 		return unknown
 	}
-	return merge
-}
-
-func (c *comparisonReader) newestMergeOn(ctx context.Context, repo, branch string, pulls []delivery.MergedPullRequest) mergeAnswer {
-	switch {
-	case !c.inMergeOrder(ctx, pulls):
-		return mergeAnswer{state: mergeUnknown}
-	case len(pulls) == 0:
+	if len(pulls) == 0 {
 		return mergeAnswer{state: mergeAbsent}
 	}
-	pull, state := c.followMerge(ctx, repo, branch, pulls[0])
-	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
+	first := c.followMergeAnswer(ctx, repo, branch, pulls[0])
+	if c.at != noCommitNamed || pulls[0].Proven {
+		return first
+	}
+	for index, pull := range pulls[1:] {
+		if c.followMergeAnswer(ctx, repo, branch, pull) != first {
+			c.metUnproven(c.unprovenMerges(pulls[:index+2]))
+			return unknown
+		}
+		if pull.Proven {
+			return first
+		}
+	}
+	if first != (mergeAnswer{state: mergeAbsent}) {
+		c.metUnproven(c.unprovenMerges(pulls))
+		return unknown
+	}
+	return first
+}
+
+func (c *comparisonReader) followMergeAnswer(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) mergeAnswer {
+	landed, state := c.followMerge(ctx, repo, branch, pull)
+	return mergeAnswer{state: state, commit: landed.MergeCommitSHA}
 }
 
 func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {

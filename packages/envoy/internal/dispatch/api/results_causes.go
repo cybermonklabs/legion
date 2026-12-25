@@ -96,8 +96,10 @@ func restsOnNotKnownRead(check displaymodel.CheckBlock) bool {
 }
 
 type causeKey struct {
-	dependency, issue, repo, commit, branch, merge, failure string
-	number                                                  int
+	dependency, issue, repo, commit, branch, merge string
+	objectKind, objectName                         string
+	objectID                                       int64
+	number, attempt                                int
 }
 
 type readCause struct {
@@ -125,6 +127,7 @@ func (c readCause) attrs(checks []string) []any {
 	attrs := []any{"dependency", c.key.dependency}
 	for _, field := range []struct{ name, value string }{
 		{"issue", c.key.issue}, {"repo", c.key.repo}, {"commit", c.key.commit}, {"branch", c.key.branch}, {"merge", c.key.merge},
+		{"object_kind", c.key.objectKind}, {"object_name", c.key.objectName},
 	} {
 		if field.value != "" {
 			attrs = append(attrs, field.name, field.value)
@@ -132,6 +135,12 @@ func (c readCause) attrs(checks []string) []any {
 	}
 	if c.key.number != 0 {
 		attrs = append(attrs, "number", c.key.number)
+	}
+	if c.key.objectKind != "" || c.key.objectID != 0 {
+		attrs = append(attrs, "object_id", c.key.objectID)
+	}
+	if c.key.attempt != 0 {
+		attrs = append(attrs, "attempt", c.key.attempt)
 	}
 	attrs = append(attrs, "checks", checks, "error", c.err)
 	var earlier *delivery.EarlierReadError

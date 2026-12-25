@@ -101,7 +101,7 @@ type answerWant struct {
 	conclusion  string
 	mapped      bool
 	unrecorded  bool
-	failedReads []string
+	failedReads []FailedRead
 	says        []string
 	saysNot     []string
 	saysOnce    []string
@@ -131,7 +131,7 @@ func checkRows(t *testing.T, rows []selectRow) {
 			}
 			if got.Case != row.want.ciCase || !slices.Equal(ids, row.want.runs) || got.Conclusion != row.want.conclusion ||
 				got.Mapped != row.want.mapped || got.AttemptsUnrecorded != row.want.unrecorded || !slices.Equal(got.FailedReads, row.want.failedReads) {
-				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t, failed reads %q; want case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t, failed reads %q\ndetail: %s",
+				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t, failed reads %+v; want case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t, failed reads %+v\ndetail: %s",
 					got.Case, ids, got.Conclusion, got.Mapped, got.AttemptsUnrecorded, got.FailedReads,
 					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.unrecorded, row.want.failedReads, got.Detail)
 			}
@@ -222,21 +222,19 @@ func touching(head Head, reason string, names ...string) Head {
 }
 
 func touchingAs(head Head, reason string, failedRead bool, names ...string) Head {
-	head.Unread = func(name string, _ int64) (string, bool, bool) {
-		if slices.Contains(names, name) {
-			return reason, failedRead, true
+	head.Unread = func(name string, _ int64) (string, []FailedRead, bool) {
+		if !slices.Contains(names, name) {
+			return "", nil, false
 		}
-		return "", false, false
+		var reads []FailedRead
+		if failedRead {
+			reads = []FailedRead{{Kind: "check_suite", ObjectID: 100, Reason: reason}}
+		}
+		return reason, reads, true
 	}
 	return head
 }
 
-// A gap of the record touches some check-run names: each of them reads unread with the gap's
-// reason, whatever its runs say, and a name resolved through the map reads unread where a gap
-// touches a mapped name and no mapped name failed; every other name decides from its runs. Where
-// the gap is a read of GitHub the record holds as failed, the unread answer carries that read, also
-// through the map. Mutants: a gap read as one mark of the whole head (every name unread; fails the
-// untouched rows); the failed read dropped (fails the failed-read rows).
 func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}
@@ -272,12 +270,12 @@ func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 		{
 			name: "a pass of a name a failed read touches reads unread, carrying that read",
 			head: touchingAs(openHead(t, "", suites, ran(10, selectName, 100, "success", 0)), gone, true, selectName),
-			want: answerWant{ciCase: CaseReadFailed, failedReads: []string{gone}, says: []string{selectName, gone}},
+			want: answerWant{ciCase: CaseReadFailed, failedReads: []FailedRead{{Kind: "check_suite", ObjectID: 100, Reason: gone}}, says: []string{selectName, gone}},
 		},
 		{
 			name: "a mapped name a failed read touches holds the name unread, carrying that read",
 			head: touchingAs(openHead(t, mapText, suites, ran(11, "go / unit", 100, "success", 0), ran(12, "go / race", 100, "success", 0)), gone, true, "go / race"),
-			want: answerWant{ciCase: CaseReadFailed, mapped: true, failedReads: []string{gone}, says: []string{"go / race (unread)", gone}},
+			want: answerWant{ciCase: CaseReadFailed, mapped: true, failedReads: []FailedRead{{Kind: "check_suite", ObjectID: 100, Reason: gone}}, says: []string{"go / race (unread)", gone}},
 		},
 		{
 			name: "a mapped fail decides beside a mapped name a failed read touches",
@@ -1320,4 +1318,70 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			want: answerWant{runs: []int64{12, 11}, conclusion: "success", mapped: true},
 		},
 	})
+}
+
+func TestMappedCIChecksRetainEachActualFailedReadOnce(t *testing.T) {
+	t.Parallel()
+	const words = "the CI repair gave up its read of check suite 100"
+	for _, row := range []struct {
+		name  string
+		first FailedRead
+		last  FailedRead
+		want  []FailedRead
+	}{
+		{
+			name:  "independent runs with identical words",
+			first: FailedRead{Kind: "check_run", ObjectID: 11, Reason: words},
+			last:  FailedRead{Kind: "check_run", ObjectID: 12, Reason: words},
+			want:  []FailedRead{{Kind: "check_run", ObjectID: 11, Reason: words}, {Kind: "check_run", ObjectID: 12, Reason: words}},
+		},
+		{
+			name:  "one actual read with different display words",
+			first: FailedRead{Kind: "check_suite", ObjectID: 100, Reason: words},
+			last:  FailedRead{Kind: "check_suite", ObjectID: 100, Reason: "GitHub answered 404"},
+			want:  []FailedRead{{Kind: "check_suite", ObjectID: 100, Reason: words}},
+		},
+		{
+			name:  "separate attempts of one object",
+			first: FailedRead{Kind: "workflow_jobs", ObjectID: 1001, Attempt: 1, Reason: words},
+			last:  FailedRead{Kind: "workflow_jobs", ObjectID: 1001, Attempt: 2, Reason: words},
+			want: []FailedRead{{Kind: "workflow_jobs", ObjectID: 1001, Attempt: 1, Reason: words},
+				{Kind: "workflow_jobs", ObjectID: 1001, Attempt: 2, Reason: words}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			head := openHead(t, "checks:\n  test:\n    - unit\n    - lint\n", nil)
+			head.Unread = func(name string, _ int64) (string, []FailedRead, bool) {
+				switch name {
+				case "unit":
+					return "the first display gap", []FailedRead{row.first}, true
+				case "lint":
+					return "the second display gap", []FailedRead{row.last}, true
+				default:
+					return "", nil, false
+				}
+			}
+			got := selectOne(head, selectName)
+			if got.Case != CaseReadFailed || !got.Mapped || !slices.Equal(got.FailedReads, row.want) {
+				t.Errorf("mapped answer is %+v, want read_failed with actual reads %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestADirectCICheckRetainsEveryFailedReadBehindItsDisplayReason(t *testing.T) {
+	t.Parallel()
+	want := []FailedRead{
+		{Kind: "check_run", ObjectID: 11, Reason: "the first read gave up"},
+		{Kind: "check_run", ObjectID: 12, Reason: "the second read gave up"},
+	}
+	head := openHead(t, "", nil)
+	head.Unread = func(string, int64) (string, []FailedRead, bool) {
+		return "the record holds an earlier unresolved run", want, true
+	}
+	got := selectOne(head, selectName)
+	if got.Case != CaseReadFailed || !slices.Equal(got.FailedReads, want) ||
+		!strings.Contains(got.Detail, "the record holds an earlier unresolved run") {
+		t.Errorf("direct answer is %+v, want the first display gap and both failed reads", got)
+	}
 }

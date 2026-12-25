@@ -171,6 +171,10 @@ Under `storetest.Main`, the first test that asks for a template of the binary's 
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
+The Dispatch API prepares its shared search-at-a-cut and priority-list corpora from the consumer names in `GO_TEST_SHARD_TESTS`, the shard list the Go wrapper writes.
+It does not interpret `-test.run` or `-test.skip` again: a narrowed run within that shard can prepare a shared corpus it does not use.
+Unsharded runs keep lazy preparation, and a listing builds no template.
+The target deadline and `MainGiveUpAt` still include all preparation.
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.

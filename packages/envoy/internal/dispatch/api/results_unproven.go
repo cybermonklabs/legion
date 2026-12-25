@@ -19,6 +19,18 @@ type unprovenRow struct {
 	merged bool
 }
 
+type headProof struct {
+	issue, repo, commit string
+	number              int
+	proven              bool
+}
+
+func (c *comparisonReader) rememberHeadProof(issue, repo, commit string, number int, proven bool) {
+	if c.headProofs != nil && proven {
+		c.headProofs[headProof{issue: issue, repo: strings.ToLower(repo), commit: commit, number: number, proven: proven}] = struct{}{}
+	}
+}
+
 func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []displaymodel.CheckBlock) {
 	if c.server.deps.resultsGitHub() == nil {
 		return
@@ -138,6 +150,23 @@ func basisKeyOf(repo string, basis model.CheckBasis) (basisKey, bool) {
 func (c comparison) unprovenAt(repo string, basis model.CheckBasis) bool {
 	key, named := basisKeyOf(repo, basis)
 	return named && c.unproven[key]
+}
+
+func (c comparison) onlyUnprovenNonSubjects(commit string) bool {
+	if slices.ContainsFunc(c.subjects, func(subject headSubject) bool { return subject.basis.Commit == commit }) {
+		return false
+	}
+	found := false
+	for index, basis := range c.bases {
+		if basis.Commit != commit {
+			continue
+		}
+		if index >= len(c.headRepos) || !c.unprovenAt(c.headRepos[index], basis) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]bool {

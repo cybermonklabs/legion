@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -300,12 +301,6 @@ func successRun(id int64, name string, app int64) cievidence.CheckRun {
 		StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
 }
 
-// Unread names a read of GitHub the record holds as failed where the gap that decides the name is
-// one: GitHub answered 404 or 410 to a read of the suite or of a run of it (GapGone), or the CI
-// repair gave up its read (GapRepairGaveUp), and the selection carries that read's words in its
-// answer (cichecks.Answer.FailedReads). Every other gap, and a head the record holds no row of, is
-// no failed read. Mutants: every gap read as a failed read (the other gaps fail); the selection
-// dropping the read (GapGone and GapRepairGaveUp fail).
 func TestUnreadNamesAReadOfGitHubTheRecordHoldsAsFailed(t *testing.T) {
 	t.Parallel()
 	const actions = 15368
@@ -317,25 +312,25 @@ func TestUnreadNamesAReadOfGitHubTheRecordHoldsAsFailed(t *testing.T) {
 		{GapSuiteRunning, false}, {GapUnresolved, false}, {GapSuiteShort, false}, {GapBeforeActivation, false},
 	} {
 		head := Head{Known: true, Runs: []cievidence.CheckRun{successRun(61, "unit-tests", actions)},
-			Missing: []Gap{{SuiteID: 1061, Reason: row.reason}}}
+			Missing: []Gap{{SuiteID: 1061, Reason: row.reason, ObjectKind: "check_suite", ObjectID: 1061}}}
 		input, _ := SelectionInput(head, DispatchChecks{})
-		reason, failedRead, touched := input.Unread("unit-tests", actions)
-		if !touched || failedRead != row.failed {
-			t.Errorf("a gap %s of unit-tests' suite reads touched %t, a failed read %t, for %q; want touched, a failed read %t",
-				row.reason, touched, failedRead, reason, row.failed)
+		reason, reads, touched := input.Unread("unit-tests", actions)
+		if !touched || (len(reads) > 0) != row.failed {
+			t.Errorf("a gap %s of unit-tests' suite reads touched %t, failed reads %+v, for %q; want touched, failed %t",
+				row.reason, touched, reads, reason, row.failed)
 		}
-		var want []string
+		var want []cichecks.FailedRead
 		if row.failed {
-			want = []string{reason}
+			want = []cichecks.FailedRead{{Kind: "check_suite", ObjectID: 1061, Reason: reason}}
 		}
 		input.Repo, input.Place = "acme/widgets", "acme/widgets at the head"
 		if answer := cichecks.Select(input, []string{"unit-tests"})["unit-tests"]; answer.Case != cichecks.CaseReadFailed || !reflect.DeepEqual(answer.FailedReads, want) {
-			t.Errorf("beside a gap %s the selection reads unit-tests %q with the failed reads %q; want %q with %q",
+			t.Errorf("beside a gap %s the selection reads unit-tests %q with the failed reads %+v; want %q with %+v",
 				row.reason, answer.Case, answer.FailedReads, cichecks.CaseReadFailed, want)
 		}
 	}
 	empty, _ := SelectionInput(Head{}, DispatchChecks{})
-	if _, failedRead, _ := empty.Unread("unit-tests", actions); failedRead {
+	if _, reads, _ := empty.Unread("unit-tests", actions); len(reads) != 0 {
 		t.Error("a head the record holds no row of reads as a failed read of GitHub")
 	}
 }
@@ -395,5 +390,81 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 	}
 	if words := (Gap{Name: "ci/lint", Reason: GapRepairGaveUp}).words(); !strings.Contains(words, `"ci/lint"`) || strings.Contains(words, GapRepairGaveUp) {
 		t.Errorf("a repair that gave up on ci/lint reads %q: want it to name \"ci/lint\" in words of its own", words)
+	}
+}
+
+func TestSelectionRetainsFailedGapIdentitiesBeyondTheDisplayGap(t *testing.T) {
+	t.Parallel()
+	const actions = 15368
+	for _, row := range []struct {
+		name string
+		head Head
+		ask  string
+		ids  []int64
+	}{
+		{
+			name: "two runs with identical suite wording",
+			head: Head{Known: true, Missing: []Gap{
+				{SuiteID: 100, Name: "unit", Reason: GapRepairGaveUp, ObjectKind: "check_run", ObjectID: 11},
+				{SuiteID: 100, Name: "unit", Reason: GapRepairGaveUp, ObjectKind: "check_run", ObjectID: 12},
+			}},
+			ask: "unit", ids: []int64{11, 12},
+		},
+		{
+			name: "later failures behind an unresolved display reason",
+			head: Head{Known: true, Missing: []Gap{
+				{SuiteID: 100, Name: "unit", Reason: GapUnresolved},
+				{SuiteID: 100, Name: "unit", Reason: GapRepairGaveUp, ObjectKind: "check_run", ObjectID: 11},
+				{SuiteID: 100, Name: "unit", Reason: GapGone, ObjectKind: "check_run", ObjectID: 12},
+			}},
+			ask: "unit", ids: []int64{11, 12},
+		},
+		{
+			name: "a gone stub beside no known head",
+			head: Head{Missing: []Gap{{Reason: GapGone, ObjectKind: "check_run", ObjectID: 11}}},
+			ask:  "unit", ids: []int64{11},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input, _ := SelectionInput(row.head, DispatchChecks{})
+			display, failed, touched := input.Unread(row.ask, actions)
+			if !touched || display == "" {
+				t.Fatalf("Unread answers %q, %+v, %t; want a display reason", display, failed, touched)
+			}
+			var ids []int64
+			for _, read := range failed {
+				if read.Kind != "check_run" || read.Reason == "" {
+					t.Errorf("failed read %+v lost its object kind or explanation", read)
+				}
+				ids = append(ids, read.ObjectID)
+			}
+			if !slices.Equal(ids, row.ids) {
+				t.Errorf("Unread retained failed objects %v, want %v", ids, row.ids)
+			}
+			input.Repo, input.Place = "acme/widgets", "the named head"
+			answer := cichecks.Select(input, []string{row.ask})[row.ask]
+			if answer.Case != cichecks.CaseReadFailed || !slices.Equal(answer.FailedReads, failed) {
+				t.Errorf("selected answer %+v lost actual reads %+v", answer, failed)
+			}
+		})
+	}
+}
+
+func TestARepeatedSharedSuiteGapNamesOneActualReadAcrossMappedNames(t *testing.T) {
+	t.Parallel()
+	head := Head{Known: true, Missing: []Gap{
+		{SuiteID: 100, Name: "unit", Reason: GapRepairGaveUp, ObjectKind: "check_suite", ObjectID: 100},
+		{SuiteID: 100, Name: "lint", Reason: GapGone, ObjectKind: "check_suite", ObjectID: 100},
+	}}
+	input, _ := SelectionInput(head, DispatchChecks{})
+	mapped, err := cichecks.Parse([]byte("checks:\n  build:\n    - unit\n    - lint\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Map, input.Repo, input.Place = mapped, "acme/widgets", "the named head"
+	answer := cichecks.Select(input, []string{"build"})["build"]
+	if answer.Case != cichecks.CaseReadFailed || !answer.Mapped || len(answer.FailedReads) != 1 ||
+		answer.FailedReads[0].Kind != "check_suite" || answer.FailedReads[0].ObjectID != 100 {
+		t.Errorf("mapped answer is %+v, want one actual suite read despite two names and explanations", answer)
 	}
 }

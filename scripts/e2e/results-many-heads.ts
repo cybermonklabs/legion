@@ -73,6 +73,7 @@ import {
   maxHistoryCommits,
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
+  middleMergeAnswerProblems,
   namesPullHead,
   normalizeAnswer,
   normalizeText,
@@ -125,6 +126,9 @@ import {
   installations,
   type Manifest,
   manifestOf,
+  middleMerge,
+  middleMergeSeedOf,
+  middleMergeVerificationOf,
   own,
   project,
   pullsOf,
@@ -193,7 +197,7 @@ type Template = "base" | "prior" | "read";
 type ColdRead = "first" | "expired";
 type Form = "full" | "brief" | "json" | "at-open" | "at-none" | "v2";
 type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g" | "5i";
-type ReadIssue = IssueRole | HistoryRole;
+type ReadIssue = IssueRole | HistoryRole | "middle_merge";
 
 type HistoryCaseName =
   | "merged31"
@@ -262,6 +266,7 @@ type Judge =
   | { readonly kind: "stop-control" }
   | { readonly kind: "hang" }
   | { readonly kind: "cold-read" }
+  | { readonly kind: "middle-merge" }
   | { readonly kind: "cold-read-control" };
 
 const controlJudges: readonly Judge["kind"][] = [
@@ -287,6 +292,7 @@ interface Cell {
   readonly diagnosis?: Diagnosis;
   readonly coldRead?: ColdRead;
   readonly hang?: HangKind;
+  readonly middleMergeCaller?: "writer" | "read-only";
 }
 
 const mainRead = (form: Form, client = "head"): ReadSpec => ({ client, form, issue: "main" });
@@ -428,6 +434,17 @@ function cellsOf(): Cell[] {
         server,
       });
     }
+  }
+  for (const caller of ["read-only", "writer"] as const) {
+    cells.push({
+      delayMs: 0,
+      id: `c5j-middle-merge-${caller}-head`,
+      judge: { kind: "middle-merge" },
+      middleMergeCaller: caller,
+      plan: "5j",
+      reads: [{ client: "head", form: "json", issue: "middle_merge" }],
+      server: "head",
+    });
   }
   cells.push(
     {
@@ -818,6 +835,9 @@ interface Provenance {
 function issueKeyOf(issue: ReadIssue, manifest: Manifest): string {
   if (issue === "main") return manifest.issue;
   if (issue === "merged_only") return manifest.merged_only_issue;
+  if (issue === "middle_merge") {
+    return readOwn<{ issue: string }>(join(workDir, "middle-merge.json")).issue;
+  }
   return manifest.history.issues[issue];
 }
 
@@ -1353,7 +1373,8 @@ async function runOne(
   stack: Stack,
   manifest: Manifest,
   provenance: Provenance,
-  read: ReadSpec
+  read: ReadSpec,
+  bearer = agentToken
 ): Promise<DispatchRun & { readonly command: string }> {
   if (read.form === "v2") {
     const key = issueKeyOf(read.issue, manifest);
@@ -1377,7 +1398,7 @@ async function runOne(
   const run = await runDispatchCommand([join(client.dir, "bin", "dispatch")], argv, {
     killAfterMs: 3 * clientBoundMs,
     session,
-    token: agentToken,
+    token: bearer,
     url: stack.proxy_url,
   });
   return { ...run, command: `dispatch ${argv.join(" ")}` };
@@ -1389,13 +1410,14 @@ async function runReads(
   provenance: Provenance,
   reads: readonly ReadSpec[],
   name: string,
-  during?: () => Promise<void>
+  during?: () => Promise<void>,
+  bearer = agentToken
 ): Promise<ReadRecord[]> {
   await fixture(stack, "PUT", "/__fixture/requests", {});
   const firstExchange = (exchangesOf(stack.exchanges_dir).at(-1)?.n ?? 0) + 1;
   const logFrom = existsSync(stack.server_log) ? statSync(stack.server_log).size : 0;
   const [runs] = await Promise.all([
-    Promise.all(reads.map((read) => runOne(stack, manifest, provenance, read))),
+    Promise.all(reads.map((read) => runOne(stack, manifest, provenance, read, bearer))),
     during === undefined ? Promise.resolve() : during(),
   ]);
   const settle = Date.now() + 30_000;
@@ -1788,6 +1810,14 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
 }
 
 function faultsOfCell(cell: Cell, manifest: Manifest): Record<string, unknown>[] {
+  if (cell.middleMergeCaller !== undefined) {
+    return [70, 71].map((number) => ({
+      count: 1_000_000,
+      key: `${middleMerge.own}#${number}`,
+      route: "pull",
+      status: 502,
+    }));
+  }
   if (cell.hang !== undefined) return [hangOf(cell.hang, manifest).fault];
   return cell.history === undefined
     ? faultsOf(cell.fault, manifest)
@@ -3602,6 +3632,24 @@ function judge(
       notes.push(...verdict.notes);
       diagnosed.push(verdict.diagnosed);
     }
+  } else if (j.kind === "middle-merge") {
+    if (first === undefined) {
+      problems.push("the cell kept no middle-merge read");
+    } else {
+      problems.push(...boundProblems(first, routesOf(dir, first.record), true, fed));
+      const answer = answerOf(first);
+      if (answer !== undefined) problems.push(...middleMergeAnswerProblems(answer));
+      const lines = serverLinesOf(dir);
+      for (const number of [70, 71]) {
+        const read = diagnosedOf(first, `${cell.middleMergeCaller} middle merge #${number}`, {
+          names: { dependency: dependencies.pull, number: String(number) },
+          repo: middleMerge.own,
+          status: 502,
+        });
+        diagnosed.push(read);
+        problems.push(...diagnosticsProblems(lines, [read]));
+      }
+    }
   }
   if (!controlJudges.includes(j.kind)) problems.push(...linkedHeadsProblems(dir, reads, manifest));
   if (cell.history !== undefined && j.kind !== "recorded" && j.kind !== "stop-control") {
@@ -3640,6 +3688,130 @@ function judge(
   return { cold_read: coldRead, diagnosed, notes, problems };
 }
 
+async function prepareMiddleMerge(
+  stack: Stack,
+  manifest: Manifest,
+  caller: "writer" | "read-only"
+): Promise<string> {
+  await fixture(stack, "PUT", "/__fixture/repos", {
+    ...manifest.github_seed,
+    ...middleMergeSeedOf(),
+  });
+  const base = stack.dispatch_url;
+  const cookie = await devSignIn(base, person);
+  const asPerson = (method: string, path: string, body?: Json) =>
+    callJson(base, method, path, { Cookie: cookie, Origin: base }, body);
+  const asSession = (method: string, path: string, body: Json) =>
+    callJson(
+      base,
+      method,
+      path,
+      { Authorization: `Bearer ${agentToken}` },
+      { ...body, actor: { id: session, kind: "session" } }
+    );
+  await asPerson("POST", "/api/v1/projects", {
+    key: middleMerge.project,
+    name: "Independent uncertain merge credits",
+  });
+  await asPerson("PUT", `/api/v1/projects/${middleMerge.project}/default-repository`, {
+    repo: middleMerge.own,
+  });
+  const created = await asPerson("POST", "/api/v1/issues", {
+    force: true,
+    project: middleMerge.project,
+    spec: ":::requirement{#r1}\nEvery independently possible newest merge changes the comparison.\n:::\n",
+    title: "Intermediate merge selection",
+  });
+  const issue = textOf(created.key);
+  await asSession("POST", issuePath(issue, "/artifacts"), {
+    content: middleMergeVerificationOf(),
+    name: "verification.md",
+  });
+  await publishRoleHolders(base, agentToken, issue, { tester: session });
+  await asPerson("PATCH", issuePath(issue), {
+    external_links: [{ url: `https://github.com/${middleMerge.linked}/pull/9` }],
+  });
+  for (const check of middleMerge.checks) {
+    const results = check.scoped
+      ? [{ commit: middleMerge.main, verdict: "pass" }]
+      : [
+          { commit: middleMerge.linkedMain, verdict: "pass" },
+          { commit: middleMerge.main, verdict: "fail" },
+        ];
+    for (const result of results) {
+      await asSession("POST", issuePath(issue, "/results"), {
+        check: check.id,
+        ...result,
+        negative_control:
+          "The intermediate own merge cannot be discarded between two off-main merges.",
+        observed: `${result.verdict} at ${result.commit}`,
+        role: "tester",
+        run: "bash scripts/e2e/results-many-heads.sh",
+        surface: "cli",
+      });
+    }
+  }
+  const rows = [
+    ...middleMerge.merges.map((merge) => ({ ...merge, repo: middleMerge.own, issue })),
+    {
+      number: 9,
+      base: "main",
+      merge: middleMerge.linkedMain,
+      proven: true,
+      time: "12:00:00",
+      repo: middleMerge.linked,
+      issue: null,
+    },
+  ];
+  for (const row of rows) {
+    const head = row.number.toString(16).padStart(40, "0");
+    await psql(
+      databaseUrl,
+      `
+      insert into pull_request_heads
+        (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+         attribution_complete, title, url, event_at, checked_at, attribution_rule,
+         merge_commit_sha, merged_at, attribution_whole_read_at)
+      values ('${row.repo}', ${row.number}, '${head}', 'work/${row.number}', '${row.base}',
+        'merged', ${row.issue === null ? "null" : `'${row.issue}'`}, 'commit_message',
+        ${row.proven}, 'Tidy the work', 'https://github.com/${row.repo}/pull/${row.number}',
+        now(), now(), 20, '${row.merge}', '2026-12-01T${row.time}Z',
+        ${row.proven ? "clock_timestamp()" : "null"})
+      on conflict (repo, number) do update set issue_key = excluded.issue_key,
+        attribution_source = excluded.attribution_source,
+        attribution_complete = excluded.attribution_complete,
+        attribution_whole_read_at = excluded.attribution_whole_read_at,
+        head_sha = excluded.head_sha, head_ref = excluded.head_ref, base_ref = excluded.base_ref,
+        attribution_rule = excluded.attribution_rule, read_via = null,
+        merge_commit_sha = excluded.merge_commit_sha, merged_at = excluded.merged_at`
+    );
+  }
+  const planted = await psql(
+    databaseUrl,
+    `select number || '|' || coalesce(issue_key, '') || '|' || base_ref || '|' ||
+       attribution_complete || '|' || (attribution_whole_read_at is not null) || '|' ||
+       (read_via is null)
+     from pull_request_heads where repo = '${middleMerge.own}' order by merged_at`
+  );
+  const expected = [
+    `69|${issue}|side-a|true|true|true`,
+    `70|${issue}|main|false|false|true`,
+    `71|${issue}|side-b|false|false|true`,
+  ].join("\n");
+  if (planted !== expected) {
+    throw new Error(`middle merge rows are ${planted}, want ${expected}`);
+  }
+  const facts = { issue, rows, stored: planted };
+  writeJson(join(workDir, "middle-merge.json"), facts);
+  writeJson(join(stack.cell_dir, "middle-merge.json"), facts);
+  if (caller === "writer") return agentToken;
+  const reader = await asPerson("POST", "/api/v1/me/agent-tokens", {
+    name: "results-many-heads-middle-merge-reader",
+    scopes: ["read"],
+  });
+  return textOf(reader.token);
+}
+
 async function runCell(id: string, stack: Stack): Promise<void> {
   const cell = cellsOf().find((each) => each.id === id);
   if (cell === undefined) throw new Error(`no cell ${id}`);
@@ -3652,6 +3824,10 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const fed = feedsCIRecord(cell) ? await feedCIRecord(stack, manifest) : undefined;
   let faults = faultsOfCell(cell, manifest);
   const firstDelays = cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell);
+  const bearer =
+    cell.middleMergeCaller === undefined
+      ? agentToken
+      : await prepareMiddleMerge(stack, manifest, cell.middleMergeCaller);
   const delays: Readonly<Record<string, unknown>>[] = [firstDelays];
   await fixture(stack, "PUT", "/__fixture/delays", firstDelays);
   const prepared =
@@ -3710,7 +3886,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
         };
       }
       const name = cell.reads.length === 1 ? "read" : `read-${index + 1}`;
-      reads.push(...(await runReads(stack, manifest, provenance, [read], name, during)));
+      reads.push(...(await runReads(stack, manifest, provenance, [read], name, during, bearer)));
     }
   }
   let reconcile: ReconcileEvidence | null = null;
@@ -4418,6 +4594,47 @@ function negativeControls(
       ),
     (problem) => problem.startsWith(`${formsRule.check}: the head's client prints`)
   );
+  for (const caller of ["read-only", "writer"] as const) {
+    const id = `c5j-middle-merge-${caller}-head`;
+    const original = answerOfCell(id);
+    for (const [check, answer] of [
+      ["k8", "no"],
+      ["k6", "yes"],
+    ] as const) {
+      const planted = original === undefined ? undefined : structuredClone(original);
+      if (planted !== undefined) {
+        checkOf(planted, check).pass_stands = { answer };
+      }
+      plant(
+        `${caller} middle merge ${check} with a definite ${answer}`,
+        [id],
+        planted,
+        middleMergeAnswerProblems,
+        (problem) => problem.startsWith(`${check}: a pass stands ${answer}`)
+      );
+    }
+    const read = firstReadOf(id);
+    const lines = read === undefined ? undefined : serverLinesOf(cellDirOf(id));
+    for (const number of [70, 71]) {
+      const target: DiagnosedTarget = {
+        names: { dependency: dependencies.pull, number: String(number) },
+        repo: middleMerge.own,
+        status: 502,
+      };
+      plant(
+        `${caller} middle merge with no diagnostic of #${number}`,
+        [id],
+        lines?.filter(
+          (line) => textOf(line.repo) !== middleMerge.own || textOf(line.number) !== String(number)
+        ),
+        (value) =>
+          read === undefined
+            ? []
+            : diagnosticsProblems(objectsOf(value), [diagnosedOf(read, id, target)]),
+        (problem) => problem.includes("no diagnostic line") && problem.includes(`number=${number}`)
+      );
+    }
+  }
   return { controls: out, skipped };
 }
 

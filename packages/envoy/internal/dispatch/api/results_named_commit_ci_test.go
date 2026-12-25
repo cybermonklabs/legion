@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -164,4 +165,53 @@ func TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere(t *testing.T) 
 		t.Fatalf("c1 at L reads %+v, want yes from ci with ci-run:84 at %s", stands, namedCILinkedHead)
 	}
 	github.requireNoCIRead(t, "the read at L")
+}
+
+func TestANamedHeadKeepsEachCIRepositorysUnorderedMergeCausesSeparate(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, reverse := range []bool{false, true} {
+		t.Run(map[bool]string{false: "own scope first", true: "linked scope first"}[reverse], func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiagnosticsRig(t, appKey, "SCOPE", nil)
+				checks := []string{
+					ciCheckBlock("own", `negative_control="`+ciCheckNegativeControl+`" ci_check="go-test" ci_repo="`+parityRepo+`"`),
+					ciCheckBlock("linked", `negative_control="`+ciCheckNegativeControl+`" ci_check="go-test" ci_repo="`+parityLinkedRepo+`"`),
+				}
+				if reverse {
+					slices.Reverse(checks)
+				}
+				rig.upload(t, checks[0]+"\n"+checks[1])
+				for _, row := range []struct {
+					repo   string
+					number int
+					head   string
+				}{
+					{parityRepo, 61, headCommit}, {parityRepo, 62, unheadedCommit},
+					{parityLinkedRepo, 71, newHeadCommit}, {parityLinkedRepo, 72, pastHeadCommit},
+				} {
+					storeIssueMerge(t, rig.stack.rig.database, row.repo, rig.issue,
+						issueMerge{row.number, row.head, "work", "main", row.head, true, false, 0})
+				}
+				if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `update pull_request_heads
+					set merged_at = null where (repo = $1 and number = 62) or (repo = $2 and number = 72)`,
+					parityRepo, parityLinkedRepo); err != nil {
+					t.Fatal(err)
+				}
+				mark := rig.logged.Len()
+				read, _ := rig.readAt(t, caller, unheadedCommit, "the named-head read of two independently unordered scopes")
+				lines := logtest.JSONLines(t, rig.logged.String()[mark:])
+				id := rig.logID(t, lines)
+				for _, check := range []string{"own", "linked"} {
+					if ci := checkOf(t, read, check).CI; ci == nil || ci.State != model.CIStateUnread || ci.Case != ciCaseReadFailed {
+						t.Errorf("%s CI is %+v, want unread for read_failed", check, ci)
+					}
+				}
+				wantCauseOnceFor(t, lines, id, causeWant{dependencyMergedPull,
+					map[string]any{"repo": parityRepo, "number": float64(62)}, errNoMergeTime.Error()}, "own")
+				wantCauseOnceFor(t, lines, id, causeWant{dependencyMergedPull,
+					map[string]any{"repo": parityLinkedRepo, "number": float64(72)}, errNoMergeTime.Error()}, "linked")
+			})
+		})
+	}
 }

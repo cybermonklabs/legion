@@ -1229,3 +1229,88 @@ export function historyManifestOf(history: HistoryCase): HistoryManifest {
     sized_result: historyCommitOf(historyPullOf(history.pulls, "sized").number, 0),
   };
 }
+
+export const middleMerge = {
+  project: "RMHM",
+  own: "acme/widgets",
+  linked: "acme/tools",
+  main: "00000000000000000000000000000000000003f2",
+  linkedMain: "00000000000000000000000000000000000007da",
+  checks: [
+    { id: "k5", scoped: false, when: "after_merge", pass: "unknown:not_placed" },
+    { id: "k6", scoped: false, when: "default_branch", pass: "unknown:not_placed" },
+    { id: "k7", scoped: true, when: "after_merge", pass: "unknown:read_failed" },
+    { id: "k8", scoped: true, when: "default_branch", pass: "unknown:not_placed" },
+  ],
+  merges: [
+    {
+      number: 69,
+      base: "side-a",
+      merge: "00000000000000000000000000000000000003f1",
+      proven: true,
+      time: "09:00:00",
+    },
+    {
+      number: 70,
+      base: "main",
+      merge: "00000000000000000000000000000000000003f2",
+      proven: false,
+      time: "10:00:00",
+    },
+    {
+      number: 71,
+      base: "side-b",
+      merge: "00000000000000000000000000000000000003f3",
+      proven: false,
+      time: "11:00:00",
+    },
+  ],
+} as const;
+
+export function middleMergeSeedOf(): Record<string, unknown> {
+  return Object.fromEntries(
+    (
+      [
+        [middleMerge.own, 805, middleMerge.main],
+        [middleMerge.linked, 806, middleMerge.linkedMain],
+      ] as const
+    ).map(([repo, installation, commit]) => [
+      repo,
+      {
+        actions: "read",
+        branch_commits: { main: [commit] },
+        commit_pulls: { [String(commit)]: [] },
+        commits: [commit],
+        contents: "read",
+        default_branch: "main",
+        installation_id: installation,
+        pull_requests: "read",
+        pulls:
+          repo === middleMerge.own
+            ? {}
+            : {
+                "9": {
+                  base_ref: "main",
+                  head_ref: "work/9",
+                  head_sha: "0000000000000000000000000000000000000009",
+                  merge_commit_sha: middleMerge.linkedMain,
+                  merged: true,
+                  merged_at: "2026-12-01T12:00:00Z",
+                  messages: ["Tidy linked work"],
+                  state: "closed",
+                  title: "Linked work",
+                },
+              },
+      },
+    ])
+  );
+}
+
+export function middleMergeVerificationOf(): string {
+  return middleMerge.checks
+    .map(
+      (check) =>
+        `:::check{#${check.id} when="${check.when}"${check.scoped ? ` ci_repo="${middleMerge.own}"` : ""} surface="cli" run="Read the branch result." negative_control="An independently possible merge changes the standing result."}\nThe current branch result stands.\n:::\n`
+    )
+    .join("\n");
+}

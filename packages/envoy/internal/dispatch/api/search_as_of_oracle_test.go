@@ -343,7 +343,7 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
-	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	database := storetest.OpenFilled(t, cutScenarioFilled(crossing))
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -458,14 +458,10 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 }
 
-func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
-	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 700, 700
-	counts.documents, counts.issueComments = 400, 600
-	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
-		Fill: func(_ context.Context, database *store.Store) error {
+func cutScenarioFilled(crossing bool) storetest.Filled {
+	corpus := cutScenarioCorpusFilled()
+	return corpusFilledFrom(fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), &corpus,
+		func(t testing.TB, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -480,7 +476,15 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			stop()
 			recordCutScenario(t, database, written)
 			return nil
-		}}
+		})
+}
+
+func cutScenarioCorpusFilled() storetest.Filled {
+	counts := cutReadsCounts
+	counts.issues, counts.issueWindows = 700, 700
+	counts.documents, counts.issueComments = 400, 600
+	counts.documentWindows, counts.commentWindows = 320, 320
+	return cutReadsCorpusFilled(counts, true)
 }
 
 type cutScenarioWrites struct {
@@ -502,7 +506,7 @@ func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 	}
 }
 
-func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioWrites) {
+func recordCutScenario(t testing.TB, database *store.Store, written cutScenarioWrites) {
 	t.Helper()
 	named := map[string]string{cutScenarioCut: written.cut.String()}
 	for name, text := range cutScenarioTexts(&written) {
@@ -1401,7 +1405,7 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
+func cutReadsCrossingFixture(t testing.TB, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	var issue string
@@ -1433,7 +1437,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	return cut
 }
 
-func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
+func cutReadsDocumentAsk(t testing.TB, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
 	t.Helper()
 	document := createProjectDocument(t, handler, project, "Reef notes", "# Reef notes\n\nThe passages of the reef.\n")
 	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks",
@@ -1477,7 +1481,7 @@ type cutEventlessIssue struct {
 	issue, message, noBlock, blockHere, blockElsewhere, otherIssue, otherAsk string
 }
 
-func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) cutEventlessIssue {
+func cutReadsEventlessIssue(t testing.TB, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) cutEventlessIssue {
 	t.Helper()
 	ctx := t.Context()
 	var other string
@@ -1552,7 +1556,7 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 	return row
 }
 
-func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
+func cutWriteLabelledWindow(t testing.TB, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
 	t.Helper()
 	var labelled string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -1673,7 +1677,7 @@ func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
 		cutStageProblems(stage, arm.head.representativeRows(), arm.main.representativeRows()))
 }
 
-func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
+func cutReadsCutNow(t testing.TB, database *store.Store) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	var now time.Time

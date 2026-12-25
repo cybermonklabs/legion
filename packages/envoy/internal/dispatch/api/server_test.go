@@ -95,7 +95,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := storetest.RunEager(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, eagerCorpusTemplates()...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -684,17 +684,12 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 
 func waitBackgroundOf(t testing.TB, served *server) {
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
-		return
-	}
 	waited := make(chan struct{})
 	go func() {
 		served.waitBackground()
 		close(waited)
 	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+	testwait.Receive(t, "the server's background work to end", waited)
 }
 
 func directServer(deps Deps) *server {
@@ -877,7 +872,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-func awaitBackgroundWrites(t *testing.T, srv *server) {
+func awaitBackgroundWrites(t testing.TB, srv *server) {
 	t.Helper()
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
@@ -2767,6 +2762,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {

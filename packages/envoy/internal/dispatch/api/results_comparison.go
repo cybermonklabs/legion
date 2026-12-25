@@ -70,6 +70,7 @@ type comparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+	headProofs        map[headProof]struct{}
 }
 
 type applyKey struct {
@@ -88,6 +89,7 @@ type comparison struct {
 	linked       []model.CheckBasis
 	reason       string
 	unread       string
+	ruledOutOn   string
 	mergeUnread  string
 	subjects     []headSubject
 	unordered    bool
@@ -430,7 +432,9 @@ func (c *comparisonReader) afterMergeBases(ctx context.Context, check displaymod
 
 func (selection afterMergeSelection) comparison() comparison {
 	if selection.branch == noDefaultBranchNamed || selection.merge.state == mergeAbsent {
-		return noBases(cmp.Or(selection.unread, model.ReasonNotMerged))
+		compared := noBases(cmp.Or(selection.unread, model.ReasonNotMerged))
+		compared.ruledOutOn = selection.uncertainOn
+		return compared
 	}
 	return branchComparison(selection.branch, selection.merge)
 }
@@ -848,6 +852,12 @@ func (c *comparisonReader) commitStands(
 		}
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
+	if compared.ruledOutOn != "" && compared.unread == "" && compared.reason == model.ReasonReadFailed {
+		if own, answered := c.repositoryOf(ctx, check.IssueKey); answered && own != nil && c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo).linked == "" &&
+			c.onBranch(ctx, *own, compared.ruledOutOn, result.CommitSHA) == delivery.BranchDoesNotCarry {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		}
+	}
 	if compared.unread == "" && compared.mergeUnread == "" {
 		switch compared.reason {
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
@@ -883,13 +893,19 @@ func (c *comparisonReader) commitStands(
 }
 
 func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
+	var unproven *model.CheckBasis
 	for _, subject := range c.subjects {
 		if read := c.ci[ciHeadKeyOf(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
 			basis := subject.basis
-			return &basis
+			if !c.unprovenAt(subject.repo, subject.basis) {
+				return &basis
+			}
+			if unproven == nil {
+				unproven = &basis
+			}
 		}
 	}
-	return nil
+	return unproven
 }
 
 func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
@@ -951,7 +967,8 @@ func (c *comparisonReader) onNamedBranch(
 			!slices.ContainsFunc(compared.linked, namesRepository)
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
-			if compared.reason == model.ReasonNotMerged {
+			if compared.reason == model.ReasonNotMerged ||
+				compared.ruledOutOn != "" && c.onBranch(ctx, owner.linked, compared.ruledOutOn, result.CommitSHA) == delivery.BranchDoesNotCarry {
 				return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
 			}
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
@@ -959,6 +976,9 @@ func (c *comparisonReader) onNamedBranch(
 		walked, named = owner.linked, owner.named
 	}
 	if compared.unread != "" {
+		if compared.ruledOutOn != "" && c.onBranch(ctx, walked, compared.ruledOutOn, result.CommitSHA) == delivery.BranchDoesNotCarry {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
+		}
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: named}
 	}
 	merge := compared.branchMerge
@@ -1050,16 +1070,17 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	}
 	c.askedPulls[pair] = discovered.causes
 	causes := discovered.causes
-	if len(causes) == 0 && (len(unattributed) > 0 || discovered.recheck) {
+	if len(unattributed) > 0 || discovered.recheck {
 		heads, err := c.headStoredAt(ctx, repo, sha, issue)
 		stillUnattributed := c.unattributedCauses(ctx, sha, heads)
 		switch {
 		case err != nil:
-			causes = []readCause{storedHeadsCause(repo, sha, err)}
+			causes = append(causes, storedHeadsCause(repo, sha, err))
 		case len(stillUnattributed) > 0:
-			causes = discovered.incomplete
-			if len(causes) == 0 {
-				causes = stillUnattributed
+			if len(discovered.incomplete) > 0 {
+				causes = append(causes, discovered.incomplete...)
+			} else {
+				causes = append(causes, stillUnattributed...)
 			}
 		}
 	}
@@ -1134,12 +1155,7 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	}
 	causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier)
 	incomplete := c.incompleteAt(sha, pulls, read.earlier)
-	claimCauses := slices.Clip(causes)
-	for _, cause := range incomplete {
-		if cutByItsDeadline(cause) {
-			claimCauses = append(claimCauses, cause)
-		}
-	}
+	claimCauses := slices.Concat(causes, incomplete)
 	switch {
 	case storeErr != nil:
 		c.log.Warn("dispatch: store the pull requests GitHub named for a result's commit",
@@ -1148,13 +1164,13 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
 		if len(causes) > 0 {
 			stored := readCause{key: causeKey{dependency: dependencyStore, repo: repo, commit: sha}, err: storeErr}
-			return commitDiscovery{learned: true, causes: append(causes, stored)}
+			return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), causes: append(causes, stored), incomplete: incomplete}
 		}
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), incomplete: incomplete}
 	case len(claimCauses) > 0:
 		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
 		if len(causes) > 0 {
-			return commitDiscovery{learned: written > 0, causes: causes}
+			return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha), causes: causes, incomplete: incomplete}
 		}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
@@ -1244,10 +1260,8 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	if readErr != nil {
 		c.logFailedDiscovery(repo, sha, readErr)
 	}
-	if causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier); len(causes) > 0 {
-		return commitDiscovery{learned: learned, causes: causes}
-	}
-	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), incomplete: c.incompleteAt(sha, pulls, read.earlier)}
+	causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier)
+	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), causes: causes, incomplete: c.incompleteAt(sha, pulls, read.earlier)}
 }
 
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {

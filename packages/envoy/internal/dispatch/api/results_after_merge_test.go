@@ -945,3 +945,46 @@ func TestAMergeThatCannotBeLearnedReadsNotKnown(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUncertainOwnMergeStillRulesOutAFailureKnownOffTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	const linkedMerge = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+	const linkedHead = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+	for _, onMain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("own-failure-on-main=%t", onMain), func(t *testing.T) {
+			branches := map[string][]string{linked + ":main": {linkedMerge}}
+			if onMain {
+				branches[own+":main"] = []string{afterMergeC1}
+			}
+			handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
+				held:     map[string][]string{own: {afterMergeC1}, linked: {linkedMerge, linkedHead}},
+				pulls:    map[string]string{linked + "#9": "merged"},
+				branches: branches,
+				erroring: []string{own},
+			})
+			issue := issueInRepository(t, handler, "RELEV", own, "A known off-main failure cannot hold a linked pass").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+			linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+			writeKnownMergeOnBase(t, database, linked, 9, linkedHead, "", "main", linkedMerge)
+			storeIssueMerge(t, database, own, issue, newerMainMerge(true))
+			pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", linkedMerge)
+			fail := recordAfterMerge(t, handler, issue, "k5", "tester", "fail", afterMergeC1)
+			read := readAfterMerge(t, handler, issue)["k5"]
+			want := "yes"
+			standing := "other_commit"
+			if onMain {
+				want, standing = "unknown", "unknown"
+			}
+			if read.PassStands.Answer != want {
+				t.Errorf("k5 stands %+v, want %s", read.PassStands, want)
+			}
+			if !onMain && !slices.Equal(read.PassStands.Results, []string{pass}) {
+				t.Errorf("k5 names results %v, want the proven linked pass %s", read.PassStands.Results, pass)
+			}
+			if result := read.result(t, fail); result.CommitStands.Answer != standing {
+				t.Errorf("own failure stands %+v, want %s", result.CommitStands, standing)
+			}
+		})
+	}
+}

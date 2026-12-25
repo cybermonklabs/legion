@@ -15,10 +15,11 @@ body: |-
   prove the credit, what that credit could change reads not known. A check that compares with an
   issue's merge, after-merge and default-branch checks and the comparison with a linked repository
   alike, reads not known for an unproven merge only where that merge could be the one it compares
-  with, so a newer proven merge and its pass stand, and where the issue's own merge is not known a
-  pass at a linked repository's proven merge still stands. A fork's proven pull request stands
-  beside an unproven pull request of its parent with the same number and head commit. A read that
-  names a commit (`?at=`, the merge bot gate's read at a head) takes the stored credit as before. A
+  with, so a newer proven merge and its pass stand. Where the issue's own default branch is known,
+  an uncertain own merge does not hide a linked repository's proven pass unless it could make a
+  newer own result relevant. A fork's proven pull request stands beside an unproven pull request
+  of its parent with the same number and head commit. A read that names a commit (`?at=`, the merge
+  bot gate's read at a head) takes the stored credit as before. A
   parent's pull request stored under the parent and read through a fork counts at the fork's
   commits as the fork's own pull requests do. For a check whose pass or a result's commit reads
   `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed`
@@ -96,9 +97,9 @@ body: |-
   `20261224055605` nor a
   trigger their writes fire sets a row's `checked_at` or `read_via`, so a build's recovery of
   unread rows and its hourly read of open parent pull requests still find their rows during a
-  rolling deploy or an image rollback. On a lasting rollback the down files leave each unproven
-  row to the earlier release's reconcile, an unproven merged parent pull request among them, and a
-  later boot that applies the migrations again reads the rows this build had proved once more.
+  rolling deploy or an image rollback. On a lasting rollback the down files offer incomplete rows
+  of at-risk sources to the earlier release's reconcile and clear the read time of incomplete merged
+  parent rows. A later boot that applies the migrations again reads the rows this build had proved.
   Migration `20261224055604` records the read that left an incomplete row or last stamped it, with
   that read's error and time. An older build's write can clear that record.
 time: 2026-12-21T04:16:40Z

@@ -54,15 +54,45 @@ type Suite struct {
 	Attempts      []Attempt
 }
 
+// FailedRead identifies a read of one GitHub CI object that the record holds as failed.
+// Reason describes the failure but is not part of the read's identity.
+type FailedRead struct {
+	Kind       string
+	ObjectID   int64
+	Attempt    int
+	ObjectName string
+	Reason     string
+}
+
+func (r FailedRead) sameRead(other FailedRead) bool {
+	return r.Kind == other.Kind && r.ObjectID == other.ObjectID && r.Attempt == other.Attempt && r.ObjectName == other.ObjectName
+}
+
+func distinctFailedReads(reads []FailedRead) []FailedRead {
+	for index, read := range reads {
+		if !slices.ContainsFunc(reads[:index], read.sameRead) {
+			continue
+		}
+		distinct := slices.Clone(reads[:index])
+		for _, later := range reads[index+1:] {
+			if !slices.ContainsFunc(distinct, later.sameRead) {
+				distinct = append(distinct, later)
+			}
+		}
+		return distinct
+	}
+	return reads
+}
+
 // Head is what Select reads at one head. Unread answers, for a name and the App its runs must
-// carry, whether the record cannot decide the name (touched), why in words (reason), and whether
-// that reason is a read of GitHub the record holds as failed (failedRead).
+// carry, whether the record cannot decide the name (touched), why in words (reason), and every
+// failed read of GitHub that left it unread, independently of the display reason.
 type Head struct {
 	Map         Map
 	Runs        []Run
 	Suites      map[int64]Suite
 	OpenCurrent bool
-	Unread      func(name string, app int64) (reason string, failedRead, touched bool)
+	Unread      func(name string, app int64) (reason string, failedReads []FailedRead, touched bool)
 	Repo        string
 	Place       string
 }
@@ -77,7 +107,7 @@ const (
 )
 
 // Answer is how Select decides one asked name at a head. FailedReads is, for an answer of
-// CaseReadFailed, the reason of each failed read of GitHub (Head.Unread) that left the name, or a
+// CaseReadFailed, each distinct failed read of GitHub (Head.Unread) that left the name, or a
 // name the CI checks map gives it, unread.
 type Answer struct {
 	Case               string
@@ -87,7 +117,7 @@ type Answer struct {
 	Mapped             bool
 	AttemptsUnrecorded bool
 	CIOKProvesNothing  bool
-	FailedReads        []string
+	FailedReads        []FailedRead
 }
 
 // Select decides each of names at head, by name.
@@ -132,11 +162,8 @@ func (s *selection) answer(name string) Answer {
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
 	if s.head.Unread != nil {
-		if reason, failedRead, touched := s.head.Unread(name, app); touched {
-			answer := Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}
-			if failedRead {
-				answer.FailedReads = []string{reason}
-			}
+		if reason, failedReads, touched := s.head.Unread(name, app); touched {
+			answer := Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason), FailedReads: distinctFailedReads(failedReads)}
 			return choice{answer: answer, held: true, app: app}
 		}
 	}
@@ -340,7 +367,8 @@ func attemptOf(run Run, attempts []Attempt) int {
 func (s *selection) throughMap(name string, own choice, mapped []string) Answer {
 	answer := Answer{Mapped: true}
 	states := make([]string, len(mapped))
-	var notes, failedReads []string
+	var notes []string
+	var failedReads []FailedRead
 	var failed, unproved string
 	var ambiguous, unrecorded, unread, pending, absent bool
 	for index, mappedName := range mapped {
@@ -399,7 +427,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 	case ambiguous:
 		answer.Case, answer.AttemptsUnrecorded = CaseAmbiguous, unrecorded
 	case unread:
-		answer.Case, answer.FailedReads = CaseReadFailed, failedReads
+		answer.Case, answer.FailedReads = CaseReadFailed, distinctFailedReads(failedReads)
 	case pending:
 		answer.Case = CaseNotCompleted
 	case absent:

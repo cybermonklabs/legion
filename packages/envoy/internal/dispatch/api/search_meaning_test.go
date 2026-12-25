@@ -1165,7 +1165,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 }
 
 func crowdOneItemsWindows(
-	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
+	t testing.TB, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
@@ -1181,7 +1181,7 @@ func crowdOneItemsWindows(
 	}
 }
 
-func recordEmbeddingProjectKeyFill(t *testing.T, database *store.Store, done bool) {
+func recordEmbeddingProjectKeyFill(t testing.TB, database *store.Store, done bool) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
 		"update embeddings_project_key_backfill set done = $1", done); err != nil {

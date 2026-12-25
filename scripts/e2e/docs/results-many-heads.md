@@ -24,7 +24,7 @@
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
   [RESULTS_MANY_HEADS_BEFORE=<commit>] [RESULTS_MANY_HEADS_CELLS=<id,...>] \
-  [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] \
+  [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
   [RESULTS_MANY_HEADS_PG_DELAY=on|off] \
   bash scripts/e2e/results-many-heads.sh     # → "results many heads e2e: PASS in <n>s (evidence: <dir>)", exit 0
 
@@ -39,9 +39,12 @@ DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-hea
 
 Record the checkout's commit with the result.
 The proof needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`.
-It reaches the checkout's origin for the baseline, the prior commit and the commit before, each where the run needs it and the cache holds no binary of it, and the npm registry for the released clients a chosen cell reads, and starts no container.
-A whole run builds the head's server and builds three more or takes them from the cache, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so run it whole on a Linux host, not in an issue pod.
-An issue pod runs one cell at a time through `RESULTS_MANY_HEADS_CELLS`, as iteration and never as the check: the builds there are the program the check drives and may pass three minutes; the cache keeps the baseline's, the prior build's and the build before's binaries, and the packed client while the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version stay the same, so a later run rebuilds the head's server and listener, natsd and fixturebuckets, and repacks the client after a new commit; and a cell whose own run passes three minutes runs on a Linux host instead.
+Every invocation fetches the baseline and each required prior or before commit by name from the checkout's origin, builds them into its fresh work directory, and packs the checkout's client there.
+It reaches the npm registry for the released clients a chosen cell reads, and starts no container.
+A whole run builds four servers and the head's supporting binaries, packs the head's client, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so run it whole on a Linux host, not in an issue pod.
+An issue pod runs one cell at a time through `RESULTS_MANY_HEADS_CELLS`, as iteration and never as the check: every invocation rebuilds its required servers and supporting binaries and repacks the client, even when the checkout is unchanged.
+Those builds may pass three minutes; a cell whose own run passes three minutes runs on a Linux host instead.
+No invocation takes a server binary or the head's packed client from an earlier run, including when `RESULTS_MANY_HEADS_CACHE_DIR` is inherited.
 `timings.txt` in the evidence directory records the builds, the clients, each seed and each cell apart.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
@@ -105,12 +108,6 @@ Each item below names an input and its default, then what it means.
   the cells the run runs, comma-separated, each an id whole or a prefix ending in `*` (`c9*` is every history cell, every never-answering cell and the three cold-read cells), beside the cells each one is judged against (its oracle, its base or the prior cell it stands beside); unset, every cell.
   A name that chooses no cell stops the run at its prerequisites.
   The released clients a chosen cell reads are the only ones downloaded, and cell 8 runs only the negative controls whose input cells ran.
-
-- `RESULTS_MANY_HEADS_CACHE_DIR` — a fresh directory inside the run's work directory, so nothing is kept
-
-  where the run keeps each binary it built from a named commit, keyed by the commit and the Go toolchain, and the packed client, keyed by the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version, and takes them from on a later run that names the same directory; the run never empties it.
-  The run starts what it finds there, so it refuses a directory that is a symbolic link however its name is spelled (a trailing `/` or `/.` included), belongs to another user or is writable by its group or by others, and makes a missing one writable by its user alone.
-  It resolves the directory's path once and uses that path from then on, and refuses it inside a directory another user can write: one writable by others, or by a group other than this user's own, without the sticky bit, or one owned by a user other than root and this one whom this user namespace maps (`/proc/self/uid_map`).
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
@@ -356,6 +353,17 @@ The driver's `cells` list is the order they run in.
   A read at #401's head places every other result at another commit with no discovery, so the fault reaches none of it: the `--at` read answers what a read at one commit must (`atAnswerProblems`) and equals the base's `--at` read under the same fault, in its answer and its printed text (`diff.txt` holds the differences).
   Each base read is recorded, and each head read keeps up to 60 of its differences from the base's in `base-difference-1.txt` where both answered whole
 
+- 5j, independent uncertain merge credits (`c5j-middle-merge-read-only-head`, `c5j-middle-merge-writer-head`) — the head's packed client in `--json`, once with a personal read-only token and once with the shared writer token, on separate cold stacks.
+  Each cell creates an issue in its own project, with own repository `acme/widgets` and externally linked merged pull request `acme/tools#9`.
+  Three own merged rows have distinct heads and merge commits: #69 at 09:00, proven, into `side-a`; #70 at 10:00, unproven, into `main` at M; and #71 at 11:00, unproven, into `side-b`.
+  Neither side branch has a landing pull request, own main holds M, and both unproven detail refreshes answer 502.
+  The scoped `default_branch` check `k8` holds a pass at M and reads `unknown:not_placed`, not known absence.
+  The unscoped `default_branch` check `k6` holds an older pass at the proven linked merge L and a newer failure at M; it reads `unknown:not_placed`, never a pass that discarded M as `other_commit`.
+  The same results under `after_merge`, whose distinct rule selects the newest landed merge, also stay unknown: the unscoped `k5` reads `unknown:not_placed` beside the linked pass, and the scoped `k7`, whose own selection has no basis while #70 is unproven, reads `unknown:read_failed`.
+  Every read exits 0 with a complete answer inside 60 s and fetches no key twice.
+  Each unknown check appears in a cause line on its request's `log_id`, and diagnostic lines name both failed pull-request reads, their repository, numbers and status 502.
+  `middle-merge.json` records the issue and planted rows, with the answer, packaged-client output, dependency counts and logs kept beside it.
+
 - 6, two default reads at once — the head with the delay, and the baseline with no delay
 
   both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
@@ -391,6 +399,8 @@ The driver's `cells` list is the order they run in.
   - `c9m-commit-pulls-head`'s request line with `elapsed_ms` moved to 50,001 (the read's bound, by `answerBoundProblems`), and each `c9m-<route>-head`'s log with its cause lines of the route GitHub never answered naming another dependency (that cause, by `hungCauseProblems`) and with the bound that ended each call taken out of their errors (that cause's error, by `hungCauseProblems`)
 
   - `c9n-commit-list-403-head`'s log with Delivery's line of the history read that met the rate limit taken out (that line, by `diagnosticsProblems`), and the log of `c9o-pull-unproven-502-head` and of `c9o-pull-merge-502-head` with its cause line of the pull request moved to the pull request's history (that cause, by `diagnosticsProblems`)
+
+  - for each 5j caller: its scoped `k8` pass changed to definite `no`, its unscoped `k6` pass changed to definite `yes` (that pass, by `middleMergeAnswerProblems`), and its log with each of #70's and #71's diagnostic lines removed separately (that failed read, by `diagnosticsProblems`)
 
   - for each of the four 9j cells of the App's own calls: its answer with `h-selectors`' pass and results put back to the oracle's (that check, by `readFailedProblems` and `failedDiscoveryProblems`) and with `c-default`'s pass read `unknown` for `read_failed` (that check's difference from the oracle), its log with the status taken out of its cause lines' errors (the planted call's cause, by `diagnosticsProblems`), its GitHub counts with one request of the planted key past the rule (that count, by `appCallRetryProblems`), and, for a 429, its GitHub log with a lookup of the own repository's installation after the limit (that call, by `appCallRetryProblems`)
 
@@ -551,7 +561,7 @@ The Go tests of the read's GitHub calls (`api/results_call_pool_test.go`, `api/r
 
 ## Diagnostics
 
-The diagnostics judge (`diagnosticsProblems` in `results-many-heads-answers.ts`) reads the server's whole log, JSON lines and log/slog's text lines alike, and holds each head read of a 9e, 9h, 9i, 9j, 9m, 9n or 9o cell to its causes.
+The diagnostics judge (`diagnosticsProblems` in `results-many-heads-answers.ts`) reads the server's whole log, JSON lines and log/slog's text lines alike, and holds each head read of a 5j, 9e, 9h, 9i, 9j, 9m, 9n or 9o cell to its causes.
 It reads a cause line's message, the request's and the earlier read's ids and the earlier read's moment and error by the names in `diagnosticFields`:
 
 - the read's request line, the access log's `msg="dispatch: request"` of its route and path, carries the request's id as `log_id`;

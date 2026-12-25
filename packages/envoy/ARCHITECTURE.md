@@ -48,13 +48,18 @@ The three share one module, which pins their dependency versions, and one image;
   `attribution_history_decided` says a whole history decided the credit: its deciding source ranks at a commit trailer or below, or no source named an issue, which the stored source cannot say, since `title_body` also holds a body trailer, which ranks above the commit trailers.
   A write stores it only with keys read at the row's head, never on a copy of the head a push replaced or a row the walk of stored attributions moves, and a read counts it only beside the marker; it goes with the keys where the head or base branch moves, since they are of the history at one head and base, so the keys' check constraint never refuses a write.
   `facts_at` follows `checked_at`'s rule branch for branch, so a write whose read time the row does not take proves no new facts to the GitHub read proxy, which trusts a row only where both are equal.
-  A head row of a source a history can change (any but a branch, an external link or a GitHub issue link) that is not both complete and marked is unproven, and a results read that names no commit trusts no unproven credit.
-  Such a read leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
+
+- A head row is unproven where it is incomplete, or where its source is one a history can change (any but a branch, an external link or a GitHub issue link) and no whole-read marker proves it.
+  A results read that names no commit reads those rows again, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
+  It leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
+  A shared CI repository and commit identifies one fetch, not one pull-request basis: a derived result uses a proven matching basis where one is available.
+  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, before it can close from that answer.
   The delivery reconcile retries unproven merged parent pull requests through the fork's installation after transient history or pull-request failures.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
   For a source a history can change, the whole-read trigger caps an unmarked complete write's attribution rule at the previous release's version, below this build's: a row that previous release writes at its own rule is offered for recovery by this build, not again by that release's rule arm.
-  A results read takes a record of a commit's answered pull requests as an answer only where the record holds its marker.
+
+- A results read takes a record of a commit's answered pull requests as an answer only where the record holds its marker.
   The commit keys a head row holds of the whole history read at its head stand in for that history at that head and base branch under this build's rule only where the row is complete and marked, not where its source alone makes it proven: a read of a commit's pull requests takes them before it reads any history, and a head write whose own history read failed is judged from them.
   The base branch is matched by name, not by commit, so keys read before the branch took in some of the head's commits, or was reset or rebased, still stand in.
   A read that names a commit (`?at=`, the merge bot gate's read at a head) takes each stored credit as it stands, proven or not.

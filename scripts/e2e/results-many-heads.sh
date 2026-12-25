@@ -30,7 +30,6 @@ timeout_hook=''
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 prior=${RESULTS_MANY_HEADS_PRIOR:-8e79a10179f1c7ecc5bdb72e02010c3f33810ec3}
 before=${RESULTS_MANY_HEADS_BEFORE:-414408504cf30abd606e70c350baac1ca2f548f0}
-cache=${RESULTS_MANY_HEADS_CACHE_DIR:-}
 database_url=${DATABASE_URL:-}
 evidence_root=${RESULTS_MANY_HEADS_EVIDENCE_DIR:-}
 dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-}
@@ -105,7 +104,7 @@ cleanup() {
   elif [ -n "$work" ]; then
     rm -rf "${work:?}/bin" "${work:?}/base-git" "${work:?}/base-src" "${work:?}/prior-git" \
       "${work:?}/prior-src" "${work:?}/before-git" "${work:?}/before-src" "${work:?}/clients" \
-      "${work:?}/pack" "${work:?}/downloads" "${work:?}/cache"
+      "${work:?}/pack" "${work:?}/downloads"
   fi
   if ! run_passed "$rc"; then
     [ -z "$seed_created" ] || kept+=("$seed_db")
@@ -183,35 +182,7 @@ if [ -z "$evidence_root" ]; then
   evidence_root=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads-evidence.XXXXXXXX")
 fi
 mkdir -p "$evidence_root/cells" "$work/bin" "$work/clients" "$work/downloads"
-if [ -z "$cache" ]; then
-  cache=$work/cache
-fi
-named_cache=$(realpath -sm -- "$cache") || fail "could not read the cache directory's name $cache"
-[ ! -L "$named_cache" ] || fail "the cache directory $cache is a symbolic link; name the directory itself"
-(umask 077 && mkdir -p "$named_cache") || fail "could not make the cache directory $cache"
-cache=$(realpath -e -- "$named_cache") || fail "could not resolve the cache directory $named_cache"
-cache_stat=$(stat -c '%u %a' -- "$cache") || fail "could not read the owner and mode of the cache directory $cache"
-read -r cache_owner cache_mode <<<"$cache_stat"
-if [ "$cache_owner" != "$(id -u)" ] || ((8#$cache_mode & 8#022)); then
-  fail "the cache directory $cache is owner $cache_owner, mode $cache_mode: the run starts binaries it finds there, so it must be this user's and writable by no other"
-fi
-uid_mapped() {
-  [ -r /proc/self/uid_map ] || return 0
-  awk -v id="$1" '$1 <= id && id < $1 + $3 { found = 1 } END { exit !found }' /proc/self/uid_map
-}
-ancestor=$cache
-while [ "$ancestor" != / ]; do
-  ancestor=$(dirname -- "$ancestor")
-  ancestor_stat=$(stat -c '%u %g %a' -- "$ancestor") || fail "could not read the owner and mode of $ancestor"
-  read -r ancestor_owner ancestor_group ancestor_mode <<<"$ancestor_stat"
-  sticky=$((8#$ancestor_mode & 8#1000))
-  if { ((8#$ancestor_mode & 8#002)) && ((!sticky)); } ||
-    { ((8#$ancestor_mode & 8#020)) && ((!sticky)) && [ "$ancestor_group" != "$(id -g)" ]; } ||
-    { [ "$ancestor_owner" != 0 ] && [ "$ancestor_owner" != "$(id -u)" ] && uid_mapped "$ancestor_owner"; }; then
-    fail "the cache directory $cache is inside $ancestor (owner $ancestor_owner, group $ancestor_group, mode $ancestor_mode), which another user can write, so they could put another directory in its place"
-  fi
-done
-note "work directory $work; evidence directory $evidence_root; cache $cache"
+note "work directory $work; evidence directory $evidence_root"
 head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
@@ -227,16 +198,8 @@ go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/test
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the named commits from"
-toolchain=$(go -C "$root/packages/envoy" env GOVERSION GOOS GOARCH | tr '\n' '-') ||
-  fail "go did not name its toolchain"
 build_commit() {
   local label=$1 commit=$2 out=$3
-  local cached=$cache/envoy-dispatch-testhooks-$commit-$toolchain
-  if [ -x "$cached" ]; then
-    cp "$cached" "$out" || fail "could not copy the $label's envoy-dispatch out of $cache"
-    note "took the $label's envoy-dispatch $commit from $cache"
-    return
-  fi
   git init -q "$work/$label-git"
   git -C "$work/$label-git" remote add origin "$origin"
   git -C "$work/$label-git" fetch -q --depth 1 origin "$commit" ||
@@ -246,9 +209,6 @@ build_commit() {
     fail "could not take packages/envoy out of the $label $commit"
   go -C "$work/$label-src/packages/envoy" build -tags testhooks -o "$out" ./cmd/dispatch ||
     fail "the $label's ./cmd/dispatch did not build"
-  if ! cp "$out" "$cached.$$" || ! mv "$cached.$$" "$cached"; then
-    fail "could not keep the $label's envoy-dispatch in $cache"
-  fi
 }
 build_commit base "$baseline" "$base_bin"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
@@ -287,26 +247,8 @@ unpack_client() {
   tar -xzf "$2" -C "$work/clients/$1" || fail "could not unpack the $1 client"
   [ -x "$work/clients/$1/package/bin/dispatch" ] || fail "the $1 client holds no executable bin/dispatch"
 }
-client_key=$(
-  {
-    git -C "$root" rev-parse HEAD
-    bun --version
-    git -C "$root" diff HEAD --binary -- . ':(exclude)packages/envoy' ':(exclude)scripts/e2e'
-    git -C "$root" ls-files --others --exclude-standard -z -- . ':(exclude)packages/envoy' \
-      ':(exclude)scripts/e2e' |
-      (cd "$root" && while IFS= read -r -d '' file; do sha256sum -- "$file" || exit; done)
-  } | sha256sum | cut -c1-64
-) || fail "could not key the packed client"
-packed=$cache/pi-envoy-$client_key.tgz
-if [ -f "$packed" ]; then
-  note "took the packed client from $cache"
-else
-  fresh=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack") ||
-    fail "scripts/e2e/lib/pack-plugin.sh pi-envoy did not pack this checkout"
-  if ! cp "$fresh" "$packed.$$" || ! mv "$packed.$$" "$packed"; then
-    fail "could not keep the packed client in $cache"
-  fi
-fi
+packed=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack") ||
+  fail "scripts/e2e/lib/pack-plugin.sh pi-envoy did not pack this checkout"
 unpack_client head "$packed"
 clients=$(jq -n \
   --arg dir "$work/clients/head/package" \

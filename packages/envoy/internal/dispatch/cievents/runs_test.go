@@ -570,8 +570,8 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 		}
 		head := readHead(t, pool, testRepo, run.sha)
 		for _, name := range []string{got.Name, "the sibling"} {
-			if gap, ok := head.Touched(name); !ok || gap.Reason != GapGone {
-				t.Errorf("%d: the gone run's suite's name %q is touched %t by %+v, want by a gone gap", status, name, ok, gap)
+			if gap, ok := head.Touched(name); !ok || gap.Reason != GapGone || gap.ObjectKind != contracts.GithubCheckRun || gap.ObjectID != run.id {
+				t.Errorf("%d: the gone run's suite's name %q is touched %t by %+v, want the failed read of check run %d", status, name, ok, gap, run.id)
 			}
 		}
 		apply(t, pool, delivery(t, recorded(t, "created", run, withStatus("in_progress", nil, nil)), 14))

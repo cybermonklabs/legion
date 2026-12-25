@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -12,20 +13,28 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-type twoFailedReadsCIEvidence struct{}
+type twoFailedReadsCIEvidence struct {
+	gaps []cievents.Gap
+}
 
-func (twoFailedReadsCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
+func (e twoFailedReadsCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
 	run := func(id int64, name string, suite int64) cievidence.CheckRun {
 		return cievidence.CheckRun{ID: id, AppID: 15368, AppSlug: "github-actions", Name: name, Status: cievidence.RunCompleted,
 			Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: suite}
 	}
+	gaps := e.gaps
+	lintSuite := int64(41)
+	if gaps == nil {
+		lintSuite = 42
+		gaps = []cievents.Gap{
+			{SuiteID: 41, Name: ciCheckRun, Reason: cievents.GapGone, ObjectKind: "check_run", ObjectID: 411},
+			{SuiteID: 42, Name: "lint", Reason: cievents.GapRepairGaveUp, ObjectKind: "check_run", ObjectID: 421},
+		}
+	}
 	return cievents.Head{
-		Known: true,
-		Runs:  []cievidence.CheckRun{run(411, ciCheckRun, 41), run(421, "lint", 42)},
-		Missing: []cievents.Gap{
-			{SuiteID: 41, Name: ciCheckRun, Reason: cievents.GapGone},
-			{SuiteID: 42, Name: "lint", Reason: cievents.GapRepairGaveUp},
-		},
+		Known:   true,
+		Runs:    []cievidence.CheckRun{run(411, ciCheckRun, 41), run(421, "lint", lintSuite)},
+		Missing: gaps,
 	}, nil
 }
 
@@ -64,5 +73,82 @@ func TestEachFailedReadOfGitHubAtOneHeadIsACauseOfItsOwn(t *testing.T) {
 		}
 		wantCauseOnceFor(t, lines, logID, causeWant{dependencyCheckRuns, fields, "GitHub answered 404 or 410 to a read of check suite 41"}, "c1", "c3")
 		wantCauseOnceFor(t, lines, logID, causeWant{dependencyCheckRuns, fields, "the CI repair gave up its read of check suite 42"}, "c2", "c3")
+	}
+}
+
+func TestCIFailedReadIdentityIsIndependentOfItsDisplayReason(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		gaps string
+		want map[int64][]string
+		kind string
+	}{
+		{
+			name: "two abandoned runs of one suite with the same words",
+			gaps: `[{"SuiteID":41,"Name":"go-test","Reason":"repair_gave_up","ObjectKind":"check_run","ObjectID":411},
+				{"SuiteID":41,"Name":"lint","Reason":"repair_gave_up","ObjectKind":"check_run","ObjectID":421}]`,
+			want: map[int64][]string{411: {"c1", "c3"}, 421: {"c2", "c3"}},
+			kind: "check_run",
+		},
+		{
+			name: "one shared suite read touches direct and mapped checks",
+			gaps: `[{"SuiteID":41,"Name":"go-test","Reason":"repair_gave_up","ObjectKind":"check_suite","ObjectID":41},
+				{"SuiteID":41,"Name":"lint","Reason":"repair_gave_up","ObjectKind":"check_suite","ObjectID":41}]`,
+			want: map[int64][]string{41: {"c1", "c2", "c3"}},
+			kind: "check_suite",
+		},
+		{
+			name: "one shared suite read with different display reasons still coalesces",
+			gaps: `[{"SuiteID":41,"Name":"go-test","Reason":"repair_gave_up","ObjectKind":"check_suite","ObjectID":41},
+				{"SuiteID":41,"Name":"lint","Reason":"gone","ObjectKind":"check_suite","ObjectID":41}]`,
+			want: map[int64][]string{41: {"c1", "c2", "c3"}},
+			kind: "check_suite",
+		},
+		{
+			name: "failed reads after an earlier display gap still have causes",
+			gaps: `[{"SuiteID":41,"Name":"go-test","Reason":"unresolved"},
+				{"SuiteID":41,"Name":"go-test","Reason":"repair_gave_up","ObjectKind":"check_run","ObjectID":411},
+				{"SuiteID":41,"Name":"go-test","Reason":"gone","ObjectKind":"check_run","ObjectID":412}]`,
+			want: map[int64][]string{411: {"c1", "c3"}, 412: {"c1", "c3"}},
+			kind: "check_run",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var gaps []cievents.Gap
+			if err := json.Unmarshal([]byte(row.gaps), &gaps); err != nil {
+				t.Fatal(err)
+			}
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.ciEvidence = twoFailedReadsCIEvidence{gaps: gaps}
+			logged := &logtest.Buffer{}
+			options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+			handler, database, _, _ := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "CICAUSE", parityRepo, row.name).Key
+			uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+				ciCheckBlock("c1", ciCheckKept)+"\n"+
+					ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="lint"`)+"\n"+
+					ciCheckBlock("c3", `negative_control="`+ciCheckNegativeControl+`" ci_check="build"`))
+			storeCIChecksMap(t, database, parityRepo, ciMapCommit, nil, nil, map[string][]string{"build": {ciCheckRun, "lint"}})
+			head := ciRecordSHA(70)
+			writeHead(t, database, parityRepo, 70, head, "open", issue)
+			for _, route := range ciReadsRoutes {
+				checks, lines, id := route.checksLogged(t, handler, logged, issue)
+				for _, check := range []string{"c1", "c3"} {
+					if ci := checks[check].CI; ci == nil || ci.State != model.CIStateUnread || ci.Case != ciCaseReadFailed {
+						t.Errorf("%s %s CI is %+v, want unread for read_failed", route.name, check, ci)
+					}
+				}
+				fields := map[string]any{"repo": parityRepo, "commit": head}
+				if all := causeLines(lines, id, causeWant{dependencyCheckRuns, fields, ""}); len(all) != len(row.want) {
+					t.Errorf("%s wrote %d CI causes, want %d actual failed reads: %v", route.name, len(all), len(row.want), all)
+				}
+				for object, affected := range row.want {
+					wantCauseOnceFor(t, lines, id, causeWant{dependencyCheckRuns,
+						map[string]any{"repo": parityRepo, "commit": head, "object_kind": row.kind, "object_id": float64(object)}, ""}, affected...)
+				}
+			}
+		})
 	}
 }

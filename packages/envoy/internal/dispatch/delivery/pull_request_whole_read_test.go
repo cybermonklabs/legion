@@ -1700,7 +1700,7 @@ func migrationBeforeWholeCommitList(t *testing.T) int {
 
 var wholeCommitListMigrations = []int{20261224055601, 20261224055602, 20261224055603}
 
-var wholeReadMigrations = []int{20261224055601, 20261224055602, 20261224055603, 20261224055604}
+var wholeReadMigrations = []int{20261224055601, 20261224055602, 20261224055603, 20261224055604, 20261224055605}
 
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()

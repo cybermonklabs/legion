@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -64,4 +65,54 @@ func TestANoAppReadOfABranchCheckNamesTheStampOfAnUnprovenMerge(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAnIndependentlyValidMiddleMergePreventsKnownDefaultBranchAbsence(t *testing.T) {
+	t.Parallel()
+	readUnprovenMergeRows(t, []unprovenMergeRow{
+		{"only the middle credit could select main",
+			[]issueMerge{
+				{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
+				{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
+				{71, unprovenSideHead, "work/71", "side-b", unprovenSideMerge, true, true, 11 * time.Hour},
+			}, comparedWithNothing, comparedWithMainAlone},
+	})
+}
+
+func TestALinkedPassCannotHideAFailureAtAnIndependentlyValidMiddleMerge(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	const linkedMerge = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+	const linkedHead = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+	handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
+		held:     map[string][]string{own: {afterMergeM}, linked: {linkedMerge, linkedHead}},
+		pulls:    map[string]string{linked + "#9": "merged"},
+		branches: map[string][]string{own + ":main": {afterMergeM}, linked + ":main": {linkedMerge}},
+		erroring: []string{own},
+	})
+	issue := issueInRepository(t, handler, "MID", own, "The middle uncertain credit could select a failure").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k6", `when="default_branch"`))
+	linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+	writeKnownMergeOnBase(t, database, linked, 9, linkedHead, "", "main", linkedMerge)
+	for _, merged := range []issueMerge{
+		{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
+		{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
+		{71, unprovenSideHead, "work/71", "side-b", unprovenSideMerge, true, true, 11 * time.Hour},
+	} {
+		storeIssueMerge(t, database, own, issue, merged)
+	}
+	recordAfterMerge(t, handler, issue, "k6", "tester", "pass", linkedMerge)
+	fail := recordAfterMerge(t, handler, issue, "k6", "tester", "fail", afterMergeM)
+	read := readAfterMerge(t, handler, issue)["k6"]
+	if read.PassStands.Answer != "unknown" {
+		t.Errorf("k6 stands %+v, want unknown: the middle credit could make the newer failure relevant", read.PassStands)
+	}
+	if result := read.result(t, fail); result.CommitStands.Answer != "unknown" {
+		t.Errorf("the failure at M stands %+v, want unknown rather than known absence", result.CommitStands)
+	}
+	response := closeCheckPatch(t, handler, issue, "done")
+	if response.Code != http.StatusConflict && response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("close answered %d %s, want a refusal while the middle credit is unresolved", response.Code, response.Body.String())
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
 }

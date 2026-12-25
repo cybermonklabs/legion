@@ -213,13 +213,16 @@ var _ = declareRoute(routeDecl{
 		"commit still holds, or an open or merged pull request at the commit, or one GitHub names for the " +
 		"commit whose head is another commit, has a credit Dispatch could not read whole and credits another " +
 		"issue or none. How each check then reads is in the first paragraph above.\n\n" +
-		"Dispatch counts the credit of some pull request heads and merges it holds as unproven, such as a " +
-		"credit that rests on a list of the pull request's commits that GitHub cut short. On a Dispatch that " +
-		"reads GitHub, a read at the present time can read such a pull request again to prove its " +
-		"credit. A credit still unproven reads not known: the head stays a basis, each recorded result placed " +
-		"at it reads unknown for read_failed, and so does the head where it is a subject; and an unproven " +
-		"merge can leave a branch check comparing with nothing for read_failed. A read that names a commit " +
-		"(?at=) takes each stored credit as it stands.\n\n" +
+		"Dispatch counts a pull request head or merge as unproven where its row is incomplete, including " +
+		"a credit from a branch or link, or where its credit could depend on history and no whole-read " +
+		"marker proves it. On a Dispatch that reads GitHub, a read at the present time can read such a " +
+		"pull request again to prove its credit. A still-unproven head stays a basis and each result placed " +
+		"at it reads unknown for read_failed, as does the head where it is a subject. Its uncertainty changes " +
+		"the aggregate only where it can change the required heads or whether a result stands: an older " +
+		"unproven pass does not hide a definite newer proven before_merge subject. A default_branch " +
+		"comparison accounts for each independently possible newest merge, and an uncertain after_merge " +
+		"selection retains the known branch to rule out commits it does not carry. A read that names a " +
+		"commit (?at=) takes each stored credit as it stands.\n\n" +
 		"In event mode, Dispatch reads each check CI proves from its own CI record of each head, written by the CI lane's " +
 		"check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs and the backfill. " +
 		"That read sends GitHub no request for CI; legacy mode can still read CI from GitHub. Each distinct repository and head " +

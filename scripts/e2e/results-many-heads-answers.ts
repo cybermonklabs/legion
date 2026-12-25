@@ -1,5 +1,10 @@
 import { sortQueryParameters } from "./lib/url-query";
-import { comparePageCommits, type LinkedHead, type Manifest } from "./results-many-heads-fixture";
+import {
+  comparePageCommits,
+  type LinkedHead,
+  type Manifest,
+  middleMerge,
+} from "./results-many-heads-fixture";
 
 export type JsonValue =
   | null
@@ -1518,6 +1523,48 @@ export function credentialProblems(
       problems.push(
         `${row.credential}: the read changed the rows ${JSON.stringify(at.counts_before)} to ${JSON.stringify(at.counts_after)}`
       );
+    }
+  }
+  return problems;
+}
+
+export function middleMergeAnswerProblems(answer: JsonValue): string[] {
+  const problems: string[] = [];
+  const checks = checksOfAnswer(answer);
+  const ids = checks.map((check) => textOf(check.block_id));
+  if (ids.join(",") !== "k5,k6,k7,k8") {
+    problems.push(`middle merge checks are ${ids.join(",")}, want k5,k6,k7,k8`);
+  }
+  for (const plan of middleMerge.checks) {
+    const check = checkOf(answer, plan.id);
+    if (passOf(check) !== plan.pass) {
+      problems.push(`${plan.id}: a pass stands ${passOf(check)}, want ${plan.pass}`);
+    }
+    const results = objectsOf(check.results);
+    const ownResult = results.find((result) => result.commit_sha === middleMerge.main);
+    if (ownResult === undefined || !standsOf(ownResult).startsWith("unknown")) {
+      problems.push(
+        `${plan.id}: the intermediate main result stands ${ownResult === undefined ? "absent" : standsOf(ownResult)}, want unknown`
+      );
+    }
+    if (plan.scoped) {
+      if (results.length !== 1 || ownResult?.verdict !== "pass") {
+        problems.push(`${plan.id}: want the scoped pass at the intermediate main merge alone`);
+      }
+    } else {
+      const linkedResult = results.find((result) => result.commit_sha === middleMerge.linkedMain);
+      if (
+        results.length !== 2 ||
+        results[0]?.commit_sha !== middleMerge.main ||
+        ownResult?.verdict !== "fail" ||
+        linkedResult?.verdict !== "pass" ||
+        standsOf(linkedResult ?? {}) !== "at_basis"
+      ) {
+        problems.push(`${plan.id}: want the newer own failure beside the older proven linked pass`);
+      }
+      if (objectOf(objectOf(linkedResult?.commit_stands).basis).repo !== middleMerge.linked) {
+        problems.push(`${plan.id}: the linked pass names no proven linked repository basis`);
+      }
     }
   }
   return problems;
