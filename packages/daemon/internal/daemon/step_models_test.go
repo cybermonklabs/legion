@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -371,6 +372,137 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) != 0 {
 			t.Fatalf("a fact went on at its bound while the final totals were held, so the write did not end the wait: %v", lines)
 		}
+	})
+}
+
+func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
+	r := newStepRecordsRig(t, 1)
+	planner := r.worker(claim.RolePlanner)
+	planner.takeQuietly()
+	first := r.d.claim(planner.token).Generation
+	owner := r.worker(claim.RoleArchitect).token
+
+	middleStarted := make(chan stream.FinalTotals, 1)
+	lastStarted := make(chan stream.FinalTotals, 1)
+	middleHeld, lastHeld := make(chan struct{}), make(chan struct{})
+	keepMiddle := sync.OnceFunc(func() { close(middleHeld) })
+	keepLast := sync.OnceFunc(func() { close(lastHeld) })
+	t.Cleanup(keepMiddle)
+	t.Cleanup(keepLast)
+	r.tune = func(o *overrides) {
+		o.beforeKeepFinal = func(final stream.FinalTotals) {
+			if final.Claim != planner.token {
+				return
+			}
+			switch final.Generation {
+			case first + 1:
+				middleStarted <- final
+				<-middleHeld
+			case first + 2:
+				lastStarted <- final
+				<-lastHeld
+			}
+		}
+	}
+	r.restart()
+	planner.exit(true)
+	r.relaunchTakes(planner)
+
+	sampled := make(chan record.LaunchRead, 1)
+	sampleHeld, settleHeld := make(chan struct{}), make(chan struct{})
+	allowSample := sync.OnceFunc(func() { close(sampleHeld) })
+	allowSettlement := sync.OnceFunc(func() { close(settleHeld) })
+	t.Cleanup(allowSample)
+	t.Cleanup(allowSettlement)
+	var held atomic.Bool
+	r.onRead(func(_ []claim.Token, reads workflow.FactReads) {
+		if sample, ok := reads[record.LaunchKey{Claim: planner.token, Generation: first + 1}]; ok && held.CompareAndSwap(false, true) {
+			sampled <- sample
+			<-sampleHeld
+		}
+	})
+	const eventID = "stop-after-two-workers-send-finals"
+	beforeSettle := make(chan struct{}, 1)
+	restore := intake.UseTestHooks(intake.TestHooks{AfterPullRequestKeys: func(_ context.Context, source, id string, _ intake.Fact) {
+		if source == "test" && id == eventID {
+			beforeSettle <- struct{}{}
+			<-settleHeld
+		}
+	}})
+	defer restore()
+	stopped := make(chan error, 1)
+	go func() {
+		result, err := r.apply(t.Context(), "test", eventID, intake.TaskStopped{
+			Issue: r.key, Task: "default", By: owner, Generation: 1,
+		})
+		if err == nil && result.Refusal != nil {
+			err = fmt.Errorf("stop refused: %v", result.Refusal)
+		}
+		stopped <- err
+	}()
+
+	sample := testwait.Receive(t, "one call sampled on the second launch", sampled)
+	if want := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}; !slices.Equal(sample.Totals.Counts, want) {
+		t.Fatalf("sampled calls %v, want %v", sample.Totals.Counts, want)
+	}
+	planner.answer()
+	planner.exit(true)
+	middle := testwait.Receive(t, "the second launch's held final write", middleStarted)
+	if want := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 2}}; !slices.Equal(middle.Totals.Counts, want) {
+		t.Fatalf("the second launch sent %v, want %v", middle.Totals.Counts, want)
+	}
+	r.relaunchTakes(planner)
+	allowSample()
+	testwait.Receive(t, "the stop entering its transaction after sampling", beforeSettle)
+
+	planner.mu.Lock()
+	planner.read++
+	totals := planner.totalsLocked()
+	planner.mu.Unlock()
+	planner.send(shimwire.ModelTotalsFinal{Totals: totals})
+	last := testwait.Receive(t, "the third launch's final write beginning during settlement", lastStarted)
+	if want := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}; !slices.Equal(last.Totals.Counts, want) {
+		t.Fatalf("the third launch sent %v, want %v", last.Totals.Counts, want)
+	}
+	var generation int64
+	var live bool
+	var pendingFinals int
+	if err := r.st.Pool().QueryRow(t.Context(), `select generation, locator is not null,
+		(select count(*) from claim_launches where claim = $1 and generation in ($2, $3) and final is not null)
+		from claims where token = $1`, string(planner.token), int64(middle.Generation), int64(last.Generation)).
+		Scan(&generation, &live, &pendingFinals); err != nil {
+		t.Fatal(err)
+	}
+	if generation != int64(last.Generation) || !live || pendingFinals != 0 {
+		t.Fatalf("at settlement the current launch was %d, live %t, with %d finals stored, want live launch %d with neither final stored",
+			generation, live, pendingFinals, last.Generation)
+	}
+	allowSettlement()
+	if err := testwait.Receive(t, "the stop with both finals still held", stopped); err != nil {
+		t.Fatal(err)
+	}
+
+	var step string
+	var awaits []int64
+	wantAwaits := []int64{int64(middle.Generation), int64(last.Generation)}
+	if err := r.st.Pool().QueryRow(t.Context(), `select id, awaits from step_late_counts where issue = $1 and agent = $2`,
+		r.key, string(planner.token)).Scan(&step, &awaits); err != nil || !slices.Equal(awaits, wantAwaits) {
+		t.Fatalf("the stopped step awaits %v (%v), want both uncommitted finals %v", awaits, err, wantAwaits)
+	}
+	keepLast()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "only the second launch's final to remain pending", func() bool {
+		var pending []int64
+		err := r.st.Pool().QueryRow(t.Context(), `select awaits from step_late_counts where id = $1`, step).Scan(&pending)
+		return err == nil && slices.Equal(pending, wantAwaits[:1])
+	})
+	keepMiddle()
+	r.waitStepsOf(r.key, "the stopped step to count both delayed finals", func(read stepRecordsRead) error {
+		got := read.find("step", 1, 1)
+		if got.ID != step || got.Result != "stopped" || !sameAnswers(got.Answers, answerList(answerOf(stepRecordsModel, 3))) {
+			return fmt.Errorf("the planning step %s ended as %s with answers %s, want stopped step %s with three calls",
+				got.ID, got.Result, answersText(got.Answers), step)
+		}
+		return nil
 	})
 }
 
