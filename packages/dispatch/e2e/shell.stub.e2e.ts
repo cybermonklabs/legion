@@ -29,7 +29,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
 declare global {
   interface Window {
@@ -128,10 +128,13 @@ test("a page whose entry chunk is missing once reloads and renders the app", asy
   page,
   scene,
 }) => {
+  const traffic = watchApiRequests(page);
   const counts = await missEntryChunk(page, (request) => request === 1, baseURL ?? "");
 
   await page.goto("/", { waitUntil: "commit" });
-  await expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible();
+  await expectQueriesSettled(page, traffic, () =>
+    expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible()
+  );
   expect(counts).toEqual({ documents: 2, entryRequests: 2 });
 });
 
@@ -202,6 +205,7 @@ test("a page whose main stylesheet fails once reloads and renders styled", async
   page,
   scene,
 }) => {
+  const traffic = watchApiRequests(page);
   const stylesheet = await pageAssetPath(
     /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/u,
     "stylesheet",
@@ -222,7 +226,9 @@ test("a page whose main stylesheet fails once reloads and renders styled", async
   );
 
   await page.goto("/", { waitUntil: "commit" });
-  await expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible();
+  await expectQueriesSettled(page, traffic, () =>
+    expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible()
+  );
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).margin)).toBe("0px");
   expect({ ...counts, stylesheetRequests }).toEqual({
     documents: 2,

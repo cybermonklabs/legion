@@ -71,6 +71,57 @@ func TestTheSeededShapeSurvivesReindex(t *testing.T) {
 	}
 }
 
+func TestZeroCurrentBlockItemsDoNotAddBacklinksOnReindex(t *testing.T) {
+	t.Parallel()
+	shape := Shape{
+		Source: "items with fewer current block links than items", Key: "SHAPE-1",
+		Comments: ItemLinks{Items: 2, Links: 1},
+		Messages: ItemLinks{Items: 2, Links: 1},
+		Asks:     ItemLinks{Items: 2, Links: 1},
+	}
+	shapes := []Shape{shape}
+	if refusal := shapesRefusal(shapes); refusal != "" {
+		t.Fatalf("the zero-current-block shape is refused: %s", refusal)
+	}
+	database := storetest.Open(t)
+	report, err := seed(t.Context(), database, nil, shapes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Mismatches) != 0 {
+		t.Fatalf("the seed does not match the accepted shape: %v", report.Mismatches)
+	}
+	before, beforeQ := countsInASnapshot(t, database, shape.Key)
+	if failures := armFailures(before, shape, newOwnedCounts(shapes)); len(failures) != 0 {
+		t.Fatalf("before reindex: %v", failures)
+	}
+	if beforeQ != 3 {
+		t.Fatalf("before reindex Q(NULL) = %d, want 3 current block links", beforeQ)
+	}
+	if before["mentions"] != 3 || shapeLinks(shape) != 3 {
+		t.Fatalf("the seed holds %d refs mentions and shapeLinks reports %d, want 3 each", before["mentions"], shapeLinks(shape))
+	}
+
+	drainTheReindexQueues(t, database)
+	after, afterQ := countsInASnapshot(t, database, shape.Key)
+	if after["mentions"] != before["mentions"] {
+		t.Errorf("after reindex refs mentions = %d, before = %d", after["mentions"], before["mentions"])
+	}
+	for _, arm := range []string{"comment_block_links", "message_block_links", "ask_block_links"} {
+		if after[arm] != before[arm] {
+			t.Errorf("after reindex %s = %d, before = %d, want 1", arm, after[arm], before[arm])
+		}
+	}
+	if afterQ != beforeQ {
+		t.Errorf("after reindex Q(NULL) = %d, before = %d, want 3", afterQ, beforeQ)
+	}
+	t.Logf("current block links before/after reindex: comments %d/%d, messages %d/%d, asks %d/%d; Q(NULL) %d/%d; refs mentions %d/%d",
+		before["comment_block_links"], after["comment_block_links"],
+		before["message_block_links"], after["message_block_links"],
+		before["ask_block_links"], after["ask_block_links"],
+		beforeQ, afterQ, before["mentions"], after["mentions"])
+}
+
 const (
 	drainListed = 500
 	drainPasses = 20

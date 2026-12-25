@@ -65,6 +65,7 @@ type backlinkBuild struct {
 	nodeKinds                   []string
 	relations, views, functions []string
 	catalogRowsFunction         string
+	keysFunction                string
 	credentialRule              string
 	credentials                 map[string]any
 	visibility                  map[string]any
@@ -80,6 +81,7 @@ var thisBacklinkBuild = sync.OnceValue(func() *backlinkBuild {
 		views:               backlinkCountViews,
 		functions:           backlinkCountFunctions,
 		catalogRowsFunction: backlinkCatalogRowsFunction.name,
+		keysFunction:        backlinkKeysFunction.name,
 		credentialRule:      backlinkCredentialRule(backlinkCredentialRuleSource),
 		credentials:         backlinkCredentials(),
 		visibility:          backlinkVisibility(),
@@ -95,6 +97,7 @@ func (b *backlinkBuild) part() map[string]any {
 		"views":                 b.views,
 		"functions":             b.functions,
 		"catalog_rows_function": b.catalogRowsFunction,
+		"keys_function":         b.keysFunction,
 		"credential_rule":       b.credentialRule,
 		"credentials":           b.credentials,
 		"visibility":            b.visibility,

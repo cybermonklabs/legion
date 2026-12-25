@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch keeps issue backlink counts in the background, with separate public, author,
+  whole-credential and person-scoped author parts. Issue pages read their own stored-count
+  form and receive count-change notices on the existing live socket. Initial frames retain
+  the reader's credential and recheck access before delivery. Missing fill counts recover
+  after another worker releases a claim, and daily sweeps keep completion and unfinished
+  comparisons separate for each count definition.
+time: 2026-12-25T21:36:18Z
+custom:
+  Issue: INFRA-7290

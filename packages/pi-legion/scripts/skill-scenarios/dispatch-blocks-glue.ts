@@ -826,10 +826,33 @@ export function parserDeclarations(module: string): ParserDeclarations {
   return declarationsOf(module, goSources(apiPackage(module)));
 }
 
+const ISSUE_READ_HANDLER = /^func \(\w+ \*server\) getIssue\([^\n]*\n[\s\S]*?^\}/gm;
+
+const INLINE_BACKLINK_COUNT =
+  /\{\s*"referenced_by_count"\s*,\s*"none"\s*,\s*func\(\)\s*\{\s*parts\.referencedByCount\s*=\s*false\s*\}\s*\}/;
+
+const INLINE_READ_FORM =
+  /\bsingleReadForm\(\s*query\[option\.key\]\s*,\s*option\.key\s*,\s*option\.value\s*\)/;
+
 export function issueReadCounts(module: string): boolean {
   const api = goSources(apiPackage(module));
-  return ["parseBacklinkCountForm", "issueReadCountsBacklinks"].some((name) =>
-    declaresFunction(api, name)
+  if (
+    ["parseBacklinkCountForm", "issueReadCountsBacklinks"].some((name) =>
+      declaresFunction(api, name)
+    )
+  )
+    return true;
+  if (!declaresFunction(api, "singleReadForm")) return false;
+  return api.some((file) =>
+    spansOf(ISSUE_READ_HANDLER, file).some(
+      ({ text, code }) =>
+        INLINE_READ_FORM.test(code) &&
+        INLINE_BACKLINK_COUNT.test(
+          text.replace(GO_LITERAL_OR_COMMENT, (part) =>
+            part === '"referenced_by_count"' || part === '"none"' ? part : blanked(part)
+          )
+        )
+    )
   );
 }
 

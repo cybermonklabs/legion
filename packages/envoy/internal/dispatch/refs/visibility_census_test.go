@@ -92,7 +92,7 @@ var readsOfStoredCounts = map[string]string{
 }
 
 const storedBacklinkCountReason = "it reads the issue's stored backlink count, counted by the worker with the issue read's own statement, " +
-	"and picks the viewer's author part and credential part by the keys function, whose body is the bound sides of the author rule and the credential comparison"
+	"and picks the viewer's author, whole-credential and applicable person-scoped author parts by the keys function"
 
 func requireAReadOfStoredCounts(t *testing.T, read graphRead, marks, tests int) {
 	t.Helper()

@@ -129,6 +129,9 @@ func TestDefinitionChanges(t *testing.T) {
 		{"catalog-rows-function", buildOnly(func(t *testing.T, changed *backlinkBuild) {
 			changed.catalogRowsFunction = "issue_backlink_count_catalog_rows_000000000000"
 		})},
+		{"keys-function", buildOnly(func(t *testing.T, changed *backlinkBuild) {
+			changed.keysFunction = "issue_backlink_count_keys_000000000000"
+		})},
 		{"column", catalogOnly("change the type of block_refs.artifact_id, which the statement reads", countedColumnTypeMigration)},
 		{"function-body", func(t *testing.T, tx pgx.Tx) (BacklinkDefinition, BacklinkDefinition) {
 			return catalogOnly("replace block_ref_listed's body", changedFunctionDefinition(t, tx, blockRefListedFunction, "the check's change"))(t, tx)

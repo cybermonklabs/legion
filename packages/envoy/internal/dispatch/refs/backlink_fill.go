@@ -61,6 +61,37 @@ const backlinkFillBackOff = 250 * time.Millisecond
 
 const backlinkFillEndedSQL = `select fill_ended_at is not null from public.issue_backlink_count_definitions where id = $1`
 
+const backlinkFillReadySQL = `select public.issue_backlink_fill_ready($1, $2)`
+
+type backlinkFillProbe struct {
+	issues []backlinkFillIssue
+	next   int
+	keys   []string
+}
+
+func (p *backlinkFillProbe) ready(ctx context.Context, worker *BacklinkWorker) (bool, error) {
+	if len(p.issues) == 0 {
+		return true, nil
+	}
+	p.keys = p.keys[:0]
+	for range min(len(p.issues), backlinkFillClaimChunk) {
+		issue := p.issues[p.next].key
+		p.next = (p.next + 1) % len(p.issues)
+		cut := worker.cut[issue]
+		if !backlinkIssueHeld(issue) && (cut == nil || !cut.due.After(worker.now())) {
+			p.keys = append(p.keys, issue)
+		}
+	}
+	if len(p.keys) == 0 {
+		return false, nil
+	}
+	var ready bool
+	if err := worker.Pool.QueryRow(ctx, backlinkFillReadySQL, worker.Definition, p.keys).Scan(&ready); err != nil {
+		return false, fmt.Errorf("probe missing counts of backlink definition %s: %w", worker.Definition, err)
+	}
+	return ready, nil
+}
+
 // RunBacklinkFill runs the fill of identity's definition until ctx ends, each round with passes
 // passes at once: for each definition the process holds whose fill has not ended, a round of the
 // fill at once, again at once after a round that counted an issue, or that counted or cut the
@@ -79,6 +110,10 @@ const backlinkFillEndedSQL = `select fill_ended_at is not null from public.issue
 //     and each round reads every issue's links again (backlinkFillRankSQL), so it runs one only
 //     once something it skipped may be free; a round that skipped nothing and left only issues
 //     whose retry is not yet due (below) waits for none of these;
+//   - after such a zero-progress round, a BacklinkProbeTick timer probes at most
+//     backlinkFillClaimChunk remembered keys through their primary keys, rotating through them.
+//     A freed claim, a count stored elsewhere, or a removed issue starts another round without
+//     relying on a notice. A probe that finds every key still held ranks no links.
 //   - after a round that failed, which it logs, or whose end a later commit refused (endFill), and
 //     only then, a wait that starts at backlinkRetryFirst and doubles with each such round in a
 //     row up to backlinkRetryMax;
@@ -108,9 +143,14 @@ func runBacklinkFillOn(ctx context.Context, c clock.Clock, identity *BacklinkIde
 	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	var worker *BacklinkWorker
 	var cutRetry clock.Timer
+	var probeTimer clock.Timer
+	probe := backlinkFillProbe{keys: make([]string, 0, backlinkFillClaimChunk)}
 	defer func() {
 		if cutRetry != nil {
 			cutRetry.Stop()
+		}
+		if probeTimer != nil {
+			probeTimer.Stop()
 		}
 	}()
 	for {
@@ -118,7 +158,7 @@ func runBacklinkFillOn(ctx context.Context, c clock.Clock, identity *BacklinkIde
 		identity.fillCommitted.clear()
 		freed := backlinkHoldFreed.wait()
 		var committed, unheld <-chan struct{}
-		var again, due <-chan time.Time
+		var again, due, probing <-chan time.Time
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
@@ -150,6 +190,9 @@ func runBacklinkFillOn(ctx context.Context, c clock.Clock, identity *BacklinkIde
 				retry.Reset()
 				if round.cut == 0 || round.skipped > 0 {
 					committed, unheld = identity.fillCommitted, freed
+					probe.issues, probe.next = round.unfinished, 0
+					probeTimer = c.NewTimer(BacklinkProbeTick)
+					probing = probeTimer.C()
 				}
 				if round.cut > 0 {
 					cutRetry = c.NewTimerAt(round.due)
@@ -157,14 +200,31 @@ func runBacklinkFillOn(ctx context.Context, c clock.Clock, identity *BacklinkIde
 				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-identity.fillRegistered:
-		case <-committed:
-		case <-unheld:
-		case <-again:
-		case <-due:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-identity.fillRegistered:
+			case <-committed:
+			case <-unheld:
+			case <-again:
+			case <-due:
+			case <-probing:
+				ready, err := probe.ready(ctx, worker)
+				if err != nil {
+					worker.logger().Error("dispatch: backlink fill liveness probe", "definition", worker.Definition, "error", err)
+				}
+				if err == nil && !ready {
+					probeTimer.Reset(BacklinkProbeTick)
+					continue
+				}
+			}
+			break wait
+		}
+		if probeTimer != nil {
+			probeTimer.Stop()
+			probeTimer = nil
 		}
 		if cutRetry != nil {
 			cutRetry.Stop()
@@ -178,6 +238,7 @@ type backlinkFillRound struct {
 	due                   time.Time
 	cutDue                bool
 	ended, refused        bool
+	unfinished            []backlinkFillIssue
 }
 
 func (r *backlinkFillRound) leaveCut(due time.Time) {
@@ -230,6 +291,9 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	running.Wait()
 	round.counted = int(counted.Load())
 	round.skipped = len(issues) - round.counted - len(cursor.cut)
+	if round.counted == 0 && round.skipped > 0 {
+		round.unfinished = issues
+	}
 	for _, cut := range cursor.cut {
 		round.leaveCut(w.cutAt(cut.issue, cut.at))
 	}

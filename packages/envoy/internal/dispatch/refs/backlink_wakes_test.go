@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -1143,4 +1146,260 @@ func TestReleasingTheIssueHoldWakesTheFillAndTheMarkLoop(t *testing.T) {
 	})
 	requireWokenWithin(t, "ACME-3's count, its marks and the fill's end, from the hold's release", released)
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+}
+
+func TestTheFillRecoversItsLastMissingCountAfterAnotherDefinitionsClaimEnds(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"clean-sweep", "rollback"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			newBacklinkSeed(t, database)
+			a := newBacklinkProcess(t, database, "fill-holder", backlinkTestBuild("fill-holder"))
+			holder := a.fill(t, database)
+			b := newBacklinkProcess(t, database, "fill-waiter", backlinkTestBuild("fill-waiter"))
+			definition := b.current(t)
+
+			hold := newBacklinkHold()
+			holder.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+				if point == backlinkSweepAfterClaim && issue == "ACME-4" {
+					hold.stand()
+					if name == "rollback" {
+						return errBacklinkStopped
+					}
+				}
+				return nil
+			}
+			released, stopped := make(chan error, 1), make(chan struct{})
+			go func() {
+				defer close(stopped)
+				compared, _, differences, err := holder.sweepIssue(ctx, "ACME-4")
+				if err == nil && (!compared || len(differences) != 0) {
+					err = fmt.Errorf("the clean sweep compared %t and found %d differences", compared, len(differences))
+				}
+				released <- err
+			}()
+			t.Cleanup(func() {
+				hold.release()
+				testwait.Receive(t, "the claim holder to stop", stopped)
+			})
+			testwait.Receive(t, "A's sweep to hold ACME-4's claim", hold.standing)
+
+			fake := clocktest.New(backlinkSweepStart)
+			fill := startBacklinkLoop(t, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, b.identity, 1) })
+			testwait.Until(t, "B to count every issue except ACME-4", func() ([]string, bool) {
+				missing := fillUnstored(t, database.Pool, definition.ID)
+				return missing, slices.Equal(missing, []string{"ACME-4"})
+			})
+			untilBacklinkLoopIdles(t, fill, "runBacklinkFillOn", "B's fill to wait after its last round counted nothing")
+			if _, ended := fillTimes(t, database, definition.ID); !ended.IsZero() {
+				t.Fatalf("B's fill ended at %s with ACME-4 missing", ended)
+			}
+			if raw, expanded := backlinkOwed(t, database.Pool, definition.ID); raw != 0 || expanded != 0 {
+				t.Fatalf("B owes %d raw marks and %d issue marks, want no mark that could recover its missing count", raw, expanded)
+			}
+			armed := fake.Armed()
+			if len(armed) == 0 || !armed[0].After(fake.Now()) || armed[0].After(fake.Now().Add(backlinkRetryMax)) {
+				t.Fatalf("the fill's own recovery is armed at %v, want a future check within %s without a notice or membership change", armed, backlinkRetryMax)
+			}
+
+			hold.release()
+			err := testwait.Receive(t, "A's sweep to release its claim", released)
+			if name == "rollback" {
+				if !errors.Is(err, errBacklinkStopped) {
+					t.Fatalf("A's rolled-back sweep = %v, want its injected stop", err)
+				}
+			} else if err != nil {
+				t.Fatalf("A's clean sweep: %v", err)
+			}
+			fake.Set(armed[0])
+			testwait.Until(t, "B's own recovery to count ACME-4 and end its fill", func() (time.Time, bool) {
+				_, ended := fillTimes(t, database, definition.ID)
+				return ended, !ended.IsZero()
+			})
+			if missing := fillUnstored(t, database.Pool, definition.ID); len(missing) != 0 {
+				t.Errorf("B's fill ended with counts missing for %v", missing)
+			}
+			requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+		})
+	}
+}
+
+type backlinkRefusedTakePool struct {
+	BacklinkPool
+	armed    atomic.Bool
+	refusals atomic.Int32
+}
+
+func (p *backlinkRefusedTakePool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.BacklinkPool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &backlinkRefusedTakeTx{Tx: tx, pool: p}, nil
+}
+
+type backlinkRefusedTakeTx struct {
+	pgx.Tx
+	pool *backlinkRefusedTakePool
+}
+
+func (tx *backlinkRefusedTakeTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "public.issue_backlink_queue_take(") && tx.pool.armed.CompareAndSwap(true, false) {
+		tx.pool.refusals.Add(1)
+		_, err := tx.Tx.Exec(ctx, `do $$ begin raise exception using errcode = '40001', message = 'refuse one raw take'; end $$`)
+		if err == nil {
+			err = errors.New("the raw take's serialization failure was not raised")
+		}
+		return nil, err
+	}
+	return tx.Tx.Query(ctx, sql, args...)
+}
+
+func TestTheRunningMarkLoopRetriesARefusedRawTakeWithoutAnotherWake(t *testing.T) {
+	t.Parallel()
+	database, seed, worker := backlinkSettledSeed(t, "refused-take")
+	pool := &backlinkRefusedTakePool{BacklinkPool: database.Pool}
+	identity := newBacklinkIdentity(pool, "refused-take", slog.New(slog.DiscardHandler), worker.builtBy())
+	if err := identity.Refresh(context.Background()); err != nil {
+		t.Fatalf("register the loop's definition: %v", err)
+	}
+	before := baseBacklinkCount(t, database.Pool, "ACME-4", nil)
+	citeFromTheComment(t, database, seed, "ACME-4")
+	if live := baseBacklinkCount(t, database.Pool, "ACME-4", nil); live != before+1 {
+		t.Fatalf("the citation changed the live count from %d to %d, want %d", before, live, before+1)
+	}
+	pool.armed.Store(true)
+	onBacklinkMarkClock(t, identity, time.Now().Add(time.Hour), func(t *testing.T, _ *backlinkMarkClockPool, _ chan<- struct{}) {
+		synctest.Sleep(backlinkRetryMax)
+		synctest.Wait()
+		if refused := pool.refusals.Load(); refused != 1 {
+			t.Fatalf("the loop met %d raw-take refusals, want one", refused)
+		}
+		if raw, expanded := backlinkOwed(t, database.Pool, worker.Definition); raw != 0 || expanded != 0 {
+			t.Errorf("after its own retry the loop owes %d raw marks and %d issue marks, want none without another wake", raw, expanded)
+		}
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition); parts[""] != before+1 {
+			t.Errorf("after the refused take the stored public count is %v, want %d", parts, before+1)
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-4")
+	})
+}
+
+func TestTheFillProbeUsesBoundedIndexedKeys(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	issues := make([]backlinkFillIssue, 257)
+	keys := make([]string, len(issues))
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "ACME")
+		for index := range issues {
+			key := fmt.Sprintf("ACME-%d", index+1)
+			createFillIssue(t, tx, key)
+			issues[index], keys[index] = backlinkFillIssue{key: key}, key
+		}
+	})
+	definition := registerBacklinkTestDefinition(t, database, thisBacklinkBuild())
+	pool := newBacklinkRecordingPool(database.Pool)
+	worker := &BacklinkWorker{Pool: pool, Definition: definition.ID, Process: "fill-probe", build: definition.build}
+	if err := worker.makeClaims(ctx, issues); err != nil {
+		t.Fatalf("make the missing issues' claim rows: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the missing issues' claim hold: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if tag, err := holder.Exec(ctx, `
+		select issue_key from issue_backlink_count_claims
+		where issue_key = any($1::text[]) for update
+	`, keys[:256]); err != nil || tag.RowsAffected() != 256 {
+		t.Fatalf("hold the first 256 claims: %v (%d rows)", err, tag.RowsAffected())
+	}
+	probe := backlinkFillProbe{issues: issues}
+	requireReady := func(label string, want bool) {
+		t.Helper()
+		if ready, err := probe.ready(ctx, worker); err != nil || ready != want {
+			t.Fatalf("%s: ready = %t (%v), want %t", label, ready, err, want)
+		}
+	}
+	requireReady("the first bounded chunk is held", false)
+	requireReady("the next chunk includes the free 257th key", true)
+	if begun := pool.begins(); begun != 0 {
+		t.Errorf("two fill probes began %d transactions through the worker, want keyed reads without a ranked fill round", begun)
+	}
+	requireSQLReady := func(label string, keys []string, want bool) {
+		t.Helper()
+		var ready bool
+		if err := database.Pool.QueryRow(ctx, backlinkFillReadySQL, definition.ID, keys).Scan(&ready); err != nil || ready != want {
+			t.Fatalf("%s: the SQL probe = %t (%v), want %t", label, ready, err, want)
+		}
+	}
+	requireSQLReady("no keys", []string{}, false)
+	requireSQLReady("the free key lies beyond the SQL bound", keys, false)
+	requireSQLReady("a removed issue needs another fill round", []string{"ACME-9999"}, true)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		storeBacklinkParts(t, tx, keys[0], definition.ID, map[string]int{"": 0})
+	})
+	requireSQLReady("a public count stored elsewhere needs the fill's completion check", keys[:1], true)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "remove the stored-count probe fixture", `
+			delete from issue_backlink_counts where issue_key = $1 and definition_id = $2
+		`, keys[0], definition.ID)
+		execFixture(t, tx, "remove the unheld claim row", `
+			delete from issue_backlink_count_claims where issue_key = $1
+		`, keys[256])
+	})
+	requireSQLReady("a missing claim row can be made by the next round", keys[256:], true)
+
+	function, exists := backlinkFunctionAttributesOf(t, database.Pool, "public.issue_backlink_fill_ready(text, text[])")
+	if !exists {
+		t.Fatal("the migrations installed no fill liveness probe")
+	}
+	if !slices.Contains(function.Config, "enable_seqscan=off") {
+		t.Fatalf("the fill probe's settings are %q, want enable_seqscan=off", function.Config)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze issues, issue_backlink_counts, issue_backlink_count_claims`); err != nil {
+		t.Fatalf("take the probe tables' statistics: %v", err)
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Run(mode, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the probe plan: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			for _, setting := range append(slices.Clone(function.Config), "plan_cache_mode="+mode) {
+				name, value, _ := strings.Cut(setting, "=")
+				if _, err := tx.Exec(ctx, `select pg_catalog.set_config($1, $2, true)`, name, value); err != nil {
+					t.Fatalf("set %s: %v", setting, err)
+				}
+			}
+			const name = "backlink_fill_probe"
+			if _, err := tx.Exec(ctx, `prepare `+name+` (text, text[]) as `+function.Source); err != nil {
+				t.Fatalf("prepare the fill probe's body: %v", err)
+			}
+			defer func() { _, _ = tx.Exec(context.Background(), `deallocate `+name) }()
+			var explain string
+			if err := tx.QueryRow(ctx, `
+				select pg_catalog.format('explain (format json) execute %s(%L::text, %L::text[])', $1::text, $2::text, $3::text[])
+			`, name, definition.ID, keys).Scan(&explain); err != nil {
+				t.Fatalf("write the fill probe's plan statement: %v", err)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+				t.Fatalf("read the fill probe's plan: %v", err)
+			}
+			plan := explaintest.OnePlan(t, raw)
+			explaintest.LogPlan(t, mode, plan)
+			if scans := explaintest.ScansWithoutIndexCond(t, plan); len(scans) != 0 {
+				t.Errorf("the fill probe reads unkeyed rows through %v:\n%s", scans, plan)
+			}
+			indexes := explaintest.NewIndexKeys(tx)
+			for _, index := range []string{"issues_pkey", "issue_backlink_counts_pkey", "issue_backlink_count_claims_pkey"} {
+				indexes.RequireIndexKeyed(t, plan, index, "the fill's bounded liveness probe", explaintest.CondRequired)
+			}
+		})
+	}
 }

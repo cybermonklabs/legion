@@ -78,6 +78,12 @@ type backlinkCountSub struct {
 	owed       backlinkGenerations
 }
 
+type queuedBacklinkCount struct {
+	wire    LiveBacklinkCount
+	epoch   <-chan struct{}
+	written chan<- bool
+}
+
 type backlinkScanHold struct {
 	standing chan struct{}
 	stood    sync.Once
@@ -108,14 +114,7 @@ func (s *server) startBacklinkCountView(ctx context.Context, stream liveStreamer
 }
 
 func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, subscription *backlinkCountSub) {
-	may, ok := retried(ctx, r, "check a backlink_count subscriber's right to its issue", func() (bool, error) {
-		return r.server.mayReadBacklinkCount(ctx, subscription.caller, subscription.issue)
-	})
-	if !ok {
-		return
-	}
-	if !may {
-		_ = stream.SendWait(ctx, liveRefusal(subscription.sub, apicode.NotFound.V1Name(), "not found"))
+	if !r.admit(ctx, stream, subscription) {
 		return
 	}
 	leave, joined := r.join(subscription)
@@ -140,7 +139,7 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	generation := position[definition]
 	r.place(subscription, position)
 	first := liveBacklinkCount(subscription.sub, subscription.issue, &count)
-	if stream.SendWait(ctx, first) != nil {
+	if !r.sendFirstFrame(ctx, stream, subscription, first) {
 		return
 	}
 	slog.Info("dispatch: backlink count subscribed", "process", r.process(), "issue", subscription.issue,
@@ -158,6 +157,37 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	}
 }
 
+func (r *backlinkCountRelay) admit(ctx context.Context, stream liveStreamer, subscription *backlinkCountSub) bool {
+	may, ok := retried(ctx, r, "check a backlink_count subscriber's right to its issue", func() (bool, error) {
+		return r.server.mayReadBacklinkCount(ctx, subscription.caller, subscription.issue)
+	})
+	if ok && !may {
+		_ = stream.SendWait(ctx, liveRefusal(subscription.sub, apicode.NotFound.V1Name(), "not found"))
+	}
+	return ok && may
+}
+
+func (r *backlinkCountRelay) sendFirstFrame(ctx context.Context, stream liveStreamer, subscription *backlinkCountSub, frame LiveBacklinkCount) bool {
+	written := make(chan bool, 1)
+	for {
+		epoch := r.server.socketAccess.Epoch()
+		if !r.admit(ctx, stream, subscription) {
+			return false
+		}
+		if stream.SendWait(ctx, queuedBacklinkCount{wire: frame, epoch: epoch, written: written}) != nil {
+			return false
+		}
+		select {
+		case sent := <-written:
+			if sent {
+				return true
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 type backlinkSubscribedCount struct {
 	definition string
 	count      refs.StoredBacklinkCount
@@ -169,7 +199,7 @@ func (r *backlinkCountRelay) subscribedCount(ctx context.Context, subscription *
 		if !holds {
 			return backlinkSubscribedCount{}, nil
 		}
-		count, err := refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held, subscription.caller.Recorded())
+		count, err := refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held, subscription.caller)
 		return backlinkSubscribedCount{definition: held.ID, count: count}, err
 	})
 	return read.definition, read.count, ok

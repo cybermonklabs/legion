@@ -187,7 +187,7 @@ test.describe("awaited saves", () => {
               noticesTo = liveSockets.received.length;
               detachRequestWatchers();
             }
-            clock = await prepared.pageClock?.read();
+            clock = await prepared.pageClock?.read(stamps);
             const writes = sent
               .map(({ request }) => ({
                 method: request.method(),
@@ -229,6 +229,7 @@ test.describe("awaited saves", () => {
             marks = marksBefore === null ? null : marksSpent(marksBefore, await flushedMarkStats());
           } finally {
             detachRequestWatchers();
+            await prepared.pageClock?.stop?.();
           }
           const elapsedMs = stamps.drawn_at - stamps.input_at;
           const windowEndMs = requestWindow?.window_end_ms;
@@ -314,7 +315,7 @@ test.describe("awaited saves", () => {
             })
           );
           if (clock !== undefined) requireClockValues(name, clock);
-          if (AWAITED_ON_MAIN || scheduled.set === "warm" || pageKind === "today") {
+          if (AWAITED_ON_MAIN || pageKind === "today") {
             continue;
           }
           if (clock === undefined) {

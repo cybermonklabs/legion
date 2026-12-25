@@ -711,3 +711,59 @@ func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 		t.Fatal("a lease another database's session holds reads as held here: pg_locks is the whole server's, and this read is not kept to this database")
 	}
 }
+
+func TestExclusiveAttemptSeparatesSharedExclusionFromPeriodCompletion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	firstLeases, secondLeases := leasesOf(t, database), leasesOf(t, database)
+	const shared, a, b = "shared-sweep", "shared-sweep/a", "shared-sweep/b"
+	const period = 24 * time.Hour
+	inside, finish := make(chan struct{}), make(chan struct{})
+	first := make(chan duty.Outcome, 1)
+	release := sync.OnceFunc(func() { close(finish) })
+	go func() {
+		first <- duty.ExclusiveAttemptForPeriod(ctx, nil, firstLeases, shared, a, tickDue, period, func(context.Context) bool {
+			close(inside)
+			<-finish
+			return true
+		})
+	}()
+	t.Cleanup(func() {
+		release()
+	})
+	testwait.Receive(t, "A's pass to hold the shared exclusion lease", inside)
+	if got := duty.ExclusiveAttemptForPeriod(ctx, nil, secondLeases, shared, b, tickDue, period, func(context.Context) bool {
+		t.Error("B overlapped A while their period keys differed")
+		return true
+	}); got != duty.NotRun {
+		t.Errorf("B while A holds the shared lease = %v, want NotRun", got)
+	}
+	release()
+	if got := testwait.Receive(t, "A's pass to finish", first); got != duty.Ran {
+		t.Fatalf("A's first pass = %v, want Ran", got)
+	}
+	if got := duty.ExclusiveAttemptForPeriod(ctx, nil, secondLeases, shared, b, tickDue, period, func(context.Context) bool {
+		return false
+	}); got != duty.Incomplete {
+		t.Fatalf("B's unfinished pass = %v, want Incomplete rather than A's AlreadyServed", got)
+	}
+	if got := duty.ExclusiveAttemptForPeriod(ctx, nil, secondLeases, shared, b, tickDue, period, func(context.Context) bool {
+		return true
+	}); got != duty.Ran {
+		t.Fatalf("B's retry = %v, want Ran", got)
+	}
+	for _, key := range []string{a, b} {
+		if got := duty.ExclusiveAttemptForPeriod(ctx, nil, secondLeases, shared, key, tickDue, period, func(context.Context) bool {
+			t.Errorf("completed period %s ran again", key)
+			return true
+		}); got != duty.AlreadyServed {
+			t.Errorf("completed period %s = %v, want AlreadyServed", key, got)
+		}
+	}
+	if got := duty.ExclusiveAttemptForPeriod(ctx, nil, secondLeases, shared, b, tickDue.Add(period), period, func(context.Context) bool {
+		return true
+	}); got != duty.Ran {
+		t.Errorf("B's next period = %v, want Ran", got)
+	}
+}

@@ -54,11 +54,11 @@ const server = Bun.serve({
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          "recording answers `/api/v1/**`, `/api/github/**` and `/auth/whoami` through " +
-          "`routeFromHAR`, so a request for one of those that reaches here is one no fixture " +
-          "caught: the row's fixture was not installed, or it was installed after the request " +
-          "was made. Every other path under `/api` or `/auth` no recording answers at all, and " +
-          "a document in its place would be parsed as JSON somewhere far from this cause.\n",
+          "recording answers `/api/v1/**`, `/api/v2/projects/{key}/issues`, `/api/github/**` " +
+          "and `/auth/whoami` through `routeFromHAR`. A request for one of these routes reached " +
+          "this file server because no fixture caught it. The fixture was not installed, " +
+          "was installed too late, or did not cover the request. No recording answers other " +
+          "paths under `/api` or `/auth`. This server returns no app document for an API request.\n",
         { headers: { "content-type": "text/plain; charset=utf-8" }, status: 404 }
       );
     }

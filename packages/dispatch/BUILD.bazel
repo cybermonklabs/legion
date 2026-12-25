@@ -184,6 +184,16 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "backlink_count_awaited_clock_test",
+    size = "small",
+    srcs = ["e2e/backlink-count-awaited-clock.test.ts"],
+    bun_args = ["e2e/backlink-count-awaited-clock.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",

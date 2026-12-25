@@ -152,7 +152,17 @@ func ExclusiveAttempt(ctx context.Context, logger *slog.Logger, leases Leases, n
 	return attemptOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
 
+// ExclusiveAttemptForPeriod keeps exclusion under name and records completion under periodKey.
+// Callers sharing name cannot overlap even when their period keys differ.
+func ExclusiveAttemptForPeriod(ctx context.Context, logger *slog.Logger, leases Leases, name, periodKey string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
+	return attemptForPeriodOn(ctx, clock.Real(), logger, leases, name, periodKey, due, period, pass)
+}
+
 func attemptOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
+	return attemptForPeriodOn(ctx, c, logger, leases, name, name, due, period, pass)
+}
+
+func attemptForPeriodOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name, periodKey string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
@@ -188,7 +198,7 @@ func attemptOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 		return NotRun
 	}
 	readCtx, cancelRead := LeaseCallOn(c)
-	boundary, served, err := periodServed(readCtx, conn, name, due, period)
+	boundary, served, err := periodServed(readCtx, conn, periodKey, due, period)
 	cancelRead()
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: read the loop's last pass", err)
@@ -221,7 +231,7 @@ func attemptOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 		logTo(logger).Info("dispatch duty: leased pass incomplete; its period is left unserved", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return Incomplete
 	}
-	recordPassOn(c, logger, conn, name, boundary, period)
+	recordPassOn(c, logger, conn, periodKey, boundary, period)
 	logTo(logger).Info("dispatch duty: leased pass ran", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 	return Ran
 }

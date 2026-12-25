@@ -131,7 +131,11 @@ func storeBacklinkParts(t *testing.T, tx pgx.Tx, issue, definition string, parts
 //   - both-stamps-moved: the same under a definition whose fingerprint is not the catalog's either
 //     answer no count;
 //   - no-credential: a reader who proves no author, whose credential binds null, reads the three
-//     parts' empty part alone, 7.
+//     parts' empty part alone, 7;
+//   - scoped-author: with alice's scoped-author part 11 stored too, alice holding person scope
+//     reads 26;
+//   - scoped-author-without-scope: the same parts answer alice without person scope 15;
+//   - scoped-author-wrong-author: the same parts answer carol, who holds person scope, 7.
 func TestTheStoredReadAnswersEachCase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -140,6 +144,8 @@ func TestTheStoredReadAnswersEachCase(t *testing.T) {
 	author, credential := refstest.BacklinkReaderParts(t, database.Pool, VisibilityArg(backlinkAlice))
 	other, _ := refstest.BacklinkReaderParts(t, database.Pool, VisibilityArg(backlinkBob))
 	three := map[string]int{"": 7, author.Key: 3, credential.Key: 5, other.Key: 100}
+	scoped := refstest.BacklinkReaderScopedPart(t, database.Pool, VisibilityArg(backlinkAlice))
+	four := map[string]int{"": 7, author.Key: 3, credential.Key: 5, scoped.Key: 11, other.Key: 100}
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 		for id, stamps := range map[string]string{
 			"rows-moved": "catalog_rows = 'moved'",
@@ -167,6 +173,9 @@ func TestTheStoredReadAnswersEachCase(t *testing.T) {
 		{"catalog-rows-moved-fingerprint-matches", "rows-moved", three, backlinkAlice, stored(15)},
 		{"both-stamps-moved", "both-moved", three, backlinkAlice, nil},
 		{"no-credential", definition.ID, three, backlinkNobody, stored(7)},
+		{"scoped-author", definition.ID, four, model.BrowserActor("alice"), stored(26)},
+		{"scoped-author-without-scope", definition.ID, four, backlinkAlice, stored(15)},
+		{"scoped-author-wrong-author", definition.ID, four, model.BrowserActor("carol"), stored(7)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue := "CASE-" + row.name
@@ -240,4 +249,67 @@ func TestTheStoredReadProbesTheCountsByTheirKey(t *testing.T) {
 		t.Errorf("the stored read's generic plan reads issue_backlink_counts by no index scan of issue_backlink_counts_pkey whose condition is part = ANY (%s...):\n%s", call, plan)
 	}
 	t.Logf("%d rows; the generic plan, %s after the start:\n%s", rows, time.Since(started).Round(time.Millisecond), plan)
+}
+
+func TestScopedBacklinkPartsUpgradePreservesThePreviousReaderAndWriter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, err := store.Open(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the upgrade database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	const previousMigration, migration = 20261224050014, 20261225212258
+	if err := database.MigrateThrough(ctx, previousMigration); err != nil {
+		t.Fatalf("migrate through the previous keys function: %v", err)
+	}
+	author, credential := refstest.BacklinkReaderParts(t, database.Pool, VisibilityArg(backlinkAlice))
+	scoped := refstest.BacklinkReaderScopedPart(t, database.Pool, VisibilityArg(backlinkAlice))
+	previous := map[string]int{"": 7, author.Key: 3, credential.Key: 5}
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		storeBacklinkParts(t, tx, "UPGRADE-1", "previous", previous)
+	})
+	readPrevious := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(ctx, `
+			select sum(count)::int from issue_backlink_counts
+			where issue_key = 'UPGRADE-1' and definition_id = 'previous'
+				and part = any(public.issue_backlink_count_keys_43c5aa757039($1::jsonb))
+		`, VisibilityArg(model.BrowserActor("alice"))).Scan(&count); err != nil {
+			t.Fatalf("read with the previous keys function: %v", err)
+		}
+		return count
+	}
+	if got := readPrevious(); got != 15 {
+		t.Fatalf("before the upgrade the previous read = %d, want 15", got)
+	}
+	if err := database.MigrateThrough(ctx, migration); err != nil {
+		t.Fatalf("apply the scoped-parts expansion: %v", err)
+	}
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		storeBacklinkParts(t, tx, "UPGRADE-1", "current", map[string]int{
+			"": 7, author.Key: 3, credential.Key: 5, scoped.Key: 11,
+		})
+		storeBacklinkParts(t, tx, "UPGRADE-2", "previous", previous)
+	})
+	if got := readPrevious(); got != 15 {
+		t.Errorf("after the upgrade the previous read = %d, want its own three parts, 15", got)
+	}
+	var count int
+	if err := database.Pool.QueryRow(ctx, `
+		select sum(count)::int from issue_backlink_counts
+		where issue_key = 'UPGRADE-1' and definition_id = 'current' and part = any(`+
+		backlinkKeysFunction.call("$1::jsonb")+`)`, VisibilityArg(model.BrowserActor("alice"))).Scan(&count); err != nil || count != 26 {
+		t.Errorf("the upgraded scoped reader = %d (%v), want 26", count, err)
+	}
+	if err := database.MigrateThrough(ctx, previousMigration); err != nil {
+		t.Fatalf("an earlier migration target over the expanded schema: %v", err)
+	}
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		storeBacklinkParts(t, tx, "UPGRADE-3", "previous", previous)
+	})
+	if got := readPrevious(); got != 15 {
+		t.Errorf("the previous read after returning to the earlier target = %d, want 15", got)
+	}
 }

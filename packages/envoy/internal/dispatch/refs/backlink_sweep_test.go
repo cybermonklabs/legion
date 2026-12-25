@@ -418,7 +418,7 @@ func TestTheSweepRecordsItsLength(t *testing.T) {
 	}
 	var served int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from duty_passes where lease = $1`,
-		fmt.Sprintf("%s/%d", BacklinkSweepLease, BacklinkSweepPeriod.Nanoseconds())).Scan(&served); err != nil {
+		fmt.Sprintf("%s/%d", backlinkSweepPeriodKey(definition.ID), BacklinkSweepPeriod.Nanoseconds())).Scan(&served); err != nil {
 		t.Fatalf("read the sweep's record of the periods it served: %v", err)
 	}
 	if served != 1 {
@@ -487,10 +487,10 @@ func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkI
 	return fake
 }
 
-func backlinkSweepServedDays(t *testing.T, q store.Queryer) []time.Time {
+func backlinkSweepServedDays(t *testing.T, q store.Queryer, definition string) []time.Time {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select boundary from duty_passes where lease = $1`,
-		fmt.Sprintf("%s/%d", BacklinkSweepLease, BacklinkSweepPeriod.Nanoseconds()))
+		fmt.Sprintf("%s/%d", backlinkSweepPeriodKey(definition), BacklinkSweepPeriod.Nanoseconds()))
 	if err != nil {
 		t.Fatalf("read the days the sweep's lease served: %v", err)
 	}
@@ -548,7 +548,7 @@ func TestTheSweepWaitsForTheFillsEnd(t *testing.T) {
 	if n := begins.Load(); n != 0 {
 		t.Errorf("the attempt before any fill ran opened %d transactions, want none: it ranks nothing", n)
 	}
-	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 0 {
+	if days := backlinkSweepServedDays(t, database.Pool, definition.ID); len(days) != 0 {
 		t.Errorf("the attempt before any fill ran served the days %v, want none", days)
 	}
 	if lines := backlinkSweepLines(t, logs, "dispatch: backlink count sweep held: the fill has not ended"); len(lines) != 1 || lines[0]["definition"] != definition.ID {
@@ -564,7 +564,7 @@ func TestTheSweepWaitsForTheFillsEnd(t *testing.T) {
 	if record := readBacklinkSweepRecord(t, database.Pool, definition.ID); record.lastEnded.IsZero() || !record.lastStarted.After(filled) {
 		t.Errorf("after the fill's end the sweep record is %+v, want a sweep that started after the fill ended at %s, and ended", record, filled)
 	}
-	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
+	if days := backlinkSweepServedDays(t, database.Pool, definition.ID); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("after the fill's end duty_passes records the days %v served, want 2026-12-08 alone", days)
 	}
 	if ended := backlinkSweepLines(t, logs, "dispatch: backlink count sweep ended"); len(ended) != 1 || ended[0]["issues"] != float64(issues) || ended[0]["marked"] != float64(0) {
@@ -611,7 +611,7 @@ func TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds(t *testing
 	if failed.lastStarted.IsZero() || !failed.lastEnded.IsZero() || !failed.firstEnded.IsZero() {
 		t.Errorf("after the attempt whose first issue failed the record is %+v, want a start and no end", failed)
 	}
-	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 0 {
+	if days := backlinkSweepServedDays(t, database.Pool, definition.ID); len(days) != 0 {
 		t.Errorf("after the attempt whose first issue failed duty_passes records the days %v served, want the day left unserved", days)
 	}
 	if marks := readMarks(t, database.Pool, before); len(marks) != 0 {
@@ -642,11 +642,11 @@ func TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds(t *testing
 	if len(started) != 2 || len(ended) != 1 {
 		t.Errorf("the two attempts logged %d `sweep started` lines and %d `sweep ended` lines, want 2 and 1", len(started), len(ended))
 	}
-	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
+	if days := backlinkSweepServedDays(t, database.Pool, definition.ID); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("after the retry duty_passes records the days %v served, want 2026-12-08 alone", days)
 	}
 
-	if got := duty.ExclusiveAttempt(ctx, nil, storetest.Leases(t, database.Pool), BacklinkSweepLease, retryAt.Add(time.Hour), BacklinkSweepPeriod, func(context.Context) bool {
+	if got := duty.ExclusiveAttemptForPeriod(ctx, nil, storetest.Leases(t, database.Pool), BacklinkSweepLease, backlinkSweepPeriodKey(definition.ID), retryAt.Add(time.Hour), BacklinkSweepPeriod, func(context.Context) bool {
 		t.Error("a second process's attempt later in the day ran a sweep of its own")
 		return true
 	}); got != duty.AlreadyServed {
@@ -696,7 +696,7 @@ func TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition(t *testing
 	if stopped.lastStarted.IsZero() || !stopped.lastEnded.IsZero() || !stopped.firstEnded.IsZero() {
 		t.Errorf("after the attempt the record of the first definition is %+v, want a start and no end", stopped)
 	}
-	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 0 {
+	if days := backlinkSweepServedDays(t, database.Pool, definition.ID); len(days) != 0 {
 		t.Errorf("after the attempt the catalog moved under duty_passes records the days %v served, want the day left unserved", days)
 	}
 	if lines := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep"); len(lines) != 1 || lines[0]["level"] != "ERROR" ||
@@ -720,10 +720,134 @@ func TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition(t *testing
 	if lines := backlinkSweepLines(t, process.logs, "dispatch: backlink count differs"); len(lines) != 1 || lines[0]["issue"] != "ACME-4" || lines[0]["definition"] != next.ID {
 		t.Errorf("the retry logged %v, want one line naming ACME-4's difference under definition %s", lines, next.ID)
 	}
-	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
+	if days := backlinkSweepServedDays(t, database.Pool, next.ID); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("after the retry duty_passes records the days %v served, want 2026-12-08 alone", days)
 	}
 
 	settleBacklinks(t, database, refilled)
 	requireBacklinkCountsAreQ(t, database, next.ID, backlinkReaders)
+}
+
+func TestEachDefinitionSweepsItsOwnDailyCounts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	a := newBacklinkProcess(t, database, "sweep-a", backlinkTestBuild("sweep-a"))
+	b := newBacklinkProcess(t, database, "sweep-b", backlinkTestBuild("sweep-b"))
+	workerA, workerB := a.fill(t, database), b.fill(t, database)
+	settleBacklinks(t, database, workerA, workerB)
+	definitionA, definitionB := a.current(t), b.current(t)
+	if tag, err := database.Pool.Exec(ctx, `
+		update issue_backlink_counts set count = count + 7
+		where issue_key = 'ACME-4' and definition_id = $1 and part = ''
+	`, definitionB.ID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("corrupt B's public count: %v (%d rows)", err, tag.RowsAffected())
+	}
+	requireBacklinkCountsAreQ(t, database, definitionA.ID, backlinkReaders, "ACME-4")
+	requireStoredOffQ(t, database.Pool, "ACME-4", definitionB.ID, "before B's daily sweep")
+	before := lastMark(t, database.Pool)
+
+	fakeA := startBacklinkSweep(t, database, a.identity, backlinkSweepStart)
+	fakeA.AwaitArmed(t, "A's daily sweep to finish its first attempt", 1)
+	if record := readBacklinkSweepRecord(t, database.Pool, definitionA.ID); record.lastEnded.IsZero() {
+		t.Fatalf("A's correct counts left its daily sweep incomplete: %+v", record)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), nil)
+
+	startB := backlinkSweepStart.Add(time.Minute)
+	fakeB := startBacklinkSweep(t, database, b.identity, startB)
+	fakeB.AwaitArmed(t, "B's daily sweep to finish its first attempt in A's period", 1)
+	recordB := readBacklinkSweepRecord(t, database.Pool, definitionB.ID)
+	if recordB.lastStarted.IsZero() || recordB.lastEnded.IsZero() {
+		t.Fatalf("A served B's daily comparison: B's record is %+v", recordB)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{
+		newBacklinkMark("", backlinkSweepReason, []string{"ACME-4"}),
+	})
+
+	again := startBacklinkSweep(t, database, b.identity, startB.Add(time.Minute))
+	again.AwaitArmed(t, "another B loop to find B's own period already complete", 1)
+	if record := readBacklinkSweepRecord(t, database.Pool, definitionB.ID); !record.equal(recordB) {
+		t.Errorf("a second B loop swept an already completed period: %+v, want %+v", record, recordB)
+	}
+	settleBacklinks(t, database, workerA, workerB)
+	requireBacklinkCountsAreQ(t, database, definitionA.ID, backlinkReaders)
+	requireBacklinkCountsAreQ(t, database, definitionB.ID, backlinkReaders)
+}
+
+func TestTheSweepRetriesOnlyUnfinishedHeldKeysAndStartsANewPeriod(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	process, pool := newBacklinkCutProcess(t, database)
+	worker := process.fill(t, database)
+	definition := worker.Definition
+	loseACME4sMark(t, database, seed, worker)
+	release := holdBacklinkClaim(t, database, "ACME-4")
+	var compared filledInOrder
+	pool.counting = compared.record
+	boundary := duty.PeriodEnd(backlinkSweepStart, BacklinkSweepPeriod)
+	start := boundary.Add(-2 * time.Minute)
+	before := lastMark(t, database.Pool)
+
+	fake := startBacklinkSweep(t, database, process.identity, start)
+	armed := fake.AwaitArmed(t, "the sweep to wait after skipping ACME-4's held claim", 1)
+	first := compared.read()
+	if got := slices.Compact(slices.Sorted(slices.Values(first))); !slices.Equal(got, []string{"ACME-1", "ACME-2", "ACME-3", "ACME-5"}) {
+		t.Fatalf("the first attempt compared %v, want every issue except held ACME-4", got)
+	}
+	if record := readBacklinkSweepRecord(t, database.Pool, definition); record.lastStarted.IsZero() || !record.lastEnded.IsZero() {
+		t.Fatalf("the sweep with an unchecked, unowed key recorded %+v, want a start and no end", record)
+	}
+	if len(armed) != 1 || !armed[0].After(start) || !armed[0].Before(boundary) {
+		t.Fatalf("the unfinished sweep is armed at %v, want a retry before %s", armed, boundary)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), nil)
+
+	fake.Set(armed[0])
+	armed = fake.AwaitArmed(t, "the still-held key to leave the sweep waiting at period end", 1)
+	if got := compared.read(); !slices.Equal(got, first) {
+		t.Fatalf("the retry redid completed comparisons: %v, want %v unchanged while ACME-4 stays held", got, first)
+	}
+	if record := readBacklinkSweepRecord(t, database.Pool, definition); !record.lastEnded.IsZero() {
+		t.Fatalf("the retry recorded an end while ACME-4 remained unchecked: %+v", record)
+	}
+	if len(armed) != 1 || !armed[0].Equal(boundary) {
+		t.Fatalf("the unfinished period waits until %v, want its boundary %s", armed, boundary)
+	}
+
+	fake.Set(boundary)
+	armed = fake.AwaitArmed(t, "the next period's full sweep to leave only ACME-4 unfinished", 1)
+	got := compared.read()
+	if len(got) != 2*len(first) || !slices.Equal(got[:len(first)], first) || !slices.Equal(got[len(first):], first) {
+		t.Fatalf("comparisons across the period boundary = %v, want the completed prefix %v once in each period", got, first)
+	}
+	incomplete := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep incomplete")
+	if len(incomplete) != 1 || incomplete[0]["level"] != "WARN" || incomplete[0]["definition"] != definition ||
+		fmt.Sprint(incomplete[0]["unfinished"]) != "[ACME-4]" {
+		t.Errorf("the expired period reported %v, want its definition and ACME-4 as its only unfinished key", incomplete)
+	}
+	if record := readBacklinkSweepRecord(t, database.Pool, definition); !record.lastEnded.IsZero() {
+		t.Fatalf("an incomplete period recorded an end after the next period started: %+v", record)
+	}
+	if len(armed) != 1 || !armed[0].After(boundary) || !armed[0].Before(boundary.Add(BacklinkSweepPeriod)) {
+		t.Fatalf("the new period's unfinished key is armed at %v, want a retry inside that period", armed)
+	}
+
+	release()
+	retryFrom := len(got)
+	fake.Set(armed[0])
+	fake.AwaitArmed(t, "the new period's sweep to finish after ACME-4 becomes free", 1)
+	if got := slices.Compact(slices.Sorted(slices.Values(compared.read()[retryFrom:]))); !slices.Equal(got, []string{"ACME-4"}) {
+		t.Errorf("the retry after release compared %v, want only unfinished ACME-4", got)
+	}
+	if record := readBacklinkSweepRecord(t, database.Pool, definition); record.lastEnded.IsZero() {
+		t.Errorf("the next period did not complete after its last unchecked key became free: %+v", record)
+	}
+	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{
+		newBacklinkMark("", backlinkSweepReason, []string{"ACME-4"}),
+	})
+	settleBacklinks(t, database, worker)
+	requireBacklinkCountsAreQ(t, database, definition, backlinkReaders)
 }

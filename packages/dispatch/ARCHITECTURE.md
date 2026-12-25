@@ -29,6 +29,8 @@ Each concern goes through one module (paths under `web/src/`):
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  The API layer owns refresh scheduling, including pending-read and hidden-page deferral; features select the queries and the condition that needs another read.
+  A count notice keeps only its latest condition and reads immediately after an in-flight read settles or the page becomes visible, without the spacing used for event refreshes.
 
 - The address in Agents, Architecture, Artifacts, Delivery, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 

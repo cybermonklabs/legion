@@ -1961,7 +1961,6 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "full"],
     ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
@@ -1978,7 +1977,6 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "full"],
     ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
@@ -1998,7 +1996,6 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "full"],
     ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
@@ -2011,7 +2008,6 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
-    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["issue", "CORE-1", "page"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
@@ -2029,7 +2025,6 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
-    ["issue", "CORE-1", "full"],
     ["issue", "CORE-1", "page"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
@@ -2044,7 +2039,6 @@ test("a result without a visible recording issue refreshes only the check's resu
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
-      ["issue", "CORE-1", "full"],
       ["issue", "CORE-1", "page"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],

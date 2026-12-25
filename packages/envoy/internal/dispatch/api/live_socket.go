@@ -370,6 +370,18 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		frame <- queued.from.progress
 		queued.from.progress.dropped = nil
 		return true
+	case queuedBacklinkCount:
+		select {
+		case <-frame.epoch:
+			frame.written <- false
+			return true
+		default:
+		}
+		if !socket.writeFrame(ctx, frame.wire) {
+			return false
+		}
+		frame.written <- true
+		return true
 	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:

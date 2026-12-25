@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -125,6 +126,55 @@ func factsShapes() []Shape {
 				{SameProject: true, Advances: AdvancesFacts{Tuples: 2, Live: 2}},
 			}},
 		},
+	}
+}
+
+func TestSeededPullRequestsDoNotNeedAttributionRefresh(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"open", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			shape := Shape{
+				Source: "a pull request already checked by this build", Key: "SHAPE-1",
+				Facts: &IssueFacts{PullRequest: &state},
+			}
+			database := storetest.Open(t)
+			report, err := seed(t.Context(), database, nil, []Shape{shape})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Mismatches) != 0 {
+				t.Fatalf("the pull request seed does not match the shape: %v", report.Mismatches)
+			}
+			var count int
+			if err := database.Pool.QueryRow(t.Context(), `
+				select count(*) from pull_request_heads where issue_key = $1 and state = $2 and checked_at is not null`,
+				shape.Key, state).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("the seed holds %d checked %s pull requests, want 1", count, state)
+			}
+			heads, err := delivery.ListStalePullRequestHeads(t.Context(), database.Pool, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(heads) != 0 {
+				t.Fatalf("the seeded %s pull request is offered for attribution refresh: %+v", state, heads)
+			}
+
+			if _, err := database.Pool.Exec(t.Context(), `
+				update pull_request_heads set attribution_rule = $2 where issue_key = $1`,
+				shape.Key, delivery.AttributionRuleVersion-1); err != nil {
+				t.Fatal(err)
+			}
+			heads, err = delivery.ListStalePullRequestHeads(t.Context(), database.Pool, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(heads) != 1 {
+				t.Errorf("the %s pull request checked under the previous rule is offered %d times, want 1", state, len(heads))
+			}
+		})
 	}
 }
 

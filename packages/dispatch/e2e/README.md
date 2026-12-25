@@ -742,6 +742,14 @@ DISPATCH_E2E_CORPUS=1 DATABASE_URL="$PG/corpus_run?sslmode=disable" \
 - The `an unfilled issue` group takes a copy of `corpus` and `DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1`.
 - The two-process spec takes `DISPATCH_E2E_PROCESSES=2` and `DISPATCH_E2E_B_ENV=DISPATCH_TEST_BACKLINK_WORKER=0`, and its cold groups also take `DISPATCH_E2E_COLD_SCRIPT`, a script that restarts PostgreSQL and drops the issue's pages from its cache.
 
+The new page's Request changes clock observes the document before navigation with Playwright request events and Chrome Network events.
+It joins each request by method, URL, body and the shared response-timing offsets, and requires one match.
+Source-mapped synchronous initiator frames identify the review's invalidation callsite only after the browser's script bytes match the built chunk.
+Network completion uses `loadingFinished` mapped through `Request.timing().startTime`; visible boundaries use the document's clock.
+The trace records `performance.timeOrigin` for conversion and prints under `c-page:awaited-read-trace`.
+Missing or competing request identities, stacks, source bytes or complete responses leave the intervals unproved.
+The clock never selects unrelated API traffic by its time window or substitutes response headers for a complete answer.
+
 ### The alone and embedder targets
 
 The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.

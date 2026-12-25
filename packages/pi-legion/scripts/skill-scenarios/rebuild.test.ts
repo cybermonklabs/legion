@@ -4467,6 +4467,251 @@ test("a run reads issue backlink-count behavior from the served checkout for ans
   }
 });
 
+test.each([
+  {
+    form: "an inline-table issue read",
+    counts: true,
+    source: `package api
+
+func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	var shape readShape
+	parts := everyIssueReadPart
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"referenced_by_count", "none", func() { parts.referencedByCount = false }},
+		{"artifacts", "documents", func() { parts.documentsOnly = true }},
+		{"versions", "latest", func() { parts.artifacts = issueArtifactsWithLatest }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if given {
+			option.apply()
+			shape.members = append(shape.members, readShapeMember{option.key, option.value})
+		}
+	}
+	noteReadShape(r.Context(), shape)
+	trees := wantsDisplayTrees(r)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, parts)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		if err := s.issueAtTheCut(r.Context(), &read, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
+		roster := s.routeRosterOrUnknown(r.Context())
+		read.IssueRouteReach = roster.reach(read.Route)
+		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+func singleReadForm(values []string, key, value string) (bool, error) {
+	switch {
+	case len(values) == 0:
+		return false, nil
+	case len(values) == 1 && values[0] == value:
+		return true, nil
+	}
+	return false, errorf(apicode.InvalidQuery, "%s must be given once, as %s", key, value)
+}
+`,
+  },
+  {
+    form: "an issue read that ignores the count query",
+    counts: false,
+    source: `package api
+
+func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	trees := wantsDisplayTrees(r)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		if err := s.issueAtTheCut(r.Context(), &read, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
+		roster := s.routeRosterOrUnknown(r.Context())
+		read.IssueRouteReach = roster.reach(read.Route)
+		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+type issueDetail struct {
+	ReferencedByCount int \`json:"referenced_by_count"\`
+}
+`,
+  },
+  {
+    form: "an issue read with count syntax only in comments and unrelated literals",
+    counts: false,
+    source: `package api
+
+var example = \`
+func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"referenced_by_count", "none", func() { parts.referencedByCount = false }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if given {
+			option.apply()
+		}
+	}
+}
+\`
+
+/*
+func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"referenced_by_count", "none", func() { parts.referencedByCount = false }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if given {
+			option.apply()
+		}
+	}
+}
+*/
+
+func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	parts := everyIssueReadPart
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"artifacts", "documents", func() { parts.documentsOnly = true }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if given {
+			option.apply()
+		}
+	}
+}
+
+func singleReadForm(values []string, key, value string) (bool, error) {
+	switch {
+	case len(values) == 0:
+		return false, nil
+	case len(values) == 1 && values[0] == value:
+		return true, nil
+	}
+	return false, errorf(apicode.InvalidQuery, "%s must be given once, as %s", key, value)
+}
+`,
+  },
+])("a run replays backlink-count queries for $form", async ({ source, counts }) => {
+  const countedIssue = dispatchIssue(kase.issue.key, "DEMO-20", {
+    created_at: "2025-12-01T00:00:00Z",
+    referenced_by_count: 7,
+  });
+  const uncountedIssue = { ...countedIssue, referenced_by_count: null };
+  const invalidQuery = {
+    error: "referenced_by_count must be given once, as none",
+    code: "INVALID_QUERY",
+  };
+  const queries = [
+    "",
+    "?referenced_by_count=none",
+    "?referenced_by_count=other",
+    "?referenced_by_count=stored",
+    "?referenced_by_count=stored_or_live",
+    "?referenced_by_count=",
+    "?referenced_by_count",
+    "?referenced_by_count=none&referenced_by_count=none",
+  ];
+  for (const writes of ["answered", undefined] as const) {
+    for (const named of [true, false]) {
+      const input = RebuildCase.parse({
+        ...planningKase,
+        world: {
+          ...planningKase.world,
+          ...(writes === undefined ? {} : { writes }),
+          ...(named ? { served: parser.commit } : {}),
+        },
+      });
+      const responses: { status: number; body: unknown }[] = [];
+      const { run, requests } = await stagePlanningRun(
+        async (_cwd, agent) => {
+          for (const query of queries) {
+            const read = await fetch(`${agent.DISPATCH_URL}${issuePath}${query}`);
+            responses.push({ status: read.status, body: await read.json() });
+          }
+        },
+        {
+          input,
+          world: { [issuePath]: countedIssue },
+          caseCheckout: async (commit, directory) => {
+            await checkout(commit, directory);
+            const api = path.join(directory, "packages/envoy/internal/dispatch/api");
+            await mkdir(api, { recursive: true });
+            const selected = named ? commit === parser.commit : commit === planningKase.commit;
+            await writeFile(
+              path.join(api, "issue_queries.go"),
+              selected ? source : "package api\n\nfunc parseBacklinkCountForm() {}\n"
+            );
+          },
+        }
+      );
+      const statuses = counts ? [200, 200, 400, 400, 400, 400, 400, 400] : Array(8).fill(200);
+      expect({ named, writes, responses }).toEqual({
+        named,
+        writes,
+        responses: counts
+          ? [
+              { status: 200, body: countedIssue },
+              { status: 200, body: uncountedIssue },
+              ...Array.from({ length: 6 }, () => ({ status: 400, body: invalidQuery })),
+            ]
+          : queries.map(() => ({ status: 200, body: countedIssue })),
+      });
+      expect(requests).toContain(issuePath);
+      expect(requests.some((route) => route.includes("referenced_by_count"))).toBe(false);
+      expect(await readRows(run)).toEqual(
+        queries.map((query, index) => ({
+          at: expect.any(String),
+          method: "GET",
+          path: `${issuePath}${query}`,
+          status: statuses[index],
+          captured: true,
+        }))
+      );
+    }
+  }
+});
+
 test("rebuild answers a filed issue's plan upload and its later versions as Dispatch does", async () => {
   const docRead = { args: ["doc-read", "--issue", "DEMO-30", "--artifact", "plan.md"] };
   const forced = (token: string, stdin: string) =>

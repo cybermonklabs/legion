@@ -492,11 +492,11 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 		select t.mark_id from public.issue_backlink_queue_take($1, $2) t (mark_id) order by t.mark_id
 	`, w.Definition, backlinkTakeBatch)
 	if err != nil {
-		return takeRefused(fmt.Errorf("read the backlink marks to take: %w", err))
+		return nil, fmt.Errorf("read the backlink marks to take: %w", err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return takeRefused(fmt.Errorf("read the backlink marks to take: %w", err))
+		return nil, fmt.Errorf("read the backlink marks to take: %w", err)
 	}
 	if len(ids) == 0 {
 		return nil, nil
@@ -505,7 +505,7 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, backlinkExpansionSQL, w.Definition, ids); err != nil {
-		return takeRefused(fmt.Errorf("turn backlink marks into the issue marks of definition %s: %w", w.Definition, err))
+		return nil, fmt.Errorf("turn backlink marks into the issue marks of definition %s: %w", w.Definition, err)
 	}
 	if err := w.reach(ctx, backlinkTakeAfterExpansion, tx, ""); err != nil {
 		return nil, err
@@ -513,10 +513,10 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 	if _, err := tx.Exec(ctx, `
 		delete from public.issue_backlink_mark_queue where definition_id = $1 and mark_id = any($2::bigint[])
 	`, w.Definition, ids); err != nil {
-		return takeRefused(fmt.Errorf("delete the backlink marks definition %s took: %w", w.Definition, err))
+		return nil, fmt.Errorf("delete the backlink marks definition %s took: %w", w.Definition, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return takeRefused(fmt.Errorf("take backlink marks: %w", err))
+		return nil, fmt.Errorf("take backlink marks: %w", err)
 	}
 	if err := w.reach(ctx, backlinkTakeAfterCommit, nil, ""); err != nil {
 		return nil, err
@@ -852,7 +852,7 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	readers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backlinkReader, error) {
 		var reader backlinkReader
-		err := row.Scan(&reader.part, &reader.credential)
+		err := row.Scan(&reader.part, &reader.credential, &reader.base)
 		return reader, err
 	})
 	if err != nil {
@@ -866,21 +866,38 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 		return nil, nil, err
 	}
 	parts, counts := []string{""}, []int{public}
+	counted := make(map[string]int, len(readers)+1)
+	counted[""] = public
+	countAs := func(credential []byte) (int, error) {
+		key := string(credential)
+		if count, ok := counted[key]; ok {
+			return count, nil
+		}
+		count, err := backlinkCountAs(ctx, tx, build, issue, credential)
+		if err == nil {
+			counted[key] = count
+		}
+		return count, err
+	}
 	for _, reader := range readers {
-		count, err := backlinkCountAs(ctx, tx, build, issue, reader.credential)
+		base, err := countAs(reader.base)
 		if err != nil {
 			return nil, nil, err
 		}
-		if count != public {
-			parts, counts = append(parts, reader.part), append(counts, count-public)
+		count, err := countAs(reader.credential)
+		if err != nil {
+			return nil, nil, err
+		}
+		if count != base {
+			parts, counts = append(parts, reader.part), append(counts, count-base)
 		}
 	}
 	return parts, counts, nil
 }
 
 type backlinkReader struct {
-	part       string
-	credential []byte
+	part             string
+	credential, base []byte
 }
 
 func backlinkCountAs(ctx context.Context, tx pgx.Tx, build *backlinkBuild, issue string, credential any) (int, error) {
@@ -909,16 +926,10 @@ func backlinkRetry(err error) bool {
 	return false
 }
 
-func takeRefused(err error) ([]int64, error) {
-	if backlinkRetry(err) {
-		return nil, nil
-	}
-	return nil, err
-}
-
 var backlinkExpansionSQL = func() string {
 	branches := []string{
 		`select r.to_id from public.refs r where r.from_kind = node.kind and r.from_id = node.id and r.to_kind = 'issue'`,
+		`select r.to_id from public.refs r where r.from_kind = ` + graphstore.AddressKindSQL("node.kind", "node.id") + ` and r.from_kind <> node.kind and r.from_id = node.id and r.to_kind = 'issue'`,
 		`select r.to_id from public.refs r where node.kind = 'artifact-id' and r.from_kind = 'artifact' and r.from_id = node.id and r.to_kind = 'issue'`,
 		`select r.to_id from public.artifacts a join public.refs r on r.from_kind = 'artifact' and r.from_id = a.id::text
 			where node.kind = 'artifact' and a.ref_key = node.id and r.to_kind = 'issue'`,
@@ -928,6 +939,7 @@ var backlinkExpansionSQL = func() string {
 		`select l.target_key from public.issue_links l where node.kind = 'issue' and l.issue_key = node.id and l.kind = 'blocked_by'`,
 		`select b.to_id from public.block_refs b where node.kind = 'block' and b.from_node = node.id and b.to_kind = 'issue'`,
 		`select t.to_id from public.graph_tuples t where t.from_kind = node.kind and t.from_id = node.id and t.to_kind = 'issue'`,
+		`select t.to_id from public.graph_tuples t where t.from_kind = ` + graphstore.AddressKindSQL("node.kind", "node.id") + ` and t.from_kind <> node.kind and t.from_id = node.id and t.to_kind = 'issue'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -960,8 +972,9 @@ var backlinkExpansionSQL = func() string {
 }()
 
 const (
-	backlinkAuthorPart     = "author:"
-	backlinkCredentialPart = "credential:"
+	backlinkAuthorPart       = "author:"
+	backlinkCredentialPart   = "credential:"
+	backlinkScopedAuthorPart = "scoped-author:"
 )
 
 var backlinkReadersSQL = sync.OnceValue(func() string {
@@ -985,17 +998,22 @@ var backlinkReadersSQL = sync.OnceValue(func() string {
 		comparesCredential = graphstore.AddressKindSQL("n.kind", "n.id") + ` in (` + registrySQL.credentialCompared + `)`
 	}
 	author, credential := graphstore.AuthorKeySQL("n.made_by"), graphstore.CredentialKeySQL("n.made_by")
+	scopedAuthor := `coalesce(` + personScopedAuthorSQL("n") + `, false)`
 	return `
-		select distinct r.part, r.credential
+		select distinct r.part, r.credential, r.base
 		from (` + strings.Join(sources, "\n\t\tunion ") + `) s (kind, id)
-		join public.graph_nodes n on n.kind = s.kind and n.id = s.id
+		join public.graph_nodes n on n.kind = ` + storedKindSQL("s.kind") + ` and n.id = s.id
 		cross join lateral (
-			select '` + backlinkAuthorPart + `' || a.author::text, pg_catalog.jsonb_build_object('author', a.author)
+			select '` + backlinkAuthorPart + `' || a.author::text, pg_catalog.jsonb_build_object('author', a.author), null::jsonb
 			from (select ` + author + `) a (author) where a.author is not null and not (` + comparesCredential + `)
 			union all
-			select '` + backlinkCredentialPart + `' || c.credential::text, c.credential
-			from (select ` + credential + `) c (credential) where c.credential is not null and (` + comparesCredential + `)
-		) r (part, credential)
+			select '` + backlinkCredentialPart + `' || c.credential::text, c.credential, null::jsonb
+			from (select ` + credential + `) c (credential) where c.credential is not null and (` + comparesCredential + `) and not (` + scopedAuthor + `)
+			union all
+			select '` + backlinkScopedAuthorPart + `' || a.author::text,
+				pg_catalog.jsonb_build_object('author', a.author, 'person_scope', true), pg_catalog.jsonb_build_object('author', a.author)
+			from (select ` + author + `) a (author) where a.author is not null and (` + scopedAuthor + `)
+		) r (part, credential, base)
 		where n.visibility = '` + graphstore.VisibilityAuthor + `'
 		order by 1`
 })

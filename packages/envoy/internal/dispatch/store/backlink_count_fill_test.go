@@ -19,6 +19,9 @@ func init() {
 func requireBacklinkCountsAreQAfterTheFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the additive migrations after the initial count migrations ran beside writes: %v", err)
+	}
 	logger := slog.New(slog.DiscardHandler)
 	identity := refs.NewBacklinkIdentity(database.Pool, "backlink-migrations", logger)
 	if err := identity.Refresh(ctx); err != nil {

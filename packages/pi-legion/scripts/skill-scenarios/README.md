@@ -520,10 +520,18 @@ The real `dispatch answers` command sends `command_outcomes=true`; malformed or 
 It logs each such read with `captured: true` and `from: "session"`, so the scorer does not count it as uncaptured.
 The same read naming any other session stays uncaptured.
 A read whose `as_of` names the case's cut is answered from the capture of the path without it, with `Dispatch-As-Of: <at>` on a 2xx or 304.
-The `dispatch` command reads every issue with `referenced_by_count=none`, and the capture holds the issue read without it, so the stand-in answers that member as the Dispatch served at the case's time does, read from that commit's source in the checkout the parser's commit is read from (`issueReadCounts`), for a case whose writes are not answered too: where its api package declares the route's parser of the member, `parseBacklinkCountForm` or, at the commits before it, `issueReadCountsBacklinks`, it answers `none` from the read without it, or from the run's writes, with `referenced_by_count` null, and any other value, an empty one or the key twice `400 INVALID_QUERY`; where it declares neither, that Dispatch ignores the member, and the stand-in answers the read without it unchanged, whatever its value.
-`issueReadCountsBacklinks` takes `none` alone, so for its commits the stand-in answers each value as Dispatch did, refusals and their words included.
-`parseBacklinkCountForm` also takes `stored` and `stored_or_live`, which read the count Dispatch keeps in the background, and words its refusals otherwise.
-For its commits the stand-in refuses those two values as well, and words every refusal as `issueReadCountsBacklinks` does, a known difference: no capture holds the kept count, and the `dispatch` command sends `none` alone.
+The `dispatch` command reads every issue with `referenced_by_count=none`, but the capture holds the issue read without that member.
+The stand-in selects count-query behavior from the served checkout through `issueReadCounts`, including cases without answered writes.
+It recognizes the named parsers `parseBacklinkCountForm` and `issueReadCountsBacklinks`, and the issue handler's inline `singleReadForm` table.
+The inline entry must pair `referenced_by_count` with `none` and clear `parts.referencedByCount`.
+Comments and unrelated literals do not establish support.
+For these forms, the stand-in answers `none` from the capture or the run's writes with `referenced_by_count` null.
+It refuses every other value, an empty value or a repeated key with `400 INVALID_QUERY`.
+Without these source forms, it removes the query member and answers the captured read unchanged, as servers that ignore the member do.
+`issueReadCountsBacklinks` accepts only `none`, and the stand-in preserves its refusal wording.
+`parseBacklinkCountForm` also accepts `stored` and `stored_or_live` and uses different refusal wording.
+The stand-in refuses those two values and uses the `issueReadCountsBacklinks` wording for every refusal.
+No capture holds the stored count, and the `dispatch` command sends only `none`.
 The stand-in answers Dispatch's two round trips, which write nothing (`POST /api/v1/markdown/round-trip` and `/api/v1/markdown/file-round-trip`), and logs each to `dispatch-reads.jsonl` and not as a write.
 For a case whose writes are answered, the route's own handler answers each, in the case's parser's program, built at the parser's commit (above; `dispatch-blocks.go` `round-trip`, `SkillScenariosRoundTrip`): the markdown Dispatch would store, or the route's refusal of the text, with the route's status, headers and body, so `dispatch artifact` refuses a text Dispatch would store under another spelling as it did.
 Where that commit serves no such route, its router's own fallback answers instead (`routes.staticHandler`, through `dispatch-blocks-routes.go`): `404 NOT_FOUND`, with its error and hint, logged as an answered read.

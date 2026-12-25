@@ -28,11 +28,7 @@ export function issuePageQueryKey(
 }
 
 export function issueDetailKeys(key: string): readonly QueryKey[] {
-  return [
-    ["issue", key],
-    ["issue", key, "full"],
-    ...ISSUE_PAGE_COUNT_FORMS.map((form) => issuePageQueryKey(key, form)),
-  ];
+  return [["issue", key], ...ISSUE_PAGE_COUNT_FORMS.map((form) => issuePageQueryKey(key, form))];
 }
 
 export function isIssueDetailKey(queryKey: QueryKey): boolean {
@@ -41,7 +37,6 @@ export function isIssueDetailKey(queryKey: QueryKey): boolean {
     head === "issue" &&
     typeof second === "string" &&
     (queryKey.length === 2 ||
-      (queryKey.length === 3 && third === "full") ||
       (queryKey.length === 4 &&
         third === "page" &&
         ISSUE_PAGE_COUNT_FORMS.some((form) => form === fourth)))

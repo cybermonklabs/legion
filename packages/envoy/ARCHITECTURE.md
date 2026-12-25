@@ -64,12 +64,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A read answers only a stored backlink count of its own build's definition (`docs/site/src/content/docs/dispatch/server/backlink-count.md`).
   Rewriting `internal/dispatch/refs/backlink_credential_rule.txt` changes the definition, so the fill counts every issue again on deploy.
+  The stored reader's versioned keys-function name is also part of the definition, so builds that store different private-part shapes never share rows.
+  Private contributions retain the whole-credential distinction; the additional person-scoped author part is read only by a credential holding person scope.
 
 - Each pass that counts an issue, of any process or definition, first updates that issue's one claim row in its REPEATABLE READ snapshot, so no two passes count one issue at once, and a pass whose snapshot is older than another pass's commit is refused at the claim: a count never replaces the count of a later snapshot (`TestAnEarlierSnapshotNeverReplacesALaterCount`).
   A count runs under the bound of the issue read's own count rather than the role's default, since a count of the largest issues can rightly run past that default.
   A count or a comparison that bound cuts, or that meets a serialization failure, a deadlock or a unique violation, the refusal at the claim among them, stores nothing and leaves its issue's marks, and its pass goes on to the next issue; any other error of a count or a comparison ends the pass, since it says something about the process rather than one issue.
   The fill counts the issues with the most links first, since their live count costs most.
   The daily sweep is the count's one timer that rescans: it compares every stored count with the count made now, for a mark lost after its write committed, which no change source names.
+  Its exclusion lease is shared across definitions, but completion is per definition; held, cut or refused comparisons remain unfinished and are retried without repeating completed comparisons in that period.
+  A fill waiting on claims uses a bounded primary-key liveness probe, not a periodic rank of all links, so a clean or rolled-back claim release needs no notice to recover.
 
 - Once a minute each process logs the age of the oldest mark its definition has not yet counted, and a queue-age alert outside this repository reads that line through a log-based metric, so the line's words and fields change only with that alert (`TestTheQueueLineIsTheFormTheAlertReads`).
 

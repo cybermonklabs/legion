@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// BacklinkSweepLease is the lease the sweep runs under (duty.ExclusiveAttempt), whatever the
-// definition: one sweep at a time across the processes, and one in each BacklinkSweepPeriod.
+// BacklinkSweepLease excludes overlapping sweeps across every process and definition.
 const BacklinkSweepLease = "backlink-count-sweep"
 
 // BacklinkSweepPeriod is how often the sweep runs: once a day.
@@ -40,18 +39,8 @@ const (
 	backlinkSweepRetryMax = time.Hour
 )
 
-// RunBacklinkSweep runs the sweep of the definition identity holds until ctx ends, under leases'
-// lease BacklinkSweepLease once in each BacklinkSweepPeriod across the processes
-// (duty.ExclusiveAttempt), the first attempt at its start: an attempt that finds the period swept
-// already, by itself or by another process, waits for the next period. A period is served only by
-// a sweep that ended (BacklinkIdentity.sweep). After a sweep that stopped, a process that holds no
-// definition, a lease another process holds, or a lease or record it could not read, it tries
-// again after backlinkSweepRetry, in the same period, until one attempt serves it. After an
-// attempt the definition's unended fill held, it tries again at the fill's end, or after
-// backlinkSweepRetry where that comes first. A sweep leaves an issue whose comparison the count's
-// statement bound ended (SQLSTATE 57014), as it leaves one another worker's claim holds, counts it
-// in the line of its end, and goes on, so that issue does not stop it; the next day's sweep
-// compares it again.
+// RunBacklinkSweep compares each definition once per day, retaining unfinished comparisons until
+// that day's boundary. Exclusion is shared, but each definition records its own completion.
 func RunBacklinkSweep(ctx context.Context, identity *BacklinkIdentity, leases duty.Leases) {
 	runBacklinkSweepOn(ctx, clock.Real(), identity, leases)
 }
@@ -59,27 +48,50 @@ func RunBacklinkSweep(ctx context.Context, identity *BacklinkIdentity, leases du
 func runBacklinkSweepOn(ctx context.Context, c clock.Clock, identity *BacklinkIdentity, leases duty.Leases) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	retry := duty.Backoff{First: backlinkSweepRetry, Max: backlinkSweepRetryMax}
+	var progress backlinkSweepProgress
 	for ctx.Err() == nil {
 		identity.filled.clear()
 		due := c.Now()
+		end := duty.PeriodEnd(due, BacklinkSweepPeriod)
+		definition, ok := identity.Current()
+		if !ok {
+			identity.refreshForSweep(ctx)
+			definition, _ = identity.Current()
+		}
+		if progress.definition != "" && (progress.definition != definition.ID || !progress.boundary.Equal(end)) {
+			if len(progress.remaining) > 0 {
+				identity.logger().Warn("dispatch: backlink count sweep incomplete", "definition", progress.definition,
+					"unfinished", progress.remaining, "period_end", progress.boundary)
+			}
+			progress = backlinkSweepProgress{}
+			retry.Reset()
+		}
+		progress.definition, progress.boundary = definition.ID, end
 		var wait time.Duration
 		unfilled := false
-		switch duty.ExclusiveAttempt(ctx, identity.log, leases, BacklinkSweepLease, due, BacklinkSweepPeriod, func(ctx context.Context) bool {
-			var ended bool
-			ended, unfilled = identity.sweep(ctx)
-			return ended
-		}) {
+		outcome := duty.ExclusiveAttemptForPeriod(ctx, identity.log, leases, BacklinkSweepLease, backlinkSweepPeriodKey(definition.ID),
+			due, BacklinkSweepPeriod, func(ctx context.Context) bool {
+				if definition.ID == "" {
+					identity.logger().Info("dispatch: backlink count sweep skipped: the process holds no definition", "process", identity.process)
+					return false
+				}
+				ended, held := identity.sweepWith(ctx, definition, &progress)
+				unfilled = held
+				return ended
+			})
+		switch outcome {
 		case duty.Ran, duty.AlreadyServed:
 			retry.Reset()
+			progress = backlinkSweepProgress{}
 			wait = due.Add(BacklinkSweepPeriod).Sub(c.Now())
 		default:
-			wait = min(retry.Next(), duty.PeriodEnd(due, BacklinkSweepPeriod).Sub(c.Now()))
+			wait = min(retry.Next(), end.Sub(c.Now()))
 		}
 		var filled <-chan struct{}
 		if unfilled {
 			filled = identity.filled
 		}
-		timer := c.NewTimer(wait)
+		timer := c.NewTimer(max(wait, 0))
 		select {
 		case <-ctx.Done():
 		case <-timer.C():
@@ -87,6 +99,10 @@ func runBacklinkSweepOn(ctx context.Context, c clock.Clock, identity *BacklinkId
 		}
 		timer.Stop()
 	}
+}
+
+func backlinkSweepPeriodKey(definition string) string {
+	return BacklinkSweepLease + "/" + definition
 }
 
 // SweepBacklinksOnce is one sweep of the definition identity holds under leases' lease
@@ -113,16 +129,24 @@ func (i *BacklinkIdentity) sweep(ctx context.Context) (ended, unfilled bool) {
 			return false, false
 		}
 	}
+	return i.sweepWith(ctx, definition, &backlinkSweepProgress{})
+}
+
+func (i *BacklinkIdentity) sweepWith(ctx context.Context, definition BacklinkDefinition, progress *backlinkSweepProgress) (ended, unfilled bool) {
 	worker := i.worker(definition)
-	_, err := worker.sweep(ctx)
+	swept, err := worker.sweepProgress(ctx, progress)
 	switch {
 	case err == nil:
-		return true, false
+		return !swept.ended.IsZero(), false
 	case errors.Is(err, errBacklinkUnfilled):
 		worker.logger().Info("dispatch: backlink count sweep held: the fill has not ended", "process", worker.Process, "definition", worker.Definition)
 		return false, true
 	}
 	if ctx.Err() == nil {
+		if progress.swept.compared == 0 {
+			progress.swept = backlinkSwept{}
+			progress.remaining = nil
+		}
 		worker.logger().Error("dispatch: backlink count sweep", "process", worker.Process, "definition", worker.Definition, "error", err)
 		if errors.Is(err, ErrBacklinkCatalogMoved) {
 			i.refreshForSweep(ctx)
@@ -142,6 +166,13 @@ type backlinkSwept struct {
 	compared, parts, marked, cut int
 }
 
+type backlinkSweepProgress struct {
+	definition string
+	boundary   time.Time
+	swept      backlinkSwept
+	remaining  []string
+}
+
 type backlinkPartDifference struct {
 	part            string
 	stored, counted *int
@@ -149,8 +180,14 @@ type backlinkPartDifference struct {
 
 var errBacklinkUnfilled = errors.New("the backlink count definition's fill has not ended")
 
+var errBacklinkSweepUnfinished = errors.New("the backlink sweep's comparison remains unfinished")
+
 func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
-	var swept backlinkSwept
+	return w.sweepProgress(ctx, &backlinkSweepProgress{})
+}
+
+func (w *BacklinkWorker) sweepProgress(ctx context.Context, progress *backlinkSweepProgress) (backlinkSwept, error) {
+	swept := progress.swept
 	var filled bool
 	switch err := w.Pool.QueryRow(ctx, `
 		select fill_ended_at is not null from public.issue_backlink_count_definitions where id = $1
@@ -162,34 +199,47 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	case !filled:
 		return swept, fmt.Errorf("sweep backlink count definition %s: %w", w.Definition, errBacklinkUnfilled)
 	}
-	switch err := w.Pool.QueryRow(ctx, `
-		with now (at) as (select pg_catalog.clock_timestamp())
-		update public.issue_backlink_count_definitions d
-		set last_sweep_started_at = now.at,
-			first_sweep_started_at = case when d.first_sweep_ended_at is null then now.at else d.first_sweep_started_at end
-		from now where d.id = $1
-		returning now.at
-	`, w.Definition).Scan(&swept.started); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return swept, fmt.Errorf("sweep backlink count definition %s: %w", w.Definition, ErrBacklinkCatalogMoved)
-	case err != nil:
-		return swept, fmt.Errorf("record the start of the sweep of backlink count definition %s: %w", w.Definition, err)
+	if swept.started.IsZero() {
+		switch err := w.Pool.QueryRow(ctx, `
+			with now (at) as (select pg_catalog.clock_timestamp())
+			update public.issue_backlink_count_definitions d
+			set last_sweep_started_at = now.at,
+				first_sweep_started_at = case when d.first_sweep_ended_at is null then now.at else d.first_sweep_started_at end
+			from now where d.id = $1
+			returning now.at
+		`, w.Definition).Scan(&swept.started); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return swept, fmt.Errorf("sweep backlink count definition %s: %w", w.Definition, ErrBacklinkCatalogMoved)
+		case err != nil:
+			return swept, fmt.Errorf("record the start of the sweep of backlink count definition %s: %w", w.Definition, err)
+		}
+		w.logger().Info("dispatch: backlink count sweep started", "process", w.Process, "definition", w.Definition, "started_at", swept.started)
+		issues, err := w.sweepRank(ctx)
+		if err != nil {
+			return swept, err
+		}
+		progress.remaining = issues
 	}
-	w.logger().Info("dispatch: backlink count sweep started", "process", w.Process, "definition", w.Definition, "started_at", swept.started)
-	issues, err := w.sweepRank(ctx)
-	if err != nil {
-		return swept, err
-	}
-	for _, issue := range issues {
+	remaining := progress.remaining
+	progress.remaining = remaining[:0]
+	for index, issue := range remaining {
 		if err := ctx.Err(); err != nil {
+			progress.remaining = append(progress.remaining, remaining[index:]...)
+			progress.swept = swept
 			return swept, err
 		}
 		compared, parts, differences, err := w.sweepIssue(ctx, issue)
 		switch {
 		case errors.Is(err, errBacklinkCountCut):
 			swept.cut++
+			progress.remaining = append(progress.remaining, issue)
+			continue
+		case errors.Is(err, errBacklinkSweepUnfinished):
+			progress.remaining = append(progress.remaining, issue)
 			continue
 		case err != nil:
+			progress.remaining = append(progress.remaining, remaining[index:]...)
+			progress.swept = swept
 			return swept, err
 		}
 		if compared {
@@ -204,6 +254,10 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 				"stored", backlinkPartText(difference.stored), "counted", backlinkPartText(difference.counted))
 		}
 	}
+	progress.swept = swept
+	if len(progress.remaining) > 0 {
+		return swept, nil
+	}
 	if err := w.Pool.QueryRow(ctx, `
 		with now (at) as (select pg_catalog.clock_timestamp())
 		update public.issue_backlink_count_definitions d
@@ -216,6 +270,7 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	w.logger().Info("dispatch: backlink count sweep ended", "process", w.Process, "definition", w.Definition,
 		"started_at", swept.started, "ended_at", swept.ended, "length", swept.ended.Sub(swept.started),
 		"issues", swept.compared, "parts", swept.parts, "marked", swept.marked, "cut", swept.cut)
+	progress.swept = swept
 	return swept, nil
 }
 
@@ -251,7 +306,7 @@ func backlinkPartText(count *int) any {
 
 func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, int, []backlinkPartDifference, error) {
 	if backlinkIssueHeld(issue) {
-		return false, 0, nil, nil
+		return false, 0, nil, errBacklinkSweepUnfinished
 	}
 	if err := w.makeClaim(ctx, issue); err != nil {
 		return false, 0, nil, err
@@ -271,13 +326,16 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	}
 	switch {
 	case err != nil && backlinkRetry(err):
-		return false, 0, nil, nil
+		return false, 0, nil, errBacklinkSweepUnfinished
 	case err != nil && w.boundCut(err, issue, began):
 		return false, 0, nil, errBacklinkCountCut
 	case err != nil:
 		return false, 0, nil, err
 	}
-	if claimed && len(differences) == 0 {
+	if !claimed {
+		return false, 0, nil, errBacklinkSweepUnfinished
+	}
+	if len(differences) == 0 {
 		if err := tx.Rollback(ctx); err != nil {
 			return false, 0, nil, fmt.Errorf("let go of the sweep's claim of %s: %w", issue, err)
 		}

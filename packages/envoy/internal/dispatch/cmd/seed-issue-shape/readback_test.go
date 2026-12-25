@@ -121,7 +121,7 @@ func wantCounts(shape Shape, owned ownedCounts) map[string]int64 {
 		"created_events":           1,
 		"block_tuple_rows":         int64(shape.TupleRows),
 		"block_refs_carried":       int64(shape.CurrentRelations),
-		"mentions":                 int64(shape.DocumentMentions + shape.Comments.Items + shape.Messages.Items + shape.Asks.Items),
+		"mentions":                 int64(shape.mentions()),
 		"mentions_owed_an_excerpt": 0,
 		"comment_block_links":      int64(shape.Comments.Links),
 		"message_block_links":      int64(shape.Messages.Links),

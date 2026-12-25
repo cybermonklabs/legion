@@ -19,7 +19,8 @@ type StoredBacklinkCount struct {
 
 var backlinkKeysFunction = newBacklinkFunction("issue_backlink_count_keys_", "p_credential jsonb", "jsonb", "text[]", "immutable",
 	`select array['', '`+backlinkAuthorPart+`' || (`+graphstore.BoundAuthorKeySQL("p_credential")+`)::text, '`+
-		backlinkCredentialPart+`' || (`+graphstore.BoundCredentialKeySQL("p_credential")+`)::text]`)
+		backlinkCredentialPart+`' || (`+graphstore.BoundCredentialKeySQL("p_credential")+`)::text, case when `+
+		personScopeSQL("p_credential")+` then '`+backlinkScopedAuthorPart+`' || (`+graphstore.BoundAuthorKeySQL("p_credential")+`)::text end]`)
 
 var backlinkStoredSQL = `
 	select parts.total

@@ -302,10 +302,18 @@ func (c comparison) authorIs(alias, param string) string {
 	if c != comparesCredential {
 		return proved
 	}
-	return `(case when ` + alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
-		alias + `.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `' then ` +
-		proved + ` and coalesce(` + param + `::jsonb @> '{"person_scope":true}'::jsonb, false) else ` +
+	return `(case when ` + personScopedAuthorSQL(alias) + ` then ` +
+		proved + ` and ` + personScopeSQL(param) + ` else ` +
 		graphstore.AuthorCredentialIsSQL(column, param) + ` end)`
+}
+
+func personScopedAuthorSQL(alias string) string {
+	return alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
+		alias + `.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `'`
+}
+
+func personScopeSQL(param string) string {
+	return `coalesce(` + param + `::jsonb @> '{"person_scope":true}'::jsonb, false)`
 }
 
 // nodeVisibility is one node kind's visibility rule, the half of its registry entry that says

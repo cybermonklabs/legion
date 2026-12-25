@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // PostgresCommand gives tool, a PostgreSQL client such as pg_dump, pg_restore or psql, the
@@ -14,12 +16,15 @@ import (
 // PGPASSWORD, as packages/envoy/scripts/lib/pg-url.sh hands a URL to a client. A URL with no
 // password leaves the inherited PGPASSWORD alone; an empty query password overrides it.
 // The URL is a string because net/url cannot represent every libpq URL without changing it.
-// An unsafe URL fails the test without printing any of it or returning a command.
+// A URL with a remaining password fails the test without printing it or returning a command.
 func PostgresCommand(t testing.TB, at string, tool string, args ...string) *exec.Cmd {
 	t.Helper()
 	bare, password, given, err := splitPostgresURL(at)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if pgdsn.URLHasPassword(bare) {
+		t.Fatal(postgresURLRefused("a password remains in the URL"))
 	}
 	command := exec.Command(tool, append([]string{"--dbname=" + bare}, args...)...)
 	command.Env = os.Environ()

@@ -129,7 +129,7 @@ func (r linksRead) refusal() string {
 const fillerProject = "AAA"
 
 func shapeLinks(s Shape) int {
-	return s.DocumentMentions + s.Comments.Items + s.Messages.Items + s.Asks.Items + s.CurrentRelations
+	return s.mentions() + s.CurrentRelations
 }
 
 func copyOfR7(shapes []Shape, read linksRead) ([]Shape, error) {
@@ -428,7 +428,7 @@ func fillerMismatches(ctx context.Context, q queryer, shapes []Shape) ([]string,
 			continue
 		}
 		keys, carried = append(keys, shape.Key), append(carried, shape.CurrentRelations)
-		mentions = append(mentions, shape.DocumentMentions+shape.Comments.Items+shape.Messages.Items+shape.Asks.Items)
+		mentions = append(mentions, shape.mentions())
 		comments, messages, asks = append(comments, shape.Comments.Links), append(messages, shape.Messages.Links), append(asks, shape.Asks.Links)
 	}
 	if len(keys) == 0 {

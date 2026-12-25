@@ -245,38 +245,6 @@ func storedCountTexts(t *testing.T, definition refs.BacklinkDefinition) (stored 
 	return stored, named
 }
 
-// Over project BRK, target and ledger are each cited by a comment of alice's and each the parent
-// of an issue reserved for alice, so each count has a part of a's, alice's at her cookie; and an
-// interaction reserved for c, a session alice owns that the broker proved (liveNamedToken), is
-// linked into target by a refs row the test writes, since no route writes one, so target's count
-// also has c's credential part. Once the worker settles, each read of the stored count answers Q
-// of its reader, the base's statement bound as the credential the reader's own writes record
-// (refstest.BacklinkCount): Q(a) for a, Q(NULL) for bob and for a restricted member whom the
-// project's access list names, who author no node, Q(c) for c, the first part plus alice's author
-// part plus c's credential part, and Q(c′) for c′, a second session alice owns, which reads her
-// author part and no part of c's interaction, so parts keyed by the author alone fail it. A service
-// account files a child of each too, reserved for it, and reads a part of its own: Q(NULL) and that
-// child. Each subtest first shows that the refs row raises target's Q(c) above Q(NULL) plus c's
-// author part, so none passes with the interaction uncounted:
-//
-//   - v1-no-form, v1-stored-or-live, v1-stored: GET /api/v1/issues/{key} with no form and in each
-//     stored form;
-//   - v2-count: GET /api/v2/issues/{key}?include=referenced_by_count;
-//   - first-frame: the first frame of a subscription to the issue's backlink_count view on
-//     /ws/live.
-//
-// Each of those reads is one read of the count, whatever statement carries it: of the statements it
-// sends (storetest.SentStatements), one names the stored counts, beside the relay's read of their
-// generations. That one holds the stored read's text once, byte for byte, and names the stored
-// counts nowhere else. It binds $1, $2, $4, $5 and $6 the same for one issue in every read. The
-// credential it binds at $3 names the same stored parts in each read of one reader, and other parts
-// for each other reader; its bytes can differ, since an issue read binds the request's person_scope
-// and a first frame does not, and no part is keyed by it. The four statements of the issue's row that
-// embed the read, with and without progress, each for a reader who may see every row and for one who
-// may not, are each sent by some read: the restricted member's send the two for a reader who may not,
-// since no project is private. The live socket refuses a restricted member
-// (TestARestrictedMemberIsRefusedEitherSocket), so no first frame is read as one, and the service's
-// reads are the HTTP ones alone.
 func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -336,6 +304,30 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		graphstore.KindInteraction, interaction, target); err != nil {
 		t.Fatalf("link the interaction into %s: %v", target, err)
 	}
+	var scopedInteraction string
+	if err := pool.QueryRow(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, project_key, source_event, attributes)
+		values ($1, gen_random_uuid()::text, $1, $2, 'live', now(), $3, $4, 0, jsonb_build_object('source', $5::text)) returning id
+	`, graphstore.KindInteraction, graphstore.VisibilityAuthor, madeBy(t, "issue", child), brokerTestProject, graphstore.InteractionSourceAgentRun).Scan(&scopedInteraction); err != nil {
+		t.Fatalf("reserve a going_runs interaction for alice: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ($1, $2, 'issue', $3, 'mentions')`,
+		graphstore.KindInteraction, scopedInteraction, target); err != nil {
+		t.Fatalf("link the going_runs interaction into %s: %v", target, err)
+	}
+	personToken := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson)
+	unscopedToken := personalTokenOwnedBy(t, rig.database, brokerTestPerson)
+	personActor, err := rig.served.personalTokenActor(ctx, personToken)
+	if err != nil {
+		t.Fatalf("resolve the person-scoped reader: %v", err)
+	}
+	unscopedActor, err := rig.served.personalTokenActor(ctx, unscopedToken)
+	if err != nil {
+		t.Fatalf("resolve the unscoped reader: %v", err)
+	}
+	if !personActor.SameCredential(unscopedActor) || !personActor.Credential.Holds(model.ScopePerson) || unscopedActor.Credential.Holds(model.ScopePerson) {
+		t.Fatal("the scoped and unscoped readers must name the same credential and differ in person scope")
+	}
 	serviceToken := "Bearer " + issuer.mint(t, serviceTokenAudience)
 	var serviceChild string
 	for _, cited := range issues {
@@ -351,7 +343,7 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		request    func(t *testing.T, path string) *http.Request
 		dial       func(t *testing.T) *socketClient
 	}{
-		{"a", refs.VisibilityArg(madeBy(t, "issue", child)),
+		{"a", refs.VisibilityArg(model.BrowserActor(brokerTestPerson)),
 			func(t *testing.T, path string) *http.Request {
 				return withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), brokerTestPerson)
 			},
@@ -385,6 +377,16 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 				return brokerRequest(t, http.MethodGet, path, nil, serviceToken, "")
 			},
 			nil},
+		{"person-scoped", refs.VisibilityArg(personActor),
+			func(t *testing.T, path string) *http.Request {
+				return brokerRequest(t, http.MethodGet, path, nil, "Bearer "+personToken, "")
+			},
+			func(t *testing.T) *socketClient { return rig.dial(t, withBearer(personToken)) }},
+		{"without-person-scope", refs.VisibilityArg(unscopedActor),
+			func(t *testing.T, path string) *http.Request {
+				return brokerRequest(t, http.MethodGet, path, nil, "Bearer "+unscopedToken, "")
+			},
+			func(t *testing.T) *socketClient { return rig.dial(t, withBearer(unscopedToken)) }},
 	}
 	rig.settle(t)
 	public, want := map[string]int{}, map[string]map[string]int{}
@@ -408,6 +410,9 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		if want[target]["c"] <= public[target]+authored || want[target]["c-prime"] != public[target]+authored {
 			t.Fatalf("%s's Q(c) is %d and Q(c′) %d, against Q(NULL) = %d plus c's author part %d: want Q(c) above it and Q(c′) at it",
 				target, want[target]["c"], want[target]["c-prime"], public[target], authored)
+		}
+		if scoped, unscoped := want[target]["person-scoped"], want[target]["without-person-scope"]; scoped != unscoped+1 || unscoped != public[target]+authored {
+			t.Fatalf("%s's Q with person scope is %d and without it %d, want one going_runs link above the unscoped count %d", target, scoped, unscoped, public[target]+authored)
 		}
 	}
 	requireQ := func(t *testing.T, what, reader, issue string, got int) {
@@ -450,7 +455,15 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 			read = append(read, issue)
 			credential, _ := statement.Text(2)
 			author, own := refstest.BacklinkReaderParts(t, pool, []byte(credential))
-			parts := author.Key + " and " + own.Key
+			var scope struct {
+				Person bool `json:"person_scope"`
+			}
+			if credential != "" {
+				if err := json.Unmarshal([]byte(credential), &scope); err != nil {
+					t.Fatalf("%s as %s binds an invalid credential at $3: %v", route, reader, err)
+				}
+			}
+			parts := author.Key + " and " + own.Key + " person_scope=" + strconv.FormatBool(scope.Person)
 			parameters = slices.Delete(parameters, 2, 3)
 			if bound[issue] == nil {
 				bound[issue] = parameters
@@ -468,6 +481,26 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 			t.Errorf("%s as %s sent the stored read of %q, want one of each of %q", route, reader, read, want)
 		}
 	}
+	t.Run("sql-reader-person-scope", func(t *testing.T) {
+		requireTheInteractionCounts(t)
+		for _, reader := range []struct {
+			name  string
+			actor model.Actor
+		}{
+			{"person-scoped", personActor},
+			{"without-person-scope", unscopedActor},
+		} {
+			for _, issue := range issues {
+				from := len(sent.Statements())
+				count, err := refs.ReadStoredBacklinkCount(ctx, pool, issue, current, reader.actor)
+				if err != nil || !count.Stored {
+					t.Fatalf("the SQL stored reader as %s answers %+v, %v", reader.name, count, err)
+				}
+				requireQ(t, "the SQL stored reader", reader.name, issue, count.Count)
+				requireTheStoredRead(t, "sql-reader", reader.name, from, issue)
+			}
+		}
+	})
 	for _, form := range []struct {
 		name string
 		path func(issue string) string

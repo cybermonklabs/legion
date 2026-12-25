@@ -79,10 +79,10 @@ type Shape struct {
 	CurrentRelations int `json:"current_relations"`
 	TupleRows        int `json:"tuple_rows"`
 	DocumentMentions int `json:"document_mentions"`
-	// Comments, Messages and Asks are other issues' items that cite the issue from Links blocks in
-	// all, spread over the items one at a time, each item mentioning the issue itself, a mention
-	// its blocks hold. An item that gets no current block (Links below Items) holds one block that
-	// is no longer in its text.
+	// Comments, Messages and Asks are other issues' items with Links current block citations in
+	// all, spread over the items one at a time. Each item receiving a current block citation also
+	// mentions the issue itself. An item receiving none (Links below Items) cites the issue nowhere,
+	// and its one block is stored as removed.
 	Comments ItemLinks `json:"comments"`
 	Messages ItemLinks `json:"messages"`
 	Asks     ItemLinks `json:"asks"`
@@ -95,10 +95,15 @@ type Shape struct {
 	filler bool
 }
 
-// ItemLinks is how many items of one kind cite the issue and from how many current blocks.
+// ItemLinks counts items and their current block citations, which can be fewer than the items.
 type ItemLinks struct {
 	Items int `json:"items"`
 	Links int `json:"links"`
+}
+
+func (s Shape) mentions() int {
+	return s.DocumentMentions + min(s.Comments.Items, s.Comments.Links) +
+		min(s.Messages.Items, s.Messages.Links) + min(s.Asks.Items, s.Asks.Links)
 }
 
 // Subtree is the depth and the size of the subtree under an issue.

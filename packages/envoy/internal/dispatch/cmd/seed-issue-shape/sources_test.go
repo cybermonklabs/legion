@@ -118,7 +118,11 @@ func citingItems(key, kind string, links ItemLinks) []citingItem {
 		if number <= links.Links%links.Items {
 			blocks++
 		}
-		lines := make([]string, max(blocks, 1))
+		if blocks == 0 {
+			items = append(items, citingItem{text: fmt.Sprintf("Shape %s %d for %s has no current citation.", kind, number, strings.ReplaceAll(key, "-", " "))})
+			continue
+		}
+		lines := make([]string, blocks)
 		for index := range lines {
 			lines[index] = fmt.Sprintf("Shape %s %d cites dispatch://%s, citation %d.", kind, number, key, index+1)
 		}
@@ -182,7 +186,7 @@ func itemSteps(host, kind, column string, revised bool, items []keyedItem) []ste
 			args},
 		{"mention the issues from the citing " + table, `
 			insert into refs (from_kind, from_id, to_kind, to_id)
-			select '` + kind + `', id::text, 'issue', key from ` + made, nil},
+			select '` + kind + `', id::text, 'issue', key from ` + made + ` where blocks > 0`, nil},
 		{"list the citing " + table + "' blocks", `
 			create temporary table ` + listed + ` on commit drop as
 			select s.id, 'b' || b as block_id, '` + kind + `/' || s.id || '#b' || b as node_id,
@@ -194,7 +198,7 @@ func itemSteps(host, kind, column string, revised bool, items []keyedItem) []ste
 			revisionValue + ` from ` + listed, nil},
 		{"cite the issues from the citing " + table + "' blocks", `
 			insert into ` + blockRefs + ` (` + kind + `_id, block_id, from_node, to_kind, to_id, kind)
-			select id, block_id, node_id, 'issue', key, 'mentions' from ` + listed, nil},
+			select id, block_id, node_id, 'issue', key, 'mentions' from ` + listed + ` where position is not null`, nil},
 	}
 }
 

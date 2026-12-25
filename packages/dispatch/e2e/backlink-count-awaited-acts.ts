@@ -605,6 +605,15 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         spec: `Awaited save ${tag}: the plan to review.\n`,
       });
       await requestApproval(primaryDocument(host), {}, ASKER);
+      const pageClock =
+        pageKind === "new"
+          ? requestChangesClock(page, {
+              id: primaryDocument(host),
+              issue_key: host.key,
+              project: host.project,
+            })
+          : undefined;
+      await pageClock?.observe();
       await loadIssue(page, pageKind, host.key);
       const header = pageKind === "today" ? page.getByTestId("issue-header") : issueHeader(page);
       const headerTarget = pageKind === "today" ? byTestId("issue-header") : NEW_HEADER;
@@ -625,7 +634,7 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           ],
         },
         moves: { alone: true, arms: { ask_block_links: 1 } },
-        ...(pageKind === "new" ? { pageClock: requestChangesClock(page) } : {}),
+        ...(pageClock === undefined ? {} : { pageClock }),
         save: () => dialog.getByRole("button", { exact: true, name: "Request changes" }).click(),
         setup: NOTHING,
       };

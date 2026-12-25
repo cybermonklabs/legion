@@ -12,8 +12,8 @@ two servers never count one issue at once, since each count takes that issue's o
   The stored counts belong to a count definition:
   a hash of what the server's build counts with (the count's statement, the tables, columns and functions it reads, and the code that decides which reader may see what) and of how the database reads those objects now.
   Each server registers its definition when it starts, before it serves.
+  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, the code reached from `graphstore.ActingCredential`, and the names of G2's function and the keys function (below).
   A new version whose count differs, or a migration that changes something the count reads, makes a new definition, and the counts of the old one are no longer read.
-  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, the code reached from `graphstore.ActingCredential`, and the name of G2's function (below).
   `internal/dispatch/refs/backlink_credential_rule.txt` holds the reached functions, methods, constants, variables and types, without comments.
   A change to that code makes a new definition and refill.
   Edits to comments or code the rule does not reach leave the definition unchanged.
@@ -42,22 +42,36 @@ two servers never count one issue at once, since each count takes that issue's o
 
 - **The stored read's functions.**
   Besides the fingerprint function, the stored read calls two SQL functions:
-  G2's function, `issue_backlink_count_catalog_rows_<12 hex>`, which registration, the refresh and the hourly read call too, and the keys function, `issue_backlink_count_keys_<12 hex>`, which answers a reader's three part keys, the empty part, its author part and its credential part.
+  G2's function, `issue_backlink_count_catalog_rows_<12 hex>`, which registration, the refresh and the hourly read call too, and the keys function, `issue_backlink_count_keys_<12 hex>`.
+  The keys function answers the empty part's key, the reader's author key and its whole-credential key, plus its person-scoped author key only when the credential holds person scope.
   All three set `search_path = pg_catalog, public` for their call, so PostgreSQL plans each on its own, rather than inlining it into each plan of the issue's row statement and analysing its body there.
   The keys function is `immutable`, since every value it builds a key from is text, so a custom plan folds its call to a constant array; it is not strict, so a reader whose credential binds null still reads the empty part.
   Each of the two is named by its whole function: the name ends in the first 12 hex digits of the sha256 of everything after the name as the build renders it, its arguments, result, language, volatility, strictness, `SET` clause and body.
   So a change to either is a new function in a new migration, never one replaced in place, and the old one stays for a build that still calls it; a release drops it only once no build still serving names it, two releases later at the earliest.
-  The name of G2's function is part of the definition, so two builds whose G2 functions differ never share one stamp.
-  The keys function is not: it decides what a reader reads, never what is stored, and the key renderings it holds are code the credential rule hashes.
+  Both function names are part of the definition, so builds with different key or catalog-stamp functions never share stored rows.
   Neither function is stamped by G2, hashed by the fingerprint or held to an md5: a build calls only the names its own renderings give, and a test holds each migrated function to what the build renders.
   So a function replaced by hand under its name is not seen at run time.
   A function dropped is:
   a stored read that fails because a function it calls is gone wakes the definition loop at once, which finds it gone and holds no definition, as for an unverifiable function, so a server misses only the reads it sends before that refresh, and the next issue read answers the live count and the next `backlink_count` subscription null.
   The next hourly read sees a function made again, by the moved G2 stamp or the keys function there once more, and the server registers its definition then.
 
+- **The stored parts.**
+  Let Q(a) be the base statement's count for credential a.
+  The empty part stores Q(NULL), the count for a reader who proves no author.
+  An `author:` part stores Q bound as that author alone without person scope, minus Q(NULL).
+  A `credential:` part stores Q bound as that whole credential without author or person scope, minus Q(NULL).
+  A `scoped-author:` part stores Q bound as that author alone with person scope, minus Q bound as that author alone without person scope.
+  The worker discovers authors and credentials from linked author-private nodes, mapping addressed kinds to stored kinds through the shared visibility registry.
+  Ordinary author-private nodes contribute author parts; interactions that compare whole credentials contribute credential parts.
+  A `going_runs` interaction instead requires the proved author and person scope together, so it contributes a scoped-author part.
+  The stored read sums the empty part, the reader's own author and credential parts, and its scoped-author part only when the reader holds person scope.
+  Missing private parts contribute zero.
+  All parts are counted and stored in the same snapshot; the live visibility predicate is unchanged.
+
 - **The mark loop.**
   It counts the issues the marks name, woken by each write's commit, by a server leaving the registry (a claim its connection held is let go), and after a failed pass by a retry a second later, then twice as long each time up to a minute.
   Marks notify `dispatch_issue_backlink_marks` at commit.
+  A failed raw-mark take or expansion, including a serialization refusal, fails the pass and uses that retry; it is not treated as an empty queue.
   Registration of a definition the process did not hold wakes the mark loop and fill immediately.
   After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts`, the next release notice on `dispatch_issue_backlink_claims`, or the end of a round of its own fill that counted an issue;
   if still claimed, it waits for another such commit.
@@ -80,7 +94,9 @@ two servers never count one issue at once, since each count takes that issue's o
   Any other failed count but a refused one (below) ends the pass, which is retried as above.
 
 - **A refused count.**
-  A count of the mark loop or the fill, or a comparison of the sweep, refused by a serialization failure, a deadlock or a unique violation (SQLSTATE 40001, 40P01 or 23505), as one whose snapshot is older than another count's commit is refused at its claim, stores nothing and keeps the issue's marks, and its pass, round or sweep goes on to the next issue, as past an issue another worker's claim holds, so a later pass, round or sweep takes the issue.
+  A count of the mark loop or the fill refused by a serialization failure, a deadlock or a unique violation (SQLSTATE 40001, 40P01 or 23505), as one whose snapshot is older than another count's commit is refused at its claim, stores nothing and keeps the issue's marks.
+  Its pass or round goes on to the next issue.
+  The sweep also goes on, but retains the refused comparison for an in-period retry.
   Any other failure of a count or a comparison, but a cut at the 170 s bound, ends its pass, round or sweep.
 
 - **The fill.**
@@ -100,6 +116,11 @@ two servers never count one issue at once, since each count takes that issue's o
   Each count of the fill, and the wait of a count it makes one at a time for the counts running beside it, run under the mark loop's 170 s timeout; a count or a wait that timeout ends is logged as the mark loop logs it, and the round goes on to the next issue.
   The server's fill keeps its own waits and tries that issue again as the mark loop does, one minute after the cut at the soonest, the wait doubling with each cut in a row up to one hour, in a round that lists it after every other issue; a round tries one such issue and, while another is due, the next round starts at once if that one was counted or cut, or at a release if another worker held it.
   A round that counted nothing and left such an issue also waits for its retry, and one that skipped no other issue waits for nothing else but a new definition's registration.
+  A zero-progress round that skipped claims also probes up to 256 remembered missing keys every 5 seconds, rotating through that list.
+  The probe uses the issue, stored-count and claim primary keys, never ranks links, and skips locked claims without waiting.
+  A free or missing claim, a count stored elsewhere, or a removed issue starts another round.
+  This check recovers after a clean or rolled-back claim release, even with no issue mark, notice or membership change.
+  A probe whose keys remain held starts no round; after fill completion no probe runs.
 
 - **The report.**
   Once a minute each server reports how long the oldest mark of its definition has waited for its count, whether or not a mark waits:
@@ -129,23 +150,29 @@ two servers never count one issue at once, since each count takes that issue's o
   the migration's queue-reading functions force index reads led by `definition_id` for their calls alone, under custom or generic plans, without changing the count's connection settings.
 
 - **The sweep.**
-  Once each day (UTC), under one lease across the servers, with the first attempt at server start.
-  Only a completed sweep serves the day.
+  Once each day (UTC) for each definition, under one exclusion lease shared across every server and definition, with the first attempt at server start.
+  Only a completed sweep serves that definition's day; another definition's completion never serves it.
   After a failed sweep, a missing definition, a held lease, or a failure to acquire the lease or read its record, the server retries after one minute and doubles the wait up to one hour, capped at the UTC day's end.
   After an attempt finds the day served, its next attempt is scheduled 24 hours after that attempt began.
   The sweep starts only once its definition's fill has ended:
   an attempt before that records no start, ranks nothing, leaves the day unserved and logs `dispatch: backlink count sweep held: the fill has not ended`, and the fill's end starts the day's sweep at once, without waiting for the retry.
   The sweep finds a mark that was lost after its write committed.
-  It compares every stored count of every issue, the issues with the most links first, with the count made now under that issue's claim, each author's and each credential's part included, and marks each issue a part of which differs, so the mark loop counts it again; it stores nothing itself.
+  It compares every stored count of every issue, the issues with the most links first, with the count made now under that issue's claim, every author, whole-credential and scoped-author part included, and marks each issue a part of which differs, so the mark loop counts it again; it stores nothing itself.
   Each part that differs is logged, at WARN, as `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`, `none` for a part that is not there.
   It leaves an issue the server already owes a count.
   `issue_backlink_count_definitions` records when the last sweep started and ended, and when the first one that ended started and ended;
   each sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`, the second with its `length`.
-  The sweep holds a lease-pool connection named `backlink-count-sweep` for its whole pass and records served periods in `duty_passes`.
+  The sweep holds one lease-pool connection under `backlink-count-sweep` during each attempt and releases it before any retry wait.
+  It records completion in `duty_passes` under a separate key, `backlink-count-sweep/<definition>`, with the daily period.
   Its ranking of the issues and each comparison run with `max_parallel_workers_per_gather = 0`, as the fill's counts do, so the sweep takes no parallel worker, and less CPU, from the reads it runs beside.
-  After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
-  Each comparison runs under the mark loop's 170 s timeout; one that timeout ends is logged as the mark loop logs it and its issue left, as an issue whose claim another worker holds is, so the sweep goes on, completes and serves the day.
-  Such a comparison marks nothing, so its issue is not owed for it: `dispatch: backlink count sweep ended` counts it in `cut`, and the next day's sweep compares it again.
+  After the issues, it compares keys with stored parts that no longer name an issue.
+  Each comparison runs under the mark loop's 170 s timeout.
+  A held claim, test hold, serialization refusal or cut leaves that key unfinished; the sweep goes on to other keys but records no end while any remain.
+  Its running loop retries only unfinished keys in the same day and keeps cumulative comparison, part, difference and cut totals.
+  An issue already owed a count needs no comparison because the mark loop will count it.
+  At the UTC day boundary, remaining keys are logged at WARN as `dispatch: backlink count sweep incomplete`, with `definition`, `unfinished` and `period_end`.
+  That period stays unserved, and the new period starts a full ranked sweep.
+  Progress is local to the loop: a process restart can restart an incomplete sweep, but cannot mistake it for a completed one.
   Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
 
 So while two versions with two definitions serve one database, each keeps its own counts and marks, and neither deletes a mark the other still needs.
@@ -181,7 +208,10 @@ On `/api/v2`, `include=referenced_by_count` answers what the read with no form a
 
 The page subscribes to `{kind: "backlink_count", issue}` on its existing `/ws/live` socket, with no resume or other view fields.
 An invalid view is `INVALID_FRAME`; a missing issue and one the caller cannot read are both `NOT_FOUND`.
-The relay registers first, then sends `{type: "backlink_count", sub, issue, count}` with the caller's stored count: its public part plus that caller's author part and credential part, never another author's or another credential's, or null if none is stored or no definition is held.
+The relay registers first, then sends `{type: "backlink_count", sub, issue, count}` with the caller's stored count, using the full caller credential and the applicable parts above, or null if none is stored or no definition is held.
+After reading that count, it checks access again and queues the first frame with that access epoch.
+The socket discards a queued first frame whose epoch expired; the relay checks access again and retries the same initial stored count or null only if the caller remains authorized.
+Revoked access answers `NOT_FOUND` instead.
 The page reads the issue again only if that first count is null or differs from the number shown.
 Each later `{type: "backlink_count", sub, issue}` has no count and makes the page read the issue again.
 It follows a changed count stored by any build, after a fresh check of the caller's access; unchanged counts send no notice, and neither frame appends an event or changes the issue's history.

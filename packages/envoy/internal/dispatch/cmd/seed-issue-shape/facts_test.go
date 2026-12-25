@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -707,8 +708,8 @@ func (s *seeder) writeIssueFacts(ctx context.Context, tx pgx.Tx, shape Shape, at
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into pull_request_heads (repo, number, head_sha, state, issue_key, url, merged_at, checked_at, attribution_rule)
-			values ($1, $2, $3, $4, $5, '', $6, now(), 12)`,
-			fmt.Sprintf("owner-%d/repo-%d", n, n), n, fmt.Sprintf("%040x", n), *f.PullRequest, shape.Key, merged); err != nil {
+			values ($1, $2, $3, $4, $5, '', $6, now(), $7)`,
+			fmt.Sprintf("owner-%d/repo-%d", n, n), n, fmt.Sprintf("%040x", n), *f.PullRequest, shape.Key, merged, delivery.AttributionRuleVersion); err != nil {
 			return fmt.Errorf("write the issue's pull request: %w", err)
 		}
 	}

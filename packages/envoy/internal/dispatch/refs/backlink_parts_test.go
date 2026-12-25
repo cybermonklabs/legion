@@ -248,6 +248,62 @@ func TestPrivateParts(t *testing.T) {
 			}
 		})
 	}
+	t.Run("lens-block", func(t *testing.T) {
+		for _, row := range []struct {
+			name, visibility string
+			change           string
+			before, after    [3]int
+		}{
+			{name: "author-private-discovery", visibility: "author", before: [3]int{1, 0, 0}},
+			{name: "public-to-author", visibility: "project", before: [3]int{1, 1, 1},
+				change: `update graph_nodes set visibility = 'author' where kind = 'block' and id = $1`, after: [3]int{1, 0, 0}},
+			{name: "author-change", visibility: "author", before: [3]int{1, 0, 0},
+				change: `update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'block' and id = $1`, after: [3]int{0, 1, 0}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				database := storetest.Open(t)
+				newMarkSeed(t, database)
+				const finding = "lens/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#f1"
+				commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+					execFixture(t, tx, "store the lens finding", `
+						insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+						values ('block', $1, 'finding', $2, 'live', now(), $3, 0)
+					`, finding, row.visibility, backlinkAliceMadeBy)
+					execFixture(t, tx, "cite ACME-4 from the addressed finding", `
+						insert into refs (from_kind, from_id, to_kind, to_id, kind)
+						values ('lens_block', $1, 'issue', 'ACME-4', 'mentions')
+					`, finding)
+				})
+				worker := newBacklinkWorker(t, database, "lens-block")
+				check := func(want [3]int) {
+					t.Helper()
+					for index, reader := range []model.Actor{backlinkAlice, backlinkBob, backlinkNobody} {
+						if live := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(reader)); live != want[index] {
+							t.Fatalf("live count for reader %+v = %d, want %d", reader, live, want[index])
+						}
+						stored, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", BacklinkDefinition{ID: worker.Definition}, reader)
+						if err != nil || stored != (StoredBacklinkCount{Count: want[index], Stored: true}) {
+							t.Errorf("stored count for reader %+v = %+v (%v), want %d stored", reader, stored, err, want[index])
+						}
+					}
+					requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAlice, backlinkBob, backlinkNobody}, "ACME-4")
+				}
+				settleBacklinks(t, database, worker)
+				check(row.before)
+				if row.change != "" {
+					before := lastMark(t, database.Pool)
+					commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+						execFixture(t, tx, "change the finding's visibility or author", row.change, finding)
+					})
+					requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{
+						newBacklinkMark("graph_nodes", "update", nil, [2]string{"block", finding}),
+					})
+					settleBacklinks(t, database, worker)
+					check(row.after)
+				}
+			})
+		}
+	})
 	t.Run("interaction-credential", func(t *testing.T) {
 		database := storetest.Open(t)
 		newMarkSeed(t, database)
@@ -338,6 +394,46 @@ func TestPrivateParts(t *testing.T) {
 		}
 		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkProvedSession, {Kind: "session", ID: "s9"}, backlinkNobody})
 	})
+}
+
+func TestGoingRunsBacklinkCountDistinguishesPersonScope(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	newMarkSeed(t, database)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		var interaction string
+		if err := tx.QueryRow(context.Background(), `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes)
+			values ('interaction', gen_random_uuid()::text, 'interaction', 'author', 'live', now(), $1, 0, '{"source":"going_runs"}'::jsonb)
+			returning id
+		`, backlinkAliceMadeBy).Scan(&interaction); err != nil {
+			t.Fatalf("store the going_runs interaction: %v", err)
+		}
+		execFixture(t, tx, "cite ACME-4 from the interaction", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			values ('interaction', $1, 'issue', 'ACME-4', 'mentions')
+		`, interaction)
+	})
+	worker := newBacklinkWorker(t, database, "going-runs-person-scope")
+	settleBacklinks(t, database, worker)
+	for _, row := range []struct {
+		name   string
+		reader model.Actor
+		want   int
+	}{
+		{"scoped", model.BrowserActor("alice"), 1},
+		{"unscoped", model.Actor{Kind: "user", ID: "alice"}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if live := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(row.reader)); live != row.want {
+				t.Fatalf("live count = %d, want %d", live, row.want)
+			}
+			stored, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", BacklinkDefinition{ID: worker.Definition}, row.reader)
+			if err != nil || stored != (StoredBacklinkCount{Count: row.want, Stored: true}) {
+				t.Errorf("stored count = %+v (%v), want %d stored", stored, err, row.want)
+			}
+		})
+	}
 }
 
 var (

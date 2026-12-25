@@ -1,6 +1,4 @@
 import {
-  focusManager,
-  type Query,
   type QueryStatus,
   type UseQueryOptions,
   useQuery,
@@ -17,6 +15,7 @@ import {
 
 import type { IssuePageCountForm } from "../../api/issue-cache";
 import { liveSocketFor } from "../../api/live-socket";
+import { noticeQueryRefreshes } from "../../api/notice-query-refresh";
 import { issuePageQuery, issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 
@@ -72,87 +71,24 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
 
   useEffect(() => {
     if (issueKey === undefined) return;
-    let active = true;
-    let received = 0;
-    let latest: number | null | undefined;
-    let applied = 0;
-    const waiting = new Set<Query>();
-    let unfocus: (() => void) | undefined;
-
-    const pageQueries = () =>
+    const refreshes = noticeQueryRefreshes(() =>
       queryClient.getQueryCache().findAll({
         queryKey: ["issue", issueKey, "page"],
         type: "active",
-      });
-
-    const readAgain = (query: Query) => {
-      void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
-    };
-
-    const readUnlessShown = (query: Query, count: number) => {
-      const shown = query.state.data as IssueDetails | undefined;
-      if (shown?.referenced_by_count !== count) readAgain(query);
-    };
-
-    const apply = (queries: readonly Query[]) => {
-      if (!active) return;
-      applied = received;
-      const frame = received;
-      const count = latest;
-      const answer =
-        typeof count === "number" ? (query: Query) => readUnlessShown(query, count) : readAgain;
-      for (const query of queries) {
-        const inFlight = query.state.fetchStatus === "idle" ? undefined : query.promise;
-        if (inFlight === undefined) {
-          answer(query);
-          continue;
-        }
-        const settled = () => {
-          if (!active || received !== frame || !query.isActive()) return;
-          if (focusManager.isFocused()) {
-            answer(query);
-            return;
-          }
-          waiting.add(query);
-          unfocus ??= focusManager.subscribe(resume);
-        };
-        void inFlight.then(settled, settled);
-      }
-    };
-
-    const resume = (focused: boolean) => {
-      if (!focused) return;
-      unfocus?.();
-      unfocus = undefined;
-      const queries = pageQueries();
-      const due = applied === received ? queries.filter((query) => waiting.has(query)) : queries;
-      waiting.clear();
-      apply(due);
-    };
-
-    const onFrame = (count: number | null | undefined) => {
-      if (!active) return;
-      received += 1;
-      latest = count;
-      waiting.clear();
-      if (!focusManager.isFocused()) {
-        unfocus ??= focusManager.subscribe(resume);
-        return;
-      }
-      unfocus?.();
-      unfocus = undefined;
-      apply(pageQueries());
-    };
+      })
+    );
 
     const unsubscribe = liveSocketFor(queryClient).subscribeBacklinkCount(issueKey, {
-      onFrame,
+      onFrame: (count) =>
+        refreshes.notice((query) => {
+          const shown = query.state.data as IssueDetails | undefined;
+          return typeof count !== "number" || shown?.referenced_by_count !== count;
+        }),
       onRefused: () => undefined,
     });
 
     return () => {
-      active = false;
-      unfocus?.();
-      unfocus = undefined;
+      refreshes.stop();
       unsubscribe();
     };
   }, [issueKey, queryClient]);

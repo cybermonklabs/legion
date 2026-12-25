@@ -174,11 +174,7 @@ function contentTargets(
 }
 
 function issueDetailTargets(key: string): RefreshTarget[] {
-  return [
-    { exact: true, queryKey: ["issue", key] },
-    { exact: true, queryKey: ["issue", key, "full"] },
-    { queryKey: ["issue", key, "page"] },
-  ];
+  return [{ exact: true, queryKey: ["issue", key] }, { queryKey: ["issue", key, "page"] }];
 }
 
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {

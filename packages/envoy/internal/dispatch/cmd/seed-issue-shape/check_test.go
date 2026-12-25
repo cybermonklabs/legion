@@ -224,7 +224,7 @@ func checkTheRefusals(t *testing.T) {
 	}{
 		{"a relation with more than one older tuple", oneObject(func(s *Shape) { s.TupleRows = 9 })},
 		{"an item citing from three or more blocks", oneObject(func(s *Shape) { s.Asks = ItemLinks{Items: 1, Links: 3} })},
-		{"a held mention with no current block", oneObject(func(s *Shape) { s.Messages = ItemLinks{Items: 2, Links: 1} })},
+		{"an item with no current block link", oneObject(func(s *Shape) { s.Messages = ItemLinks{Items: 2, Links: 1} })},
 		{"document mentions beside fewer current relations than citing documents",
 			oneObject(func(s *Shape) { s.CurrentRelations, s.TupleRows, s.DocumentMentions = 1, 6, 1 })},
 		{"an artifact with no version", listed(1, func(s *Shape) { s.Artifacts[0].Versions, s.Artifacts[0].Bytes = 0, 0 })},

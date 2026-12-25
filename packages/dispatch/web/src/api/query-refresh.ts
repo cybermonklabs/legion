@@ -30,9 +30,10 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 }
 
 /**
- * The one refresh scheduler: what happens to the queries an event batch names (`api/event-feed.ts`
- * asks, `api/event-refresh.ts` decides which), and to the reads an owner of a query asks for
- * (`ownQuery`). It never cancels a request, and it fetches one query at most once a second:
+ * The event and query-owner refresh scheduler: what happens to the queries an event batch names
+ * (`api/event-feed.ts` asks, `api/event-refresh.ts` decides which), and to the reads an owner of a
+ * query asks for (`ownQuery`). It never cancels a request, and it fetches one query at most once a
+ * second:
  *
  * - an inactive query is marked stale only, and fetches when something mounts it; a query an
  *   owner holds, which no enabled observer renders, fetches only when its owner reads it; a

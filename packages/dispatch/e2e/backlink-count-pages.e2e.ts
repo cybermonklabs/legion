@@ -47,12 +47,14 @@ import {
   readStoredCounts,
   test,
 } from "./corpus-test";
+import { holdRequests } from "./held-press";
 import { inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { SELECTORS as NODE_SELECTORS } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { navigateInApp } from "./sends";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
 test.describe("the issue read is within 200 ms at the server", () => {
@@ -456,6 +458,7 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ browser, page }, t
   }
 });
 
+// SLOW(>=2s): three stored counts and three surfaces, followed by cached returns with reads held.
 test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) => {
   await assertProjectViewport(page, testInfo);
 
@@ -470,64 +473,164 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     { body: "The one the header draws.", reply_to: thread.id },
     { login: "bob" }
   );
-  const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
-  await expect
-    .poll(async () => (await readStoredCounts([PRIMARY_ISSUE]))[PRIMARY_ISSUE]?.count, {
-      timeout: 30_000,
-    })
-    .toBe(expectedCount);
+  const todayCount = await corpus.queryQNull(PRIMARY_ISSUE);
+  const awaitStoredCount = async (count: number) => {
+    await expect
+      .poll(async () => (await readStoredCounts([PRIMARY_ISSUE]))[PRIMARY_ISSUE]?.count, {
+        timeout: 30_000,
+      })
+      .toBe(count);
+  };
+  await awaitStoredCount(todayCount);
 
   const reads = await watchLoad(page);
-
-  await expectNothingLater(page, reads, () => openIssueOnPage(page, PRIMARY_ISSUE, "today"));
-  const todayIssueReads = reads.requests
-    .filter((r) => r.method === "GET")
-    .map((r) => new URL(r.path, "http://dispatch"))
-    .filter((u) => u.pathname === `/api/v1/issues/${PRIMARY_ISSUE}`);
-  expect(
-    todayIssueReads.some((u) => u.searchParams.get("referenced_by_count") === "stored_or_live")
-  ).toBe(true);
-  await openIssueDetails(page);
-  await expect(page.locator('[data-referenced-by-control="pill"]')).toHaveAccessibleName(
-    `Referenced by (${expectedCount})`
-  );
-
-  reads.reset();
-  await page.evaluate(() => {
-    window.localStorage.setItem("dispatch.issue.page:alice", "outline");
+  const issuePath = `/api/v1/issues/${PRIMARY_ISSUE}`;
+  const answers: Response[] = [];
+  page.on("response", (response) => {
+    if (response.request().method() === "GET" && new URL(response.url()).pathname === issuePath) {
+      answers.push(response);
+    }
   });
   await expectNothingLater(page, reads, async () => {
-    await page.goto(`/issues/${PRIMARY_ISSUE}`);
+    await page.goto(`/projects/${PRIMARY_ISSUE.split("-")[0]}`);
+    await expect(page.locator(`a[data-issue-link][href="/issues/${PRIMARY_ISSUE}"]`)).toBeVisible();
+  });
+  expect(answers).toHaveLength(0);
+  const startup = await page.evaluateHandle(() => window.__dispatchQueryActivity);
+  expect(await startup.evaluate((activity) => typeof activity)).toBe("function");
+
+  const sameApp = async () => {
+    expect(
+      await page.evaluate((activity) => window.__dispatchQueryActivity === activity, startup),
+      "all three forms must use the same running app and query client"
+    ).toBe(true);
+  };
+  const readSurface = async (
+    form: "stored" | "stored_or_live" | null,
+    count: number,
+    open: () => Promise<void>
+  ) => {
+    reads.reset();
+    answers.length = 0;
+    await expectNothingLater(page, reads, open);
+    const requests = reads.requests
+      .filter((request) => request.method === "GET")
+      .map((request) => new URL(request.path, "http://dispatch"))
+      .filter((url) => url.pathname === issuePath);
+    expect(
+      requests.length,
+      `the ${form ?? "Inbox"} surface must read its own issue`
+    ).toBeGreaterThan(0);
+    for (const url of requests) {
+      expect(url.searchParams.getAll("referenced_by_count")).toEqual(form === null ? [] : [form]);
+    }
+    expect(answers).toHaveLength(requests.length);
+    for (const response of answers) {
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({
+        key: PRIMARY_ISSUE,
+        referenced_by_count: count,
+      });
+    }
+    expect(issueListReads(reads.requests, PRIMARY_ISSUE)).toEqual([]);
+    await sameApp();
+  };
+  const choice = page
+    .getByRole("region", { name: "Preview" })
+    .getByRole("checkbox", { exact: true, name: "New issue page" });
+  const choosePage = async (newPage: boolean) => {
+    await navigateInApp(page, "/settings");
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await choice.setChecked(newPage);
+    await expect(choice).toBeChecked({ checked: newPage });
+  };
+  const todayControl = page.locator('[data-referenced-by-control="pill"]');
+  const newControl = page.locator('[data-referenced-by-control="margin"]');
+  const openToday = async () => {
+    await navigateInApp(page, `/issues/${PRIMARY_ISSUE}`);
+    await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toBeVisible();
+    await expect(page.locator(NODE_SELECTORS.issuePage)).toHaveCount(0);
+    await openIssueDetails(page);
+    await expect(todayControl).toHaveAccessibleName(`Referenced by (${todayCount})`);
+  };
+  const newCount = todayCount + 1;
+  const openNew = async () => {
+    await navigateInApp(page, `/issues/${PRIMARY_ISSUE}`);
     await expect(page.locator(NODE_SELECTORS.issuePage)).toBeVisible();
-  });
-  const newIssueReads = reads.requests
-    .filter((r) => r.method === "GET")
-    .map((r) => new URL(r.path, "http://dispatch"))
-    .filter((u) => u.pathname === `/api/v1/issues/${PRIMARY_ISSUE}`);
-  expect(newIssueReads.some((u) => u.searchParams.get("referenced_by_count") === "stored")).toBe(
-    true
-  );
-
-  reads.reset();
-  await expectNothingLater(page, reads, async () => {
-    await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
+    await openDetails(page);
+    await expect(newControl).toHaveAccessibleName(`Referenced by (${newCount})`);
+  };
+  const openInbox = async () => {
+    await navigateInApp(page, `/?item=${encodeURIComponent(replyRowId(thread.id))}`);
     await expect(
       inboxPane(page).getByText("Inbox thread check of the three forms.").first()
     ).toBeVisible();
-  });
+    await expect(inboxPane(page).getByTestId("inbox-thread-comment")).toBeVisible();
+    await expect(page.locator("[data-referenced-by-control]")).toHaveCount(0);
+  };
+  const citations: string[] = [];
+  const addCitation = async (count: number) => {
+    const citation = await createComment(PRIMARY_HOST, {
+      body: `Three-form cache citation ${count} to dispatch://${PRIMARY_ISSUE}.`,
+    });
+    citations.push(citation.id);
+    corpus.recordDelta(PRIMARY_ISSUE, { comment_block_links: 1, mentions: 1 });
+    expect(await corpus.queryQNull(PRIMARY_ISSUE)).toBe(count);
+    await awaitStoredCount(count);
+  };
 
-  const inboxIssueReads = reads.requests
-    .filter((r) => r.method === "GET")
-    .map((r) => new URL(r.path, "http://dispatch"))
-    .filter((u) => u.pathname === `/api/v1/issues/${PRIMARY_ISSUE}`);
-  expect(
-    inboxIssueReads.length,
-    "Inbox thread body must read the issue with no option"
-  ).toBeGreaterThan(0);
-  for (const url of inboxIssueReads) {
-    expect(url.searchParams.has("referenced_by_count")).toBe(false);
+  try {
+    await readSurface("stored_or_live", todayCount, async () => {
+      await navigateInApp(page, `/issues/${PRIMARY_ISSUE}`);
+      await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toBeVisible();
+      await openIssueDetails(page);
+      await expect(todayControl).toHaveAccessibleName(`Referenced by (${todayCount})`);
+    });
+    await choosePage(true);
+    await addCitation(newCount);
+    await readSurface("stored", newCount, openNew);
+
+    await choosePage(false);
+    const inboxCount = todayCount + 2;
+    await addCitation(inboxCount);
+    await readSurface(null, inboxCount, openInbox);
+
+    const held = await holdRequests(page, "GET", new RegExp(`${issuePath}(?:\\?|$)`));
+    try {
+      reads.reset();
+      await openToday();
+      await sameApp();
+      await choosePage(true);
+      await openNew();
+      await sameApp();
+      expect(issueListReads(reads.requests, PRIMARY_ISSUE)).toEqual([]);
+
+      reads.reset();
+      await openInbox();
+      await sameApp();
+    } finally {
+      await held.release();
+    }
+    await expectNothingLater(page, reads, () =>
+      expect(inboxPane(page).getByTestId("inbox-thread-comment")).toBeVisible()
+    );
+    expect(
+      reads.requests.filter(
+        (request) =>
+          request.method === "GET" &&
+          new URL(request.path, "http://dispatch").pathname === issuePath
+      ),
+      "the Inbox must retain its own fresh issue entry after both page entries are drawn again"
+    ).toEqual([]);
+    expect(issueListReads(reads.requests, PRIMARY_ISSUE)).toEqual([]);
+    await sameApp();
+  } finally {
+    await startup.dispose();
+    for (const id of citations) {
+      await deleteComment(id);
+      corpus.recordDelta(PRIMARY_ISSUE, { comment_block_links: -1, mentions: -1 });
+    }
   }
-  await expect(page.locator("[data-referenced-by-control]")).toHaveCount(0);
 });
 
 // SLOW(>=2s): two issues loaded on both pages, and six counts awaited and measured on each.

@@ -314,7 +314,7 @@ var checkKinds = map[string]checkClass{
 	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
 	"handoffs.handoffs_step_session_check":                                            canonicalText,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
-	"issue_backlink_counts.issue_backlink_counts_part_check":                          onlySQL("the backlink worker's count statement writes the empty part or a part prefixed author: or credential: (refs' backlinkAuthorPart and backlinkCredentialPart) before the key it renders in SQL; no Go predicate checks a stored part"),
+	"issue_backlink_counts.issue_backlink_counts_part_check":                          onlySQL("the backlink worker writes the empty part or a key prefixed author:, credential: or scoped-author:; no Go predicate checks a stored part"),
 	"issue_components.issue_components_check":                                         rowInvariant,
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
 	"issue_links.issue_links_check":                                                   rowInvariant,
