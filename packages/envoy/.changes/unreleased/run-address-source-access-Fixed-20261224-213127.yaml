@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The read of a short answer's own address (`GET /api/v1/references` with `from` or `to` set to `dispatch://interaction/<run>`) answers only the withdrawal frame to a reader who can no longer read an item the answer cited or a comment or issue message whose text it gave its model, and checks those items in the same database snapshot as the frames it answers.
+  The read of a short answer's own address (`GET /api/v1/references` with `from` or `to` set to `dispatch://interaction/<run>`) answers only the withdrawal frame to a reader who can no longer read an item the answer cited, a search hit the run gave its model, or a comment or issue message whose text it gave its model, and checks those items in the same database snapshot as the frames it answers. The run's stream checks the same items through the same call.
 time: 2026-12-24T21:31:27Z
 custom:
     Issue: INFRA-1588

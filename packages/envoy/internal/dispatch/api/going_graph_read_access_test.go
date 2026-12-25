@@ -41,6 +41,11 @@ func TestTheGraphReadOfARunWithdrawsItWhenItsReaderLosesASource(t *testing.T) {
 		if err := f.served.recordGoingSources(ctx, asked.ID, given, texts); err != nil {
 			t.Fatalf("record the sources run %s gave its model: %v", asked.ID, err)
 		}
+		if read {
+			if _, err := f.database.Pool.Exec(ctx, `delete from going_request_sources where request_id = $1::uuid`, asked.ID); err != nil {
+				t.Fatalf("leave run %s with its read posts alone, as a run asked before the sources table: %v", asked.ID, err)
+			}
+		}
 		events := []going.Event{going.Text(marker)}
 		if cited != nil {
 			events = append(events, going.Item(*cited))
