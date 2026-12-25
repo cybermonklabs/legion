@@ -66,8 +66,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
   Leave `publish` off to build and scan the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
-  Use the published asset digests for Bazel's archive pins, not the build artifact names.
-  The scan checks named terms in binary and text files, including the public dependencies. It applies the hostname and proper-noun heuristics only to this repository's source.
+  Set the download prefix in `bazel/dispatch_release_archives.bzl` to `https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-<commit>/`, including the trailing slash.
+  Use the published asset checksums, not the build artifact names.
+  Bazel downloads a matching Linux input and fails the fetch if its SHA-256 checksum does not match.
+  An input outside the bundle still builds from source.
+  The scan checks named terms in binary and text files, including the public dependencies.
+  It applies the hostname and proper-noun heuristics only to this repository's source.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 
