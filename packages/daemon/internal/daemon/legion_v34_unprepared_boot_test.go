@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -237,28 +240,11 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		}
 		return n
 	}
-	startsSettled := func(logs *syncBuffer, since time.Time, boot string) {
-		t.Helper()
-		var last string
-		if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
-			read := len(loggedMessages(t, logs.String(), "boot_read_summary")) > 0
-			paid := slices.ContainsFunc(loggedLines(t, logs.String(), "admission: pass"), func(line map[string]any) bool {
-				began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
-				return err == nil && began.After(since)
-			})
-			queued := textRows(t, pool, `select kind || ' ' || coalesce(payload->>'op', payload->>'kind', '') from outbox
-				where issue = $1 and kind in ('supervise', 'notice') order by id`, key)
-			last = fmt.Sprintf("start reads ended: %v; an admission pass began after the boot: %v; starts and notices still queued: %q", read, paid, queued)
-			return read && paid && len(queued) == 0
-		}) {
-			t.Fatalf("the %s boot did not finish its start processing: %s", boot, last)
-		}
-	}
 	thirdLogs, thirdAt := &syncBuffer{}, time.Now()
 	third := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(thirdLogs, nil)))
 	booted(3)
 	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
-	startsSettled(thirdLogs, thirdAt, "third")
+	startsSettled(t, pool, key, thirdLogs, thirdAt, "third")
 	third.stop()
 	rebindHeldPorts(t, &cfg)
 	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
@@ -267,7 +253,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	fourthLogs, fourthAt := &syncBuffer{}, time.Now()
 	fourth := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(fourthLogs, nil)))
 	booted(4)
-	startsSettled(fourthLogs, fourthAt, "fourth")
+	startsSettled(t, pool, key, fourthLogs, fourthAt, "fourth")
 	fourth.stop()
 	if n := received(); n != 1 {
 		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
@@ -291,15 +277,83 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 	t.Parallel()
 	t.Run("its input passes after the upgrade", func(t *testing.T) {
 		t.Parallel()
-		begunTaskStops(t, false)
+		begunTaskStops(t, false, "")
 	})
 	t.Run("its input passed before the upgrade", func(t *testing.T) {
 		t.Parallel()
-		begunTaskStops(t, true)
+		begunTaskStops(t, true, "")
+	})
+	t.Run("control: its open pull request's head lacks its input", func(t *testing.T) {
+		t.Parallel()
+		begunTaskStops(t, true, "lacks")
+	})
+	t.Run("its open pull request's head cannot be read", func(t *testing.T) {
+		t.Parallel()
+		begunTaskStops(t, true, "unreadable")
 	})
 }
 
-func begunTaskStops(t *testing.T, inputPassed bool) {
+func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t *testing.T) {
+	t.Parallel()
+	begunTaskStops(t, true, "holds")
+}
+
+func startsSettled(t *testing.T, pool *store.Pool, key string, logs *syncBuffer, since time.Time, boot string) {
+	t.Helper()
+	var last string
+	if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
+		read := len(loggedMessages(t, logs.String(), "boot_read_summary")) > 0
+		paid := slices.ContainsFunc(loggedLines(t, logs.String(), "admission: pass"), func(line map[string]any) bool {
+			began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
+			return err == nil && began.After(since)
+		})
+		queued := textRows(t, pool, `select kind || ' ' || coalesce(payload->>'op', payload->>'kind', '') from outbox
+			where issue = $1 and kind in ('supervise', 'notice') order by id`, key)
+		last = fmt.Sprintf("start reads ended: %v; an admission pass began after the boot: %v; starts and notices still queued: %q", read, paid, queued)
+		return read && paid && len(queued) == 0
+	}) {
+		t.Fatalf("the %s boot did not finish its start processing: %s", boot, last)
+	}
+}
+
+func joinedPullGitHub(t *testing.T, pull string) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
+		parts := strings.Split(rest, "/")
+		switch {
+		case !isRepository || len(parts) < 2:
+		case r.Method == http.MethodGet && len(parts) >= 3 && parts[2] == "compare" && pull == "unreadable":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"message":"Server Error"}`)
+			return
+		case r.Method == http.MethodGet && len(parts) >= 3 && parts[2] == "compare":
+			status := "ahead"
+			if pull != "holds" {
+				status = "diverged"
+			}
+			_, _ = io.WriteString(w, `{"status":"`+status+`","ahead_by":1}`)
+			return
+		case r.Method == http.MethodGet && len(parts) == 2:
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/git/ref/heads/main":
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+branchBaseCommit+`","type":"commit"}}`)
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/pulls":
+			_, _ = io.WriteString(w, `[]`)
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/"+parts[0]+"/"+parts[1]+"/pulls/47":
+			_, _ = io.WriteString(w, `{"number":47,"state":"open","head":{"sha":"d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0","ref":"task-d"},`+
+				`"base":{"sha":"`+branchBaseCommit+`","ref":"main"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	}})
+}
+
+func begunTaskStops(t *testing.T, inputPassed bool, pull string) {
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
@@ -309,6 +363,9 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 	inputState := record.TaskRunning
 	if inputPassed {
 		name, inputState = name+"_passed", record.TaskDone
+	}
+	if pull != "" {
+		name += "_" + pull
 	}
 	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == bootFixtureLastMigration })
 	if cut < 0 {
@@ -328,6 +385,9 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = startedAgainGitHub(t)
+	if pull != "" {
+		o.githubAPI = joinedPullGitHub(t, pull)
+	}
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
@@ -380,15 +440,35 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('task_branch', $1, '{"generation":1,"task":"d","attempt":1}'::jsonb, 0, now(), '')`, key)
-		return err
+		if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('task_branch', $1, '{"generation":1,"task":"d","attempt":1}'::jsonb, 0, now(), '')`, key); err != nil {
+			return err
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
+	}
+	if pull != "" {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			stored, err := records.Plan(ctx, tx, key, 1)
+			if err != nil {
+				return err
+			}
+			d, _ := stored.TaskOf("d")
+			branch, err := records.AssignTaskBranch(ctx, tx, d.ID)
+			if err != nil {
+				return err
+			}
+			return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "d", Generation: 1,
+				Repo: startedAgainRepo, Number: 47, Branch: branch, Base: "main", HeadSHA: "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",
+				Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+		}); err != nil {
+			t.Fatalf("record the pull request legion-v34.1.0 opened for task d of %s: %v", key, err)
+		}
 	}
 	recordOutboxWrites(t, pool)
 
@@ -409,10 +489,26 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
 	}
-	first := startDaemon(t, cfg, o)
+	firstLogs, firstAt := &syncBuffer{}, time.Now()
+	first := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(firstLogs, nil)))
 	booted(1)
+	if pull == "holds" {
+		startsSettled(t, pool, key, firstLogs, firstAt, "first")
+	}
 	first.stop()
 	rebindHeldPorts(t, &cfg)
+	if pull == "holds" {
+		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
+			t.Fatalf("task d stands %q after the first boot, want running: its open pull request's head holds its input, so its branch was prepared", got)
+		}
+		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
+			t.Fatalf("the first boot queued %d task-stopped notices, want none", len(stopped))
+		}
+		if launched := launchesOf(rt, reviewer); len(launched) != 1 {
+			t.Fatalf("the first boot launched d's reviewer %d times, want once: it starts on the prepared branch", len(launched))
+		}
+		return
+	}
 	if got := textRows(t, pool, `select concat_ws(' ', (select count(*) from schema_version where version = 20261224031758),
 		(select count(*) from task_branch_rows_removed where issue = $1), (select count(*) from outbox where issue = $1 and kind = 'task_branch'))`, key); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the first boot the task-preparation migration, d's kept branch row and its queued ones = %q, want \"1 1 0\": the boot upgrades the legion-v34.1.0 store", got)
