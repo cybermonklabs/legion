@@ -110,6 +110,10 @@
 # PRIVATE_NAME_RULES=names scans public dependencies for listed terms and repository and company
 # names. It omits the hostname and proper-noun heuristics and requires a separator in the
 # repository name, since a run-together abbreviation can be part of an upstream identifier.
+# With PRIVATE_NAME_FOLLOW_LINKS=yes, a scan of named paths follows links (find -L), since every
+# file of a Bazel runfiles tree is a link: it lists a linked directory's entries, and reads a link
+# to a regular file as that file. Such a run exits 2 when it finds no regular file, or a link that
+# reaches no file, and a run that follows links with no named path is refused.
 # Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
@@ -120,8 +124,9 @@
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
 # escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
 # only non-zero exits are named hits (1), and a target or search that failed, a term list the
-# event requires and the job did not map, one a public-only run was handed, or a `terms` run with
-# no list or beside a public-only one (2).
+# event requires and the job did not map, one a public-only run was handed, a `terms` run with
+# no list or beside a public-only one, or a run that follows links with no named path, no
+# regular file under them, or a link that reaches no file (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
@@ -137,7 +142,9 @@
 # ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
 # tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
 # //:check_private_names, which it selects when a pull request changes one, a fork's pull request
-# included. private-names.yaml adds the deployment's list for a
+# included. That test reads its runfiles tree in place, from PRIVATE_NAME_SCAN_ROOT=. (its
+# working directory, the tree's root) with PRIVATE_NAME_FOLLOW_LINKS=yes.
+# private-names.yaml adds the deployment's list for a
 # same-repository pull request. The release workflows scan their notes and packed plugins, and the
 # docs workflow scans the built site.
 set -euo pipefail
@@ -303,6 +310,15 @@ if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
     "together apply no rule" >&2
   exit 2
 fi
+follow_links=${PRIVATE_NAME_FOLLOW_LINKS:-no}
+case $follow_links in
+  no) links=-P ;;
+  yes) links=-L ;;
+  *)
+    echo "check-private-names: PRIVATE_NAME_FOLLOW_LINKS must be yes or no" >&2
+    exit 2
+    ;;
+esac
 
 include_binary=${PRIVATE_NAME_INCLUDE_BINARY:-no}
 case $include_binary in
@@ -314,6 +330,11 @@ case $include_binary in
     ;;
 esac
 targets=("$@")
+if [ "$follow_links" = yes ] && [ ${#targets[@]} -eq 0 ]; then
+  echo "check-private-names: PRIVATE_NAME_FOLLOW_LINKS=yes follows the links under named paths," \
+    "and none was named" >&2
+  exit 2
+fi
 
 # Every path list and hit below is a NUL-terminated record, so a file name holding a ":", a tab or
 # a newline stays whole from its listing to its report.
@@ -322,11 +343,12 @@ hits=$(mktemp)
 paths=$(mktemp)
 files=$(mktemp)
 errors=$(mktemp)
+unresolved=$(mktemp)
 patterns_file=$(mktemp)
 # One file for each term's pattern, which term_spans reads alone, so no term reaches grep's
 # arguments, which any process of the job can read.
 pattern_dir=$(mktemp -d)
-trap 'rm -f "$matches" "$hits" "$paths" "$files" "$errors" "$patterns_file"; rm -rf "$pattern_dir"' EXIT
+trap 'rm -f "$matches" "$hits" "$paths" "$files" "$errors" "$unresolved" "$patterns_file"; rm -rf "$pattern_dir"' EXIT
 
 # The characters whose case mapping folds to a letter but which grep's -i does not count beside
 # it, each spelled as its UTF-8 bytes, since a Unicode normaliser rewrites three of them (the
@@ -477,6 +499,23 @@ mask() {
   printf '%s' "$masked_text"
 }
 
+# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
+# reads them.
+escape_data() {
+  local text=${1//'%'/%25}
+  text=${text//$'\r'/%0D}
+  printf '%s' "${text//$'\n'/%0A}"
+}
+
+# escape_property <text>: text as a workflow command's property value: escaped as a message is,
+# and its ":" and "," too.
+escape_property() {
+  local text
+  text=$(escape_data "$1")
+  text=${text//:/%3A}
+  printf '%s' "${text//,/%2C}"
+}
+
 for target in "${targets[@]}"; do
   if [ ! -e "$target" ]; then
     echo "check-private-names: $(mask "$target") does not exist, so there is nothing to scan there" >&2
@@ -562,9 +601,11 @@ if [ ${#targets[@]} -eq 0 ]; then
   done < "$paths" > "$files"
   scanned="$entries files in the repository"
 else
-  # Path rules read every entry; content rules read regular files without following links.
-  if ! sanitized find "${targets[@]}" -print0 > "$paths" ||
-     ! sanitized find "${targets[@]}" -type f -print0 > "$matches"; then
+  # Path rules read every entry; content rules read regular files. Under -L, find types an entry
+  # as a link only where the link reaches no file, so -type l lists those links; under -P it
+  # matches every link, and only a run that follows links reads that list.
+  if ! sanitized find "$links" "${targets[@]}" -fprint0 "$paths" \
+       \( -type f -fprint0 "$matches" -o -type l -fprint0 "$unresolved" \); then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
@@ -586,6 +627,23 @@ else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
+  if [ "$follow_links" = yes ]; then
+    if [ "$regular" -eq 0 ]; then
+      echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
+        "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
+      exit 2
+    fi
+    unread=$(tr -cd '\000' < "$unresolved" | wc -c)
+    if [ "$unread" -gt 0 ]; then
+      echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
+        "(PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:" >&2
+      while IFS= read -r -d '' link; do
+        shown_link=$(mask "$link"; printf x)
+        printf '  %s\n' "$(escape_data "${shown_link%x}")" >&2
+      done < "$unresolved"
+      exit 2
+    fi
+  fi
 fi
 if [ "$include_binary" = yes ] && [ ! -s "$files" ]; then
   echo "check-private-names: no files found for the binary-inclusive scan" >&2
@@ -690,23 +748,6 @@ if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
   search_paths "$term_label" -E -i -f "$patterns_file"
 fi
-
-# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
-# reads them.
-escape_data() {
-  local text=${1//'%'/%25}
-  text=${text//$'\r'/%0D}
-  printf '%s' "${text//$'\n'/%0A}"
-}
-
-# escape_property <text>: text as a workflow command's property value: escaped as a message is,
-# and its ":" and "," too.
-escape_property() {
-  local text
-  text=$(escape_data "$1")
-  text=${text//:/%3A}
-  printf '%s' "${text//,/%2C}"
-}
 
 # The records name each file by its own path, so they are made unique by file and line before any
 # path is masked: two files that print alike once masked count as two findings.
