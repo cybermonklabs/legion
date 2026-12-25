@@ -359,9 +359,15 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 // that request has had its records cleared again (nats-server v2.15.4 server/route.go:2397-2414),
 // and without a request they fill only at the peers' next periodic STATSZ, up to 10 s later. For
 // members whose routes no round trip can show in time, it also has each settled route set proven by
-// routeProbe.
+// routeProbe. On nats-server 2.10.29 it restarts, up to muteRestarts times, a member that no other
+// member's meta group has heard from within muteAfter (mute): there a member can start with its Raft
+// send queue registered to no account (v2.10.29 server/server.go:1710, :1720, sendq.go:47-48), so
+// every Raft message it sends goes nowhere. The restarted member is a new server, so the route set
+// it is read in is a new one (routeSet), and the statistics and the route probe start again.
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
+	listening := time.Now()
+	restarts := 0
 	var asked string
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes, func(routes string) error {
@@ -376,7 +382,19 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 			}
 			return c.probe.prove(t, c, routes)
 		})
-		return err, err == nil
+		if err == nil {
+			return nil, true
+		}
+		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
+			if i := c.mute(time.Since(listening)); i >= 0 {
+				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
+				c.Servers[i].stop(t)
+				c.Servers[i].launch(t)
+				restarts++
+				listening = time.Now()
+			}
+		}
+		return err, false
 	})
 }
 
@@ -913,7 +931,31 @@ func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, e
 	return 0, false, nil
 }
 
-const metaGroupName = "_meta_"
+const (
+	muteAfter     = 15 * time.Second
+	muteRestarts  = 3
+	metaGroupName = "_meta_"
+)
+
+var startsMute = map[string]bool{"2.10.29": true}
+
+func (c *Cluster) mute(listened time.Duration) int {
+	if listened < muteAfter {
+		return -1
+	}
+	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil {
+			groups[i] = metaGroup(srv)
+		}
+	}
+	for i, group := range groups {
+		if group != nil && !heard(groups, i, listened) {
+			return i
+		}
+	}
+	return -1
+}
 
 func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	for j, group := range groups {
