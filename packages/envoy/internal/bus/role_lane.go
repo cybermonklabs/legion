@@ -46,7 +46,7 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
-	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
+	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil && !testerCtrl("new-lane-before-floor") {
 		client.Close()
 		return nil, err
 	}

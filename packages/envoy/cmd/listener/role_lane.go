@@ -50,7 +50,7 @@ func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
 }
 
 func (f *roleForwarder) endsUntilStop() context.Context {
-	if f == nil {
+	if f == nil || testerCtrl("new-stop-ends-background") {
 		return context.Background()
 	}
 	return f.ends
@@ -142,6 +142,9 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
+	if testerCtrl("gap-refresh-origin-topic") {
+		return resolveRoleForward(cfg, item, item.Topic)
+	}
 	return resolveRoleForward(cfg, item, forward.origin)
 }
 

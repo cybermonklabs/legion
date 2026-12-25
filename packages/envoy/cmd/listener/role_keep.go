@@ -1007,7 +1007,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
-		current.forwarded = duplicate || claim.forwardUnconfirmed()
+		current.forwarded = duplicate && !testerCtrl("new-letter-forgets-duplicate") || claim.forwardUnconfirmed()
 		if terminal, ended := current.tooLarge(&cfg, judged.at, forwarded); ended {
 			cfg.attemptCache.Clear(key, holder)
 			report := terminal.report

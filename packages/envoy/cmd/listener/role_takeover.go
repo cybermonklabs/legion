@@ -509,7 +509,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		if reason := bus.LaneMessageRefusal(message); reason != "" {
+		if reason := bus.LaneMessageRefusal(message); reason != "" && !testerCtrl("lane-handover-no-rule") {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
 			next = message.Sequence + 1
 			continue
@@ -637,6 +637,9 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	}
 	if first == math.MaxUint64 {
 		return 0, false, nil
+	}
+	if testerCtrl("new-start-no-stream-end") {
+		return first, false, nil
 	}
 	return min(first, last+1), false, nil
 }
@@ -774,6 +777,9 @@ func takenFrameMark(taken contracts.Envelope, holding takenHolding) contracts.En
 	}
 	if holding == takenHeldByEnd {
 		mark.Payload = endedFramePayload
+		if testerCtrl("new-ended-mark-own-key") {
+			mark.DedupeKey = "envoy.role.ended." + taken.DedupeKey
+		}
 	}
 	return mark
 }
@@ -865,7 +871,7 @@ func takenHoldingAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	if err != nil || !isWithdrawnFrame(dedupeKey, stored.MsgID, role) {
 		return takenHeldByCopy, nil
 	}
-	if payload, err := fieldText("payload", rawPayload); err == nil && payload == endedFramePayload {
+	if payload, err := fieldText("payload", rawPayload); err == nil && payload == endedFramePayload && !testerCtrl("new-ended-read-as-withdrawal") {
 		return takenHeldByEnd, nil
 	}
 	return takenHeldByWithdrawal, nil
