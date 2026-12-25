@@ -1,3 +1,12 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2459,4 +2459,4 @@
+ 		record.TreeStalledNotice, "worker-died",
+-		record.ProjectPausedNotice, record.ProjectResumedNotice:
++		record.ProjectPausedNotice:
+ 		return nil
+ 	}
 diff --git a/packages/daemon/internal/pause/pause.go b/packages/daemon/internal/pause/pause.go
 index 366d52c8c8ff..de82abac9160 100644
 --- a/packages/daemon/internal/pause/pause.go

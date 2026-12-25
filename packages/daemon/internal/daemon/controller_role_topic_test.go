@@ -139,7 +139,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	}
 }
 
-func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
+func TestATopicPublishKeepsEachControllerNoticesOwnKey(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -151,8 +151,8 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	clock := time.Now().UTC()
 	var keys []string
 	for _, row := range []record.OutboxRow{
-		mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, clock),
-		mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree of LEGION-1 has not moved"}, clock),
+		mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.WorkspaceKeptNotice}, clock),
+		mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceTakenNotice, Reason: "the operator took the workspace"}, clock),
 	} {
 		enqueueOutbox(t, pool, records, row)
 		var id int64
@@ -176,7 +176,7 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 		published = append(published, issue+" "+p.DedupeKey)
 	}
 	slices.Sort(messages)
-	if want := []string{"tick on LEGION", "tree-stalled on LEGION-1"}; !slices.Equal(messages, want) {
+	if want := []string{"workspace-kept on LEGION", "workspace-taken on LEGION-1"}; !slices.Equal(messages, want) {
 		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
 	}
 	slices.Sort(published)

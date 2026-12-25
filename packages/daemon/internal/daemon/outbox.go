@@ -2455,7 +2455,10 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	switch payload.Kind {
-	case record.ArchitectEscalationNotice, record.StallStoppedNotice:
+	case record.ArchitectEscalationNotice, record.StallStoppedNotice,
+		record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
+		record.TreeStalledNotice, "worker-died",
+		record.ProjectPausedNotice, record.ProjectResumedNotice:
 		return nil
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)

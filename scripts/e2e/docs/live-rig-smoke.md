@@ -10,7 +10,7 @@
   the scratch Dispatch's event is stored on the rig's stream;
   the daemon restarts on its own port and the shim binds to it again;
   the front refuses a session's registration and then lets it through;
-  the controller runs in its own window and holds its role, reconciliation sends no tick, and a legacy notice the rig inserts reaches the transcript once;
+  the controller runs in its own window and holds its role, reconciliation sends no tick, and a workspace notice the rig inserts reaches the transcript once;
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
   Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and Bun; no cluster, container or tmux.
 
@@ -79,7 +79,7 @@ It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 | `the-scratch-dispatch-publishes-on-the-rigs-nats` | an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<key>.>` within 2 minutes |
 | `the-daemon-restarts-on-its-port-and-the-shim-binds-again` | after the daemon stops and boots again on its own API port, a connection of the launch's boot token opened after the stop has a `hello_ack`, the claim is `ready` or `idle`, and the daemon's own connection to the shim answers `GetState` |
 | `the-front-blocks-and-lets-through-a-sessions-registrations` | the front refuses a registration of the session within 3 minutes of the block, and once it lets them through the listener's `last_seen` for the session passes that moment within 3 minutes |
-| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller launches in window `controller` from `<state>/controller`, and the listener lists its registered session as the live role holder; a reconciliation pass commits after that registration without a pending or delivered controller tick; the rig inserts a legacy `tree-stalled` outbox row to exercise delivery, and the listener stores it once for the same session with an outbox key; within 10 minutes one Envoy card in its transcript names the stored event ID |
+| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller launches in window `controller` from `<state>/controller`, and the listener lists its registered session as the live role holder; a reconciliation pass commits after that registration without a pending or delivered controller tick; the rig inserts a `workspace-kept` outbox row to exercise delivery, and the listener stores it once for the same session with an outbox key; within 10 minutes one Envoy card in its transcript names the stored event ID |
 | `the-teardown-reader-names-the-rigs-processes` | `marked_processes`, run through bash from the driver, names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read |
 | `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
 
