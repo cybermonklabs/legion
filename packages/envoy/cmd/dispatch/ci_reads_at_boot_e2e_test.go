@@ -224,11 +224,13 @@ func missingActionsSuite(t *testing.T, tc missingSuiteScenario) {
 	s.start(t.Name())
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "missing-suite")
-	cieventstest.ServeForTest(t, s.database.Pool)
+	if tc.finishesLater {
+		cieventstest.ServeForTest(t, s.database.Pool)
+	}
 	s.listener = startRulesListenerFrom(t, s.natsURL, "", "missing-suite")
 	// The repair consumer starts at the next message when created. It must already exist when the first answer arrives.
 	bootReadsAwaitFor(t, bound, "the listener to create its repair consumer before the first check", func() (string, bool) {
-		info, err := s.lane.js.ConsumerInfo(bus.Stream, bus.ListenerCIRepairsDurable)
+		info, err := s.lane.js.ConsumerInfo(bus.Stream, bus.ListenerCIRepairsDurable, nats.MaxWait(time.Second))
 		if err != nil {
 			return err.Error(), false
 		}
@@ -282,7 +284,27 @@ func missingActionsSuite(t *testing.T, tc missingSuiteScenario) {
 	if tc.omitRunApp {
 		runApp = 0
 	}
+	var admitted []int64
+	awaitRuns := func(want []int64) {
+		t.Helper()
+		bootReadsAwaitFor(t, bound, "Postgres to hold the completed copies with their delivered App IDs", func() (string, bool) {
+			err := s.database.Pool.QueryRow(ctx, `select array_agg(check_run_id order by check_run_id)
+				from ci_check_runs where repo = $1 and head_sha = $2 and check_suite_id = $3 and coalesce(app_id, 0) = $4
+				and status = 'completed' and conclusion = 'success' and last_delivery_at is not null and not stub`,
+				bootReadsRepo, pull.head, suiteID, runApp).Scan(&admitted)
+			return fmt.Sprintf("run IDs %v under App %d, want %v, err=%v", admitted, runApp, want, err), err == nil && slices.Equal(admitted, want)
+		})
+	}
 	for i, id := range runIDs {
+		if !tc.finishesLater && i == len(runIDs)-1 {
+			// Establish the earlier checks before the check that triggers the one-read case.
+			// A check admitted during a GET is separate repair evidence.
+			awaitRuns(runIDs[:i])
+			if gets, _ := readCounts(); gets != 0 {
+				t.Fatalf("suite %d already had %d targeted reads before the triggering check", suiteID, gets)
+			}
+			cieventstest.ServeForTest(t, s.database.Pool)
+		}
 		run := bootReadsRunObject(pull.head, id, suiteID, workflowID, names[i], started, started.Add(time.Minute), "success")
 		run["pull_requests"] = pulls
 		if tc.omitRunApp {
@@ -293,14 +315,7 @@ func missingActionsSuite(t *testing.T, tc missingSuiteScenario) {
 		}
 		s.sendRun(run)
 	}
-	var admitted []int64
-	bootReadsAwaitFor(t, bound, "Postgres to hold all four completed check runs with their delivered App IDs", func() (string, bool) {
-		err := s.database.Pool.QueryRow(ctx, `select array_agg(check_run_id order by check_run_id)
-			from ci_check_runs where repo = $1 and head_sha = $2 and check_suite_id = $3 and coalesce(app_id, 0) = $4
-			and status = 'completed' and conclusion = 'success' and last_delivery_at is not null and not stub`,
-			bootReadsRepo, pull.head, suiteID, runApp).Scan(&admitted)
-		return fmt.Sprintf("run IDs %v under App %d, want %v, err=%v", admitted, runApp, runIDs, err), err == nil && slices.Equal(admitted, runIDs)
-	})
+	awaitRuns(runIDs)
 	listenerRecord := state()
 	for i, id := range runIDs {
 		check := listenerRecord.Checks[names[i]]

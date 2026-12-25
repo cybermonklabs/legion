@@ -283,7 +283,7 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 		return fmt.Errorf("GitHub returned HTTP %d during %s", answer.Status, answer.Phase)
 	}
 	hasBody := answer.Status == http.StatusOK && !answer.TooLarge
-	target, err := trigger.pending(ctx, s.Pool, hasBody, hasBody)
+	target, err := trigger.pending(ctx, s.Pool, hasBody, false)
 	if err != nil || target.attempt != trigger.object.Attempt {
 		return err
 	}
@@ -303,17 +303,14 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 	if err != nil {
 		return err
 	}
-	evidence := before.evidence
 	waiting := ""
-	switch {
-	case bodyStored && (state.Status == statusCompleted || !isActionsApp(state.AppID)):
-		evidence = append(evidence, target.evidence...)
-	case bodyStored && before.need == missingCheckSuiteNeed:
+	if bodyStored && before.need == missingCheckSuiteNeed && isActionsApp(state.AppID) && state.Status != statusCompleted {
 		// The first answer proved the suite exists. Wait for the workflow to finish
 		// even if a check arrives before the intake applies that in-progress answer.
 		waiting = trigger.attemptKey()
 	}
-	return s.recordSuiteRead(ctx, evidence, waiting)
+	// Timestamp validation cannot tell whether the reducer will accept the reply.
+	return s.recordSuiteRead(ctx, before.evidence, waiting)
 }
 
 func (s *RepairStep) recordSuiteRead(ctx context.Context, evidence []string, waiting string) error {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -243,7 +244,7 @@ type suiteProducerRig struct {
 	registry               *Registry
 	copyEpoch, repairEpoch int64
 	path                   string
-	body                   atomic.Value
+	reply                  atomic.Value
 }
 
 func newSuiteProducerRig(t *testing.T, suiteID int64) *suiteProducerRig {
@@ -287,7 +288,7 @@ func newSuiteProducerRig(t *testing.T, suiteID int64) *suiteProducerRig {
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		case "GET " + rig.path:
-			fmt.Fprint(w, rig.body.Load().(string))
+			rig.reply.Load().(http.HandlerFunc).ServeHTTP(w, r)
 		default:
 			t.Errorf("unexpected suite repair request: %s %s", r.Method, r.URL.RequestURI())
 			w.WriteHeader(http.StatusNotFound)
@@ -302,7 +303,18 @@ func newSuiteProducerRig(t *testing.T, suiteID int64) *suiteProducerRig {
 
 func (r *suiteProducerRig) answer(suite testSuite) {
 	r.t.Helper()
-	r.body.Store(string(mustJSON(r.t, suite.object(r.t))))
+	r.answerAfter(suite, nil)
+}
+
+func (r *suiteProducerRig) answerAfter(suite testSuite, beforeReply func(context.Context)) {
+	r.t.Helper()
+	body := string(mustJSON(r.t, suite.object(r.t)))
+	r.reply.Store(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if beforeReply != nil {
+			beforeReply(req.Context())
+		}
+		fmt.Fprint(w, body)
+	}))
 }
 
 func (r *suiteProducerRig) publishCopy(msg Message) {
@@ -730,6 +742,11 @@ func TestALateCheckInvalidatesATargetedSuiteCompletion(t *testing.T) {
 
 func TestANewCheckAfterAnInProgressSuiteReadEarnsOneRead(t *testing.T) {
 	t.Parallel()
+	t.Run("in-progress-reply-covered-the-earlier-checks", testNewCheckAfterPublishedInProgressReply)
+	t.Run("completed-reply-loses-to-newer-suite-delivery", testNewCheckAfterSupersededCompletionReply)
+}
+
+func testNewCheckAfterPublishedInProgressReply(t *testing.T) {
 	const suiteID, workflowID, firstID, coveredID, lateID = 9070, 9071, 9072, 9073, 9074
 	rig := newSuiteProducerRig(t, suiteID)
 	listener := rig.openListener()
@@ -808,6 +825,115 @@ func TestANewCheckAfterAnInProgressSuiteReadEarnsOneRead(t *testing.T) {
 		t.Fatal("a duplicate of the late check was handed back")
 	}
 	rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+	rig.requireReads(2)
+	if got := listener.count(); got != 1 {
+		t.Errorf("listener published %d settlements after the duplicate late check, want one", got)
+	}
+}
+
+func testNewCheckAfterSupersededCompletionReply(t *testing.T) {
+	const suiteID, workflowID, firstID, lateID = 9080, 9081, 9082, 9083
+	rig := newSuiteProducerRig(t, suiteID)
+	listener := rig.openListener()
+	attempt := newTestAttempt(workflowID, 1, suiteID, readerSHA, stamp(10))
+	first := runDelivery(t, firstID, suiteID, readerSHA, "build", stamp(15), stamp(40), 100)
+	lateAt := stamp(80)
+	late := runDelivery(t, lateID, suiteID, readerSHA, "test", stamp(20), lateAt, 102)
+	older := newTestSuite(suiteID, readerSHA, 2, stamp(85))
+	newer := older
+	newer.status, newer.conclusion, newer.updated = "in_progress", nil, stamp(90)
+	fresh := newTestSuite(suiteID, readerSHA, 2, stamp(100))
+
+	applyEach(t, rig.pool, first)
+	listener.recordCheck(first)
+	listener.recordWorkflow(attempt)
+	started := make(chan struct{}, 1)
+	waitForDelivery, release := context.WithCancel(t.Context())
+	rig.answerAfter(older, func(ctx context.Context) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-waitForDelivery.Done():
+		case <-ctx.Done():
+		}
+	})
+	rig.publishCopy(attempt.delivery(t, 101))
+	workflowCopy := rig.fetchCopy()
+	if workflowCopy.outcome != Hold {
+		release()
+		t.Fatalf("the workflow copy took outcome %d, want it held for the first GET", workflowCopy.outcome)
+	}
+	done := make(chan struct{})
+	var handedBack bool
+	go func() {
+		defer close(done)
+		handedBack = workflowCopy.run(t)
+	}()
+	defer func() {
+		release()
+		testwait.ReceiveInCleanup(t, "the held workflow copy to finish", done)
+	}()
+	testwait.Receive(t, "the first suite GET to reach GitHub", started)
+
+	rig.publishCopy(late)
+	lateCopy := rig.fetchCopy()
+	if lateCopy.outcome != Hold {
+		t.Fatalf("check %d took outcome %d while the first GET was open, want it held", lateID, lateCopy.outcome)
+	}
+	listener.recordCheck(late)
+	rig.publishCopy(deliveryOf(t, contracts.GithubCheckSuite, mustJSON(t, map[string]any{
+		"action": "requested", "check_suite": newer.object(t), "repository": testRepository("main"),
+	}), 103))
+	suiteCopy := rig.fetchCopy()
+	if suiteCopy.outcome != Acknowledge {
+		t.Fatalf("the newer suite delivery took outcome %d, want acknowledgement", suiteCopy.outcome)
+	}
+	head := readHead(t, rig.pool, testRepo, readerSHA)
+	held := mustSuite(t, head, suiteID)
+	if !slices.ContainsFunc(head.Runs, func(run cievidence.CheckRun) bool {
+		return run.ID == lateID && run.CheckSuiteID == suiteID && run.Status == statusCompleted && run.CompletedAt.Equal(lateAt)
+	}) || held.Status != newer.status || !held.UpdatedAt.Equal(newer.updated) || held.Current {
+		t.Fatalf("before releasing the GET, want completed check %d at %s and held suite %s at %s: head=%+v",
+			lateID, lateAt, newer.status, newer.updated, head)
+	}
+	release()
+	testwait.Receive(t, "the first GET to publish its bounded completed reply", done)
+	if handedBack {
+		t.Fatal("the first completed reply handed back the workflow copy")
+	}
+	rig.requireReads(1)
+	rig.applySuiteReply(older, 1)
+	head = readHead(t, rig.pool, testRepo, readerSHA)
+	held = mustSuite(t, head, suiteID)
+	if held.Status != newer.status || !held.UpdatedAt.Equal(newer.updated) || held.Current || head.Whole() {
+		t.Fatalf("Dispatch accepted the reply at %s over the in-progress delivery at %s: suite=%+v, gaps=%+v",
+			older.updated, newer.updated, held, head.Missing)
+	}
+	t.Logf("check %d at %s committed during the first GET. Its completed reply at %s left the newer %s suite at %s",
+		lateID, lateAt, older.updated, held.Status, held.UpdatedAt)
+	listener.startSummary()
+	listener.requireUnsettled("before the late check's GET")
+
+	rig.answer(fresh)
+	if lateCopy.run(t) {
+		t.Fatal("the late check's fresh reply handed it back")
+	}
+	rig.requireReads(2)
+	rig.requireAcknowledgedThrough(suiteCopy.message.StreamSeq)
+	listener.foldSuite(rig.applySuiteReply(fresh, 2))
+	if head := readHead(t, rig.pool, testRepo, readerSHA); !head.Whole() {
+		t.Errorf("Dispatch held the head after the fresh reply: %+v", head.Missing)
+	}
+	listener.requireSettlement(firstID, lateID)
+
+	rig.publishCopy(runDelivery(t, lateID, suiteID, readerSHA, "test", stamp(20), lateAt, 104))
+	duplicate := rig.fetchCopy()
+	if duplicate.outcome == Hold && duplicate.run(t) {
+		t.Fatal("a duplicate of the late check was handed back")
+	}
+	rig.requireAcknowledgedThrough(duplicate.message.StreamSeq)
 	rig.requireReads(2)
 	if got := listener.count(); got != 1 {
 		t.Errorf("listener published %d settlements after the duplicate late check, want one", got)
