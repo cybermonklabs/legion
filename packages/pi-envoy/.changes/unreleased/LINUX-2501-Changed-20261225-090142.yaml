@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  With Dispatch on, a session has no Oh My Pi `ask` tool: pi-envoy removes it from the active
+  tools when a session starts or switches, and refuses a call that still reaches it, so the agent
+  asks a person with `dispatch ask`. With Dispatch off, `ask` stays.
+time: 2026-12-25T09:01:42Z
+custom:
+    Issue: LINUX-2501
