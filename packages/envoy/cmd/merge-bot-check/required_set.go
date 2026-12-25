@@ -14,6 +14,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,6 @@ const (
 	cutoverRulesetID   int64 = 12331919
 	githubActionsAppID int64 = 15368
 	legionAppID        int64 = 5341240
-	dispatchAppID      int64 = 5341305
 	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
@@ -36,27 +36,30 @@ type cutoverCheck struct {
 }
 
 type requiredSetProfile struct {
-	checks    map[string]cutoverCheck
+	from, to  string
 	trigger   bool
 	unwritten bool
 }
 
 var (
-	mergeBotRequired = map[string]cutoverCheck{
-		checknames.MergeBotCheck:             {app: legionAppID, required: true},
-		checknames.DispatchVerificationCheck: {app: dispatchAppID},
-	}
-	ciRequired = map[string]cutoverCheck{
-		mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-		checknames.DispatchVerificationCheck: {app: dispatchAppID},
+	profileCheckApps = map[string]int64{
+		mergebot.CICheck:         githubActionsAppID,
+		checknames.MergeBotCheck: legionAppID,
 	}
 	requiredSetProfiles = map[string]requiredSetProfile{
-		"cutover":                    {checks: mergeBotRequired, trigger: true},
-		"trigger-removed":            {checks: mergeBotRequired},
-		"cutover-rollback":           {checks: ciRequired, trigger: true},
-		"cutover-rollback-unwritten": {checks: ciRequired, trigger: true, unwritten: true},
+		"cutover":                    {from: mergebot.CICheck, to: checknames.MergeBotCheck, trigger: true},
+		"trigger-removed":            {from: mergebot.CICheck, to: checknames.MergeBotCheck},
+		"cutover-rollback":           {from: checknames.MergeBotCheck, to: mergebot.CICheck, trigger: true},
+		"cutover-rollback-unwritten": {from: mergebot.CICheck, to: mergebot.CICheck, trigger: true, unwritten: true},
 	}
 )
+
+func wants(check string, dispatchApp int64) map[string]cutoverCheck {
+	return map[string]cutoverCheck{
+		check:                                {app: profileCheckApps[check], required: true},
+		checknames.DispatchVerificationCheck: {app: dispatchApp},
+	}
+}
 
 func requiredSetProfileNames() string {
 	return strings.Join(slices.Sorted(maps.Keys(requiredSetProfiles)), ", ")
@@ -115,20 +118,82 @@ func (p ruleParameters) MarshalJSON() ([]byte, error) {
 }
 
 func (p ruleParameters) values() map[string]any {
-	b, err := json.Marshal(p)
+	return jsonValues(p)
+}
+
+type branchParameters struct {
+	branchParameterFields
+	read     json.RawMessage
+	unedited branchParameterFields
+}
+
+func (p *branchParameters) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &p.branchParameterFields); err != nil {
+		return err
+	}
+	p.read = slices.Clone(b)
+	return json.Unmarshal(b, &p.unedited)
+}
+
+// MarshalJSON writes the parameters GitHub sent, with each typed field that was edited since the
+// read written over its value, so a record keeps the parameters no field names.
+func (p branchParameters) MarshalJSON() ([]byte, error) {
+	if p.read == nil {
+		return json.Marshal(p.branchParameterFields)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(p.read, &fields); err != nil || fields == nil {
+		return json.Marshal(p.branchParameterFields)
+	}
+	now, was := reflect.ValueOf(p.branchParameterFields), reflect.ValueOf(p.unedited)
+	for i := range now.NumField() {
+		if reflect.DeepEqual(now.Field(i).Interface(), was.Field(i).Interface()) {
+			continue
+		}
+		name, options, _ := strings.Cut(now.Type().Field(i).Tag.Get("json"), ",")
+		if now.Field(i).IsZero() && options == "omitempty" {
+			delete(fields, name)
+			continue
+		}
+		value, err := json.Marshal(now.Field(i).Interface())
+		if err != nil {
+			return nil, err
+		}
+		fields[name] = value
+	}
+	return json.Marshal(fields)
+}
+
+func jsonValues(v any) map[string]any {
+	b, err := json.Marshal(v)
 	var values map[string]any
 	if err == nil {
 		err = json.Unmarshal(b, &values)
 	}
-	if err != nil {
-		panic(err)
+	if err != nil || values == nil {
+		return map[string]any{}
 	}
 	maps.DeleteFunc(values, func(_ string, value any) bool { return value == nil })
 	return values
 }
 
+func rawValue(raw json.RawMessage) any {
+	var value any
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	return value
+}
+
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
 	r.Repo, r.Profile = o.repo, o.profile
+	if app := os.Getenv("DISPATCH_APP_ID"); app != "" {
+		id, err := strconv.ParseInt(app, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("DISPATCH_APP_ID %q is not an App id", app)
+		}
+		r.DispatchAppID = &id
+	}
 	before, err := os.ReadFile(o.before)
 	if err != nil {
 		return fmt.Errorf("--before: %w", err)
@@ -246,18 +311,20 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	case r.Ruleset.Enforcement != "active":
 		out.fail("ruleset %d enforcement is %s, not active, so GitHub requires none of its checks", cutoverRulesetID, r.Ruleset.Enforcement)
 	}
-	var rulesetChecks []requiredCheck
-	for _, rule := range r.Ruleset.Rules {
-		if rule.Type == "required_status_checks" {
-			rulesetChecks = append(rulesetChecks, rule.Parameters.RequiredChecks...)
-		}
+	var dispatchApp int64
+	switch {
+	case r.DispatchAppID != nil:
+		dispatchApp = *r.DispatchAppID
+	case requiresVerificationAnywhere(r):
+		out.unread("a read requires %s, and the record names no DISPATCH_APP_ID, so the App it must come from is unread", checknames.DispatchVerificationCheck)
 	}
-	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, profile.checks)
-	mainRequiresVerification := checkMainRules(&out, r.MainRules, profile.checks)
+	after := wants(profile.to, dispatchApp)
+	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", requiredChecksOf(r.Ruleset), after, dispatchApp)
+	mainRequiresVerification := checkMainRules(&out, r.MainRules, r.Ruleset, after, dispatchApp)
 	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
-	checkBefore(&out, r, profile)
+	checkBefore(&out, r, profile, dispatchApp)
 	out.summary = append(out.summary, "profile: "+r.Profile, "required checks: "+strings.Join(contexts, ", "))
 	blob := gitBlobSHA(r.CIWorkflow.Text)
 	switch {
@@ -290,7 +357,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile) {
+func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile, dispatchApp int64) {
 	if len(r.Before) == 0 || string(r.Before) == "null" {
 		out.unread("the record holds no --before record of ruleset %d", cutoverRulesetID)
 		return
@@ -308,6 +375,26 @@ func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile) 
 		out.unread("the --before record of ruleset %d enumerated no rules", cutoverRulesetID)
 		return
 	}
+	change := intendedChange(profile)
+	for _, field := range []struct {
+		name     string
+		now, was any
+	}{
+		{"name", r.Ruleset.Name, before.Name},
+		{"target", r.Ruleset.Target, before.Target},
+		{"enforcement", r.Ruleset.Enforcement, before.Enforcement},
+		{"conditions", rawValue(r.Ruleset.Conditions), rawValue(before.Conditions)},
+	} {
+		if !reflect.DeepEqual(field.now, field.was) {
+			out.fail("ruleset %d has %s %s, and the --before record has %s; the profile %s changes %s", cutoverRulesetID, field.name, jsonValue(field.now), jsonValue(field.was), r.Profile, change)
+		}
+	}
+	switch {
+	case before.BypassActors == nil:
+		out.unread("the --before record holds no bypass_actors, so it cannot show the bypass list that the write kept")
+	case r.Ruleset.BypassActors != nil && !reflect.DeepEqual(bypassList(r.Ruleset.BypassActors), bypassList(before.BypassActors)):
+		out.fail("ruleset %d's bypass_actors are %s, and the --before record's are %s; the profile %s changes %s", cutoverRulesetID, bypassList(r.Ruleset.BypassActors), bypassList(before.BypassActors), r.Profile, change)
+	}
 	now, was := rulesByType(r.Ruleset), rulesByType(before)
 	for _, kind := range unionKeys(now, was) {
 		if len(now[kind]) != len(was[kind]) {
@@ -316,15 +403,29 @@ func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile) 
 		}
 		for i := range now[kind] {
 			current, recorded := now[kind][i].Parameters.values(), was[kind][i].Parameters.values()
-			if kind == "required_status_checks" && !profile.unwritten {
+			if kind == "required_status_checks" {
 				delete(current, "required_status_checks")
 				delete(recorded, "required_status_checks")
 			}
 			for _, key := range unionKeys(current, recorded) {
 				if !reflect.DeepEqual(current[key], recorded[key]) {
-					out.fail("ruleset %d's %s rule has %s %s, and the --before record has %s; the profile %s changes %s", cutoverRulesetID, kind, key, jsonValue(current[key]), jsonValue(recorded[key]), r.Profile, intendedChange(profile))
+					out.fail("ruleset %d's %s rule has %s %s, and the --before record has %s; the profile %s changes %s", cutoverRulesetID, kind, key, jsonValue(current[key]), jsonValue(recorded[key]), r.Profile, change)
 				}
 			}
+		}
+	}
+	recordedChecks := requiredChecksOf(before)
+	if len(recordedChecks) == 0 {
+		out.fail("the --before record requires no checks, so it is not ruleset %d before the write; the profile %s starts from %s", cutoverRulesetID, r.Profile, checkList(wantList(profile.from)))
+	} else {
+		checkCutoverSet(out, "the --before record", recordedChecks, wants(profile.from, dispatchApp), dispatchApp)
+		expected := slices.Clone(recordedChecks)
+		if !profile.unwritten {
+			expected = slices.DeleteFunc(expected, func(check requiredCheck) bool { return check.Context == profile.from })
+			expected = append(expected, wantList(profile.to)...)
+		}
+		if got := requiredChecksOf(r.Ruleset); checkList(got) != checkList(expected) {
+			out.fail("ruleset %d requires %s; from the --before record's %s, the profile %s allows exactly %s", cutoverRulesetID, checkList(got), checkList(recordedChecks), r.Profile, checkList(expected))
 		}
 	}
 	if !profile.unwritten {
@@ -344,6 +445,64 @@ func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile) 
 	}
 }
 
+func requiredChecksOf(rules ruleset) []requiredCheck {
+	var checks []requiredCheck
+	for _, rule := range rules.Rules {
+		if rule.Type == "required_status_checks" {
+			checks = append(checks, rule.Parameters.RequiredChecks...)
+		}
+	}
+	return checks
+}
+
+func requiresVerificationAnywhere(r *requiredSetRecord) bool {
+	checks := requiredChecksOf(r.Ruleset)
+	var before ruleset
+	if json.Unmarshal(r.Before, &before) == nil {
+		checks = append(checks, requiredChecksOf(before)...)
+	}
+	if r.MainRules != nil {
+		for _, rule := range *r.MainRules {
+			checks = append(checks, rule.Parameters.RequiredChecks...)
+		}
+	}
+	return slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == checknames.DispatchVerificationCheck })
+}
+
+func wantList(check string) []requiredCheck {
+	app := profileCheckApps[check]
+	return []requiredCheck{{Context: check, IntegrationID: &app}}
+}
+
+func checkList(checks []requiredCheck) string {
+	names := make([]string, 0, len(checks))
+	for _, check := range checks {
+		app := "any App"
+		if check.IntegrationID != nil {
+			app = "App " + strconv.FormatInt(*check.IntegrationID, 10)
+		}
+		names = append(names, check.Context+" from "+app)
+	}
+	slices.Sort(names)
+	if len(names) == 0 {
+		return "no check"
+	}
+	return strings.Join(names, ", ")
+}
+
+func bypassList(actors []bypassActor) string {
+	entries := make([]string, 0, len(actors))
+	for _, actor := range actors {
+		id := "no id"
+		if actor.ActorID != nil {
+			id = strconv.FormatInt(*actor.ActorID, 10)
+		}
+		entries = append(entries, fmt.Sprintf("%s %s in mode %s", actor.ActorType, id, actor.BypassMode))
+	}
+	slices.Sort(entries)
+	return "[" + strings.Join(entries, "; ") + "]"
+}
+
 func rulesByType(rules ruleset) map[string][]rulesetEntry {
 	byType := map[string][]rulesetEntry{}
 	for _, rule := range rules.Rules {
@@ -352,7 +511,7 @@ func rulesByType(rules ruleset) map[string][]rulesetEntry {
 	return byType
 }
 
-func unionKeys[V any](a, b map[string]V) []string {
+func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
 	keys := slices.Collect(maps.Keys(a))
 	for key := range b {
 		if _, found := a[key]; !found {
@@ -367,7 +526,7 @@ func intendedChange(profile requiredSetProfile) string {
 	if profile.unwritten {
 		return "nothing"
 	}
-	return "only the required checks"
+	return "only its required check " + profile.from + " to " + profile.to
 }
 
 func jsonValue(value any) string {
@@ -447,26 +606,45 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 	}
 }
 
-func checkMainRules(out *result, rules *[]branchRule, want map[string]cutoverCheck) bool {
+func checkMainRules(out *result, rules *[]branchRule, recorded ruleset, want map[string]cutoverCheck, dispatchApp int64) bool {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
 		return false
 	}
 	var checks []requiredCheck
+	fromRuleset := map[string][]branchRule{}
 	for _, rule := range *rules {
 		switch rule.Type {
-		case "required_status_checks":
-			if rule.RulesetID != cutoverRulesetID {
-				out.fail("main has required checks from ruleset %d, not only from ruleset %d", rule.RulesetID, cutoverRulesetID)
-			}
-			checks = append(checks, rule.Parameters.RequiredChecks...)
 		case "merge_queue":
 			out.fail("main has a merge_queue rule from ruleset %d, so GitHub's merge queue, not the merge bot, merges into main", rule.RulesetID)
 		case "workflows":
 			out.fail("main has a workflows rule from ruleset %d, which requires workflow runs outside the cutover's required checks", rule.RulesetID)
 		}
+		if rule.RulesetID != cutoverRulesetID {
+			out.fail("main has a %s rule from ruleset %d, not only rules from ruleset %d", rule.Type, rule.RulesetID, cutoverRulesetID)
+			continue
+		}
+		if rule.Type == "required_status_checks" {
+			checks = append(checks, rule.Parameters.RequiredChecks...)
+		}
+		fromRuleset[rule.Type] = append(fromRuleset[rule.Type], rule)
 	}
-	return checkCutoverSet(out, "main", checks, want)
+	inRuleset := rulesByType(recorded)
+	for _, kind := range unionKeys(fromRuleset, inRuleset) {
+		if len(fromRuleset[kind]) != len(inRuleset[kind]) {
+			out.fail("main holds %d %s rules from ruleset %d, and the ruleset has %d, so GitHub does not apply the ruleset to main as recorded", len(fromRuleset[kind]), kind, cutoverRulesetID, len(inRuleset[kind]))
+			continue
+		}
+		for i := range fromRuleset[kind] {
+			onMain, inRecord := jsonValues(fromRuleset[kind][i].Parameters), inRuleset[kind][i].Parameters.values()
+			for _, key := range unionKeys(onMain, inRecord) {
+				if !reflect.DeepEqual(onMain[key], inRecord[key]) {
+					out.fail("main's %s rule from ruleset %d has %s %s, and the ruleset has %s", kind, cutoverRulesetID, key, jsonValue(onMain[key]), jsonValue(inRecord[key]))
+				}
+			}
+		}
+	}
+	return checkCutoverSet(out, "main", checks, want, dispatchApp)
 }
 
 func checkMainProtection(out *result, protection *branchProtection) {
@@ -492,18 +670,16 @@ func checkMainProtection(out *result, protection *branchProtection) {
 	}
 }
 
-func checkCutoverSet(out *result, source string, checks []requiredCheck, wants map[string]cutoverCheck) (requiresVerification bool) {
+func checkCutoverSet(out *result, source string, checks []requiredCheck, wants map[string]cutoverCheck, dispatchApp int64) (requiresVerification bool) {
 	for _, check := range checks {
-		if check.Context == checknames.DispatchVerificationCheck && check.IntegrationID != nil && *check.IntegrationID == dispatchAppID {
+		if check.Context == checknames.DispatchVerificationCheck && check.IntegrationID != nil && dispatchApp != 0 && *check.IntegrationID == dispatchApp {
 			requiresVerification = true
-		}
-		if wants == nil {
-			continue
 		}
 		want, known := wants[check.Context]
 		switch {
 		case !known:
 			out.fail("%s has extra required check %s", source, check.Context)
+		case want.app == 0:
 		case check.IntegrationID == nil:
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
 		case *check.IntegrationID != want.app:

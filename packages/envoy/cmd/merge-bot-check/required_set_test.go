@@ -111,6 +111,15 @@ func rulesetRule(r *requiredSetRecord, kind string) int {
 	panic("the base record has no " + kind + " rule")
 }
 
+func mainRule(r *requiredSetRecord, kind string) int {
+	for i, rule := range *r.MainRules {
+		if rule.Type == kind {
+			return i
+		}
+	}
+	panic("the base record has no " + kind + " rule on main")
+}
+
 func withoutRule(kind string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		i := rulesetRule(r, kind)
@@ -155,7 +164,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"no-review-or-verification", "no-review-or-verification", nil, 1, "requires 0 approving reviews while the Dispatch check is not required"},
 		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
 		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
-			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
+			checks := &(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
 		}, 1, "requires 0 approving reviews while the Dispatch check is not required"},
 		{"verification-not-required-in-ruleset", "stage-d-b", func(r *requiredSetRecord) {
@@ -189,10 +198,10 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check ci"},
 		{"main-other-ruleset", "cutover", func(r *requiredSetRecord) {
 			*r.MainRules = appendJSON(*r.MainRules, `{"type":"required_status_checks","ruleset_id":99,"parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}`)
-		}, 1, "main has required checks from ruleset 99"},
-		{"main-not-12331919", "cutover", func(r *requiredSetRecord) { (*r.MainRules)[0].RulesetID = 99 }, 1, "main has required checks from ruleset 99"},
+		}, 1, "main has a required_status_checks rule from ruleset 99"},
+		{"main-not-12331919", "cutover", func(r *requiredSetRecord) { (*r.MainRules)[0].RulesetID = 99 }, 1, "main has a deletion rule from ruleset 99"},
 		{"main-extra-check", "cutover", func(r *requiredSetRecord) {
-			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
+			checks := &(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = append(*checks, requiredCheck{Context: "unexpected-check", IntegrationID: new(githubActionsAppID)})
 		}, 1, "main has extra required check unexpected-check"},
 		{"main-merge-queue-other-ruleset", "cutover", func(r *requiredSetRecord) {
@@ -297,14 +306,22 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		fault      string
 	}{
 		{"ci is required", workflow, nil, 0, ""},
-		{"Dispatch verification from its own App", workflow, withCheck("Dispatch verification", 5341305), 0, ""},
+		{"Dispatch verification from its own App", workflow, both(withCheck("Dispatch verification", 5341305), withBeforeCheck("Dispatch verification", 5341305)), 0, ""},
 		{"private-names is not in any profile", workflow, withCheck("private-names", 15368), 1, "extra required check private-names"},
 		{"merge-bot beside ci is not cutover-rollback's set", workflow, withCheck("merge-bot", legionAppID), 1, "extra required check merge-bot"},
 		{"unreadable YAML", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
 		{"unreadable jobs", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
-			r.Before = rulesetJSON(r.Ruleset)
+			(*r.MainRules)[mainRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			editBefore(func(before *ruleset) {
+				for i := range before.Rules {
+					if before.Rules[i].Type == "pull_request" {
+						before.Rules[i].Parameters.RequiredApprovingReviewCount = new(0)
+					}
+				}
+			})(r)
 			withCheck("Dispatch verification", 5341305)(r)
+			withBeforeCheck("Dispatch verification", 5341305)(r)
 		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
 		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
 		{"stale check names", workflow, withCheck("ci-ok", 15368), 1, "extra required check ci-ok"},
@@ -314,7 +331,7 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 			withCheck("Dispatch verification", 5341305)(r)
 		}, 1, "lacks required check ci"},
 		{"ci not required on main", workflow, func(r *requiredSetRecord) {
-			(*r.MainRules)[0].Parameters.RequiredChecks = nil
+			(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks = nil
 		}, 1, "main lacks required check ci"},
 		{"no ci job", stagingOn + "jobs:\n  other: {runs-on: ubuntu-24.04}\n", nil, 1, "has no job ci"},
 		{"missing pull request", strings.Replace(workflow, "  pull_request:\n", "", 1), nil, 1, "has no pull_request trigger"},
@@ -665,7 +682,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fixture := readFixture[requiredSetRecord](t, "required-set", "cutover")
+			fixture := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			if tc.edit != nil {
 				tc.edit(&fixture)
 			}

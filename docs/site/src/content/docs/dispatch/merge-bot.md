@@ -957,19 +957,22 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set --profile <profile> --before <record>` checks ruleset 12331919 and the rules
-  GitHub applies to `main` against one profile. `cutover` requires `merge-bot` from App 5341240
-  alone, with `ci.yaml`'s push trigger for `automation/merge-bot/**`. `trigger-removed` requires
-  the same, with no push trigger. `cutover-rollback` requires the pull-request job `ci` from
-  GitHub Actions (App 15368) alone, with the trigger. `cutover-rollback-unwritten` requires the
-  same, and the ruleset must equal the `--before` record, which must have been taken
-  (`--before-taken`) no later than the rollback started (`--rollback-started`). Each profile may
-  also require `Dispatch verification` from App 5341305; any other check fails. `--before` is
-  the ruleset's JSON taken before the write, and each rule and each of its parameters must equal
-  it, except the required checks that the profile judges.
+  GitHub applies to `main` against one profile, which names the write's one change. `cutover`:
+  the write replaced `ci` from GitHub Actions (App 15368) with `merge-bot` from App 5341240, and
+  `ci.yaml`'s push trigger for `automation/merge-bot/**` stays. `trigger-removed`: the same
+  change, with no push trigger. `cutover-rollback`: the write replaced `merge-bot` with `ci`, and
+  the trigger stays. `cutover-rollback-unwritten`: no write; the ruleset must equal the
+  `--before` record, which must have been taken (`--before-taken`) no later than the rollback
+  started (`--rollback-started`). Each profile may also require `Dispatch verification` from the
+  App that `DISPATCH_APP_ID` names, which the record keeps; any other check fails. `--before` is
+  the ruleset's JSON taken before the write. Its required checks must be the profile's starting
+  set, and the ruleset's must be that set with the one change. Its name, target, enforcement,
+  conditions, bypass list, rules and each rule's parameters must equal the ruleset's. Every rule
+  GitHub applies to `main` must come from ruleset 12331919 and equal its rules.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
-  must require the check from App 5341305.
+  must require the check from the App that `DISPATCH_APP_ID` names.
   The `pull_request` rule must require code-owner review in either case.
   `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
   The check also requires that the ruleset's bypass list hold exactly one entry, the repository

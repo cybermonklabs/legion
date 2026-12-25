@@ -1,6 +1,7 @@
 {
   "repo": "cybermonklabs/legion",
   "profile": "cutover-rollback-unwritten",
+  "dispatch_app_id": 5341305,
   "ruleset": {
     "id": 12331919,
     "name": "main",

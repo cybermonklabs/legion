@@ -41,36 +41,44 @@ Both help forms accept `-h` and exit successfully without reading an API.
   only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set --profile <profile> --before <record>` checks ruleset 12331919, the rules GitHub
-  applies to `main` and `.github/workflows/ci.yaml` on `main` against one profile:
-  - `cutover`: `merge-bot` from App 5341240 alone, and the push trigger for
-    `automation/merge-bot/**`. It holds from the cutover's one write until the trigger's removal
-    merges.
-  - `trigger-removed`: the same checks, and no push trigger.
-  - `cutover-rollback`: `ci` from GitHub Actions (App 15368) alone, and the push trigger. A
-    rollback after the cutover's write uses it.
-  - `cutover-rollback-unwritten`: as `cutover-rollback`, for a rollback before the cutover's
-    write. The ruleset equals the `--before` record: its required checks too, and GitHub's
+  applies to `main` and `.github/workflows/ci.yaml` on `main` against one profile. A profile
+  names the one change the write made and `ci.yaml`'s staging push trigger:
+  - `cutover`: the write replaced `ci` from GitHub Actions (App 15368) with `merge-bot` from App
+    5341240, and the push trigger for `automation/merge-bot/**` stays. It holds from the
+    cutover's one write until the trigger's removal merges.
+  - `trigger-removed`: the same change, and no push trigger.
+  - `cutover-rollback`: the write replaced `merge-bot` from App 5341240 with `ci` from App
+    15368, and the push trigger stays. A rollback after the cutover's write uses it, with the
+    record taken before the rollback's write.
+  - `cutover-rollback-unwritten`: no write, for a rollback before the cutover's write: `ci`
+    from App 15368, the push trigger, and a ruleset equal to the `--before` record. GitHub's
     `updated_at` is not later than the record's. `--before-taken` and `--rollback-started` give
     when the record was taken and when the rollback started; a record taken after the rollback
     started fails.
 
-  Every profile may also require `Dispatch verification` from App 5341305. Any other required
-  check fails, `Legion verification` and `private-names` among them, as does a check pinned to
-  the wrong App or no App. Missing enforcement, rules or required checks give UNKNOWN.
+  Every profile may also require `Dispatch verification` from the App that `DISPATCH_APP_ID`
+  names. The record keeps that App (`dispatch_app_id`), and a read that requires the check while
+  `DISPATCH_APP_ID` is unset gives UNKNOWN. Any other required check fails, `Legion
+  verification` and `private-names` among them, as does a check pinned to the wrong App or no
+  App. Missing enforcement, rules or required checks give UNKNOWN.
   `--before` names GitHub's JSON of the ruleset taken before the write
-  (`gh api repos/cybermonklabs/legion/rulesets/12331919`). Each rule and each of its parameters
-  must equal the record's, every parameter of the `pull_request` rule included, those this check
-  names no field for too. Only the list of required checks may differ, and the profile judges it;
-  under `cutover-rollback-unwritten` nothing may differ. An unreadable record, or an unread
-  `updated_at` or time, gives UNKNOWN. A recorded input names its own profile, record and times,
-  so `--from-file` takes none of these flags.
+  (`gh api repos/cybermonklabs/legion/rulesets/12331919`). Its required checks must be the
+  profile's starting set: `ci` from App 15368, or `merge-bot` from App 5341240 under
+  `cutover-rollback`, with `Dispatch verification` allowed. A record with no required checks
+  fails. The ruleset's required checks must be exactly that set with the profile's one change,
+  so a write that also drops or adds `Dispatch verification` fails. The record's name, target,
+  enforcement, conditions and `bypass_actors` must equal the ruleset's, and so must each rule
+  and each of its parameters, every parameter of the `pull_request` rule included, those this
+  check names no field for too. A record with no `bypass_actors` gives UNKNOWN. An unreadable
+  record, or an unread `updated_at` or time, gives UNKNOWN. A recorded input names its own
+  profile, record, times and Dispatch App, so `--from-file` takes none of these flags.
   The ruleset must hold no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its `deletion`, `non_fast_forward` and
   `required_linear_history` rules, and allow squash alone in its `pull_request`
   rule's `allowed_merge_methods`. The ruleset must require one approving review
   with or without `Dispatch verification`, or zero approving reviews with
   `Dispatch verification`. With zero approving reviews, both the ruleset and the
-  rules GitHub applies to `main` must require the check from App 5341305.
+  rules GitHub applies to `main` must require the check from the App `DISPATCH_APP_ID` names.
   The `pull_request` rule must set `require_code_owner_review` to true even
   when it requires zero approving reviews, and `require_last_push_approval` to false. A missing
   `pull_request` rule or an explicit false code-owner review fails. A record that lacks the
@@ -81,11 +89,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `always`. An empty list fails, as do a second entry, any other actor type
   (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
   another), id or mode (`pull_request`, `exempt` or another), and missing or
-  null `bypass_actors` gives UNKNOWN. It holds
-  the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
-  every active ruleset at any level) to the same set, and fails a required
-  check there from any ruleset but 12331919, and a `merge_queue` or
-  `workflows` rule from any ruleset. It reads `main`'s
+  null `bypass_actors` gives UNKNOWN. Every rule GitHub applies to `main`
+  (`GET /repos/{repo}/rules/branches/main`, every active ruleset at any level) must come from
+  ruleset 12331919, and they must be exactly its rules, each with its parameters, so the
+  ruleset applies to `main` as recorded. A rule from any other ruleset fails, as does a
+  `merge_queue` or `workflows` rule. It reads `main`'s
   classic branch protection (`GET /repos/{repo}/branches/main/protection`) and
   fails any required status check there. A 404 `Branch not protected` or a
   protection with `enabled: false` is no protection; any other answer but 200,

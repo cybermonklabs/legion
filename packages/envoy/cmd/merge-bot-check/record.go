@@ -42,11 +42,14 @@ type job struct {
 }
 
 type ruleset struct {
-	ID           int64         `json:"id"`
-	Enforcement  string        `json:"enforcement,omitempty"`
-	UpdatedAt    *time.Time    `json:"updated_at,omitempty"`
-	BypassActors []bypassActor `json:"bypass_actors"`
-	Rules        []rulesetEntry `json:"rules"`
+	ID           int64           `json:"id"`
+	Name         string          `json:"name,omitempty"`
+	Target       string          `json:"target,omitempty"`
+	Enforcement  string          `json:"enforcement,omitempty"`
+	Conditions   json.RawMessage `json:"conditions,omitempty"`
+	UpdatedAt    *time.Time      `json:"updated_at,omitempty"`
+	BypassActors []bypassActor   `json:"bypass_actors"`
+	Rules        []rulesetEntry  `json:"rules"`
 }
 
 type bypassActor struct {
@@ -61,22 +64,25 @@ type requiredCheck struct {
 }
 
 type branchRule struct {
-	Type       string `json:"type"`
-	RulesetID  int64  `json:"ruleset_id"`
-	Parameters struct {
-		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
-		StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
-		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+	Type       string           `json:"type"`
+	RulesetID  int64            `json:"ruleset_id"`
+	Parameters branchParameters `json:"parameters"`
+}
 
-		RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
-		RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
-		RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
-	} `json:"parameters"`
+type branchParameterFields struct {
+	RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
+	StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
+	AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+
+	RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
+	RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
+	RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
 }
 
 type requiredSetRecord struct {
 	Repo            string            `json:"repo"`
 	Profile         string            `json:"profile"`
+	DispatchAppID   *int64            `json:"dispatch_app_id,omitempty"`
 	Ruleset         ruleset           `json:"ruleset"`
 	Before          json.RawMessage   `json:"before"`
 	BeforeTaken     *time.Time        `json:"before_taken,omitempty"`
