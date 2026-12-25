@@ -1,0 +1,583 @@
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { QueryClient } from "@tanstack/react-query";
+import { act, screen } from "@testing-library/react";
+
+import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { issue } from "./__tests__/issue-picks";
+import { keptWrites } from "./__tests__/kept-sends-harness";
+import { TEST_ORIGIN } from "./__tests__/register-dom";
+import { resetRouteAnswers } from "./__tests__/send-answers";
+import { ApiError, api, issuePatchRequest, priorityPatchRequest } from "./api/client";
+import type { Priority } from "./api/types";
+import { renderApp } from "./app-sign-out-fixture";
+import { priorityTextWrite } from "./features/priorities/priority-writes";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+import {
+  FIRST_BACKOFF_MS,
+  KEYED_SEND_ATTEMPT_MS,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+} from "./features/writes/keyed-write";
+import { plainWrite, type Writes, writesOf } from "./features/writes/write-store";
+import "./features/margin/Margin";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const groupId = "11111111-1111-1111-1111-111111111111";
+const aliceLink = { name: /^alice$/u };
+
+interface WireRequest {
+  readonly origin: string;
+  readonly path: string;
+  readonly method: string;
+  readonly login: string | null;
+  readonly body: unknown;
+}
+
+const identityRead = {
+  origin: TEST_ORIGIN,
+  path: "/auth/whoami",
+  method: "GET",
+  login: null,
+  body: null,
+} satisfies WireRequest;
+const initialReads = [identityRead, identityRead];
+const issuePatch = {
+  origin: TEST_ORIGIN,
+  path: "/api/v1/issues/CORE-1",
+  method: "PATCH",
+  login: "alice",
+  body: { status: "done" },
+} satisfies WireRequest;
+const priorityArrayPatch = {
+  origin: TEST_ORIGIN,
+  path: "/api/v1/priorities/p1",
+  method: "PATCH",
+  login: "alice",
+  body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
+} satisfies WireRequest;
+const priorityScalarPatch = {
+  origin: TEST_ORIGIN,
+  path: "/api/v1/priorities/p1",
+  method: "PATCH",
+  login: "alice",
+  body: { expected: { title: "Old" }, title: "Mine, more" },
+} satisfies WireRequest;
+const groupDelete = {
+  origin: TEST_ORIGIN,
+  path: "/api/v1/delivery/session-groups/11111111-1111-1111-1111-111111111111",
+  method: "DELETE",
+  login: "alice",
+  body: null,
+} satisfies WireRequest;
+
+const priorityAnswer: Priority = {
+  id: "p1",
+  title: "Mine, more",
+  description: "",
+  owner: "",
+  rank: "n",
+  state: "live",
+  made_at: "2026-11-10T09:00:00Z",
+  made_by: { kind: "user", id: "alice" },
+};
+const invalidJson = { code: "INVALID_JSON", error: "Only scalar preconditions are supported." };
+
+function noIdentity(): Response {
+  return Response.json({ code: "NO_IDENTITY", error: "No signed-in identity." }, { status: 401 });
+}
+
+function press(run: () => Promise<unknown>): readonly unknown[] {
+  const outcomes: unknown[] = [];
+  act(() => {
+    void run().then(
+      (answer) => outcomes.push(answer),
+      (error: unknown) => outcomes.push(error)
+    );
+  });
+  return outcomes;
+}
+
+function pressIssue(writes: Writes, status: "done" | "in_progress" = "done") {
+  return press(() =>
+    writes.run({
+      detail: null,
+      kind: plainWrite,
+      label: status === "done" ? "Close CORE-1" : "Start CORE-1",
+      presentation: "indicator",
+      request: issuePatchRequest("CORE-1", { status }),
+      target: "issue:CORE-1",
+    })
+  );
+}
+
+function pressPriority(writes: Writes) {
+  return press(() =>
+    writes.run({
+      detail: { id: "p1", attribute: "title", text: "Mine, more", expected: "Old", also: ["Mine"] },
+      kind: priorityTextWrite,
+      label: "Edit priority p1",
+      presentation: "indicator",
+      request: priorityPatchRequest("p1", {
+        expected: { title: ["Old", "Mine"] },
+        title: "Mine, more",
+      }),
+      target: "priority:p1",
+    })
+  );
+}
+
+function pressGroup(writes: Writes) {
+  return press(() =>
+    writes.run({
+      detail: null,
+      inline: true,
+      kind: plainWrite,
+      label: "Delete session group",
+      method: "DELETE",
+      presentation: "indicator",
+      write: (bounds) => api.deleteDeliverySessionGroup(groupId, bounds),
+    })
+  );
+}
+
+function rows(writes: Writes) {
+  return writes.rows().map((row) => ({
+    label: row.label,
+    status: row.status,
+    sent: row.sent,
+    ...(row.status === "refused" && row.refusal instanceof ApiError
+      ? { code: row.refusal.code }
+      : {}),
+  }));
+}
+
+function recordParity(name: string, wire: OrdinaryWire, writes: Writes): void {
+  if (process.env.DISPATCH_ORDINARY_PARITY_TRACE !== "1") return;
+  // A managed hold can make its own identity read; count only ordinary writes as attempts.
+  const requests = wire.requests.filter(({ method }) => method !== "GET");
+  console.log(
+    `PARITY ${JSON.stringify({
+      name,
+      requests,
+      attempts: requests.length,
+      rows: rows(writes),
+      aliceVisible: screen.queryByRole("link", aliceLink) !== null,
+    })}`
+  );
+}
+
+function noticeTab(id: string) {
+  const channel = new BroadcastChannel("dispatch-sign-in");
+  let sequence = 0;
+  let answer: string | undefined;
+  channel.addEventListener("message", (event: MessageEvent<{ answer?: string } | null>) => {
+    const heard = event.data?.answer;
+    if (heard !== undefined) answer = heard;
+  });
+  const tell = async (notice: object) => {
+    const barrier = `${id}-${++sequence}`;
+    channel.postMessage({ ...notice, tab: id });
+    // The app answers on this same channel only after handling the preceding notice.
+    channel.postMessage({ ask: barrier, unsentOf: "alice" });
+    await onRealTurns(() => answer === barrier, `the app to acknowledge ${JSON.stringify(notice)}`);
+  };
+  return { tell, close: () => channel.close() };
+}
+
+type WriteReply = (signal: AbortSignal | null | undefined) => Response | Promise<Response>;
+
+interface OrdinaryWire {
+  readonly requests: readonly WireRequest[];
+  readonly signedOut: () => void;
+  readonly parkRead: (answer: Promise<Response>) => void;
+  readonly answerWrites: (...answers: WriteReply[]) => void;
+  readonly restore: () => void;
+}
+
+function observeWire(): OrdinaryWire {
+  const fetchThrough = globalThis.fetch;
+  const requests: WireRequest[] = [];
+  let signedIn = true;
+  let nextRead: Promise<Response> | undefined;
+  let nextWrite = 0;
+  let writeAnswers: readonly WriteReply[] = [];
+  const intercept = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : undefined;
+    const url = new URL(request?.url ?? String(input), document.baseURI);
+    const method = init?.method ?? request?.method ?? "GET";
+    const isIdentity = method === "GET" && url.pathname === "/auth/whoami";
+    if (!isIdentity && (method === "GET" || method === "HEAD")) return fetchThrough(input, init);
+    const body = init?.body ?? (request?.body == null ? undefined : await request.clone().text());
+    requests.push({
+      origin: url.origin,
+      path: url.pathname + url.search,
+      method,
+      login: new Headers(init?.headers ?? request?.headers).get("Dispatch-Login"),
+      body: body === undefined || body === null ? null : JSON.parse(String(body)),
+    });
+    if (isIdentity) {
+      const parked = nextRead;
+      nextRead = undefined;
+      return (
+        parked ??
+        (signedIn ? Response.json({ event_head: "0", kind: "user", login: "alice" }) : noIdentity())
+      );
+    }
+    const respond = writeAnswers[nextWrite++];
+    return (
+      respond?.(init?.signal ?? request?.signal) ??
+      Response.json(
+        { code: "UNEXPECTED_WRITE", error: `No response for ${method} ${url.pathname}` },
+        { status: 418 }
+      )
+    );
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(intercept, { preconnect: fetchThrough.preconnect })
+  );
+  return {
+    requests,
+    signedOut: () => {
+      signedIn = false;
+    },
+    parkRead: (answer: Promise<Response>) => {
+      expect(nextRead).toBeUndefined();
+      nextRead = answer;
+    },
+    answerWrites: (...answers) => {
+      writeAnswers = answers;
+    },
+    restore: () => fetch.mockRestore(),
+  };
+}
+
+async function asAlice(
+  scenario: (fixture: { client: QueryClient; wire: OrdinaryWire; writes: Writes }) => Promise<void>
+) {
+  jest.useFakeTimers();
+  const wire = observeWire();
+  const app = renderApp({ whoAmI: api.whoAmI.bind(api) });
+  resetRouteAnswers();
+  const writes = writesOf(app.queryClient);
+  try {
+    await screen.findByRole("link", aliceLink);
+    expect(wire.requests).toEqual(initialReads);
+    expect(rows(writes)).toEqual([]);
+    expect(keptWrites()).toEqual([]);
+    await scenario({ client: app.queryClient, wire, writes });
+  } finally {
+    app.teardown();
+    writes.clear();
+    app.queryClient.clear();
+    wire.restore();
+    realClock();
+  }
+}
+
+const completionCases = [
+  { start: "seen", first: "completion" },
+  { start: "missed", first: "completion" },
+  { start: "seen", first: "identity read" },
+  { start: "missed", first: "identity read" },
+] as const;
+
+test.each([...completionCases])("sign-out start $start: $first comes first", ({ start, first }) =>
+  asAlice(async ({ client, wire, writes }) => {
+    const tab = noticeTab("ordinary-completion");
+    const read = Promise.withResolvers<Response>();
+    const issueReply = Promise.withResolvers<Response>();
+    const priorityReply = Promise.withResolvers<Response>();
+    const groupReply = Promise.withResolvers<Response>();
+    wire.answerWrites(
+      () => issueReply.promise,
+      () => priorityReply.promise,
+      () => groupReply.promise
+    );
+    const writesOnWire = [...initialReads, issuePatch, priorityArrayPatch, groupDelete];
+    const inFlight = [
+      { label: "Close CORE-1", status: "sending", sent: true },
+      { label: "Edit priority p1", status: "sending", sent: true },
+      { label: "Delete session group", status: "sending", sent: true },
+    ];
+    try {
+      const outcomes = [pressIssue(writes), pressPriority(writes), pressGroup(writes)];
+      expect(wire.requests).toEqual(writesOnWire);
+      expect(rows(writes)).toEqual(inFlight);
+      if (start === "seen") await tab.tell({ signingOut: "alice" });
+      expect(writes.heldSignOut("alice") !== undefined).toBe(start === "seen");
+
+      wire.signedOut();
+      wire.parkRead(read.promise);
+      if (first === "completion") {
+        await tab.tell({ signedOut: "alice" });
+        expect(rows(writes)).toEqual([]);
+      } else {
+        act(() => {
+          void client.invalidateQueries({ queryKey: ["whoami"] });
+        });
+        expect(rows(writes)).toEqual(inFlight);
+      }
+      expect(wire.requests).toEqual([...writesOnWire, identityRead]);
+      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      await act(async () => read.resolve(noIdentity()));
+      await tick(0);
+      expect(screen.queryByRole("link", aliceLink)).toBeNull();
+
+      if (first === "identity read") {
+        expect(rows(writes)).toEqual(start === "seen" ? [] : inFlight);
+        await tab.tell({ signedOut: "alice" });
+      }
+      expect(rows(writes)).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(outcomes).toEqual(Array.from({ length: 3 }, () => [expect.any(SendStoppedError)]));
+
+      await act(async () => {
+        issueReply.resolve(Response.json({ ...issue, status: "done" }));
+        priorityReply.resolve(Response.json(invalidJson, { status: 400 }));
+        groupReply.resolve(new Response(null, { status: 204 }));
+      });
+      await tick(1_000);
+      expect(wire.requests).toEqual([
+        ...writesOnWire,
+        identityRead,
+        ...(first === "identity read" ? [identityRead] : []),
+      ]);
+      expect(rows(writes)).toEqual([]);
+      expect(screen.queryByRole("link", aliceLink)).toBeNull();
+      recordParity(`${start}:${first}`, wire, writes);
+    } finally {
+      read.resolve(noIdentity());
+      issueReply.resolve(new Response(null, { status: 204 }));
+      priorityReply.resolve(new Response(null, { status: 204 }));
+      groupReply.resolve(new Response(null, { status: 204 }));
+      try {
+        await tab.tell({ gone: true });
+      } finally {
+        tab.close();
+      }
+    }
+  })
+);
+
+test("older gone-holder 401 under a newer hold hides Alice and prevents a new ordinary issue PATCH", () =>
+  asAlice(async ({ wire, writes }) => {
+    const first = noticeTab("ordinary-older-holder");
+    const second = noticeTab("ordinary-newer-holder");
+    const read = Promise.withResolvers<Response>();
+    wire.answerWrites(() => Promise.reject(new TypeError("The network lost the reply")));
+    try {
+      const old = pressIssue(writes);
+      await tick(0);
+      expect(wire.requests).toEqual([...initialReads, issuePatch]);
+      expect(writes.rows()).toMatchObject([{ sent: true, retried: true }]);
+      await first.tell({ signingOut: "alice" });
+      const oldHold = writes.heldSignOut("alice");
+      expect(oldHold).toBeDefined();
+      expect(rows(writes)).toEqual([{ label: "Close CORE-1", status: "queued", sent: true }]);
+
+      wire.parkRead(read.promise);
+      await first.tell({ gone: true });
+      expect(wire.requests).toEqual([...initialReads, issuePatch, identityRead]);
+      await second.tell({ signingOut: "alice" });
+      const newHold = writes.heldSignOut("alice");
+      expect(newHold).toBeDefined();
+      expect(newHold).not.toBe(oldHold);
+      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+
+      wire.signedOut();
+      await act(async () => read.resolve(noIdentity()));
+      await tick(0);
+      expect(rows(writes)).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(old).toEqual([expect.any(SendStoppedError)]);
+
+      const aliceStillVisible = screen.queryByRole("link", aliceLink) !== null;
+      // A programmatic press tests the send guard even after the authenticated controls unmount.
+      const fresh = pressIssue(writes, "in_progress");
+      await tick(1_000);
+      expect({ aliceStillVisible, requests: wire.requests }).toEqual({
+        aliceStillVisible: false,
+        requests: [...initialReads, issuePatch, identityRead, identityRead],
+      });
+      expect(rows(writes)).toEqual([{ label: "Start CORE-1", status: "queued", sent: false }]);
+      expect(fresh).toEqual([]);
+      expect(screen.queryByRole("link", aliceLink)).toBeNull();
+      recordParity("older-401", wire, writes);
+    } finally {
+      read.resolve(noIdentity());
+      try {
+        await first.tell({ gone: true });
+        await second.tell({ gone: true });
+      } finally {
+        first.close();
+        second.close();
+      }
+    }
+  }));
+
+test("Stop leaves late issue PATCH and session-group DELETE replies in force", () =>
+  asAlice(async ({ wire, writes }) => {
+    const lost = Promise.withResolvers<Response>();
+    const issueReply = Promise.withResolvers<Response>();
+    const groupReply = Promise.withResolvers<Response>();
+    const retrySignals: (AbortSignal | null | undefined)[] = [];
+    const retried =
+      (reply: Promise<Response>): WriteReply =>
+      (signal) => {
+        retrySignals.push(signal);
+        return reply;
+      };
+    wire.answerWrites(
+      () => lost.promise,
+      () => lost.promise,
+      retried(issueReply.promise),
+      retried(groupReply.promise)
+    );
+    const issueAnswer = { ...issue, status: "done" };
+    try {
+      const issueOutcome = pressIssue(writes);
+      const groupOutcome = pressGroup(writes);
+      expect(wire.requests).toEqual([...initialReads, issuePatch, groupDelete]);
+
+      const lostAt = KEYED_SEND_ATTEMPT_MS - FIRST_BACKOFF_MS / 2;
+      await tick(lostAt);
+      await act(async () => lost.reject(new TypeError("The network lost both replies")));
+      await tick(FIRST_BACKOFF_MS);
+      const requests = [...initialReads, issuePatch, groupDelete, issuePatch, groupDelete];
+      expect(wire.requests).toEqual(requests);
+
+      await tick(SEND_DEADLINE_MS - lostAt - FIRST_BACKOFF_MS);
+      const late = writes.rows();
+      expect(late).toMatchObject([
+        { label: "Close CORE-1", status: "late", sent: true, stopping: false },
+        { label: "Delete session group", status: "late", sent: true, stopping: false },
+      ]);
+      act(() => {
+        for (const row of late) expect(writes.stop(row.id)).toBe(true);
+      });
+      expect(retrySignals.map((signal) => signal?.aborted)).toEqual([false, false]);
+      expect(issueOutcome).toEqual([]);
+      expect(groupOutcome).toEqual([]);
+
+      await act(async () => {
+        issueReply.resolve(Response.json(issueAnswer));
+        groupReply.resolve(new Response(null, { status: 204 }));
+      });
+      await onRealTurns(
+        () => issueOutcome.length > 0 && groupOutcome.length > 0,
+        "the two writes with late success to settle"
+      );
+      await tick(1_000);
+      expect(wire.requests).toEqual(requests);
+      expect(issueOutcome).toEqual([issueAnswer]);
+      expect(groupOutcome).toEqual([undefined]);
+      expect(rows(writes)).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      recordParity("ordinary-stop", wire, writes);
+    } finally {
+      await act(async () => {
+        lost.resolve(new Response(null, { status: 204 }));
+        issueReply.resolve(new Response(null, { status: 204 }));
+        groupReply.resolve(new Response(null, { status: 204 }));
+      });
+    }
+  }));
+
+const priorityCases = [
+  { name: "no-Stop control: a late INVALID_JSON sends the scalar fallback", stop: false },
+  { name: "Stop exception: a late INVALID_JSON does not send the scalar fallback", stop: true },
+] as const;
+
+test.each([...priorityCases])("$name", ({ stop }) =>
+  asAlice(async ({ wire, writes }) => {
+    const tab = noticeTab("ordinary-priority-holder");
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        stream = controller;
+      },
+    });
+    const bytes = new TextEncoder();
+    let firstSignal: AbortSignal | null | undefined;
+    wire.answerWrites(
+      (signal) => {
+        firstSignal = signal;
+        return new Response(body, { status: 400, headers: { "Content-Type": "application/json" } });
+      },
+      () => Response.json(priorityAnswer)
+    );
+    try {
+      const outcome = pressPriority(writes);
+      expect(wire.requests).toEqual([...initialReads, priorityArrayPatch]);
+      // Body progress keeps the transport deadline live while the write's Stop control becomes available.
+      for (let elapsed = 0; elapsed < SEND_DEADLINE_MS; ) {
+        const step = Math.min(10_000, SEND_DEADLINE_MS - elapsed);
+        await tick(step, step);
+        elapsed += step;
+        expect(firstSignal?.aborted).toBe(false);
+        await act(async () => {
+          if (stream === undefined) throw new Error("Expected an open priority response body.");
+          stream.enqueue(bytes.encode(" "));
+        });
+      }
+      const late = writes.rows()[0];
+      expect(late).toMatchObject({ status: "late", sent: true, stopping: false });
+      if (late === undefined) throw new Error("The sent priority row never became late.");
+      await tab.tell({ signingOut: "alice" });
+      expect(writes.heldSignOut("alice")).toBeDefined();
+      if (stop) act(() => expect(writes.stop(late.id)).toBe(true));
+      await tab.tell({ stillSignedIn: "alice" });
+      expect(writes.heldSignOut("alice")).toBeUndefined();
+      expect(firstSignal?.aborted).toBe(false);
+      expect(wire.requests.filter(({ method }) => method !== "GET")).toEqual([priorityArrayPatch]);
+      expect(outcome).toEqual([]);
+
+      await act(async () => {
+        if (stream === undefined) throw new Error("Expected an open priority response body.");
+        stream.enqueue(bytes.encode(JSON.stringify(invalidJson)));
+        stream.close();
+        stream = undefined;
+      });
+      await onRealTurns(() => outcome.length > 0, "the priority PATCH to settle");
+      await tick(1_000);
+      const baseline = process.env.DISPATCH_ORDINARY_PARITY_BASELINE === "1";
+      if (stop && !baseline) {
+        expect(wire.requests.filter(({ method }) => method !== "GET")).toEqual([
+          priorityArrayPatch,
+        ]);
+        expect(outcome).toEqual([expect.any(ApiError)]);
+        expect(outcome[0]).toMatchObject({ status: 400, code: "INVALID_JSON" });
+        expect(rows(writes)).toEqual([
+          { label: "Edit priority p1", status: "refused", sent: true, code: "INVALID_JSON" },
+        ]);
+        expect(writes.requestOf(late.id)?.body).toEqual({
+          expected: { title: ["Old", "Mine"] },
+          title: "Mine, more",
+        });
+      } else {
+        expect(wire.requests.filter(({ method }) => method !== "GET")).toEqual([
+          priorityArrayPatch,
+          priorityScalarPatch,
+        ]);
+        expect(outcome).toEqual([priorityAnswer]);
+        expect(rows(writes)).toEqual([]);
+        expect(keptWrites()).toEqual([]);
+      }
+      expect(screen.getByRole("link", aliceLink)).toBeInTheDocument();
+      recordParity(stop ? "priority-stop" : "priority-fallback", wire, writes);
+    } finally {
+      await act(async () => {
+        stream?.close();
+      });
+      try {
+        await tab.tell({ gone: true });
+      } finally {
+        tab.close();
+      }
+    }
+  })
+);
