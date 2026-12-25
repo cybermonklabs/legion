@@ -136,6 +136,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(stepRunWaitsContract) {
 			owed.Wait = nil
 		}
+		if strip < entryNumber(owedWorkIdContract) {
+			owed.WorkID = ""
+		}
 		return owed, took
 	case AnswerState:
 		state, isState := body.(State)

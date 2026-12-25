@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,16 +42,25 @@ func (c liveClaim) owed(t *testing.T) OwedResponse {
 
 func (c liveClaim) owes(t *testing.T, want string) {
 	t.Helper()
-	if got := c.owed(t); !got.Owes || got.Work != want {
-		t.Fatalf("%s owes %+v, want it to owe %q", c.token, got, want)
+	if got := c.owed(t); !got.Owes || got.Work != want || got.WorkID == "" {
+		t.Fatalf("%s owes %+v, want it to owe %q under a workId", c.token, got, want)
 	}
 }
 
 func (c liveClaim) owesNothing(t *testing.T) {
 	t.Helper()
-	if got := c.owed(t); got.Owes || got.Work != "" {
-		t.Fatalf("%s owes %+v, want nothing and no work named", c.token, got)
+	if got := c.owed(t); got.Owes || got.Work != "" || got.WorkID != "" {
+		t.Fatalf("%s owes %+v, want nothing, no work named and no workId", c.token, got)
 	}
+}
+
+func withoutWorkID(t *testing.T, got OwedResponse) OwedResponse {
+	t.Helper()
+	if got.Owes != (got.WorkID != "") {
+		t.Fatalf("the answer %+v owes %t and carries the workId %q, want a workId exactly when work is owed", got, got.Owes, got.WorkID)
+	}
+	got.WorkID = ""
+	return got
 }
 
 func (c liveClaim) claimNow(t *testing.T) supervise.Claim {
@@ -577,8 +587,8 @@ func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 
 			got := worker.owed(t)
 
-			if got.Owes != tc.owes || (got.Work != "") != tc.owes || got.Architect != architect.token {
-				t.Fatalf("the %s at the checker's running step is told %+v; want owes %t, work named exactly when owed, and the architect %s",
+			if got.Owes != tc.owes || (got.Work != "") != tc.owes || (got.WorkID != "") != tc.owes || got.Architect != architect.token {
+				t.Fatalf("the %s at the checker's running step is told %+v; want owes %t, work and workId named exactly when owed, and the architect %s",
 					tc.role, got, tc.owes, architect.token)
 			}
 		})
@@ -673,7 +683,7 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 		serving := supervise.Claim{Role: claim.RoleTester, Pending: relaunch, ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: opened}}
 		done := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Done})
 		done.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, Role: claim.RoleTester, Looks: 2, LookOpen: true}
-		if got, want := owedBy(serving, done, ""), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
+		if got, want := withoutWorkID(t, owedBy(serving, done, "")), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
 			t.Errorf("a tester serving a look and holding %s (confirmed %v) owes %+v, want %+v", relaunch.ID, !confirmed.IsZero(), got, want)
 		}
 		working := supervise.Claim{Role: claim.RoleTester, Pending: relaunch}
@@ -707,11 +717,16 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		position.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}
 		return position
 	}
-	if got, kind := owedOf(tester, check(&closed), ""); got != (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}) || kind != owedPhase {
+	phaseOwed, kind := owedOf(tester, check(&closed), "")
+	if got := withoutWorkID(t, phaseOwed); got != (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}) || kind != owedPhase {
 		t.Errorf("a tester whose served look's check closed, holding a confirmed testing task in testing, owes %+v of kind %d, want the testing phase, of kind %d", got, kind, owedPhase)
 	}
-	if got, kind := owedOf(tester, check(nil), ""); got != (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}) || kind != owedLook {
+	lookOwed, kind := owedOf(tester, check(nil), "")
+	if got := withoutWorkID(t, lookOwed); got != (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}) || kind != owedLook {
 		t.Errorf("a tester whose served look the check still holds open owes %+v of kind %d, want the production check, of kind %d", got, kind, owedLook)
+	}
+	if phaseOwed.WorkID == lookOwed.WorkID {
+		t.Errorf("the testing phase and the production check the tester owes share the workId %q, want one of each", phaseOwed.WorkID)
 	}
 }
 
@@ -776,7 +791,8 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	tester := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleTester)
 
 	planning := "the planning phase of LEGION-209"
-	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: childArchitect.token}); got != want {
+	first := planner.owed(t)
+	if got, want := withoutWorkID(t, first), (OwedResponse{Owes: true, Work: planning, Architect: childArchitect.token}); got != want {
 		t.Fatalf("the child's planner is told %+v, want %+v", got, want)
 	}
 	if got, want := tester.owed(t), (OwedResponse{Architect: childArchitect.token}); got != want {
@@ -796,8 +812,12 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	if state := h.stored(childArchitect.token).State; state != supervise.StateRetired {
 		t.Fatalf("the stopped child architect is %s, want retired: the case's own premise", state)
 	}
-	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
+	later := planner.owed(t)
+	if got, want := withoutWorkID(t, later), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
 		t.Fatalf("the child's planner, its architect retired, is told %+v, want %+v", got, want)
+	}
+	if later.WorkID != first.WorkID {
+		t.Fatalf("the child's planner, its architect retired, is told the workId %q, want its planning's first %q: its work did not change", later.WorkID, first.WorkID)
 	}
 	if got := rootArchitect.owed(t); got != (OwedResponse{}) {
 		t.Fatalf("the root's architect is told %+v, want nothing at all", got)
@@ -959,4 +979,200 @@ func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, 
 	registration := h.registered(h.bootToken(token), session)
 	working(t, h, token, issue)
 	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
+}
+
+type owedWire struct {
+	Owes      bool            `json:"owes"`
+	Work      string          `json:"work"`
+	WorkID    json.RawMessage `json:"workId"`
+	Architect claim.Token     `json:"architect"`
+	Wait      *WaitView       `json:"wait"`
+}
+
+func (c liveClaim) owedOnTheWire(t *testing.T) owedWire {
+	t.Helper()
+	recorder := askOwed(c.h, OwedRequest{ClaimToken: c.token, SessionID: c.session, Secret: c.secret})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("owed for %s = %d, want 200; body %s", c.token, recorder.Code, recorder.Body)
+	}
+	var answer owedWire
+	decodeInto(t, recorder, &answer)
+	return answer
+}
+
+func (c liveClaim) owedWorkID(t *testing.T, work string) string {
+	t.Helper()
+	got := c.owedOnTheWire(t)
+	if !got.Owes || got.Work != work {
+		t.Fatalf("%s owes %t and names the work %q, want it to owe %q: the case's own premise", c.token, got.Owes, got.Work, work)
+	}
+	if len(got.WorkID) == 0 {
+		t.Fatalf("%s owes %q and its answer carries no workId, want a nonempty workId that names this work", c.token, work)
+	}
+	var id string
+	if err := json.Unmarshal(got.WorkID, &id); err != nil || id == "" {
+		t.Fatalf("%s owes %q and its answer carries the workId %s, want a nonempty string", c.token, work, got.WorkID)
+	}
+	return id
+}
+
+func (c liveClaim) owesNoWorkID(t *testing.T) {
+	t.Helper()
+	got := c.owedOnTheWire(t)
+	if got.Owes || got.Work != "" {
+		t.Fatalf("%s owes %t and names the work %q, want nothing owed: the case's own premise", c.token, got.Owes, got.Work)
+	}
+	if len(got.WorkID) != 0 {
+		t.Fatalf("%s owes nothing and its answer carries the workId %s, want no workId at all", c.token, got.WorkID)
+	}
+}
+
+func TestClaimOwedNamesTheSameWorkByOneWorkIDAndItsReplacementByAnother(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	t.Run("a phase entry", func(t *testing.T) {
+		t.Parallel()
+		h, _, _ := newEntryHarness(t)
+		seedIssueAt(t, h, key, phase.Reviewing)
+		reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+		seedEntry(t, h, key, claim.RoleReviewer, 1)
+		takeTask(t, h, reviewer.token, "outbox:entry-1", "review entry 1", 1, 1)
+		work := "the reviewing phase of " + key
+
+		first := reviewer.owedWorkID(t, work)
+		if again := reviewer.owedWorkID(t, work); again != first {
+			t.Fatalf("a second answer on entry 1 names the workId %q, want the first answer's %q", again, first)
+		}
+		turnOfItsOwn(t, reviewer)
+		if later := reviewer.owedWorkID(t, work); later != first {
+			t.Fatalf("an answer after a turn of the reviewer's own names the workId %q, want entry 1's %q", later, first)
+		}
+		h.supervisor.restart(t, reviewer.token)
+		if restarted := reviewer.owedWorkID(t, work); restarted != first {
+			t.Fatalf("an answer after the reviewer's claim restarted names the workId %q, want entry 1's %q", restarted, first)
+		}
+
+		seedEntryRun(t, h, key, claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "work this phase entry"})
+		if serving := reviewer.claimNow(t).ServingEntry(claim.RoleReviewer); serving != 1 {
+			t.Fatalf("the reviewer serves entry %d, want 1: the case's own premise", serving)
+		}
+		reviewer.owesNoWorkID(t)
+
+		takeTask(t, h, reviewer.token, "outbox:entry-2", "review entry 2", 2, 1)
+		if replacement := reviewer.owedWorkID(t, work); replacement == first {
+			t.Fatalf("entry 2 replaced entry 1 under the same work %q and its answer names entry 1's workId %q, want another", work, first)
+		}
+
+		recorded, err := h.store.Pool().Exec(t.Context(), `update phases set handoff_commit = 'reviewed'
+			where issue = $1 and role = $2`, key, string(claim.RoleReviewer))
+		if err != nil || recorded.RowsAffected() != 1 {
+			t.Fatalf("record the reviewer's completion: %s (%v)", recorded, err)
+		}
+		reviewer.owesNoWorkID(t)
+	})
+
+	t.Run("a production check look", func(t *testing.T) {
+		t.Parallel()
+		h, _, _ := newEntryHarness(t)
+		seedIssueAt(t, h, key, phase.Done)
+		seedCheck(t, h, key, claim.RoleTester, false, false)
+		tester := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
+		work := "the production check of " + key
+
+		first := tester.owedWorkID(t, work)
+		if again := tester.owedWorkID(t, work); again != first {
+			t.Fatalf("a second answer on look 2 names the workId %q, want the first answer's %q", again, first)
+		}
+
+		check := recordedCheck(t, h, key)
+		check.Looks, check.LookID, check.LookIDLook = 3, "SEEDEDLOOKIDOFLOOKTHREEABC", 3
+		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutProductionCheck(ctx, tx, check)
+		}); err != nil {
+			t.Fatalf("open look 3 of the production check of %s: %v", key, err)
+		}
+		tester.owesNoWorkID(t)
+
+		tester.worksLook(t, 3, checkOpenedAt)
+		if replacement := tester.owedWorkID(t, work); replacement == first {
+			t.Fatalf("look 3 replaced look 2 under the same work %q and its answer names look 2's workId %q, want another", work, first)
+		}
+	})
+
+	t.Run("a retro run", func(t *testing.T) {
+		t.Parallel()
+		h, _, _ := newEntryHarness(t)
+		implementer, run := newRetroAfterCloseClaim(t, h)
+		work := "the retro after the close of " + key
+
+		first := implementer.owedWorkID(t, work)
+		if again := implementer.owedWorkID(t, work); again != first {
+			t.Fatalf("a second answer on retro run %d names the workId %q, want the first answer's %q", run, again, first)
+		}
+
+		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(workflow.RetroAfterCloseBound),
+				record.RetroOutcomeStopped, record.RetroEndBound)
+			return err
+		}); err != nil {
+			t.Fatalf("end the retro after the close of %s at its bound: %v", key, err)
+		}
+		implementer.owesNoWorkID(t)
+	})
+}
+
+func TestClaimOwedKeepsARetrosWorkIDAcrossTheCloseAndGivesTheNextRunsRetroAnother(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	agent := claim.Token("legion-legion-legion-208-implementer")
+	opened := time.Date(2026, 11, 25, 8, 1, 0, 0, time.UTC)
+	owedAt := func(p phase.Phase, run uint64, entry int64) OwedResponse {
+		t.Helper()
+		position := positionOf(issueReadAt(key, p, run))
+		position.retro = &record.RunRetro{Issue: key, Generation: run, OpenedAt: &opened, Agent: agent, Entry: entry}
+		got, kind := owedOf(supervise.Claim{Token: agent, Role: claim.RoleImplementer, ServingRetroRun: supervise.RetroRun(run)}, position, "")
+		if kind != owedRetro || !got.Owes || got.WorkID == "" {
+			t.Fatalf("the agent of run %d's open retro in %s owes %+v of kind %d, want the retro, of kind %d, under a workId: the case's own premise",
+				run, p, got, kind, owedRetro)
+		}
+		return got
+	}
+	beside, closed := owedAt(phase.Merging, 1, 3), owedAt(phase.Done, 1, 3)
+	if beside.Work != "the retro beside the merge of "+key || closed.Work != "the retro after the close of "+key {
+		t.Fatalf("run 1's retro is %q before the close and %q after it, want beside the merge, then after the close: the case's own premise",
+			beside.Work, closed.Work)
+	}
+	if closed.WorkID != beside.WorkID {
+		t.Errorf("run 1's retro after the close carries the workId %q, want the one it carried beside the merge, %q", closed.WorkID, beside.WorkID)
+	}
+	next := owedAt(phase.Done, 2, 3)
+	if next.Work != closed.Work {
+		t.Fatalf("run 2's retro is %q, want %q, run 1's label: the case's own premise", next.Work, closed.Work)
+	}
+	if next.WorkID == closed.WorkID {
+		t.Errorf("run 2's retro after the close carries run 1's workId %q under the same work %q, want another", next.WorkID, closed.Work)
+	}
+}
+
+func TestClaimOwedKeepsTheWorkIDOfARetrosTurnKeptAtClose(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const entry = 3
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Retro)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	run := issueGeneration(t, h, key)
+	seedEntry(t, h, key, claim.RoleImplementer, entry)
+	implementer.worksTask(t, supervise.RequestDeliver{
+		ID: "outbox:in-phase-retro", Task: retroTaskOf(key), Phase: phase.Retro, Generation: run, Entry: entry,
+	})
+	before := implementer.owedWorkID(t, "the retro phase of "+key)
+
+	seedIssueAt(t, h, key, phase.Done)
+	if kept := seedRetroAfterClose(t, h, key, implementer.token, entry); kept != run {
+		t.Fatalf("the close kept the retro of run %d, want run %d", kept, run)
+	}
+	if after := implementer.owedWorkID(t, "the retro after the close of "+key); after != before {
+		t.Fatalf("the close kept the same retro turn under a new work ID %q, want %q", after, before)
+	}
 }

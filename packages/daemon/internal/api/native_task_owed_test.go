@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -70,21 +71,24 @@ func TestClaimOwedFollowsNativeTaskLaunch(t *testing.T) {
 	h.harness.serveWith(options)
 	wrong := OwedRequest{ClaimToken: worker.token, SessionID: "a-different-session", Secret: worker.secret}
 	wantRefusal(t, askOwed(h.harness, wrong), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
-	resolver := &server{pool: h.store.Pool(), dispatch: authority}
-	read := func() owedDecision {
+	read := func() OwedResponse {
 		t.Helper()
-		resolved, matched, err := resolver.nativeTaskOwed(ctx, machine.Claim())
-		if err != nil || !matched || !resolved.answer.Owes || resolved.identity == (owedIdentity{}) {
-			t.Fatalf("native owed identity = %+v, matched %t, error %v", resolved, matched, err)
-		}
-		if answer := worker.owed(t); !answer.Owes || answer.Work != resolved.answer.Work {
+		answer := worker.owed(t)
+		if !answer.Owes || answer.Work != "task check of LEGION-208" || answer.WorkID == "" {
 			t.Fatalf("authenticated claim holds native launch %+v but /claims/owed returned %+v", launch, answer)
 		}
-		return resolved
+		return answer
 	}
 	first := read()
-	if repeated := read(); repeated.identity != first.identity {
-		t.Fatalf("same launch changed identity from %+v to %+v", first.identity, repeated.identity)
+	if repeated := read(); repeated.WorkID != first.WorkID {
+		t.Fatalf("the same launch changed workId from %q to %q", first.WorkID, repeated.WorkID)
+	}
+	request := OwedRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}
+	old := h.request(http.MethodPost, "/legion/v1/claims/owed", request, stating(entryNumber(owedWorkIdContract)-1))
+	var oldAnswer owedWire
+	decodeInto(t, old, &oldAnswer)
+	if old.Code != http.StatusOK || !oldAnswer.Owes || oldAnswer.Work != first.Work || len(oldAnswer.WorkID) != 0 {
+		t.Fatalf("an older caller got %d %s; want the same owed work without the workId key", old.Code, old.Body)
 	}
 	wakeAt := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	standing := report.TaskWait{ID: "waiting-for-check", Task: task, Attempt: attempt, Launch: launch.Launch,
@@ -95,14 +99,11 @@ func TestClaimOwedFollowsNativeTaskLaunch(t *testing.T) {
 	if answer := worker.owed(t); answer.Wait == nil || answer.Wait.ID != standing.ID || !answer.Wait.WakeAt.Equal(wakeAt) {
 		t.Fatalf("owed did not name the exact current launch wait: %+v", answer.Wait)
 	}
-	if waiting := read(); waiting.identity != first.identity {
-		t.Fatalf("declaring a wait changed the same launch identity from %+v to %+v", first.identity, waiting.identity)
+	if waiting := read(); waiting.WorkID != first.WorkID {
+		t.Fatalf("declaring a wait changed the same launch workId from %q to %q", first.WorkID, waiting.WorkID)
 	}
 	authority.released = true
-	worker.owesNothing(t)
-	if resolved, matched, err := resolver.nativeTaskOwed(ctx, machine.Claim()); err != nil || !matched || resolved.identity != (owedIdentity{}) {
-		t.Fatalf("ended Dispatch launch still had owed identity %+v, matched %t, error %v", resolved.identity, matched, err)
-	}
+	worker.owesNoWorkID(t)
 
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
 		t.Fatal(err)
@@ -133,10 +134,10 @@ func TestClaimOwedFollowsNativeTaskLaunch(t *testing.T) {
 	}
 	authority.launch, authority.proof, authority.released = launch, replacement.TaskLaunchProof, false
 	second := read()
-	if second.answer.Work != first.answer.Work || second.identity == first.identity || second.identity.launch != 2 {
+	if second.Work != first.Work || second.WorkID == first.WorkID {
 		t.Fatalf("replacement launch of the same work = %+v, first %+v", second, first)
 	}
-	if second.answer.Wait != nil || worker.owed(t).Wait != nil {
+	if second.Wait != nil {
 		t.Fatal("the replacement launch read the previous launch's standing wait")
 	}
 	t.Logf("the same work label kept its identity across reads and changed identity on launch %d", launch.Launch)
@@ -175,10 +176,9 @@ func TestClaimOwedReadsAnImportedLaunchWithoutPendingDelivery(t *testing.T) {
 	options := h.pauseOptions(h.svc)
 	options.Dispatch = authority
 	h.harness.serveWith(options)
-	worker.owes(t, "task converted-test of LEGION-209")
-	resolved, matched, err := (&server{pool: h.store.Pool(), dispatch: authority}).nativeTaskOwed(ctx, current)
-	if err != nil || !matched || !resolved.answer.Owes || resolved.identity.attempt != launch.Attempt || resolved.identity.launch != launch.Launch {
-		t.Fatalf("retained launch identity = %+v, matched %t, error %v", resolved, matched, err)
+	first := worker.owedWorkID(t, "task converted-test of LEGION-209")
+	if repeated := worker.owedWorkID(t, "task converted-test of LEGION-209"); repeated != first {
+		t.Fatalf("the retained launch changed workId from %q to %q", first, repeated)
 	}
 	t.Logf("exact imported attempt %s launch %d owed through durable custody without a native marker", launch.Attempt, launch.Launch)
 }

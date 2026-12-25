@@ -284,6 +284,7 @@ const schemas: Record<string, z.ZodType> = {
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
+  "owed-work-id.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
@@ -1978,6 +1979,27 @@ test("what a claim owes names its work exactly when it owes some", () => {
   ).toBeFalse();
   expect(LegionOwedResponse.safeParse({ owes: false }).success).toBeFalse();
   expect(LegionOwedResponse.safeParse({ work: "" }).success).toBeFalse();
+});
+
+test("what a claim owes may name its work by a workId, and only owed work carries one", () => {
+  const older = { owes: true, work: "the testing phase of LEGION-208" };
+  const olderParsed = LegionOwedResponse.safeParse(older);
+  expect(olderParsed.error?.issues ?? []).toEqual([]);
+  expect(olderParsed.data).toEqual(older);
+  expect(olderParsed.data?.workId).toBeUndefined();
+  expect(LegionOwedResponse.safeParse({ owes: false, work: "" }).success).toBeTrue();
+
+  const identified = { ...older, workId: "work-7c2e" };
+  const parsed = LegionOwedResponse.safeParse(identified);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data).toEqual(identified);
+  expect(parsed.data?.workId).toBe("work-7c2e");
+
+  const unowed = LegionOwedResponse.safeParse({ owes: false, work: "", workId: "work-7c2e" });
+  expect(unowed.success).toBeFalse();
+  expect(unowed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["workId"]);
+  expect(LegionOwedResponse.safeParse({ ...older, workId: "" }).success).toBeFalse();
+  expect(LegionOwedResponse.safeParse({ ...older, workId: 7 }).success).toBeFalse();
 });
 
 // If this test fails because it is brittle, delete it.
