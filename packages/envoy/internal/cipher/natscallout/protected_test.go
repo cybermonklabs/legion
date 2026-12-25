@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func protectedInventory(t testing.TB, projects, machines []string) *natsgrant.ProtectedConsumers {
@@ -67,7 +68,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		require.Equal(t, decision.Grant.Publish, []string(user.Pub.Allow))
 		require.Equal(t, decision.Grant.Subscribe, []string(user.Sub.Allow))
 		require.Equal(t, decision.Grant.SubscribeDeny, []string(user.Sub.Deny))
-		require.Equal(t, decision.Grant.PublishDeny, []string(user.Pub.Deny)[:len(decision.Grant.PublishDeny)])
+		require.True(t, slices.Equal(decision.Grant.PublishDeny, []string(user.Pub.Deny)[:len(decision.Grant.PublishDeny)]))
 		if unchanged {
 			for _, subject := range []string(user.Pub.Deny)[len(decision.Grant.PublishDeny):] {
 				require.False(t, strings.HasPrefix(subject, "$JS."), "a deny of its own call: %s", subject)
@@ -100,12 +101,16 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					owner = natsgrant.ListenerPairOwner(entry.MachineID)
 					denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 				} else {
-					repairs := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs"
+					repairs := []string{
+						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+						"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+						"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
+					}
 					if kind == config.NATSWebhookListener {
 						owner = natsgrant.WebhookListenerOwner(entry.MachineID)
-						kept = append(kept, repairs)
+						kept = append(kept, repairs...)
 					} else {
-						denied = append(denied, repairs)
+						denied = append(denied, repairs...)
 					}
 					kept = append(kept, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 						"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
@@ -177,7 +182,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 			if phase == natsgrant.OperatorPhaseHeld {
 				denied = append(denied, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci", "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts")
+				kept = append(kept, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci")
 				current, err := strconv.Atoi(strings.TrimPrefix(bus.RetentionDurable, "keep-to-max-age-g"))
 				require.NoError(t, err)
 				for generation := 1; generation < current; generation++ {
@@ -253,7 +260,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	var services []config.NATSService
 	tokens := map[string]platformToken{}
 	now := time.Now()
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch, config.NATSDaemon, config.NATSOperator} {
+	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch, config.NATSDaemon, config.NATSTopology, config.NATSOperator} {
 		account := "system:serviceaccount:example-ns:" + string(kind)
 		entry := config.NATSService{Kind: kind, Account: inCluster(account), AllProjects: true}
 		if slices.Contains([]config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener, config.NATSDispatch}, kind) {
@@ -281,6 +288,8 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			inbox = natsgrant.EdgeInboxPrefix("example-machine")
 		} else if kind == "operator" {
 			inbox = natsgrant.OperatorInbox
+		} else if kind == "topology" {
+			inbox = natsgrant.TopologyInbox
 		}
 		start := time.Now()
 		client := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, kind), inbox)
@@ -348,6 +357,9 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 					_, err = js.CreateConsumer(t.Context(), bus.Stream, configOf("ses_protected_fixture"))
 					require.NoError(t, err)
 					require.NoError(t, js.DeleteConsumer(t.Context(), bus.Stream, "ses_protected_fixture"))
+					client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", map[string]int{"batch": 1})
+				} else {
+					acknowledge(t, client, "listener-ci-repairs")
 				}
 			}
 		})
@@ -357,6 +369,20 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events", map[string]int{"batch": 1})
 		client.refused(t, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", nil)
 		acknowledge(t, client, "legion-go-INFRA-wake-project")
+	})
+	t.Run("topology", func(t *testing.T) {
+		client := connect(t, "topology")
+		js, err := jetstream.New(client.Conn)
+		require.NoError(t, err)
+		for _, row := range []struct{ stream, subjects, durable string }{
+			{topology.CICopiesStream, topology.CICopiesSubjects, "dispatch-ci"},
+			{topology.CIReceiptsStream, topology.CIReceiptsSubjects, "dispatch-ci-receipts"},
+		} {
+			_, err := adminJS.CreateStream(t.Context(), jetstream.StreamConfig{Name: row.stream, Subjects: []string{row.subjects}})
+			require.NoError(t, err)
+			_, err = js.CreateConsumer(t.Context(), row.stream, jetstream.ConsumerConfig{Durable: row.durable, FilterSubject: row.subjects, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+		}
 	})
 	for index, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
 		t.Run("operator/"+string(phase), func(t *testing.T) {

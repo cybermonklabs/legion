@@ -425,7 +425,7 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	})}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
+	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Owner: natsgrant.TopologyOwner(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
 func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {

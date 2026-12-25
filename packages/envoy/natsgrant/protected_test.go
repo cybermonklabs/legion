@@ -36,7 +36,7 @@ func protectedTestNames() []protectedTestName {
 		pair(name, "dispatch", "")
 	}
 	names = append(names,
-		protectedTestName{name: "dispatch-ci", family: "dispatch-reader"},
+		protectedTestName{name: "dispatch-ci", family: "dispatch-ci"},
 		protectedTestName{name: "dispatch-ci-notifications", family: "dispatch-reader"},
 		protectedTestName{name: "dispatch-ci", family: "provisioned", stream: "ENVOY_CI_COPIES"},
 		protectedTestName{name: "dispatch-ci-receipts", family: "provisioned", stream: "ENVOY_CI_RECEIPTS"},
@@ -115,7 +115,7 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		if name.family == "dispatch" {
 			return call == "create" || call == "delete" || call == "pull" || call == "ack"
 		}
-		if name.family == "dispatch-reader" {
+		if name.family == "dispatch-reader" || name.family == "dispatch-ci" {
 			return call == "create" || call == "pull" || call == "ack"
 		}
 		if name.family == "provisioned" {
@@ -125,7 +125,7 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "daemon":
 		return name.family == "daemon" && (call == "create" || call == "pull" || call == "ack")
 	case "held":
-		return name.family == "retention" && name.generation < current && call == "delete"
+		return call == "delete" && (name.family == "dispatch-ci" || name.family == "retention" && name.generation < current)
 	case "clickhouse":
 		return name.family == "clickhouse" && (call == "pull" || call == "ack")
 	case "proof-frontier":

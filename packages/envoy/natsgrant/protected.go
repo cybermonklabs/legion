@@ -20,6 +20,7 @@ type consumerFamily uint8
 const (
 	consumerDispatch consumerFamily = iota
 	consumerDispatchReader
+	consumerDispatchCI
 	consumerProvisioned
 	consumerCIRepairs
 	consumerClickHouse
@@ -182,7 +183,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
 	}
-	pc.add(bus.DispatchCIDurable, consumerDispatchReader, "", 0)
+	pc.add(bus.DispatchCIDurable, consumerDispatchCI, "", 0)
 	pc.add(bus.DispatchCINotificationsDurable, consumerDispatchReader, "", 0)
 	pc.addOn(topology.CICopiesStream, bus.DispatchCIDurable, consumerProvisioned, "", 0)
 	pc.addOn(topology.CIReceiptsStream, cievidence.ReceiptsDurable, consumerProvisioned, "", 0)
@@ -270,7 +271,7 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		if name.family == consumerDispatch || name.family == consumerListener && name.key == owner.machineID {
 			return consumerListenerCalls
 		}
-		if name.family == consumerDispatchReader {
+		if name.family == consumerDispatchReader || name.family == consumerDispatchCI {
 			return consumerReaderCalls
 		}
 		if name.family == consumerProvisioned {
@@ -281,7 +282,12 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerReaderCalls
 		}
 	case ownerOperator:
-		if owner.phase == OperatorPhaseHeld && name.family == consumerRetention && name.generation < retentionGeneration {
+		if owner.phase != OperatorPhaseHeld {
+			return 0
+		}
+		// The rollout of the dedicated CI streams retires dispatch-ci on the notification stream under
+		// a hold, and no other grant can delete it.
+		if name.family == consumerDispatchCI || name.family == consumerRetention && name.generation < retentionGeneration {
 			return consumerDelete
 		}
 	case ownerClickHouse:
