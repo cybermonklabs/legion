@@ -170,7 +170,9 @@ func newRig(t *testing.T, config rigConfig) *rig {
 // connection; a cut of proxy cuts the answering connection too, and a cut of answer that one
 // alone.
 type replica struct {
-	name    string
+	name string
+	// member is the cluster member the replica's connections reach.
+	member  int
 	proxy   *testnats.Proxy
 	pinned  *testnats.Proxy
 	answer  *testnats.Proxy
@@ -227,6 +229,23 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	p := r.made(name, member, config)
 	catchuptest.StartService(r.t, r.cluster, p.service)
 	return p
+}
+
+// standDown stops the endpoints of p, a replica that start started, and returns once the servers
+// send it no request: its own member has read the end of its subscriptions, and, where that member
+// lists no other replica's, no other member routes a request there. A request sent sooner can still
+// reach p, which answers it unavailable.
+func (r *rig) standDown(p *replica) {
+	r.t.Helper()
+	catchup.StopContextEndpointsForTest(p.service)
+	if err := catchup.FlushForTest(testnats.Context(r.t), p.service); err != nil {
+		r.t.Fatalf("flush the connections of replica %s: %v", p.name, err)
+	}
+	endpoints := catchuptest.EndpointSubjects()
+	if slices.ContainsFunc(listedSubscriptions(r.t, r.cluster, p.member), func(sub listedSubscription) bool { return slices.Contains(endpoints, sub.Subject) }) {
+		return
+	}
+	r.cluster.AwaitNoRoutedInterest(r.t, p.member, testnats.CatchupStoreAccount, endpoints...)
 }
 
 // launch starts a replica as start does, and returns once its Start returns, whether it then
@@ -291,7 +310,7 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	if config.passEvery != 0 {
 		catchup.SetPassEveryForTest(service, config.passEvery)
 	}
-	p := &replica{name: name, proxy: proxy, pinned: pinned, answer: answer, service: service, slotRun: slotRun}
+	p := &replica{name: name, member: member, proxy: proxy, pinned: pinned, answer: answer, service: service, slotRun: slotRun}
 	if config.announce != nil {
 		config.announce(p)
 	}
