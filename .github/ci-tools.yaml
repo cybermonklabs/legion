@@ -28,7 +28,7 @@
 # `packages/envoy/alerts/test-rules.sh#PROMTOOL_SHA256=` lines for promtool, whose alert rules'
 # checks refuse a promtool that answers another version, the one Bazel fetches from the promtool row
 # among them, and off Bazel fetch the archive that digest pins where no installed promtool
-# answers that version; those checks, not .github/scripts/check-ci-tools.sh, hold the row's
+# answers that version; those checks hold the row's
 # version to that line, and nothing holds the row's digest to the other,
 # .bun-version for the three bun rows,
 # .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
@@ -1351,24 +1351,6 @@ tools:
 
 # Downloads pinned at their call sites that have no second source.
 no_second_source:
-  # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
-  # rules with before each of its seven writes to a public GitHub repository. The version is the one
-  # packages/daemon/go.mod holds for github.com/zricethezav/gitleaks/v8, so the binary that lane
-  # runs and the library the daemon links are one release.
-  - # The URL exactly as the file that fetches it writes it.
-    url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-    digest: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-    pinned_in: .github/scripts/release-push.sh
-    why: >-
-      Nothing copies these bytes anywhere else today, and a copy alone would not be reachable
-      from the job that fetches them: that job is a publish job holding the release credentials,
-      and .github/scripts/check-release-credentials.sh lets such a job run no scripts/ program
-      but release-push.sh itself and no `uses:` outside its five-action allow-list, so it can
-      read neither .github/scripts/ci-tools.sh nor an install action, which is how every second
-      source in this manifest is read. release-push.sh fetches and checks these bytes itself,
-      with curl, sha256sum and tar, which are not dependency commands. A second source here is
-      therefore a ghcr copy and a way for a credentialed job to read it without the helper.
-
   # Bazel and the worker image both fetch the archive named by .omp-pin. Update the worker
   # Dockerfile's OMP_SHA256 and this digest when the pin changes.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz

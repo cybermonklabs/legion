@@ -275,12 +275,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		admitted = map[string]bool{"test-arm64": true, "test-x86_64": true, "test-browser": true}
 	}
 	targets := results["targets"]
-	staging := n.Event == "push" && strings.HasPrefix(n.HeadBranch, "automation/merge-bot/")
 	for _, job := range n.CiOkNeeds {
-		if job == "private-names" && staging {
-			v.Reasons = append(v.Reasons, reasons[job]...)
-			continue
-		}
 		result, ok := results[job]
 		if !ok {
 			result = cievidence.ConclusionSkipped
@@ -296,9 +291,6 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		if !slices.Contains(n.CiOkNeeds, job) {
 			v.Reasons = append(v.Reasons, reasons[job]...)
 		}
-	}
-	if staging && results["private-names"].Class() != cievidence.ClassPass {
-		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: private-names ended %q on the merge bot's staging push", results["private-names"]))
 	}
 	if n.Event == "push" && n.Attempt != 1 {
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: attempt %d of a merge-bot staging run", n.Attempt))

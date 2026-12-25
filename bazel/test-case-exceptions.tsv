@@ -23977,7 +23977,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyAddsNoRepositoryList"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyHoldsAStackedLayerToTheRulesetsChecks"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]]
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyRefusesAMissingRulesetCheckBeforeMergeability"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyRefusesAnUnreadDefaultBranch"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestReadyRefusesAnUnreadDefaultBranch"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyRequiresTheRulesetsChecksAlone"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestReadyRequiresTheRulesetsChecksAlone"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReauditManualQueueRemoval"]	300	-
@@ -24049,11 +24049,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPermanentBuildFailureEndsAtTheDatabaseBound"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingProgressSurvivesADeletedIssue"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingProgressSurvivesADeletedIssue"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunACancelledJobRunsTheGroupAgain"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunAMemberWhoseOwnTestFailedLeaves"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunAMemberWhoseOwnTestFailedLeaves"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunCancellationRecoversSameMembers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunCancellationRecoversSameMembers"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300	-
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunRequiresItsOwnCIOK"]	300	-
@@ -24099,7 +24099,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestUnobservedQueueEndExpiresWithoutAnInventedOutcome"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestUnreadableArtifactCanRecoverBeforeReachEnds"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestUnreadableArtifactCanRecoverBeforeReachEnds"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWatchedGroupReadFailuresExpireAtOutcomeReach"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestWatchedGroupReadFailuresExpireAtOutcomeReach"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]]
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestALeftWaitingEventIsHeldForItsWorker"]	300	-
