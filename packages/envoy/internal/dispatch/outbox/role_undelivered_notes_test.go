@@ -44,7 +44,7 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	}
 	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
-	deps.PostSystemMessage = background.PostSystemMessage
+	deps.PostIssueMessage = background.PostSystemMessage
 	return deps
 }
 

@@ -2253,29 +2253,11 @@ read it: no consumer filter takes it, no session may register an interest reachi
 hold no stream read, and the publish route refuses it. A legacy host's sessions that share its
 `Host` user share that user's reach. Dispatch's outbox reads the notices from the stream every
 30 seconds, and after every scan, with the stored-message read it already holds
-(`readKeptNotices`), and reads the listeners' given-up notices
-(`notifications.envoy.kept.given-up.<role>`) the same way. Each read has its cursor, in
-`outbox_kept_expiry_cursor` and `outbox_kept_given_up_cursor`, which names the stream it counts in
-by the stream's identity (`bus.StreamIDMetadataKey`); the outbox reads that identity, the stream's
-last sequence and the read floor (`bus.Client.ReadFloor`, the later of the stream's newest 4 h
-and newest 300 MB) at most every 30 seconds. A stream created again numbers its notices below a
-cursor of the one before it, so the outbox sets such a cursor back to the new stream's start,
-with one Error line, and reads its notices from the first. No read starts below the read floor,
-since a read by subject loads every block from its start to its next match under the stream's
-read lock and every publish waits behind it: a cursor below the floor first passes the stretch up
-to the floor unread, in one holder transaction that notes the stretch (`expiry_unread` or
-`given_up_unread`) for each role whose notices of that kind the stream lists, from its per-subject
-index alone, since the pass runs in the outbox's serve loop and publishes nothing while it runs,
-and moves the cursor to below the floor; the stretch is counted on
-`envoy_dispatch_outbox_kept_notices_unread_total` by reader and logged at WARN. A read that finds
-no notice moves its cursor to the stream's last sequence as last read, so a cursor means every
-notice through it was read, and an outbox that reads every 30 seconds never falls below the
-floor. Each cursor keeps a message it read past and that message's store time
-(`stands_sequence`, `stands_at`); at each read of the stream's end the outbox sets a cursor back
-to the stream's start, as a cursor of another stream, when it lies past the stream's last
-sequence or the stream holds another message there, or none though that sequence is at or past
-the stream's first, which a stream restored under the same identity does. It passes over a
-notice whose role is no valid role name, that was stored
+(`readKeptExpiries`). Its cursor in `outbox_kept_expiry_cursor` names the stream it counts in by
+the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
+seconds: a stream created again numbers its notices below a cursor of the one before it, so the
+outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
+notices from the first. It passes over a notice whose role is no valid role name, that was stored
 on another role's expiry subject, whose event was never routed to that role, or that does not
 name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
 message there that no read can decode, or another copy than Dispatch's copy of that event under
@@ -2318,22 +2300,6 @@ several lists, each at most 50 events and 16,000 UTF-16 units, so no block of th
 the writer's 32,000-unit block bound. A reference over 4,096 units, which only a document kept
 from before the name bound can have, is named by the document's id and the reference's length
 instead. Only the publisher hold's holder records a notice, claims an expiry or posts a window.
-A given-up notice (`bus.KeptLaneGivenUp`) gets no expiry notice for any copy its stretch held,
-so the outbox records each one as a row of `outbox_role_given_up_notes` (kind `given_up`): the
-role, the lane's keep time, the stretch's sequences, the store times of its first and last
-messages read at their sequences when the stream still holds them, never the copies themselves,
-and whether a forward of a copy there had begun unconfirmed. It passes over a notice whose role
-is no valid role name, that was stored on another role's given-up subject, that names another
-stream or no stretch stored before it. Once the role has a live holder the outbox posts that
-session one direct message (`model.SystemMessage` with a `Target`, delivery `btw`) as the same
-system actor, naming every unposted row of the role, at most 50 in one message, each with its lane
-and time range, and saying to read the events routed to the role in each range from the event
-store's public views a session's `tq sql` login reads (`events.github_deliveries_public`,
-`events.ci_runs_public`, `events.ci_jobs_public`), not from GitHub (`postGivenUpNotes`). The
-message's id derives from the role and the
-rows it names, so a post made again after a crash writes no second message. A role with no live
-holder, or whose holder cannot be read, waits 30 seconds before its holder is read again; a post
-that fails backs off as a window's does.
 Each write that may append a `role.undelivered` record - a notice's record, and a record of a
 copy that cannot be kept again - is one holder transaction: it reads the hold's row first with
 no lock, and locks it for share only as its last statement before the commit, rolling back when

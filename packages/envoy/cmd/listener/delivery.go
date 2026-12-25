@@ -100,8 +100,8 @@ type listenerDeliveryHandlerConfig struct {
 	keptPassReadsMax int
 	keptReads        *keptReadPacer
 	// keptFloorAge is how far before the stream's newest message a read by subject of a kept lane
-	// may start (0: bus.KeptReadFloorAge), and keptFloorBytes how many of the stream's newest bytes
-	// it may walk (0: bus.KeptReadFloorBytes).
+	// may start (0: keptCopySweepWarnAge(maxRoleKeepWindow)), and keptFloorBytes how many of the
+	// stream's newest bytes it may walk (0: keptReadBytesMax).
 	keptFloorAge   time.Duration
 	keptFloorBytes uint64
 }
@@ -138,14 +138,14 @@ func (cfg listenerDeliveryHandlerConfig) keptReadFloorAge() time.Duration {
 	if cfg.keptFloorAge > 0 {
 		return cfg.keptFloorAge
 	}
-	return bus.KeptReadFloorAge
+	return keptCopySweepWarnAge(maxRoleKeepWindow)
 }
 
 func (cfg listenerDeliveryHandlerConfig) keptReadBytesBound() uint64 {
 	if cfg.keptFloorBytes > 0 {
 		return cfg.keptFloorBytes
 	}
-	return bus.KeptReadFloorBytes
+	return keptReadBytesMax
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {

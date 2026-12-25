@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -199,9 +198,7 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 
 type noIdentity struct{ KeptLaneReader }
 
-func (noIdentity) StreamEnd(context.Context) (string, uint64, uint64, time.Time, error) {
-	return "", 0, 0, time.Time{}, bus.ErrNoStreamID
-}
+func (noIdentity) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
 
 func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	ctx := context.Background()

@@ -722,7 +722,7 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 // the copy. A copy kept now would wait one hour, and its end would cost a keep of the outbox's
 // bound (maxRoleKeeps) for a session that is still alive: the walk that drops it at the end of
 // that hour tells Dispatch with an expiry notice (cmd/listener, endKeptCopyWithExpiryNotice), and
-// the outbox keeps the event again or records it undelivered (readKeptNotices).
+// the outbox keeps the event again or records it undelivered (readKeptExpiries).
 //
 // The listener's capability check (frameDeliveryMode) does not apply: a Dispatch envelope's payload
 // is the event itself, which has no top-level delivery key, so the listener reads it as an untagged
@@ -762,7 +762,7 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 // copy's hour is handed (cmd/listener/role_keep.go), and which the listener's walk drops at the end
 // of that hour, or inside it when the role's live holder does not take its delivery mode, with an
 // expiry notice to Dispatch rather than a dead letter, so that the outbox
-// keeps it again or records it undelivered (readKeptNotices), and which a holder that claimed the
+// keeps it again or records it undelivered (readKeptExpiries), and which a holder that claimed the
 // role while the keep was in flight is handed by the keep itself (handOverKept). The keep carries
 // no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back
 // no session's later events.
@@ -1139,35 +1139,22 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one
 // capability beyond publishing that the handover behind a keep needs (handOverKept,
-// keptCopyLeadsTheLane), and the expiry pass's reads of the listeners' notices, of the copies
-// they name and of the store times of the stretches they give up (readKeptNotices,
-// readExpiredCopy, recordKeptGivenUp). The cursor read is the one the listener's own pass over a
-// lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers of a lane
-// decode one body one way; the lane read differs, a pass reading the lane's last copy and this
-// the first past the cursor. bus.Client answers the lane and cursor reads over the stored-message
-// API and the identity with a stream info, both of which the outbox's own grant covers
-// (natsgrant.Dispatch), and is what cmd/dispatch passes.
+// keptCopyLeadsTheLane), and the expiry pass's reads of the listeners' notices and of the copies
+// they name (readKeptExpiries, readExpiredCopy). The cursor read is the one the listener's own
+// pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
+// of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
+// and this the first past the cursor. bus.Client answers the lane and cursor reads over the
+// stored-message API and the identity with a stream info, both of which the outbox's own grant
+// covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
-	// StoredMessageAt is the message the stream holds at seq, nats.ErrMsgNotFound when it holds
-	// none there, read by that sequence alone (bus.Client.StoredMessageAt).
-	StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
 	ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error)
-	// StreamEnd is the stream's identity (bus.StreamIDMetadataKey), and bus.ErrNoStreamID for a
-	// stream that carries none, with its first and last sequences and the last message's store
-	// time (bus.Client.StreamEnd): what tells a notices' cursor to start again in a stream created
-	// or restored since it was written, and how far a read that found no notice read
-	// (keptNoticeReader.start, readKeptNotices).
-	StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error)
-	// ReadFloor is the lowest sequence a read by subject may start at, and its store time, for the
-	// stream's newest window and maxBytes (bus.Client.ReadFloor).
-	ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error)
-	// StoredSubjects lists the subjects under filter the stream named stream holds through
-	// through, from its per-subject index (bus.Client.StoredSubjects): the roles a read that
-	// passes a stretch unread tells (passUnread).
-	StoredSubjects(ctx context.Context, stream string, through uint64, filter string) ([]string, error)
+	// StreamID is the stream's identity (bus.StreamIDMetadataKey), and bus.ErrNoStreamID for a
+	// stream that carries none (bus.Client.StreamID): what tells the expiry notices' cursor to
+	// start again in a stream created again since it was written (keptExpiryStart).
+	StreamID(ctx context.Context) (string, error)
 }
 
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
@@ -1191,34 +1178,16 @@ func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string,
 	return b.reader.NextStoredMessage(ctx, subject, seq)
 }
 
-func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, seq uint64) (bus.StoredMessage, error) {
-	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
-	defer cancel()
-	return b.reader.StoredMessageAt(ctx, seq)
-}
-
 func (b boundedKeptLanes) ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.ReadKeptRoleCursor(ctx, role)
 }
 
-func (b boundedKeptLanes) StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error) {
+func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
-	return b.reader.StreamEnd(ctx)
-}
-
-func (b boundedKeptLanes) ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error) {
-	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
-	defer cancel()
-	return b.reader.ReadFloor(ctx, window, maxBytes)
-}
-
-func (b boundedKeptLanes) StoredSubjects(ctx context.Context, stream string, through uint64, filter string) ([]string, error) {
-	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
-	defer cancel()
-	return b.reader.StoredSubjects(ctx, stream, through, filter)
+	return b.reader.StreamID(ctx)
 }
 
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one

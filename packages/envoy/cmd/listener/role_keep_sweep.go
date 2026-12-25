@@ -605,7 +605,7 @@ type keptCopyWalk struct {
 // keptWalkFarHop is how many sequences one hop of the walk may jump before the next hop waits on
 // the pacer: the share of the stream from the read floor to end that one of a pass's
 // roleKeepPassReads stretch reads may walk. Where the byte bound sets the floor, that is about
-// bus.KeptReadFloorBytes/roleKeepPassReads (1 MB) of the stream by its mean message size, a few
+// keptReadBytesMax/roleKeepPassReads (1 MB) of the stream by its mean message size, a few
 // blocks at most; kept messages lie a few sequences apart, so a dense hop stays well under it.
 func keptWalkFarHop(end uint64, floor keptFloor) uint64 {
 	if floor.seq == 0 || floor.seq > end {

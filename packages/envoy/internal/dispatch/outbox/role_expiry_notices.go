@@ -3,14 +3,12 @@
 package outbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,277 +25,99 @@ import (
 
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
-// keptNoticeReader is one of the outbox's reads of the notices the listeners store in the stream:
-// the subjects its notices are stored under (prefix, then the role) and their filter, the table of
-// its one-row cursor, the words its log lines and its counter name it by, the kind of note a
-// stretch it passes unread becomes, and how it records one notice, which calls advance in its
-// holder transaction so the cursor moves past that notice with what the notice wrote.
-type keptNoticeReader struct {
-	prefix  string
-	filter  string
-	cursor  string
-	name    string
-	notices string
-	a       string
-	unread  string
-	record  func(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string, advance func(context.Context, pgx.Tx) error) error
-}
-
-var (
-	keptExpiryReader = keptNoticeReader{
-		prefix: bus.KeptExpiredSubjectPrefix, filter: keptExpiryNotices, cursor: "outbox_kept_expiry_cursor", name: "expiry",
-		notices: "expiry notices", a: "an expiry notice", unread: kindExpiryUnread, record: recordKeptExpiry,
-	}
-	keptGivenUpReader = keptNoticeReader{
-		prefix: bus.KeptGivenUpSubjectPrefix, filter: bus.KeptGivenUpSubjectPrefix + ">", cursor: "outbox_kept_given_up_cursor", name: "given_up",
-		notices: "given-up notices", a: "a given-up notice", unread: kindGivenUpUnread, record: recordKeptGivenUp,
-	}
-)
-
-// readKeptNotices reads reader's notices from past its cursor, at most batchSize of them. No read
-// starts below the read floor: a read by subject loads every block from its start to its next
-// match under the stream's read lock, and every publish to the stream waits behind it. So a cursor
-// below the floor first passes the stretch up to the floor unread (passUnread). A read that finds
-// no notice moves the cursor to the stream's last sequence as last read, which it read past, so
-// the next read starts there and not at the last notice.
-func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, reader keptNoticeReader) (full, failed bool) {
+func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
-	after, proceed, failed := reader.start(ctx, deps, instance, stream)
+	after, proceed, failed := keptExpiryStart(ctx, deps, instance, stream)
 	if !proceed {
 		return false, failed
 	}
-	if stream.floored && after+1 < stream.floor {
-		if err := reader.passUnread(ctx, deps, instance, *stream, after); err != nil {
-			return false, reader.failed(ctx, err, "pass a stretch of the "+reader.notices+" unread", after)
-		}
-		after = stream.floor - 1
-	}
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, reader.filter, after+1)
+		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			if stream.last <= after {
-				return false, false
-			}
-			err := inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
-				return nil, reader.advance(ctx, tx, stream.last, stream.id, &stream.lastAt)
-			})
-			return false, err != nil && reader.failed(ctx, err, "move the "+reader.notices+"' cursor past the stream's last sequence", stream.last)
+			return false, false
 		}
 		if err != nil {
-			return false, reader.failed(ctx, err, "read the "+reader.notices, after)
+			if !lostToContextEnd(ctx, err) {
+				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
+			}
+			return false, true
 		}
-		advance := func(ctx context.Context, tx pgx.Tx) error {
-			return reader.advance(ctx, tx, stored.Sequence, stream.id, &stored.Time)
-		}
-		if err := reader.record(ctx, deps, instance, stored, stream.id, advance); err != nil {
-			return false, reader.failed(ctx, err, "record "+reader.a, stored.Sequence)
+		if err := recordKeptExpiry(ctx, deps, instance, stored, stream.id); err != nil {
+			if errors.Is(err, errNotTheHolder) {
+				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the expiry notices are left to the hold's next pass",
+					"sequence", stored.Sequence)
+				return false, false
+			}
+			if !lostToContextEnd(ctx, err) {
+				slog.Error("dispatch outbox: record an expiry notice", "sequence", stored.Sequence, "error", err)
+			}
+			return false, true
 		}
 		after = stored.Sequence
 	}
 	return true, false
 }
 
-// failed logs err, the failure of what at sequence, and reports whether it failed the read: a
-// hold that is no longer this process's leaves the notices to the hold's next pass.
-func (reader keptNoticeReader) failed(ctx context.Context, err error, what string, sequence uint64) bool {
-	if errors.Is(err, errNotTheHolder) {
-		slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the "+reader.notices+" are left to the hold's next pass",
-			"sequence", sequence)
-		return false
-	}
-	if !lostToContextEnd(ctx, err) {
-		slog.Error("dispatch outbox: "+what, "sequence", sequence, "error", err)
-	}
-	return true
-}
-
-// passUnread passes the stretch of the stream from past the cursor after to below the read floor
-// unread: it notes the stretch for each role whose notices of reader's kind the stream lists, any
-// of which the stretch may hold, and moves the cursor to the end of the stretch, in one holder
-// transaction, then counts the stretch and logs it. The roles come from the stream's per-subject
-// index alone, which loads no block: the pass runs in the outbox's serve loop, which publishes no
-// event while it runs, so it reads no subject's own messages, and a role whose notices all lie
-// outside the stretch is told it may have missed one.
-func (reader keptNoticeReader) passUnread(ctx context.Context, deps Deps, instance uuid.UUID, stream keptStreamRead, after uint64) error {
-	from, through := after+1, stream.floor-1
-	subjects, err := deps.KeptLanes.StoredSubjects(ctx, stream.id, stream.last, reader.filter)
-	if err != nil {
-		return fmt.Errorf("list the subjects of the %s: %w", reader.notices, err)
-	}
-	var held []string
-	for _, subject := range subjects {
-		if role, ok := strings.CutPrefix(subject, reader.prefix); ok && roles.Valid(role) {
-			held = append(held, role)
-		}
-	}
-	fromAt, err := storedTimeAt(ctx, deps.KeptLanes, from)
-	if err != nil {
-		return err
-	}
-	throughAt, err := storedTimeAt(ctx, deps.KeptLanes, through)
-	if err != nil {
-		return err
-	}
-	if err := inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
-		for _, role := range held {
-			if err := noteGivenUp(ctx, tx, givenUpNote{
-				stream: stream.id, kind: reader.unread, notice: through, role: role,
-				from: from, through: through, fromAt: fromAt, throughAt: throughAt,
-			}); err != nil {
-				return nil, err
-			}
-		}
-		return nil, reader.advance(ctx, tx, through, stream.id, throughAt)
-	}); err != nil {
-		return err
-	}
-	deps.KeptNoticesUnread.Inc([2]string{"reader", reader.name})
-	slog.Warn("dispatch outbox: passed a stretch of the stream unread for the "+reader.notices+", since it lies below the read floor; each role whose notices it may hold is told",
-		"from", from, "through", through, "floor", stream.floor, "roles", held)
-	return nil
-}
-
-func (reader keptNoticeReader) start(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead) (after uint64, proceed, failed bool) {
+func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead) (after uint64, proceed, failed bool) {
 	var cursor int64
 	var cursorStream string
-	var standsSeq *int64
-	var standsAt *time.Time
-	err := deps.Store.Pool.QueryRow(ctx, `select sequence, stream_id, stands_sequence, stands_at from `+reader.cursor).
-		Scan(&cursor, &cursorStream, &standsSeq, &standsAt)
+	err := deps.Store.Pool.QueryRow(ctx, `select sequence, stream_id from outbox_kept_expiry_cursor`).Scan(&cursor, &cursorStream)
 	written := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the "+reader.notices+"' cursor", "error", err)
+			slog.Error("dispatch outbox: read the expiry notices' cursor", "error", err)
 		}
 		return 0, false, true
 	}
-	if err := stream.refresh(ctx, deps, written && cursorStream != stream.id); err != nil {
+	if err := stream.refresh(ctx, deps.KeptLanes, written && cursorStream != stream.id); err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: read the stream's identity and read floor for the "+reader.notices+"' cursor", "error", err)
+			slog.Error("dispatch outbox: read the stream's identity for the expiry notices' cursor", "error", err)
 		}
 		return 0, false, true
 	}
-	if !written {
-		return 0, true, false
-	}
-	reason := "counts in a stream created again since"
-	if cursorStream == stream.id {
-		if stream.checked[reader.cursor].Equal(stream.at) {
-			return uint64(cursor), true, false
-		}
-		stands, err := reader.stands(ctx, deps, *stream, uint64(cursor), standsSeq, standsAt)
-		if err != nil {
-			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read back the message the "+reader.notices+"' cursor read past", "cursor", cursor, "error", err)
-			}
-			return 0, false, true
-		}
-		if stands {
-			stream.checked[reader.cursor] = stream.at
-			return uint64(cursor), true, false
-		}
-		reason = "no longer stands in the stream (it lies past the stream's last sequence, or the stream holds another message or none where the cursor read one: its sequences went back)"
+	if !written || cursorStream == stream.id {
+		return uint64(cursor), true, false
 	}
 	tag, err := deps.Store.Pool.Exec(ctx, `
-		update `+reader.cursor+` set sequence = 0, stream_id = $3, stands_sequence = null, stands_at = null
+		update outbox_kept_expiry_cursor set sequence = 0, stream_id = $3
 		where sequence = $1 and stream_id = $2
 		  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
 	`, cursor, cursorStream, stream.id, publisherHold, instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: set the "+reader.notices+"' cursor back to the stream's start", "error", err)
+			slog.Error("dispatch outbox: set the expiry notices' cursor back to the stream's start", "error", err)
 		}
 		return 0, false, true
 	}
 	if tag.RowsAffected() == 0 {
 		return 0, false, false
 	}
-	slog.Error("dispatch outbox: the "+reader.notices+"' cursor "+reason+"; it is set back to this stream's start, and its notices are read from the first it holds",
-		"cursor", cursor, "cursor_stream_id", cursorStream, "stream_id", stream.id, "last", stream.last)
-	stream.checked[reader.cursor] = stream.at
+	slog.Error("dispatch outbox: the expiry notices' cursor counts in a stream created again since; it is set back to this stream's start, and its notices are read from the first it holds",
+		"cursor", cursor, "cursor_stream_id", cursorStream, "stream_id", stream.id)
 	return 0, true, false
 }
 
-// stands reports whether the stream still holds what a cursor at cursor read past: a cursor at or
-// below the stream's last sequence whose message at standsSeq, when it names one, is stored at
-// standsAt. A stream restored under the same identity numbers its messages again from below the
-// cursor, so it ends before the cursor, holds another message there, or none. A message below the
-// stream's first sequence left at its age, which moves no sequence back, so it tells nothing.
-// Postgres keeps standsAt to the microsecond.
-func (reader keptNoticeReader) stands(ctx context.Context, deps Deps, stream keptStreamRead, cursor uint64, standsSeq *int64, standsAt *time.Time) (bool, error) {
-	if cursor > stream.last {
-		return false, nil
-	}
-	if standsSeq == nil || standsAt == nil || *standsSeq <= 0 || uint64(*standsSeq) < stream.first {
-		return true, nil
-	}
-	stored, err := deps.KeptLanes.StoredMessageAt(ctx, uint64(*standsSeq))
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return stored.Time.Truncate(time.Microsecond).Equal(standsAt.Truncate(time.Microsecond)), nil
-}
-
-// advance writes reader's cursor at seq in the stream streamID, within tx, with the store time of
-// the message there (nil when the stream no longer holds it): past every notice through seq,
-// never back within one stream.
-func (reader keptNoticeReader) advance(ctx context.Context, tx pgx.Tx, seq uint64, streamID string, at *time.Time) error {
-	_, err := tx.Exec(ctx, `
-		insert into `+reader.cursor+` as c (id, sequence, stream_id, stands_sequence, stands_at) values (true, $1, $2, $1, $3)
-		on conflict (id) do update set
-			sequence = case when c.stream_id = excluded.stream_id and c.sequence > excluded.sequence
-				then c.sequence else excluded.sequence end,
-			stands_sequence = case when c.stream_id = excluded.stream_id and c.sequence > excluded.sequence
-				then c.stands_sequence else excluded.stands_sequence end,
-			stands_at = case when c.stream_id = excluded.stream_id and c.sequence > excluded.sequence
-				then c.stands_at else excluded.stands_at end,
-			stream_id = excluded.stream_id
-	`, int64(seq), streamID, at)
-	return err
-}
-
-// keptStreamRead is the stream as the expiry pass last read it, at at: its identity, its first
-// and last sequences and the last one's store time, and the read floor of the notices' reads,
-// floored when the stream held a message. checked is, for each reader's cursor table, the read at
-// which the reader last found its cursor standing in the stream (keptNoticeReader.stands).
 type keptStreamRead struct {
-	id      string
-	first   uint64
-	last    uint64
-	lastAt  time.Time
-	floor   uint64
-	floored bool
-	at      time.Time
-	checked map[string]time.Time
+	id string
+	at time.Time
 }
 
-// refresh reads the stream again once keptExpiryReadEvery has passed since the last read, or at
-// once when force is set. The last sequence is read before the floor, so a read that finds no
-// notice after both has read past that sequence. A floor read up to keptExpiryReadEvery back lies
-// below the floor now, so a read that starts there walks at most that much more of the stream.
-func (r *keptStreamRead) refresh(ctx context.Context, deps Deps, force bool) error {
+func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
 	if !force && !r.at.IsZero() && time.Since(r.at) < keptExpiryReadEvery {
 		return nil
 	}
-	id, first, last, lastAt, err := deps.KeptLanes.StreamEnd(ctx)
+	id, err := reader.StreamID(ctx)
 	if err != nil {
 		return err
 	}
-	floor, _, floored, err := deps.KeptLanes.ReadFloor(ctx, cmp.Or(deps.keptFloorAge, bus.KeptReadFloorAge), cmp.Or(deps.keptFloorBytes, bus.KeptReadFloorBytes))
-	if err != nil {
-		return err
-	}
-	*r = keptStreamRead{id: id, first: first, last: last, lastAt: lastAt, floor: floor, floored: floored, at: time.Now(), checked: map[string]time.Time{}}
+	*r = keptStreamRead{id: id, at: time.Now()}
 	return nil
 }
 
-func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, _ string, advance func(context.Context, pgx.Tx) error) error {
+func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	var notice bus.KeptCopyExpiry
@@ -360,7 +180,13 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
 				"copy_sequence", notice.Sequence, "error", refusal)
 		}
-		if err := advance(ctx, tx); err != nil {
+		if _, err := tx.Exec(ctx, `
+			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
+			on conflict (id) do update set
+				sequence = case when outbox_kept_expiry_cursor.stream_id = excluded.stream_id
+					then greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence) else excluded.sequence end,
+				stream_id = excluded.stream_id
+		`, int64(stored.Sequence), streamID); err != nil {
 			return nil, err
 		}
 		return appended, nil
