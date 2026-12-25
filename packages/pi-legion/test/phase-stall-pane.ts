@@ -28,11 +28,6 @@ import { span } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
 
-/**
- * After an answer that the claim owes nothing, the plugin's timer reads the owed route again at each
- * reminder interval while the pane is idle. The cases that count every owed read take these limits,
- * so the interval is longer than a case may run.
- */
 export const QUICK_LIMITS = {
   LEGION_STALL_REMINDER_MS: "600000",
   LEGION_STALL_ARCHITECT_AFTER: "2",
@@ -215,10 +210,6 @@ const TURN_END_READ_THEN_TIMER_READS = new RegExp(
   `^${OWED_ROUTE}( ${OWED_ROUTE} ${TASK_ROUTE})*( ${OWED_ROUTE})?$`
 );
 
-/**
- * The exit can come between a timer's owed read and its task read. A capability report comes on a
- * schedule of its own, so only a slow run holds one.
- */
 export function expectNothingOwedAfterLastTurn(
   pane: Pick<StallPane, "requests" | "turns" | "owedAnswers">
 ): void {
