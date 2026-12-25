@@ -14,7 +14,7 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-from casecap.graph import EXCEPTIONS, read_rows
+from casecap.graph import EXCEPTIONS, outside_case, read_rows
 
 DEFAULT_MS = 5_000
 MAX_MS = 60_000
@@ -338,7 +338,7 @@ def read_caps(text, commands):
     cases = defaultdict(list)
     targets = {command[0] for command in commands}
     for (target, runner, case), row in read_rows(text.encode(), EXCEPTIONS, labels=targets).items():
-        if runner == "bun":
+        if runner == "bun" and not outside_case(case):
             cases[(target, *json.loads(case))].append(row.cap * 1000)
     return cases
 

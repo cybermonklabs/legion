@@ -89,6 +89,30 @@ class CaseGraphTests(unittest.TestCase):
                 else:
                     self.assertEqual(errors, [])
 
+    def test_outside_rows_only_shrink(self):
+        for runner, case, body in (
+            ("go", '[""]', OLD),
+            ("bun", '["","a.test.ts"]', '["a.test.ts","row"]'),
+        ):
+            with self.subTest(runner=runner):
+                before = rows(row(case=case, runner=runner))
+                for label, new_case, cap, origin_case, want in (
+                    (A, case, 122, None, None),
+                    (A, case, 121, None, None),
+                    (A, case, 123, None, "cap rose"),
+                    (B, case, 122, None, "new outside-case exception"),
+                    (B, case, 122, case, "new outside-case exception"),
+                    (B, body, 122, case, "cannot move an outside-case exception"),
+                ):
+                    origin = "-" if origin_case is None else f'[{json.dumps(A)},"{runner}",{origin_case}]'
+                    head = rows(row(label, new_case, cap, origin, runner))
+                    errors = []
+                    compare(head, before, {A: 60, B: 60}, errors)
+                    if want:
+                        self.assertIn(want, "\n".join(errors))
+                    else:
+                        self.assertEqual(errors, [])
+
     def test_removing_lower_ceiling_does_not_raise_runnable_case(self):
         errors = []
         compare(rows(), rows(row(limit=59)), {A: 60}, errors)

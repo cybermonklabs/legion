@@ -30,6 +30,8 @@ func run(args []string, out io.Writer) int {
 	caps := flags.String("caps", "", "cap fragment path or default")
 	directory := flags.String("bun-directory", ".", "Bun command directory relative to the repository")
 	bunDefault := flags.Float64("bun-default", defaultCap, "default Bun case cap in seconds, at most 60")
+	bunTimings := flags.String("bun-timings", "", "Bun per-file timings JSON")
+	bunCharges := flags.String("bun-charges", "", "Bun charged case intervals JSONL")
 	var files []string
 	flags.Func("records", "one or more record paths; may repeat the flag", func(file string) error {
 		if file == "" {
@@ -76,7 +78,7 @@ func run(args []string, out io.Writer) int {
 	observe := func(id string, seconds float64, executed bool) error {
 		listedCap, listed := exceptions[id]
 		cap, source := float64(defaultCap), "default"
-		if *runner == "bun" && *bunDefault < cap {
+		if *runner == "bun" && !strings.HasPrefix(id, `[""`) && *bunDefault < cap {
 			cap, source = *bunDefault, "Bun command default"
 		}
 		if listed {
@@ -92,6 +94,13 @@ func run(args []string, out io.Writer) int {
 		}
 		return nil
 	}
+	var bunFiles map[string]bunFileClock
+	if *runner == "bun" {
+		bunFiles, err = loadBunFileClocks(*directory, *bunTimings, *bunCharges)
+		if err != nil {
+			return fault(err)
+		}
+	}
 	for _, file := range files {
 		f, err := os.Open(file)
 		if err != nil {
@@ -100,7 +109,7 @@ func run(args []string, out io.Writer) int {
 		if *runner == "go" {
 			err = readGo(f, observe)
 		} else {
-			err = readBun(f, *directory, observe)
+			err = readBun(f, *directory, bunFiles, observe)
 		}
 		closeErr := f.Close()
 		if err != nil {
@@ -160,11 +169,12 @@ func readCaps(runner, file string) (map[string]int, error) {
 			return nil, fmt.Errorf("%s:%d: malformed, out-of-order or duplicate cap row", file, n)
 		}
 		switch {
-		case len(parts) == 1 && validGoName(parts[0]):
+		case len(parts) == 1 && (parts[0] == "" || validGoName(parts[0])):
 			if runner == "go" {
 				caps[id] = cap
 			}
-		case len(parts) >= 2 && repoPath(parts[0]):
+		case len(parts) == 2 && parts[0] == "" && repoPath(parts[1]),
+			len(parts) >= 2 && repoPath(parts[0]):
 			if runner == "bun" {
 				caps[id] = cap
 			}
@@ -194,10 +204,11 @@ func readGo(r io.Reader, observe observation) error {
 			return fmt.Errorf("line %d: record after completion footer", n)
 		}
 		var row struct {
-			Case     *string  `json:"case"`
-			Status   *string  `json:"status"`
-			Seconds  *float64 `json:"seconds"`
-			Complete *bool    `json:"complete"`
+			Case           *string  `json:"case"`
+			Status         *string  `json:"status"`
+			Seconds        *float64 `json:"seconds"`
+			Complete       *bool    `json:"complete"`
+			OutsideSeconds *float64 `json:"outside_seconds"`
 		}
 		d := json.NewDecoder(bytes.NewReader(s.Bytes()))
 		d.DisallowUnknownFields()
@@ -206,13 +217,18 @@ func readGo(r io.Reader, observe observation) error {
 			return malformed
 		}
 		if row.Complete != nil {
-			if !*row.Complete || row.Case != nil || row.Status != nil || row.Seconds != nil {
+			if !*row.Complete || row.Case != nil || row.Status != nil || row.Seconds != nil ||
+				row.OutsideSeconds == nil || !durationOK(*row.OutsideSeconds) {
 				return malformed
 			}
 			complete = true
+			if err := observe(`[""]`, *row.OutsideSeconds, true); err != nil {
+				return err
+			}
 			continue
 		}
-		if row.Case == nil || !validGoName(*row.Case) || row.Status == nil || row.Seconds == nil || !durationOK(*row.Seconds) {
+		if row.Case == nil || !validGoName(*row.Case) || row.Status == nil || row.Seconds == nil ||
+			!durationOK(*row.Seconds) || row.OutsideSeconds != nil {
 			return malformed
 		}
 		switch *row.Status {
@@ -233,8 +249,60 @@ func readGo(r io.Reader, observe observation) error {
 	return nil
 }
 
+type bunFileClock struct {
+	milliseconds int64
+	charged      int64
+}
+
+func loadBunFileClocks(directory, timings, charges string) (map[string]bunFileClock, error) {
+	data, err := os.ReadFile(timings)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read Bun timings: %w", err)
+	}
+	var report struct {
+		Version int              `json:"version"`
+		Files   map[string]int64 `json:"files"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil || report.Version != 1 || len(report.Files) == 0 {
+		return nil, errors.New("invalid or empty Bun timings")
+	}
+	clocks := make(map[string]bunFileClock, len(report.Files))
+	for source, milliseconds := range report.Files {
+		file := path.Join(directory, source)
+		_, duplicate := clocks[file]
+		if source == "" || path.IsAbs(source) || !repoPath(file) || milliseconds < 0 || duplicate {
+			return nil, fmt.Errorf("invalid Bun timing for %q", source)
+		}
+		clocks[file] = bunFileClock{milliseconds: milliseconds}
+	}
+	f, err := os.Open(charges)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read Bun charges: %w", err)
+	}
+	defer f.Close()
+	lines := scanLines(f)
+	for n := 1; lines.Scan(); n++ {
+		var fields []json.RawMessage
+		var file string
+		var ns int64
+		if json.Unmarshal(lines.Bytes(), &fields) != nil || len(fields) != 2 ||
+			json.Unmarshal(fields[0], &file) != nil || json.Unmarshal(fields[1], &ns) != nil {
+			return nil, fmt.Errorf("invalid Bun charge at line %d", n)
+		}
+		clock, ok := clocks[file]
+		if !ok || ns <= 0 || ns > math.MaxInt64-clock.charged {
+			return nil, fmt.Errorf("invalid Bun charge for %q at line %d", file, n)
+		}
+		clock.charged += ns
+		clocks[file] = clock
+	}
+	return clocks, lines.Err()
+}
+
 type bunSuite struct {
 	Name   *string    `xml:"name,attr"`
+	File   string     `xml:"file,attr"`
+	Time   string     `xml:"time,attr"`
 	Suites []bunSuite `xml:"testsuite"`
 	Cases  []bunCase  `xml:"testcase"`
 }
@@ -249,7 +317,7 @@ type bunCase struct {
 	Error   *struct{} `xml:"error"`
 }
 
-func readBun(r io.Reader, directory string, observe observation) error {
+func readBun(r io.Reader, directory string, clocks map[string]bunFileClock, observe observation) error {
 	d := xml.NewDecoder(r)
 	var report struct {
 		XMLName xml.Name
@@ -317,8 +385,25 @@ func readBun(r io.Reader, directory string, observe observation) error {
 		}
 		return nil
 	}
+	suiteFiles := make(map[string]bool, len(report.Suites))
 	for _, suite := range report.Suites {
+		file := path.Join(directory, suite.File)
+		if suite.File == "" || path.IsAbs(suite.File) || !repoPath(file) {
+			return fmt.Errorf("invalid Bun file path %q", suite.File)
+		}
+		wall, err := strconv.ParseFloat(suite.Time, 64)
+		if err != nil || !durationOK(wall) {
+			return fmt.Errorf("invalid Bun file duration for %q", file)
+		}
+		clock, ok := clocks[file]
+		if !ok || suiteFiles[file] {
+			return fmt.Errorf("missing Bun timing or duplicate suite for %q", file)
+		}
+		suiteFiles[file] = true
 		if err := visit(suite, nil, 1); err != nil {
+			return err
+		}
+		if err := observe(caseID([]string{"", file}), max(0, wall-float64(clock.charged)/1e9), true); err != nil {
 			return err
 		}
 	}
@@ -330,6 +415,17 @@ func readBun(r io.Reader, directory string, observe observation) error {
 	}
 	if cases == 0 {
 		return errors.New("Bun JUnit report has no cases")
+	}
+	for file, clock := range clocks {
+		if suiteFiles[file] {
+			continue
+		}
+		if clock.charged != 0 {
+			return fmt.Errorf("Bun charges without a suite for %q", file)
+		}
+		if err := observe(caseID([]string{"", file}), float64(clock.milliseconds)/1000, true); err != nil {
+			return err
+		}
 	}
 	return nil
 }

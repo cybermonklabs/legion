@@ -7,7 +7,7 @@ import subprocess
 from collections import defaultdict
 
 from bazel_patterns import path_of
-from casecap.graph import DEFAULT, compact, route, transitive_readers
+from casecap.graph import DEFAULT, compact, outside_case, route, transitive_readers
 from casecap.seed import go_request
 
 
@@ -81,7 +81,7 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
              base=None, before=None):
     expected = defaultdict(set)
     for label, runner, case in rows:
-        if runner == "go":
+        if runner == "go" and not outside_case(case):
             expected[label].add(json.loads(case)[0])
     if not expected:
         return

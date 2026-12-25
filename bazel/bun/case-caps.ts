@@ -1,5 +1,5 @@
 import * as native from "bun:test";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
 
 type Registration = (...args: unknown[]) => unknown;
@@ -15,8 +15,70 @@ let activeMain: string | undefined;
 let activeFile = "";
 let activeScope: ScopeCaps | undefined;
 const path = process.env.LEGION_BUN_CAP_FILE;
-const root = process.env.LEGION_BUN_CAP_ROOT;
-if (!path || !root) throw new Error("Bun case caps: no declared cap fragment or workspace");
+const workspace = process.env.LEGION_BUN_CAP_ROOT;
+if (!path || !workspace) throw new Error("Bun case caps: no declared cap fragment or workspace");
+const root = workspace;
+const charges = process.env.LEGION_BUN_CAP_CHARGES;
+if (!charges) throw new Error("Bun case caps: no charge report path");
+const clock = process.hrtime.bigint.bind(process.hrtime);
+const appendCharge = appendFileSync.bind(undefined, charges);
+const clocks = new Map<string, { rows: number; hooks: number; since: bigint }>();
+
+function charge(file: string, hook: boolean, delta: number): void {
+  let state = clocks.get(file);
+  if (!state) {
+    state = { rows: 0, hooks: 0, since: 0n };
+    clocks.set(file, state);
+  }
+  const wasCharging = state.rows > 0 && state.hooks === 0;
+  if (hook) state.hooks += delta;
+  else state.rows += delta;
+  const charging = state.rows > 0 && state.hooks === 0;
+  if (charging !== wasCharging) {
+    const now = clock();
+    if (charging) state.since = now;
+    else appendCharge(`[${JSON.stringify(file)},${now - state.since}]\n`);
+  }
+}
+
+function timed(callback: Registration, hook: boolean, table = false): Registration {
+  const observe = function (this: unknown, ...args: unknown[]) {
+    const file = relative(root, Bun.main);
+    charge(file, hook, 1);
+    let open = true;
+    const end = () => {
+      if (!open) return;
+      open = false;
+      charge(file, hook, -1);
+    };
+    const done = table ? undefined : args[0];
+    if (typeof done === "function") {
+      args[0] = function (this: unknown, ...values: unknown[]) {
+        end();
+        return Reflect.apply(done, this, values);
+      };
+    }
+    try {
+      const result = Reflect.apply(callback, this, args);
+      if (result instanceof Promise) return result.finally(end);
+      if (typeof done !== "function") end();
+      return result;
+    } catch (error) {
+      end();
+      throw error;
+    }
+  };
+  Object.defineProperties(observe, {
+    length: { value: callback.length },
+    name: { value: callback.name },
+  });
+  return observe;
+}
+
+function wrapHook(fn: Registration): Registration {
+  return (callback, ...rest) =>
+    fn(typeof callback === "function" ? timed(callback as Registration, true) : callback, ...rest);
+}
 
 // Match JUnit's spelling for ordinary registrations. Bun owns table titles.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: C0 characters that Bun drops from XML.
@@ -64,7 +126,7 @@ function enterFile(): void {
   const main = Bun.main;
   if (main !== activeMain) {
     activeMain = main;
-    activeFile = relative(root!, main);
+    activeFile = relative(root, main);
     if (!files.has(activeFile)) files.set(activeFile, readFileCaps(activeFile));
     activeScope = files.get(activeFile);
   }
@@ -112,6 +174,9 @@ function wrap(fn: Registration, describe: boolean): Registration {
             ? 2
             : 1;
     const optionsAt = callbackAt === 2 ? 1 : callbackAt + 1;
+    if (!describe && typeof args[callbackAt] === "function") {
+      args[callbackAt] = timed(args[callbackAt] as Registration, false);
+    }
     if (!capText && (args[optionsAt] == null || typeof args[optionsAt] !== "object"))
       return fn(...args);
     enterFile();
@@ -144,6 +209,9 @@ function wrap(fn: Registration, describe: boolean): Registration {
         const callbackAt = typeof args[1] === "function" ? 1 : 2;
         timeoutFor(undefined, args[callbackAt === 1 ? 2 : 1]);
         const callback = args[callbackAt];
+        if (!describe && typeof callback === "function") {
+          args[callbackAt] = timed(callback as Registration, false, true);
+        }
         if (describe && capText && typeof callback === "function") {
           enterFile();
           args[callbackAt] = scoped(undefined, callback as Registration);
@@ -158,6 +226,10 @@ function wrap(fn: Registration, describe: boolean): Registration {
 const exports = { ...native };
 native.mock.module("bun:test", () => ({
   ...exports,
+  beforeAll: wrapHook(exports.beforeAll as Registration),
+  beforeEach: wrapHook(exports.beforeEach as Registration),
+  afterEach: wrapHook(exports.afterEach as Registration),
+  afterAll: wrapHook(exports.afterAll as Registration),
   describe: wrap(exports.describe as Registration, true),
   test: wrap(exports.test as Registration, false),
   it: wrap(exports.it as Registration, false),

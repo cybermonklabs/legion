@@ -101,12 +101,13 @@ def key(label, runner, parts):
         raise ValueError("expected a public main-repository target and go or bun")
     if not isinstance(parts, list) or any(not isinstance(part, str) for part in parts):
         raise ValueError("case identity must be a JSON array of strings")
-    if runner == "go" and (
-        len(parts) != 1 or not re.fullmatch(r"(?:Test|Fuzz|Example)\w*", parts[0])
+    if runner == "go":
+        if len(parts) != 1 or (parts[0] and not re.fullmatch(r"(?:Test|Fuzz|Example)\w*", parts[0])):
+            raise ValueError("Go identity must name one top-level case or the package")
+    elif len(parts) < 2 or not (
+        repo_path(parts[0]) or (parts[0] == "" and len(parts) == 2 and repo_path(parts[1]))
     ):
-        raise ValueError("Go identity must name one top-level case")
-    if runner == "bun" and (len(parts) < 2 or not repo_path(parts[0])):
-        raise ValueError("Bun identity must name a repository-relative file and case")
+        raise ValueError("Bun identity must name a repository-relative file or case")
     return label, runner, compact(parts)
 
 
@@ -153,6 +154,10 @@ def fragment_text(rows):
     return "".join(f"{case}\t{cap}\n" for case, cap in sorted(rows.items()))
 
 
+def outside_case(case):
+    return case.startswith('[""')
+
+
 def compare(head, before, defaults, problems, *, base_tests=None):
     for current, row in sorted(head.items()):
         label, runner, case = current
@@ -160,6 +165,9 @@ def compare(head, before, defaults, problems, *, base_tests=None):
         source = current
         old = before.get(current)
         if old is None:
+            if outside_case(case):
+                problems.append(f"{where}: new outside-case exception")
+                continue
             if row.source is None:
                 problems.append(
                     f"{where}: new exception needs from a removed base exception"
@@ -169,6 +177,9 @@ def compare(head, before, defaults, problems, *, base_tests=None):
                 problems.append(
                     f"{where}: from {row.source} still has a head exception"
                 )
+                continue
+            if outside_case(row.source[2]):
+                problems.append(f"{where}: cannot move an outside-case exception")
                 continue
             old = before.get(row.source)
             if old is None:
