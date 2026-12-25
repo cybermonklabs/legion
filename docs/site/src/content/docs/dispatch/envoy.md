@@ -105,6 +105,10 @@ left, as GitHub words it, such as `MERGE` where it left by merging. GitHub sends
 the auto-merge actions too. A payload of any other action has no `reason`, and neither does one
 from a listener older than the key.
 
+The pull request and push payloads carry `default_branch`, the repository's default branch as
+GitHub's body names it (`repository.default_branch`). A payload has no `default_branch` where the
+body names none, and neither does one from a listener older than the key.
+
 A session whose interest names the pull request by its number and matches
 `notifications.github.<owner>.<repo>.pr.<n>.merge_state` (for example `pr.<n>.>` or
 `pr.<n>.merge_state`) is told when the pull request's head conflicts with its base. An interest

@@ -13,13 +13,15 @@ import (
 var ErrOmitted = errors.New("the envelope carries the marker of an omitted body")
 
 // PullRequestEvent is a pull_request delivery's body as its readers take it: the action, the heads
-// a synchronize moved between (Before, After), a dequeue's reason, and the whole pull request.
+// a synchronize moved between (Before, After), a dequeue's reason, the repository with its default
+// branch, and the whole pull request.
 type PullRequestEvent struct {
 	Action, Before, After, Reason string
 	Number                        int64
 	Sender                        struct{ Login string }
 	Repository                    struct {
-		FullName string `json:"full_name"`
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
 	}
 	PullRequest PullRequest `json:"pull_request"`
 }

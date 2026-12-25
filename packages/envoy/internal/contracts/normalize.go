@@ -1261,6 +1261,7 @@ func githubPayload(event string, body map[string]any) string {
 			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
+			"default_branch":   nestedString(body, "repository", "default_branch"),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
@@ -1313,17 +1314,18 @@ func githubPayload(event string, body map[string]any) string {
 		}
 	case "push":
 		data = map[string]string{
-			"kind":         "push",
-			"repo":         repo,
-			"ref":          stringValue(body["ref"]),
-			"after":        stringValue(body["after"]),
-			"before":       stringValue(body["before"]),
-			"pusher":       nestedString(body, "pusher", "name"),
-			"sender":       nestedString(body, "sender", "login"),
-			"head_subject": FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
-			"commit_count": strconv.Itoa(len(sliceValue(body["commits"]))),
-			"compare_url":  stringValue(body["compare"]),
-			"pushed_at":    githubTime(nested(body, "repository", "pushed_at")),
+			"kind":           "push",
+			"repo":           repo,
+			"ref":            stringValue(body["ref"]),
+			"after":          stringValue(body["after"]),
+			"before":         stringValue(body["before"]),
+			"pusher":         nestedString(body, "pusher", "name"),
+			"sender":         nestedString(body, "sender", "login"),
+			"head_subject":   FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
+			"commit_count":   strconv.Itoa(len(sliceValue(body["commits"]))),
+			"compare_url":    stringValue(body["compare"]),
+			"pushed_at":      githubTime(nested(body, "repository", "pushed_at")),
+			"default_branch": nestedString(body, "repository", "default_branch"),
 		}
 		if forced, ok := body[GithubPushForcedField].(bool); ok {
 			data[GithubPushForcedField] = strconv.FormatBool(forced)

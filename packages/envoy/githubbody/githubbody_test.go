@@ -89,3 +89,40 @@ func TestOfWithoutBodyIsNone(t *testing.T) {
 		t.Fatalf("Of = %v, want ErrNone", err)
 	}
 }
+
+// A pull_request body keeps its repository's default branch through the listener's projection, and
+// PullRequestOf reads it, in each of octokit's recorded pull request examples. Mutant: the field
+// left out of PullRequestEvent's repository, which the projection then drops.
+func TestAPullRequestBodyCarriesTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	paths, err := filepath.Glob(filepath.Join("..", "scripts", "fixtures", "github", "recorded", "pull_request-*.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("the recorded pull request examples: %d files, %v; want at least one", len(paths), err)
+	}
+	for _, path := range paths {
+		name := filepath.Base(path)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			raw, fields := recordedBody(t, name)
+			want := field(t, fields, "repository", "default_branch")
+			if want == "null" || want == `""` {
+				t.Fatalf("the example names no repository.default_branch: %s", want)
+			}
+			projected, err := githubbody.Project("pull_request", raw)
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			_, kept := recordedBodyOf(t, []byte(projected))
+			if got := field(t, kept, "repository", "default_branch"); got != want {
+				t.Errorf("the projection keeps repository.default_branch %s, want the example's %s", got, want)
+			}
+			event, err := githubbody.PullRequestOf(githubbody.Body{Event: "pull_request", Raw: json.RawMessage(projected)})
+			if err != nil {
+				t.Fatalf("PullRequestOf: %v", err)
+			}
+			if got := text(t, event.Repository.DefaultBranch); got != want {
+				t.Errorf("PullRequestOf reads the default branch %s, want the example's %s", got, want)
+			}
+		})
+	}
+}
