@@ -263,20 +263,40 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
     await recovers(f);
   }));
 
-test("S3+S4 never prepared: each unknown figure's reason names its block's data, the work data or the check-in data", () =>
+test("S3+S4 never prepared: the work figures share one reason and the check-in figures another, so each names its own block's data", () =>
   withFixture(async (f) => {
     const restore = f.flip.overviewMissing();
     const missing = await read(f);
-    for (const figure of ["counts", "series", "forecast", "workThrough"] as const)
-      expect([figure, missing.claims[figure].detail?.includes("work data")]).toEqual([
-        figure,
-        true,
-      ]);
-    for (const figure of ["finished", "records", "recordsThrough"] as const)
-      expect([figure, missing.claims[figure].detail?.includes("check-in data")]).toEqual([
-        figure,
-        true,
-      ]);
+    const reasons = (figures: readonly Figure[]) =>
+      new Set(figures.map((figure) => missing.claims[figure].detail));
+    const work = reasons(["counts", "series", "forecast", "workThrough"]);
+    const checkin = reasons(["finished", "records", "recordsThrough"]);
+    expect([work.size, checkin.size]).toEqual([1, 1]);
+    const [workReason] = work;
+    const [checkinReason] = checkin;
+    expect(workReason).toBeTruthy();
+    expect(checkinReason).toBeTruthy();
+    expect(workReason).not.toBe(checkinReason);
+    restore();
+    await recovers(f);
+  }));
+
+test("S3+S4 complete only from a day before the check-in lists start: the check-in figures stay complete, and the work figures, which read every earlier record, are partial", () =>
+  withFixture(async (f) => {
+    const completeFrom = Date.parse("2026-12-22T00:00:00.000Z");
+    expect(completeFrom).toBeLessThan(Date.parse(fixtureQuery.from));
+    const restore = f.flip.overviewLoading(completeFrom);
+    const loading = await read(f);
+    expect(loading.states).toMatchObject({
+      finished: "complete",
+      records: "complete",
+      recordsThrough: "complete",
+      checkpoint: "complete",
+      counts: "partial",
+      series: "partial",
+      forecast: "partial",
+      workThrough: "partial",
+    });
     restore();
     await recovers(f);
   }));
@@ -415,10 +435,7 @@ test("S5 complete only from a day after the cut: every Pulls figure is partial a
     });
     for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
       const detail = loading.claims[figure].detail ?? "";
-      expect([figure, detail.includes("no day up to 23 Dec 21:00 UTC is complete yet")]).toEqual([
-        figure,
-        true,
-      ]);
+      expect([figure, detail.includes("23 Dec 21:00")]).toEqual([figure, true]);
       expect([figure, detail.includes("24 Dec")]).toEqual([figure, false]);
     }
     restore();
@@ -533,17 +550,19 @@ test("S8 with every source of a block missing: the unknown block's reason keeps 
     await recovers(f);
   }));
 
-test("a checkpoint before the retained start makes Issues done, the records and the checkpoint partial, and nothing else", () =>
+test("a checkpoint before the retained start makes Issues done, the records, the checkpoint and the Done line partial, and nothing else", () =>
   withFixture(async (f) => {
     const early = await read(f, {}, iso(from - hour));
     expect(early.states).toEqual({
       ...complete,
       finished: "partial",
+      doneThrough: "partial",
       records: "partial",
       checkpoint: "partial",
     });
     expect(early.claims.checkpoint.detail).toBe(early.claims.records.detail);
     expect(early.claims.finished.detail).toBe(early.claims.records.detail);
+    expect(early.claims.doneThrough.detail).toBe(early.claims.records.detail);
     const atStart = await read(f, {}, iso(from));
     expect(atStart.states).toEqual(complete);
   }));

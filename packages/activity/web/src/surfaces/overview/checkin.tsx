@@ -197,8 +197,9 @@ function LaggingHosts({
     <div className="overview-muted overview-lagging" data-lagging-hosts={recent.length}>
       {recent.length > 0 && (
         <details>
-          <summary>
-            Agent records of {hosts(recent.length)} end before the cutoff. Show each host's time.
+          <summary data-host-count={recent.length}>
+            Agent records of {hosts(recent.length)} are not complete through the cutoff. Show each
+            host's time.
           </summary>
           <ul>
             {recent.map((read) => (

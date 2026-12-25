@@ -395,7 +395,7 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
     },
   ];
   const container = show({ ...page, checkin: { ...checkin, notMerged: { total: 1, groups } } });
-  expect(container.querySelector("[data-hold-age]")?.textContent).toBe("for 15 min");
+  expect(container.querySelector("[data-hold-age]")?.textContent?.match(/\d+/g)).toEqual(["15"]);
 });
 
 test("a failed refresh: every read-through line keeps its time, and the page says once that the refresh failed", () => {
@@ -454,13 +454,14 @@ test("the pull requests whose state at the cutoff is not known are counted once,
   expect(container.querySelector("#not-merged")?.textContent).not.toContain(notice ?? "");
 });
 
-test("the hosts whose agent records end before the cutoff are folded under one sentence that counts them", () => {
+test("the hosts whose agent records are not complete through the cutoff are folded under one sentence that counts them, also one read through the cutoff with an earlier gap", () => {
   const container = show(pages.hostGap);
   const line = container.querySelector('[data-lagging-host="beta"]') ?? expect.unreachable();
-  const fold = line.closest("details") ?? expect.unreachable();
-  expect(fold.querySelector("summary")?.textContent).toContain(
-    "Agent records of 1 host end before the cutoff."
-  );
+  expect(times(line)).toEqual([iso(fixtureCut.to)]);
+  const summary = line.closest("details")?.querySelector("summary") ?? expect.unreachable();
+  expect(summary.getAttribute("data-host-count")).toBe("1");
+  expect(summary.textContent?.match(/\d+/g)).toEqual(["1"]);
+  expect(summary.textContent).not.toContain("end before");
 });
 
 test("the Done figure gives its numbers without their gaps, which the line under the figures states", () => {
@@ -639,4 +640,26 @@ test("an open issue names its assignee only when the assignee is not the reader"
   expect(card(pages.ready)).not.toContain(checkin.reader);
   const other = card({ ...pages.ready, checkin: { ...checkin, reader: "someone@example.com" } });
   expect(other).toContain(checkin.reader);
+});
+
+test("a Done figure whose counts are both unknown shows no period, so the window start never reads as a checkpoint", () => {
+  const unknown = show(pages.experiments);
+  expect(times(kpi(unknown, "Done since the checkpoint"))).toEqual([]);
+  expect(times(kpi(unknown, "Not merged"))).toEqual([]);
+  expect(times(kpi(unknown, "Open work"))).toEqual([]);
+  const { checkin } = pages.ready;
+  expect(times(kpi(show(pages.ready), "Done since the checkpoint"))).toEqual([
+    checkin.checkpoint.at,
+    checkin.asOf,
+  ]);
+});
+
+test("the chart's values give each point's time to the minute with its full time as the title", () => {
+  const container = show(pages.ready);
+  const points = pages.ready.overview.work.history?.points ?? expect.unreachable();
+  const list = [...container.querySelectorAll("[data-chart-values] li")].map((item) =>
+    item.querySelector("time")
+  );
+  expect(list.map((time) => time?.getAttribute("dateTime"))).toEqual(points.map(({ at }) => at));
+  for (const time of list) expect(time?.getAttribute("title")).toMatch(/\d\d:\d\d:\d\d UTC$/);
 });

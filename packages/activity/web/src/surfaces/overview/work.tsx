@@ -5,7 +5,7 @@ import type { Receipt } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
-import { formatUtc, formatUtcDate } from "./present";
+import { formatUtcDate } from "./present";
 
 const CompletionsPlot = lazy(() => import("./completions"));
 
@@ -320,10 +320,10 @@ function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
       </Suspense>
       <details className="overview-muted">
         <summary>Read chart values</summary>
-        <ul>
+        <ul data-chart-values>
           {points.map(({ at, total, done, unknown }) => (
             <li key={at}>
-              {formatUtc(at)}: {done} done of {total}
+              <Timestamp at={at} />: {done} done of {total}
               {unknown > 0 && ` · ${unknown} unknown`}
             </li>
           ))}

@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { coverageSchema } from "../../../shared/contract";
+import { type Coverage, coverageSchema } from "../../../shared/contract";
+
+/**
+ * Whether a receipt names a host whose agent records are not complete through the cutoff, so the
+ * lists can leave out work done there. The server's claims and the page's host list share it.
+ */
+export function laggingHost(coverage: Coverage): coverage is Coverage & { host: string } {
+  return (
+    coverage.source === "transcripts" && coverage.host !== null && coverage.state !== "complete"
+  );
+}
 
 /**
  * What each Overview figure may claim, in the shared coverage shape: `complete` (the figure

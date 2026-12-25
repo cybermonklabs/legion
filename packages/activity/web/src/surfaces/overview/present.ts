@@ -2,6 +2,7 @@ import type {
   CheckinChange,
   PullHold,
 } from "../../../../server/surfaces/overview/checkin/contract";
+import { laggingHost } from "../../../../server/surfaces/overview/figures";
 import type { Coverage } from "../../../../shared/contract";
 import type { ChangeLink } from "../change-effect/link";
 
@@ -29,17 +30,16 @@ export function pageGaps(claims: readonly Coverage[]) {
 export type HostRead = { host: string; through: string | null; detail: string | null };
 
 /**
- * The hosts whose transcript receipt is not complete through the cutoff. A host read through a
- * time at or after the checkpoint, or not read at all, can hide work that the lists start from and
- * comes first; a host whose records end before the checkpoint is listed apart, since it may have
- * stopped running.
+ * The hosts whose agent records can hide work, as `laggingHost` decides for the server too, in two
+ * groups: a host read through a time at or after the checkpoint, or not read at all, can hide work
+ * that the lists start from and comes first; a host whose records end before the checkpoint is
+ * listed apart, since it may have stopped running.
  */
 export function laggingHosts(coverage: readonly Coverage[], checkpoint: string) {
   const start = Date.parse(checkpoint);
   const recent: HostRead[] = [];
   const older: HostRead[] = [];
-  for (const { source, host, through, state, detail } of coverage) {
-    if (source !== "transcripts" || host === null || state === "complete") continue;
+  for (const { host, through, detail } of coverage.filter(laggingHost)) {
     const at = through === null ? null : Date.parse(through);
     (at === null || at >= start ? recent : older).push({ host, through, detail });
   }

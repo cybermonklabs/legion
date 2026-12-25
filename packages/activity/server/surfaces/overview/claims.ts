@@ -1,14 +1,13 @@
 import type { Database } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
-import { type SurfacePreparation, surfacePreparation } from "../../model";
-import { StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
+import { type SurfacePreparation, spansDescribe, surfacePreparation } from "../../model";
 import {
   type Bindings,
   markSurfaceAge,
   readHostCoverage,
   type SelectionRead,
 } from "../../selection";
-import type { Claims } from "./figures";
+import { type Claims, laggingHost } from "./figures";
 
 /**
  * The state of one source of the Overview for one request. `observed` is its receipt cutoff, and
@@ -94,17 +93,6 @@ function preparationState(
   return { state: "current", observed, completeFrom };
 }
 
-/** Whether the session spans describe `generation`, as the checked reader of spans decides. */
-function spansCurrent(db: Database, generation: string) {
-  try {
-    sessionSpans(db, generation);
-    return true;
-  } catch (error) {
-    if (error instanceof StaleSessionSpansError) return false;
-    throw error;
-  }
-}
-
 /**
  * Reads the state of each source once, inside the route's `withSelection`, and marks the
  * receipt with the age of the Overview's own data. `hosts` builds the query of the sessions whose
@@ -118,7 +106,7 @@ export function readOverviewSources(
 ): OverviewSources {
   const preparation = surfacePreparation(db, "overview");
   markSurfaceAge(read.receipt, preparation, read.from);
-  const sessions: SourceState = spansCurrent(db, read.receipt.generation)
+  const sessions: SourceState = spansDescribe(db, read.receipt.generation)
     ? { state: "current", observed: observedAt, completeFrom: null }
     : { state: "missing", reason: "the read model has no session periods for the data it shows" };
   return {
@@ -203,20 +191,18 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     sessions.state === "current"
       ? null
       : "The read model has no session periods for the data it shows.";
-  const lagging = hosts.flatMap(({ source, host, through: read, state, detail }) =>
-    source !== "transcripts" || host === null || state === "complete"
-      ? []
-      : [
-          [
-            read === null
-              ? `${host}: no agent records read.`
-              : `${host}: agent records read through ${time(Date.parse(read))}.`,
-            detail,
-          ]
-            .filter((text) => text !== null)
-            .join(" "),
-        ]
-  );
+  const lagging = hosts
+    .filter(laggingHost)
+    .map(({ host, through: read, detail }) =>
+      [
+        read === null
+          ? `${host}: no agent records read.`
+          : `${host}: agent records read through ${time(Date.parse(read))}.`,
+        detail,
+      ]
+        .filter((text) => text !== null)
+        .join(" ")
+    );
   const early =
     checkpoint !== undefined && retainedFrom != null && checkpoint < retainedFrom
       ? `The checkpoint is before ${time(retainedFrom)}. The service keeps no earlier comments or documents.`
@@ -245,8 +231,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       detail: detail || null,
     };
   };
-  const line = (source: string, parts: readonly [SourceState, string | null][]) => {
-    const gaps = [...parts.map(([, words]) => words), failed];
+  const line = (
+    source: string,
+    parts: readonly [SourceState, string | null][],
+    more: readonly (string | null)[] = []
+  ) => {
+    const gaps = [...parts.map(([, words]) => words), ...more, failed];
     return figure(
       source,
       parts.map(([state]) => state),
@@ -298,10 +288,14 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     counts: workFigure,
     series: workFigure,
     forecast: workFigure,
-    doneThrough: line(`${pullRequests} and ${checkin}`, [
-      [pulls, pullLists],
-      [overview, checkinData],
-    ]),
+    doneThrough: line(
+      `${pullRequests} and ${checkin}`,
+      [
+        [pulls, pullLists],
+        [overview, checkinData],
+      ],
+      [early]
+    ),
     notMergedThrough: line(`${pullRequests} and ${work}`, [
       [pulls, pullData],
       [overview, workData],

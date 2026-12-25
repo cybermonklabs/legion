@@ -4,7 +4,7 @@ import type {
   CheckinChange,
   PullHold,
 } from "../../../../server/surfaces/overview/checkin/contract";
-import { type Selection, selectionFrom } from "../../../../shared/contract";
+import { type Coverage, type Selection, selectionFrom } from "../../../../shared/contract";
 import { readEffectRoute } from "../change-effect/form";
 import { changeEffectHref } from "../change-effect/link";
 import { changeLink, checkpointFromInput, holdSources, holdView, laggingHosts } from "./present";
@@ -103,7 +103,7 @@ test("a host whose receipt is not complete is listed with its read time and deta
   const row = (
     host: string | null,
     through: string | null,
-    state: "complete" | "partial" | "unknown" = "partial",
+    state: Coverage["state"] = "partial",
     source = "transcripts",
     detail: string | null = null
   ) => ({ source, host, through, state, detail });
