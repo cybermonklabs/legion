@@ -178,6 +178,72 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
 }
 
+func TestACatchUpCanceledDuringApplyStillReachesTheBrowser(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	service, room := pair.taskA, pair.artifactID
+	browser := connectWriter(t, pair.serverA.URL, room, "alice")
+	testwait.Receive(t, "the browser's initial document", browser.Answers)
+
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		t.Fatal("the browser has no resident room")
+	}
+	cursor := service.cursorOf(live)
+	if cursor == nil {
+		t.Fatal("the resident room has no catch-up cursor")
+	}
+	const paragraph = "Bob writes on the other process before catch-up."
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, paragraph+"\n")
+	head := storedHead(t, pair.database, room)
+	want := storedMarkdown(t, pair.database, room)
+	if !strings.Contains(want, paragraph) || strings.Contains(peerMarkdown(browser), paragraph) {
+		t.Fatal("the other process's paragraph must be stored and absent from the browser before catch-up")
+	}
+
+	turn, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unsubscribe := live.OnUpdate(func(_ []byte, origin any) {
+		if _, remote := origin.(*remoteUpdateOrigin); remote {
+			cancel()
+		}
+	})
+	defer unsubscribe()
+	outcome, err := service.catchUpRoom(turn, pair.database.Pool, room, live)
+	if !errors.Is(turn.Err(), context.Canceled) {
+		t.Fatal("applying the stored update did not cancel the catch-up turn")
+	}
+	if through, above := cursor.held(); through != head || len(above) != 0 {
+		t.Fatalf("the room cursor holds %d and %v after applying the stored update, want the stored head %d and nothing above", through, above, head)
+	}
+	tree, readErr := service.liveTree(live)
+	if readErr != nil {
+		t.Fatalf("read the live document after catch-up: %v", readErr)
+	}
+	if got, renderErr := renderTree(tree); renderErr != nil || got != want {
+		t.Fatalf("the live document after catch-up renders %q (%v), want %q", got, renderErr, want)
+	}
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch-up canceled during apply = %v, %v; want catchUpApplied and no error", outcome, err)
+	}
+	if err := service.roomFailure(room); err != nil {
+		t.Fatalf("the room failed after applying the stored update: %v", err)
+	}
+	if service.srv.GetDoc(room) != live {
+		t.Fatal("the room was replaced rather than caught up")
+	}
+	// Requesting another sync would hide a missing broadcast.
+	testwait.Until(t, "the browser to receive the catch-up broadcast", func() (string, bool) {
+		select {
+		case <-browser.Ended:
+			t.Fatal("the browser's socket closed during catch-up")
+		default:
+		}
+		got := peerMarkdown(browser)
+		return got, got == want
+	})
+}
+
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
