@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -73,6 +74,9 @@ func (s *Service) markSamples() [][]metrics.GaugeSample {
 	if v, ok := s.marks.object.Series(); ok {
 		object = []metrics.GaugeSample{{Value: int64(v)}}
 	}
+	if !s.wakeUnread() {
+		oldest = 0
+	}
 	return [][]metrics.GaugeSample{
 		{{FloatValue: oldest.Seconds()}},
 		{{Value: int64(pending)}},
@@ -84,6 +88,28 @@ func (s *Service) markSamples() [][]metrics.GaugeSample {
 		lag,
 		{{Value: int64(s.settings.Partitions)}},
 	}
+}
+
+func (s *Service) wakeUnread() bool {
+	for _, owner := range s.settings.OwnerLanes {
+		msg, err := s.conn.Request("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.owner-lane-"+owner, nil, time.Second)
+		if err != nil {
+			continue
+		}
+		var info struct {
+			NumPending uint64 `json:"num_pending"`
+			Delivered  struct {
+				Last *time.Time `json:"last_active"`
+			} `json:"delivered"`
+		}
+		if json.Unmarshal(msg.Data, &info) != nil || info.NumPending == 0 {
+			continue
+		}
+		if info.Delivered.Last == nil || time.Since(*info.Delivered.Last) > 2*s.marks.opts.RewakeInterval {
+			return true
+		}
+	}
+	return false
 }
 
 // reconcileSamples are partition token's reconcile series of its holds: each step with an empty

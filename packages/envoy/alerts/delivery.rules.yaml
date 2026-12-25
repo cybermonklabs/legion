@@ -50,6 +50,16 @@ rules:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
 
+  - name: envoy_marks_copy_unhandled_hour
+    summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
+    expr: max(envoy_marks_copy_unhandled_age_seconds) > ${seconds} or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
+    for: 0s
+    owner: marks
+    params:
+      seconds:
+        value: 3600
+        reason: Fan-out wakes a marked session's owner when a copy waits and again each re-wake interval, and a running owner resumes the agent that handles it, so a copy unhandled for an hour, or a copy age read still pending an hour after its partition's activation, is an owner that is stopped or that reads its wakes and does not resume its agent (spec component 7, the unhandled-copy alert at one hour).
+
   - name: envoy_marks_restored_untouched
     summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
     expr: sum(envoy_marks_restored_untouched) > ${records} or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
