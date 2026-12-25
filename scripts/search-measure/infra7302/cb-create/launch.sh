@@ -37,6 +37,7 @@ runner=${LEGION_REMOTE_TEST:?Set LEGION_REMOTE_TEST to the runner of the deploym
 exec bash "$runner" "${dry[@]}" \
 	--ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
 	--class build-nosandbox --one-shot \
+	--owner engineering --project infra \
 	--cpus 4 --request-limits --mem 16Gi --mem-request 12Gi --work-disk 32Gi \
 	--postgres-cpus 2 --postgres-mem 4Gi --postgres-data-disk 16Gi \
 	--deadline 18000 --expect-secs 3600 \

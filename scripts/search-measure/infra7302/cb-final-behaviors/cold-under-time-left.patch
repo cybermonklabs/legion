@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -1028,7 +1028,7 @@
+ 	q.mu.Lock()
+ 	defer q.mu.Unlock()
+ 	now := q.clock.Now()
+-	if q.s.meaningColdUnderTimeLeft {
++	if true || q.s.meaningColdUnderTimeLeft {
+ 		left := q.deadline.Sub(now)
+ 		return left, left > 0
+ 	}

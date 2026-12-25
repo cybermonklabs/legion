@@ -64,6 +64,7 @@ fi
 exec bash "$runner" "${dry[@]}" \
 	--ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
 	--class build-nosandbox --one-shot --request-limits \
+	--owner engineering --project infra \
 	"${envelope[@]}" --artifacts /work/out \
 	--title "INFRA-7302 $name at ${HEAD_REF:0:12}" \
 	--out "$here/remote-$name-${HEAD_REF:0:12}${dry:+-dry-run}.log" \

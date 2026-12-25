@@ -11,6 +11,70 @@ spec.loader.exec_module(evidence)
 
 
 class EvidenceTests(unittest.TestCase):
+    def collection_fixture(self, work, identities):
+        out = pathlib.Path(work) / "out"
+        run = out / "runs/positive-store"
+        run.mkdir(parents=True)
+        labels = ["//packages/envoy/internal/dispatch/store:store_test",
+                  "//packages/envoy/internal/dispatch/store:store_test_shard_2"]
+        test = "TestMeaningGraphNeedIsCountTimesBytesWithMargin"
+        (out / "queries").mkdir()
+        (out / "queries/store.targets").write_text("\n".join(labels) + "\n")
+        (run / "targets.txt").write_text("\n".join(labels) + "\n")
+        (run / "raw.exit").write_text("0\n")
+        events = []
+        for number, label in enumerate(labels):
+            target = label.split(":", 1)[1]
+            source = pathlib.Path(work) / "bazel-logs" / target
+            (source / "test.outputs").mkdir(parents=True)
+            (source / "test.outputs/shard-tests.txt").write_text(test + "\n" if number else "TestUnselected\n")
+            text = "\x16=== RUN   " + test + "\n\x16--- PASS: " + test + " (0.01s)\n" if number else "testing: warning: no tests to run\nPASS\n"
+            (source / "test.log").write_text(text)
+            for ran, shard, attempt in identities if number else [(1, 1, 1)]:
+                events.append({"id": {"testResult": {"label": label, "run": ran, "shard": shard, "attempt": attempt}},
+                               "testResult": {"status": "PASSED", "testActionOutput": [{"name": "test.log", "uri": (source / "test.log").as_uri()}]}})
+            events.append({"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": "PASSED"}})
+        (run / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+        return run
+
+    def test_collect_round_trip_accepts_one_bazel_shard_per_target(self):
+        with tempfile.TemporaryDirectory() as work:
+            run = self.collection_fixture(work, [(1, 1, 1)])
+            evidence.collect(run, "store")
+            (run / "collect.exit").write_text("0\n")
+            collection = json.loads((run / "collection.json").read_text())
+            self.assertEqual(collection["errors"], [])
+            self.assertEqual(set(collection["logs"]), {
+                "//packages/envoy/internal/dispatch/store:store_test",
+                "//packages/envoy/internal/dispatch/store:store_test_shard_2",
+            })
+            self.assertEqual((run / "store_test_shard_2/test.log").read_text(),
+                             "\x16=== RUN   TestMeaningGraphNeedIsCountTimesBytesWithMargin\n\x16--- PASS: TestMeaningGraphNeedIsCountTimesBytesWithMargin (0.01s)\n")
+            self.assertEqual((run / "store_test_shard_2/test.outputs/shard-tests.txt").read_text(),
+                             "TestMeaningGraphNeedIsCountTimesBytesWithMargin\n")
+            result = evidence.inspect_run(run, "store", ["TestMeaningGraphNeedIsCountTimesBytesWithMargin"],
+                                          {"TestMeaningGraphNeedIsCountTimesBytesWithMargin": "store_test_shard_2"})
+            self.assertTrue(result["holds"], result["problems"])
+            self.assertEqual(result["raw_exit"], 0)
+            self.assertEqual(result["rows"][0]["target"], "store_test_shard_2")
+            self.assertEqual(result["rows"][0]["own_lines"], ["--- PASS: TestMeaningGraphNeedIsCountTimesBytesWithMargin (0.01s)"])
+
+    def test_collect_rejects_extra_runs_shards_attempts_and_duplicate_results(self):
+        for identities in (
+            [(1, 0, 1)],
+            [(1, 2, 1)],
+            [(2, 1, 1)],
+            [(1, 1, 2)],
+            [(1, 1, 1), (1, 2, 1)],
+            [(1, 1, 1), (1, 1, 2)],
+            [(1, 1, 1), (1, 1, 1)],
+        ):
+            with self.subTest(identities=identities), tempfile.TemporaryDirectory() as work:
+                run = self.collection_fixture(work, identities)
+                with self.assertRaises(ValueError):
+                    evidence.collect(run, "store")
+                self.assertTrue(json.loads((run / "collection.json").read_text())["errors"])
+
     def test_parallel_output_belongs_to_the_named_test(self):
         parsed = evidence.parse_log("=== RUN   TestExpected\n=== PAUSE TestExpected\n=== RUN   TestOther\n    other_test.go:1: expected assertion\n=== CONT  TestExpected\n    expected_test.go:2: real assertion\n--- FAIL: TestExpected (0.01s)\n")
         self.assertEqual(parsed["output"]["TestExpected"], ["    expected_test.go:2: real assertion"])

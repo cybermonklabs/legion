@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -207,7 +207,9 @@
+ 			if read.readsUnavailable == nil {
+ 				r.prewarmReadSeconds.Add(int64(read.readTime), session, scope)
+ 			}
+-			r.prewarmPasses.Inc(session, scope)
++			if read.blocks > 0 || read.probeBytes > 0 {
++				r.prewarmPasses.Inc(session, scope)
++			}
+ 			attrs := []any{"pass", r.passes, "session", read.session, "scope", scope[1],
+ 				"sequential_bytes", read.blocks * 8192, "sequential_seconds", read.sequential.Seconds(),
+ 				"probe_bytes", read.probeBytes, "probe_seconds", read.probe.Seconds(),

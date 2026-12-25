@@ -38,11 +38,11 @@ restored=$(cat "$out/v-control/restore.exit" 2>/dev/null || echo 2)
 ((restored == 0)) || { echo "${patch##*/} did not come off"; exit 2; }
 
 verdict=0
-passed=$(tr -d '\r' <"$out/v-positive.log" | grep -m1 -E "^[[:space:]]*--- PASS: $test \(")
+passed=$(tr -d '\026\r' <"$out/v-positive.log" | grep -m1 -E "^[[:space:]]*--- PASS: $test \(")
 echo "(v) at the head: bazel exit $positive; ${passed:-no --- PASS line of $test}"
 ((positive == 0)) && [[ -n $passed ]] || verdict=1
-failed=$(tr -d '\r' <"$out/v-control.log" | grep -m1 -E "^[[:space:]]*--- FAIL: $test \(")
-named=$(tr -d '\r' <"$out/v-control.log" | grep -m3 -E '_test[.]go:[0-9]+: IssueProjectClause answers .* where the project rule answers')
+failed=$(tr -d '\026\r' <"$out/v-control.log" | grep -m1 -E "^[[:space:]]*--- FAIL: $test \(")
+named=$(tr -d '\026\r' <"$out/v-control.log" | grep -m3 -E '_test[.]go:[0-9]+: IssueProjectClause answers .* where the project rule answers')
 echo "(v) under ${patch##*/}: bazel exit $control; ${failed:-no --- FAIL line of $test}"
 [[ -z $named ]] || printf '%s\n' "$named"
 ((control != 0)) && [[ -n $failed && -n $named ]] || verdict=1

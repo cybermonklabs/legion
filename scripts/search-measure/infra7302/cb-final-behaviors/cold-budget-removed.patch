@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -1033,7 +1033,7 @@
+ 		return left, left > 0
+ 	}
+ 	timeout := q.shareLocked(now)
+-	if budget := cmp.Or(q.s.meaningColdBudget, meaningColdBudget); budget > 0 {
++	if budget := cmp.Or(q.s.meaningColdBudget, meaningColdBudget); false && budget > 0 {
+ 		timeout = min(timeout, q.started.Add(budget).Sub(now))
+ 	}
+ 	return timeout, timeout > 0

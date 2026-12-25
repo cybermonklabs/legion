@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -202,7 +202,9 @@
+ 	defer func() {
+ 		for _, read := range reads {
+ 			session := [2]string{"session", strconv.Itoa(read.session)}
+-			r.prewarmBytes.Add(read.blocks*8192, session, scope, sequential)
++			if read.recorded > 0 {
++				r.prewarmBytes.Add(read.blocks*8192, session, scope, sequential)
++			}
+ 			r.prewarmBytes.Add(read.probeBytes, session, scope, probe)
+ 			if read.readsUnavailable == nil {
+ 				r.prewarmReadSeconds.Add(int64(read.readTime), session, scope)

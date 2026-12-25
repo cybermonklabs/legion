@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -529,6 +529,8 @@
+ 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
+ 	} else if answered && crossRefused {
+ 		record.crossProject = crossProjectOutcome{reason: crossProjectNoConnection}
++	} else if input.question {
++		record.crossProject = crossProjectOutcome{took: milliseconds(0), reason: crossProjectGraceEnded}
+ 	}
+ 	endMeaning()
+ 	input.embedding.end()

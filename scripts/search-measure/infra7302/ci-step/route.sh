@@ -31,7 +31,7 @@ here=$(dirname "$(realpath "${BASH_SOURCE[0]}")") || exit 2
 repo=/legion/repos/github.com/cybermonklabs/legion
 head12=${head:0:12}
 runner=${LEGION_REMOTE_TEST:?the pod names the remote runner in LEGION_REMOTE_TEST}
-runner_sha256=a5bf66eefa30a6d55ccea93bbc28fed5039d6d3abc23b3ac9174f60561c533f5
+runner_sha256=${RUNNER_SHA256:?set the explicitly reviewed deployment runner SHA-256}
 [[ $(sha256sum "$runner" | cut -d' ' -f1) == "$runner_sha256" ]] ||
 	refuse "$runner is not the runner reviewed for this script (sha256 $runner_sha256); review it first"
 
@@ -270,6 +270,7 @@ sh_command='tar -xzf "$RT_INPUTS/route" -C "$RT_INPUTS" && bash "$RT_INPUTS/job.
 bash "$runner" "${dry[@]}" \
 	--ref "$head" --input "route=$object#$generation@$sha256" \
 	--class build-nosandbox --one-shot --request-limits \
+	--owner engineering --project infra \
 	--cpus 32 --mem 96Gi --work-disk 400Gi --deadline 21600 --expect-secs 7200 \
 	--artifacts /work/out \
 	--title "INFRA-7302 ci-step route at $head12" \

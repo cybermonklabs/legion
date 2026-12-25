@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -180,6 +180,7 @@
+ 	readBytes        int64
+ 	readTime         time.Duration
+ 	recorded         int
++	recordedBlocks   int64
+ 	readsUnavailable error
+ }
+ 
+@@ -202,7 +203,7 @@
+ 	defer func() {
+ 		for _, read := range reads {
+ 			session := [2]string{"session", strconv.Itoa(read.session)}
+-			r.prewarmBytes.Add(read.blocks*8192, session, scope, sequential)
++			r.prewarmBytes.Add(read.recordedBlocks*8192, session, scope, sequential)
+ 			r.prewarmBytes.Add(read.probeBytes, session, scope, probe)
+ 			if read.readsUnavailable == nil {
+ 				r.prewarmReadSeconds.Add(int64(read.readTime), session, scope)
+@@ -265,6 +266,7 @@
+ 	for _, graph := range pass.ready() {
+ 		if pass.record(bounded, graph) && len(reads) > 0 {
+ 			reads[0].recorded++
++			reads[0].recordedBlocks += graph.index.Blocks
+ 		}
+ 	}
+ 	r.keep(pass)
+@@ -634,6 +636,7 @@
+ 		for _, graph := range p.ready() {
+ 			if p.record(ctx, graph) {
+ 				read.recorded++
++				read.recordedBlocks += graph.index.Blocks
+ 			}
+ 		}
+ 	}

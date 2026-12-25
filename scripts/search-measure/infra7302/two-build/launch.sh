@@ -45,6 +45,7 @@ command="HEAD_SHA=$HEAD_SHA BASE_SHA=$base bash scripts/search-measure/infra7302
 exec bash "$runner" "${dry[@]}" \
   --ref "$MEASURE_REF" --second-ref "$HEAD_SHA" \
   --class build-nosandbox --one-shot \
+  --owner engineering --project infra \
   --cpus 4 --cpu-request 3 --mem 16Gi --mem-request 12Gi --work-disk 64Gi \
   --postgres-cpus 1 --postgres-mem 6Gi --postgres-data-disk 8Gi \
   --deadline 7200 --expect-secs 2700 \

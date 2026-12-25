@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/related_recall_measure_test.go
++++ b/packages/envoy/internal/dispatch/api/related_recall_measure_test.go
+@@ -421,8 +421,8 @@
+ 			restore()
+ 		}
+ 	}()
+-	exec("set the target's spec", setSpec, artifactID, number, corpus.specAt(pair.Target, pair.QueryCreatedAt))
+ 	exec("set the target's title", setTitle, pair.Target, corpus.titleAt(pair.Target, pair.QueryCreatedAt), updatedAt)
++	exec("set the target's spec", setSpec, artifactID, number, corpus.specAt(pair.Target, pair.QueryCreatedAt))
+ 	exec("empty the query's issue vector", `update issues set search = ''::tsvector where key = $1`, pair.Query)
+ 	exec("empty the query's spec vectors", `
+ 		update artifact_versions v set search = ''::tsvector

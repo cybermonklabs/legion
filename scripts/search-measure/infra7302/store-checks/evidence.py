@@ -97,7 +97,7 @@ def collect(out, package):
             errors.append("test result outside package: " + label)
             continue
         result_id = identity["testResult"]
-        if any(result_id.get(key, 1) != 1 for key in ("run", "attempt")) or result_id.get("shard", 0) != 0:
+        if any(result_id.get(key, 1) != 1 for key in ("run", "shard", "attempt")):
             errors.append("unexpected run, attempt or Bazel shard: " + repr(result_id))
         outputs = event.get("testResult", {}).get("testActionOutput", [])
         logs = [item for item in outputs if item.get("name") == "test.log"]
