@@ -1,0 +1,29 @@
+# A control of a native step's session start on the read-once arm (README "The native run
+# files"): session-start-p1-s20903.yaml with the router's layout, so one run shows the step's start
+# rate and its catch-up by the router's rule, the router's checkpoint past the starts' last
+# registration and each partition's past the last source routed to it (session_start.catch_up).
+checks: [fanout-v-bench-run]
+driver: native
+executor: load
+seed: 20903
+native:
+  layout: router
+  partitions: 1
+  stopped_replicas: 1
+  deciding: true
+builds:
+  - program: fanoutproto
+    commit: benchmark
+    settings:
+      ENVOY_FANOUT_BATCH: "256"
+  - program: nats-server
+programs:
+  - program: fanoutproto
+phases:
+  - name: session-start
+    scale: "fanout"
+    ramp: 1m
+    duration: 3m
+    decision_trace: off
+settle:
+  bound: 2m

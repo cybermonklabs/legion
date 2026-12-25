@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/router"
 )
 
 // fanoutTraceFile is the artifact beside the record that holds every request each fan-out replica
@@ -66,9 +69,12 @@ type requestTrace struct {
 	fullStore [][2]time.Time
 	windows   map[*traceWindow]struct{}
 	tallies   map[*traceTally]struct{}
-	err       error
-	stop      context.CancelFunc
-	stopped   chan struct{}
+	// routed are the sources the read-once arm's router routed to each partition, as the copy
+	// steps the replicas' proxies read name them, in the order taken (routedThrough).
+	routed  map[uint32][]uint64
+	err     error
+	stop    context.CancelFunc
+	stopped chan struct{}
 }
 
 // traceWindow holds, by replica, the requests read at or after since.
@@ -156,7 +162,8 @@ func newRequestTrace(path string) (*requestTrace, error) {
 		return nil, err
 	}
 	zip := gzip.NewWriter(file)
-	return &requestTrace{file: file, zip: zip, enc: json.NewEncoder(zip), windows: map[*traceWindow]struct{}{}, tallies: map[*traceTally]struct{}{}}, nil
+	return &requestTrace{file: file, zip: zip, enc: json.NewEncoder(zip), windows: map[*traceWindow]struct{}{}, tallies: map[*traceTally]struct{}{},
+		routed: map[uint32][]uint64{}}, nil
 }
 
 // add writes replica's requests to the trace and to each open window they fall in.
@@ -174,6 +181,9 @@ func (t *requestTrace) add(replica string, requests []ProxyRequest) error {
 		if slices.Contains(fanoutStreams, r.RefusedForRoom) {
 			t.refused = append(t.refused, TracedRequest{Replica: replica, ProxyRequest: r})
 		}
+		if p, ok := routedPartition(r); ok {
+			t.routed[p] = append(t.routed[p], r.Seq)
+		}
 		for window := range t.windows {
 			if !r.ReadAt.Before(window.since) {
 				window.requests[replica] = append(window.requests[replica], r)
@@ -187,6 +197,33 @@ func (t *requestTrace) add(replica string, requests []ProxyRequest) error {
 		}
 	}
 	return nil
+}
+
+// routedPartition is the partition whose owner the read-once arm's router routed r's source to,
+// where r is a copy step of a route (router.Route).
+func routedPartition(r ProxyRequest) (uint32, bool) {
+	token, ok := strings.CutPrefix(r.Subject, natsRoutePrefix)
+	if !ok || r.Step != string(router.StepCopy) {
+		return 0, false
+	}
+	p, err := strconv.ParseUint(token, 10, 32)
+	return uint32(p), err == nil
+}
+
+// routedThrough is, for each partition the router routed a source at or below last to, the last
+// such source, as the trace took the router's copy steps.
+func (t *requestTrace) routedThrough(last uint64) map[uint32]uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	through := map[uint32]uint64{}
+	for p, seqs := range t.routed {
+		for _, seq := range seqs {
+			if seq <= last && seq > through[p] {
+				through[p] = seq
+			}
+		}
+	}
+	return through
 }
 
 // open starts a window of the requests read from since on.

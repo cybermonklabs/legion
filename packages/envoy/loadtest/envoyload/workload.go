@@ -5050,6 +5050,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	var apiTally *traceTally
 	// caughtUp is a native step's wait for fan-out before its clock, nil until it began.
 	var caughtUp *CatchUpRecord
+	// kvFrom is when the step's key-value writes count from, the clock's start, nil until then
+	// (BeforeClock).
+	var kvFrom *time.Time
 	// The phase's planted fault runs over its first step (README.md, "The event catalogue"): armed
 	// before the schedule's clock starts, in effect through the load and the settle, and removed
 	// after the comparison cut. Its removal is deferred before the accounting, so it runs after
@@ -5348,7 +5351,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"offered": w.phaseOffered(rampEnd, ended, window), "counts": counts,
 			"lost_deliveries": lost, "lost_copies": lostCopies, "decision_trace": w.decisionTraceRecord(phase.Name),
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
-			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
+			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates, "kv_writes_from": kvFrom,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
 			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
@@ -5401,6 +5404,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if beforeKV, err = w.kvSequences(ctx); err != nil {
 			return err
 		}
+		kvFrom = new(time.Now().UTC())
 		if fault != nil {
 			return fault.arm(ctx)
 		}

@@ -1509,12 +1509,12 @@
             "per_s": { "$ref": "#/$defs/nullable_number" },
             "latency": { "$ref": "#/$defs/latency_summary" },
             "catch_up": {
-              "$comment": "A native step's wait, after its starts and before its clock, for fan-out to take every registration they wrote (CatchUpRecord): its bound, when it began and ended and its length, ENVOY_NOTIFICATIONS' last sequence once the starts ended, each partition's committed checkpoint and the router's on the read-once arm as it ended, and whether each had reached that sequence; null on the listener and where the step ended before it. Optional, so a record without it stays valid.",
+              "$comment": "A native step's wait, after its starts and before its clock, for fan-out to take every registration they wrote (CatchUpRecord): its bound, when it began and ended and its length, ENVOY_NOTIFICATIONS' last sequence once the starts ended, each partition's committed checkpoint and the router's on the read-once arm as it ended, on the read-once arm each partition's last source the router routed to it at or below that sequence (routed_through, null on the scanning arm and before the router's checkpoint passed it, and no entry for a partition it routed none), and whether the wait's rule held: on the scanning arm every partition's checkpoint at or past the sequence, on the read-once arm the router's at or past it and each partition's at or past its routed_through; null on the listener and where the step ended before it. Optional, so a record without it stays valid.",
               "oneOf": [
                 { "type": "null" },
                 {
                   "type": "object",
-                  "required": ["bound_s", "began_at", "ended_at", "wait_s", "last_source", "checkpoints", "router", "reached"],
+                  "required": ["bound_s", "began_at", "ended_at", "wait_s", "last_source", "checkpoints", "router", "routed_through", "reached"],
                   "additionalProperties": false,
                   "properties": {
                     "bound_s": { "type": "number", "exclusiveMinimum": 0 },
@@ -1524,6 +1524,7 @@
                     "last_source": { "$ref": "#/$defs/count" },
                     "checkpoints": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
                     "router": { "$ref": "#/$defs/nullable_count" },
+                    "routed_through": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
                     "reached": { "type": "boolean" }
                   }
                 }
@@ -1579,6 +1580,10 @@
         "answers": { "$ref": "#/$defs/answers" },
         "request_answers": { "$ref": "#/$defs/observation_parts" },
         "kv_writes_per_s": { "$ref": "#/$defs/rates_by_name" },
+        "kv_writes_from": {
+          "$comment": "When the step's key-value writes count from: its schedule's clock's start, after its session starts and a native step's catch-up, since the start window is the harness's setup burst of registrations; production's session churn falls inside the schedule and counts. null where the clock never started, whose rates count from the step's preparation. Optional, so a record without it stays valid.",
+          "$ref": "#/$defs/nullable_time"
+        },
         "stream_bytes_read": { "$ref": "#/$defs/nullable_count" },
         "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
         "fanout_streams": {

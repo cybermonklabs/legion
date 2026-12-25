@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/router"
 )
 
 // countingDriver is a session driver whose every start and stop takes took and counts how many
@@ -179,7 +183,7 @@ func TestANativeStepCatchesUpBeforeItsClockOrFailsAtItsBound(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var progress stepProgress
 			last, checkpoints, polls := fanoutCheckpoints(1000, 400, 700, 1000)
-			record, err := catchUp(t.Context(), catchUpBound, last, checkpoints, &progress)
+			record, err := catchUp(t.Context(), catchUpBound, last, checkpoints, nil, &progress)
 			if err != nil || !record.Reached || record.WaitS != 1 || *polls != 3 || record.LastSource != 1000 ||
 				record.Checkpoints[0] != 1000 || !record.EndedAt.Equal(record.BeganAt.Add(time.Second)) {
 				t.Errorf("the catch-up answered %+v after %d polls (%v), want it reached at the third poll, 1 s in", record, *polls, err)
@@ -202,7 +206,7 @@ func TestANativeStepCatchesUpBeforeItsClockOrFailsAtItsBound(t *testing.T) {
 			}
 			done := make(chan answer, 1)
 			go func() {
-				record, err := catchUp(ctx, catchUpBound, last, checkpoints, &progress)
+				record, err := catchUp(ctx, catchUpBound, last, checkpoints, nil, &progress)
 				done <- answer{record, err}
 			}()
 			select {
@@ -217,4 +221,104 @@ func TestANativeStepCatchesUpBeforeItsClockOrFailsAtItsBound(t *testing.T) {
 			}
 		})
 	})
+}
+
+// readOnceCheckpoints answers ENVOY_NOTIFICATIONS' last sequence, last; at each poll the router's
+// committed checkpoint of routers, the last of them once they run out, beside partitions'; and the
+// router's routes, routed, counting how often they are read.
+func readOnceCheckpoints(last uint64, partitions, routed map[uint32]uint64, routers ...uint64) (func(context.Context) (uint64, error),
+	func(context.Context) (map[uint32]uint64, *uint64, error), func(context.Context, uint64) (map[uint32]uint64, error), *int) {
+	polls, reads := 0, new(int)
+	return func(context.Context) (uint64, error) { return last, nil },
+		func(context.Context) (map[uint32]uint64, *uint64, error) {
+			router := routers[min(polls, len(routers)-1)]
+			polls++
+			return partitions, &router, nil
+		},
+		func(_ context.Context, through uint64) (map[uint32]uint64, error) {
+			*reads++
+			if through != last {
+				return nil, fmt.Errorf("the routes were read through %d, not the last sequence %d", through, last)
+			}
+			return routed, nil
+		}, reads
+}
+
+// On the read-once arm a step catches up once the router's committed checkpoint is at or past
+// ENVOY_NOTIFICATIONS' last sequence and each partition's is at or past the last source the router
+// routed to it at or below that sequence, which the wait reads once the router's has passed it: a
+// partition the router routed none is caught up at any checkpoint, and the record keeps each
+// routed-through source beside the checkpoints. A partition below its routed source holds the wait
+// to its bound. Its controls each fail it: the scanning arm's rule on the read-once arm, and a rule
+// that reads the router's checkpoint alone.
+func TestAReadOnceStepCatchesUpByTheRoutersRoutes(t *testing.T) {
+	t.Parallel()
+	t.Run("each partition reaches its routed source", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var progress stepProgress
+			partitions, routed := map[uint32]uint64{0: 640, 1: 0}, map[uint32]uint64{0: 640}
+			last, checkpoints, routes, reads := readOnceCheckpoints(1000, partitions, routed, 900, 1000)
+			record, err := catchUp(t.Context(), catchUpBound, last, checkpoints, routes, &progress)
+			if err != nil || !record.Reached || record.WaitS != 0.5 || *reads != 1 || record.Router == nil || *record.Router != 1000 ||
+				!maps.Equal(record.RoutedThrough, routed) || !maps.Equal(record.Checkpoints, partitions) {
+				t.Errorf("the catch-up answered %+v after %d reads of the routes (%v), want it reached at the router's second poll, half a second in, with partition 0 at its routed 640 and partition 1, routed none, at 0", record, *reads, err)
+			}
+		})
+	})
+	t.Run("a partition below its routed source", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var progress stepProgress
+			last, checkpoints, routes, _ := readOnceCheckpoints(1000, map[uint32]uint64{0: 600, 1: 0}, map[uint32]uint64{0: 640}, 1000)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			type answer struct {
+				record CatchUpRecord
+				err    error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				record, err := catchUp(ctx, catchUpBound, last, checkpoints, routes, &progress)
+				done <- answer{record, err}
+			}()
+			select {
+			case a := <-done:
+				if a.err == nil || !strings.Contains(a.err.Error(), "catch-up not reached: ") || !strings.Contains(a.err.Error(), "partition 0's checkpoint was 600, below 640") ||
+					a.record.Reached || a.record.WaitS != catchUpBound.Seconds() {
+					t.Errorf("the catch-up answered %+v, %v; want it unreached at its bound, %s, naming partition 0 below its routed 640", a.record, a.err, catchUpBound)
+				}
+			case <-time.After(2 * catchUpBound):
+				cancel()
+				<-done
+				t.Fatalf("the catch-up had not ended %s after it began", 2*catchUpBound)
+			}
+		})
+	})
+}
+
+// The trace keeps the source of each copy step the read-once arm's router sends a partition's
+// owner, as its replicas' proxies read the route's body, and answers each partition's last one at
+// or below a sequence; a commit step, and a publish on another subject, route nothing.
+func TestTheTraceKeepsTheRoutersRoutedSourcesByPartition(t *testing.T) {
+	t.Parallel()
+	trace, err := newRequestTrace(filepath.Join(t.TempDir(), fanoutTraceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := func(p uint32, step router.Step, seq uint64) ProxyRequest {
+		body := parseRequestBody(workloadRaw(router.Route{Step: step, Term: 3, StreamID: "stream", Seq: seq, After: seq - 1}))
+		return ProxyRequest{Subject: router.RouteSubject(p), Seq: body.Seq, Step: body.Step}
+	}
+	if !readsBody([]byte(router.RouteSubject(7))) {
+		t.Errorf("the proxy reads no body of a route to partition 7's owner, %s", router.RouteSubject(7))
+	}
+	requests := []ProxyRequest{route(0, router.StepCopy, 120), route(0, router.StepCopy, 640), route(0, router.StepCopy, 1200),
+		route(1, router.StepCommit, 900), route(2, router.StepCopy, 30), {Subject: "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES", Seq: 990}}
+	if err := trace.add("fanoutproto-0", requests); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := trace.routedThrough(1000), map[uint32]uint64{0: 640, 2: 30}; !maps.Equal(got, want) {
+		t.Errorf("the trace answers %v routed through 1000, want %v", got, want)
+	}
 }

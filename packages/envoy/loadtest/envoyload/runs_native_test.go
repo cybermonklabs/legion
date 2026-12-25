@@ -412,35 +412,43 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	}
 }
 
-// sessionStartControl is the control run of a native step's session start (README "The native run
-// files").
-const sessionStartControl = "runs/native/controls/session-start-p1-s20903.yaml"
+// sessionStartControls are the control runs of a native step's session start on each arm (README
+// "The native run files").
+var sessionStartControls = map[string]string{
+	NativeLayoutScan:   "runs/native/controls/session-start-p1-s20903.yaml",
+	NativeLayoutRouter: "runs/native/controls/session-start-router-p1-s20903.yaml",
+}
 
-// The session start's control renders, from the measured profiles file, one fanout step of the
-// scan arm on one partition, whose 21,690 scheduled and 79,390 absent sessions, 101,080, the run's
-// deadline holds at nativeStartsPerSecond, with the catch-up's bound, beside its build allowance,
-// settle bound, phase and read of the stored kinds. Its control, a run_native.go that adds no start
-// allowance, fails it.
+// The session start's control of each arm renders, from the measured profiles file, one fanout step
+// of that arm on one partition, whose 21,690 scheduled and 79,390 absent sessions, 101,080, the
+// run's deadline holds at nativeStartsPerSecond, with the catch-up's bound, beside its build
+// allowance, settle bound, phase and read of the stored kinds. Its control, a run_native.go that
+// adds no start allowance, fails it.
 func TestTheSessionStartControlHoldsItsFanoutStepsStartsInItsDeadline(t *testing.T) {
 	t.Parallel()
-	opts := nativeTestOptions(t, sessionStartControl)
 	measured, err := os.ReadFile("profiles-measured-2026-12-24.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts.ProfilesFile, opts.Profiles = "profiles-measured-2026-12-24.yaml", measured
-	eff := renderedNativeRun(t, opts)
-	if eff.Native == nil || eff.Native.Setup.Layout != NativeLayoutScan || eff.Native.Setup.Partitions != 1 || !eff.Native.Deciding ||
-		len(eff.Phases) != 1 || len(eff.Phases[0].Profiles) != 1 || eff.Phases[0].Profiles[0].Scale != "fanout" {
-		t.Fatalf("the control renders %+v with phases %+v, want one fanout step of the scan arm on one partition", eff.Native, eff.Phases)
-	}
-	live, absent := scheduleSessions(&eff.Phases[0].Profiles[0].Axes)
-	if live != 21690 || absent != 79390 {
-		t.Errorf("the step holds %d scheduled and %d absent sessions, want 21,690 and 79,390", live, absent)
-	}
-	starts := time.Duration(math.Ceil(101080.0/nativeStartsPerSecond))*time.Second + catchUpBound
-	if want := DefaultLoadBuildAllowance + eff.Settle + eff.Phases[0].Length + storedKindsReadBound + starts; eff.Duration != want {
-		t.Errorf("the control's duration is %s, want %s, with %s for its 101,080 sessions' starts and its catch-up", eff.Duration, want, starts)
+	for layout, file := range sessionStartControls {
+		t.Run(layout, func(t *testing.T) {
+			t.Parallel()
+			opts := nativeTestOptions(t, file)
+			opts.ProfilesFile, opts.Profiles = "profiles-measured-2026-12-24.yaml", measured
+			eff := renderedNativeRun(t, opts)
+			if eff.Native == nil || eff.Native.Setup.Layout != layout || eff.Native.Setup.Partitions != 1 || !eff.Native.Deciding ||
+				len(eff.Phases) != 1 || len(eff.Phases[0].Profiles) != 1 || eff.Phases[0].Profiles[0].Scale != "fanout" {
+				t.Fatalf("the control renders %+v with phases %+v, want one fanout step of the %s arm on one partition", eff.Native, eff.Phases, layout)
+			}
+			live, absent := scheduleSessions(&eff.Phases[0].Profiles[0].Axes)
+			if live != 21690 || absent != 79390 {
+				t.Errorf("the step holds %d scheduled and %d absent sessions, want 21,690 and 79,390", live, absent)
+			}
+			starts := time.Duration(math.Ceil(101080.0/nativeStartsPerSecond))*time.Second + catchUpBound
+			if want := DefaultLoadBuildAllowance + eff.Settle + eff.Phases[0].Length + storedKindsReadBound + starts; eff.Duration != want {
+				t.Errorf("the control's duration is %s, want %s, with %s for its 101,080 sessions' starts and its catch-up", eff.Duration, want, starts)
+			}
+		})
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/router"
 )
 
 // delayProxyQueue is how many read chunks one direction of a relayed connection holds before its
@@ -63,18 +65,20 @@ type DelayProxy struct {
 // when the proxy read it, and when it read the first message the server sent to its reply subject,
 // nil where none came or the publish named no reply, with the status code of that message's
 // header, as a direct get of a missing key answers 404, "" where it has none. Seq is the sequence a
-// message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, 0 for any other publish;
-// SubjectsFilter is the subjects filter a stream info names, and MultiLast the first multi_last
-// subject a direct get of a stream names, which name the partition a takeover's state read reads.
-// RefusedForRoom is the stream whose answer refused the publish for room, "" for any other answer:
-// a JetStream store failure "maximum bytes exceeded", which a stream at its byte limit answers, or
-// "insufficient resources", which a server whose store is full answers.
-// Server is the NATS server whose proxy read it, which a replica's supervisor names
+// message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, or the source a route of the read-once
+// arm's router to a partition's owner (router.RouteSubject) names, with that route's Step, 0 and ""
+// for any other publish; SubjectsFilter is the subjects filter a stream info names, and MultiLast
+// the first multi_last subject a direct get of a stream names, which name the partition a
+// takeover's state read reads. RefusedForRoom is the stream whose answer refused the publish for
+// room, "" for any other answer: a JetStream store failure "maximum bytes exceeded", which a stream
+// at its byte limit answers, or "insufficient resources", which a server whose store is full
+// answers. Server is the NATS server whose proxy read it, which a replica's supervisor names
 // (NodeSupervisor.takeRequests).
 type ProxyRequest struct {
 	Server         string     `json:"server,omitempty"`
 	Subject        string     `json:"subject"`
 	Seq            uint64     `json:"seq,omitempty"`
+	Step           string     `json:"step,omitempty"`
 	SubjectsFilter string     `json:"subjects_filter,omitempty"`
 	MultiLast      string     `json:"multi_last,omitempty"`
 	ReadAt         time.Time  `json:"read_at"`
@@ -329,7 +333,7 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status stri
 		}
 		return
 	}
-	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), Seq: body.Seq, SubjectsFilter: body.SubjectsFilter, MultiLast: body.MultiLast, ReadAt: at})
+	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), Seq: body.Seq, Step: body.Step, SubjectsFilter: body.SubjectsFilter, MultiLast: body.MultiLast, ReadAt: at})
 	if len(reply) > 0 {
 		p.pending[string(reply)] = len(p.requests) - 1
 	}
@@ -341,9 +345,10 @@ const natsStatusLine = 16
 
 // The client publishes whose body the proxy reads, and natsRequestBody caps the bytes of a body it
 // keeps: a stream's message delete, whose body names the sequence it deletes (fan-out's is
-// {"seq":N,"no_erase":true}); a stream info, whose body may name a subjects filter; and a direct
-// get of a stream (the stream alone after natsDirectGetPrefix), whose body may name multi_last
-// subjects, of which the cap keeps the first.
+// {"seq":N,"no_erase":true}); a stream info, whose body may name a subjects filter; a direct get of
+// a stream (the stream alone after natsDirectGetPrefix), whose body may name multi_last subjects, of
+// which the cap keeps the first; and the router's route to a partition's owner, whose body names
+// its step and its source (router.Route).
 const (
 	natsDeletePrefix    = "$JS.API.STREAM.MSG.DELETE."
 	natsStreamInfo      = "$JS.API.STREAM.INFO."
@@ -351,12 +356,17 @@ const (
 	natsRequestBody     = 512
 )
 
-// proxyBody is what a kept publish's body names: the sequence a message delete deletes, the
-// subjects filter of a stream info and the first multi_last subject of a direct get, each zero
-// where the body names none; and what a server's answer names: the stream that refused the publish
-// for room (roomRefusal).
+// natsRoutePrefix begins the subject of the router's route to each partition's owner
+// (router.RouteSubject).
+const natsRoutePrefix = router.RoutePrefix + "partition."
+
+// proxyBody is what a kept publish's body names: the sequence a message delete deletes or a route
+// names, a route's step, the subjects filter of a stream info and the first multi_last subject of a
+// direct get, each zero where the body names none; and what a server's answer names: the stream
+// that refused the publish for room (roomRefusal).
 type proxyBody struct {
 	Seq            uint64
+	Step           string
 	SubjectsFilter string
 	MultiLast      string
 	RefusedForRoom string
@@ -391,7 +401,7 @@ func roomRefusal(body []byte) string {
 
 // readsBody reports whether a client's publish on subject is one whose body the proxy reads.
 func readsBody(subject []byte) bool {
-	if bytes.HasPrefix(subject, []byte(natsDeletePrefix)) || bytes.HasPrefix(subject, []byte(natsStreamInfo)) {
+	if bytes.HasPrefix(subject, []byte(natsDeletePrefix)) || bytes.HasPrefix(subject, []byte(natsStreamInfo)) || bytes.HasPrefix(subject, []byte(natsRoutePrefix)) {
 		return true
 	}
 	stream, ok := bytes.CutPrefix(subject, []byte(natsDirectGetPrefix))
@@ -415,6 +425,10 @@ func parseRequestBody(body []byte) proxyBody {
 		switch name {
 		case "seq":
 			if dec.Decode(&out.Seq) != nil {
+				return out
+			}
+		case "step":
+			if dec.Decode(&out.Step) != nil {
 				return out
 			}
 		case "subjects_filter":
