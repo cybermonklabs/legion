@@ -59,6 +59,7 @@ test("the page of Dispatch B is the earlier build's, and sends no capability", a
 test("the tag's server admits the page of Dispatch B writable", async () => {
   const result = await schemaPairVerdict(sql, {
     tagCommit: process.env.RELEASE_SMOKE_TAG_COMMIT ?? "",
+    tagManifestPath: process.env.RELEASE_SMOKE_TAG_MANIFEST ?? "",
     earlierDir: process.env.RELEASE_SMOKE_EARLIER_DIR ?? "",
     tagInstance: process.env.RELEASE_SMOKE_TAG_INSTANCE ?? "",
     earlierInstance: process.env.RELEASE_SMOKE_EARLIER_INSTANCE ?? "",

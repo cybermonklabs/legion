@@ -49,6 +49,7 @@ import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
+import { harnessPorts } from "./harness-ports";
 import {
   apiPinCookie,
   binaryB,
@@ -152,7 +153,30 @@ const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
 
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 const buildB = binaryB === undefined ? undefined : dirname(binaryB);
-const schemaBuilds = { buildB, envoyDir };
+const schemaBuilds = {
+  buildB,
+  envoyDir,
+  readCommit: readProcessCommit,
+  tagManifestPath: process.env.RELEASE_SMOKE_TAG_MANIFEST,
+};
+
+async function readProcessCommit(target: DispatchProcess): Promise<string> {
+  const { dispatchA, dispatchB } = harnessPorts();
+  const { port, variable } = target === "a" ? dispatchA : dispatchB;
+  const source = `Dispatch ${target.toUpperCase()}'s /healthz`;
+  if (port === 0) throw new Error(`${variable} is unset, so ${source} cannot be read`);
+  const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
+    headers: { Host: new URL(baseUrl).host },
+    redirect: "error",
+  });
+  if (!response.ok) throw new Error(`${source} returned HTTP ${response.status}`);
+  const health: unknown = await response.json();
+  if (health !== null && typeof health === "object" && "commit" in health) {
+    if (health.commit === null) return "";
+    if (typeof health.commit === "string") return health.commit;
+  }
+  throw new Error(`${source} did not report a commit`);
+}
 
 if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
   throw new Error(

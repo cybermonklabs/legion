@@ -45,10 +45,13 @@ const otherDigest = `sha256:${"b".repeat(64)}`;
 const otherCommit = "1".repeat(40);
 const tagInstance = "11111111-1111-4111-8111-111111111111";
 const earlierInstance = "22222222-2222-4222-8222-222222222222";
+const replacementInstance = "33333333-3333-4333-8333-333333333333";
+const tagWithoutManifest = "legion-envoy-v9.9.8";
 let tagCommit = "";
 let rowsCommit = "";
 let earlierCommit = "";
 let earlierManifestSha256 = "";
+let tagManifest = "";
 
 const mini = join(fixtures, "repository");
 const registry = join(fixtures, "registry");
@@ -60,13 +63,21 @@ const sourceManifest = `packages/envoy/internal/dispatch/${manifest}`;
 const unrelated = join(fixtures, "unrelated");
 const bin = join(fixtures, "bin");
 
+type FixtureProcess = {
+  readonly instance: string;
+  readonly commit: string;
+  readonly schema_version: number;
+  readonly schema_creatable: number;
+};
+type FixtureFleet = [FixtureProcess, FixtureProcess];
+
 const writablePair = () => ({
   verdict: "writable",
   reason: "the earlier page is writable",
   live: [
     { instance: tagInstance, commit: tagCommit, schema_version: 23, schema_creatable: 18 },
     { instance: earlierInstance, commit: earlierCommit, schema_version: 22, schema_creatable: 18 },
-  ],
+  ] satisfies FixtureFleet,
   page: { version: 22, creatable: 18 },
 });
 const readOnlyPair = () => ({
@@ -78,6 +89,14 @@ const readOnlyPair = () => ({
   ],
   page: { version: 16, creatable: 16 },
 });
+
+function psqlRows(live: readonly FixtureProcess[]): string {
+  return live
+    .map(({ instance, commit, schema_version, schema_creatable }) =>
+      [instance, commit, schema_version, schema_creatable].join("|")
+    )
+    .join("\n");
+}
 
 function run(argv: readonly string[], cwd: string): string {
   const result = Bun.spawnSync([...argv], {
@@ -141,6 +160,7 @@ esac
 set -u
 case "\${1:-} \${2:-}" in
   "run build:contracts") echo build >> "$STUB_DIR/contracts"; exit "\${STUB_CONTRACTS_STATUS:-0}" ;;
+  "e2e/acceptance/release-smoke-check-pair.ts ") exec "$STUB_REAL_BUN" "$@" ;;
   "e2e/harness-up.ts ") ;;
   *) echo "stand-in bun: $*" >&2; exit 64 ;;
 esac
@@ -195,6 +215,7 @@ else
   serve A "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_WEB_DIST"
   echo "export DISPATCH_E2E_PORT=$port"
 fi
+echo 'export DATABASE_URL=postgresql://smoke@127.0.0.1/smoke'
 echo 'export DISPATCH_E2E_REUSE_SERVERS=1'
 wait
 `,
@@ -209,10 +230,12 @@ case " $* " in
     printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$RELEASE_SMOKE_EARLIER_WEB" \\
       "\${RELEASE_SMOKE_EARLIER_DIR:-}" "\${RELEASE_SMOKE_TAG_COMMIT:-}" \\
       "\${RELEASE_SMOKE_TAG_INSTANCE:-}" "\${RELEASE_SMOKE_EARLIER_INSTANCE:-}" \\
-      "\${RELEASE_SMOKE_EARLIER_MANIFEST_SHA256:-}" >> "$STUB_DIR/preconditions" ;;
+      "\${RELEASE_SMOKE_EARLIER_MANIFEST_SHA256:-}" >> "$STUB_DIR/preconditions"
+    manifest_receipt=precondition-manifest ;;
   *)
     status=$STUB_ROW
     printf '%s\\n' "$*" >> "$STUB_DIR/rows"
+    manifest_receipt=row-manifest
     [ "$STUB_ROW_DELAY" = 0 ] || sleep "$STUB_ROW_DELAY"
     # A damaged result file: every result written before this row's run is overwritten.
     if [ -n "\${STUB_DAMAGE:-}" ]; then
@@ -221,13 +244,17 @@ case " $* " in
       done
     fi ;;
 esac
+if [ -n "\${RELEASE_SMOKE_TAG_MANIFEST:-}" ]; then
+  printf '%s\\n' "$RELEASE_SMOKE_TAG_MANIFEST" > "$STUB_DIR/$manifest_receipt-path"
+  cp -- "$RELEASE_SMOKE_TAG_MANIFEST" "$STUB_DIR/$manifest_receipt" || exit 65
+fi
 case "$status" in
   expected) result=passed ;;
   skipped) result=skipped ;;
   *) result=failed ;;
 esac
 jq -n --arg status "$status" --arg result "$result" --argjson schema_pairs "$STUB_SCHEMA_PAIRS" \\
-  --argjson precondition "$precondition" '
+  --argjson precondition "$precondition" --argjson omit_page "$STUB_OMIT_PAGE" '
   def spec($title; $status; $result; $annotations; $errors):
     {title: $title, tests: [{status: $status, expectedStatus: "passed", annotations: $annotations,
       results: [{status: $result, annotations: $annotations, errors: $errors}]}]};
@@ -237,13 +264,28 @@ jq -n --arg status "$status" --arg result "$result" --argjson schema_pairs "$STU
   | {suites: [{title: "spec", specs:
       (if $status == "none" then []
        elif $precondition then
-         [spec("the page is the earlier build"; "expected"; "passed"; []; [])]
+         (if $omit_page then []
+          else [spec("the page of Dispatch B is the earlier build\\u0027s, and sends no capability";
+            "expected"; "passed"; []; [])] end)
          + (if ($schema_pairs | length) == 0 then []
-            else [spec("the earlier page is admitted writable"; $status; $result;
+            else [spec("the tag\\u0027s server admits the page of Dispatch B writable"; $status; $result;
               [$schema_pairs[] | {type: "schema-pair", description: .}]; $errors)] end)
        else [spec("row"; $status; $result; []; $errors)] end)}], errors: []}
 ' > "$PLAYWRIGHT_JSON_OUTPUT_NAME" || exit 1
+if $precondition; then
+  printf '%s\\n' "$STUB_FRESH_LIVE" > "$STUB_DIR/fresh-live"
+fi
 [ "$status" = expected ] || [ "$status" = skipped ]
+`,
+  psql: `#!/bin/bash
+set -u
+[ "$1" = postgresql://smoke@127.0.0.1/smoke ] || exit 65
+case "\${!#}" in
+  *"select instance, commit, schema_version, schema_creatable"*"from server_processes"*) ;;
+  *) echo "stand-in psql: expected the live fleet read" >&2; exit 65 ;;
+esac
+echo read >> "$STUB_DIR/fleet-reads"
+cat -- "$STUB_DIR/fresh-live"
 `,
 };
 
@@ -254,6 +296,7 @@ beforeAll(() => {
     "packages/envoy/scripts/extract-envoy-image.sh",
     "packages/dispatch/e2e/acceptance/release-smoke.sh",
     "packages/dispatch/e2e/acceptance/with-harness.sh",
+    "packages/dispatch/e2e/acceptance/release-smoke-check-pair.ts",
   ]) {
     mkdirSync(dirname(join(mini, path)), { recursive: true });
     symlinkSync(join(repository, path), join(mini, path));
@@ -268,15 +311,20 @@ beforeAll(() => {
   earlierManifestSha256 = createHash("sha256")
     .update(readFileSync(join(earlierFixture, manifest)))
     .digest("hex");
+  const schema = JSON.parse(readFileSync(join(earlierFixture, manifest), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  tagManifest = `${JSON.stringify({ ...schema, version: 23 })}\n`;
+  writeFileSync(join(mini, sourceManifest), tagManifest);
   run([...git, "add", "."], mini);
   run([...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "release"], mini);
   run([...git, "tag", tag], mini);
   tagCommit = run(["git", "rev-parse", `${tag}^{commit}`], mini);
-  run(
-    [...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "rows"],
-    mini
-  );
+  run([...git, "rm", "--", sourceManifest], mini);
+  run([...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "rows"], mini);
   rowsCommit = run(["git", "rev-parse", "HEAD"], mini);
+  run([...git, "tag", tagWithoutManifest], mini);
 
   publish("tag", tagCommit, tagDigest);
   publish("other", otherCommit, otherDigest);
@@ -340,6 +388,9 @@ interface Stub {
   readonly rowDelay?: number;
   readonly precondition?: string;
   readonly schemaPairs?: readonly string[];
+  readonly omitPagePrecondition?: boolean;
+  readonly freshLive?: string;
+  readonly inheritedTagManifest?: string;
   readonly tags?: Readonly<Record<string, string>>;
   readonly a?: StandInServer;
   readonly b?: StandInServer;
@@ -355,6 +406,9 @@ interface Smoke {
   readonly rowsRun: readonly string[];
   readonly preconditions: readonly string[];
   readonly contractBuilds: number;
+  readonly fleetReads: number;
+  readonly preconditionManifest: { readonly path: string; readonly text: string } | undefined;
+  readonly rowManifest: { readonly path: string; readonly text: string } | undefined;
   readonly harness: Readonly<Record<string, string>> | undefined;
 }
 
@@ -371,7 +425,9 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
   const dir = mkdtempSync(join(fixtures, "run-"));
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
-  for (const name of ["rows", "preconditions", "contracts"]) writeFileSync(join(dir, name), "");
+  for (const name of ["rows", "preconditions", "contracts", "fleet-reads"]) {
+    writeFileSync(join(dir, name), "");
+  }
   const tags = stub.tags ?? { [versionReference]: tagDigest, [`${image}:${tagCommit}`]: tagDigest };
   writeFileSync(
     join(dir, "tags"),
@@ -386,11 +442,15 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       GITHUB_REPOSITORY: "example/legion",
       HOME: process.env.HOME ?? "",
       PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      RELEASE_SMOKE_TAG_MANIFEST: stub.inheritedTagManifest,
       STUB_A_INSTANCE: tagInstance,
       STUB_B_INSTANCE: earlierInstance,
       STUB_CONTRACTS_STATUS: String(stub.contracts ?? 0),
       STUB_DIR: dir,
+      STUB_FRESH_LIVE: stub.freshLive ?? psqlRows(writablePair().live.toReversed()),
+      STUB_OMIT_PAGE: String(stub.omitPagePrecondition ?? false),
       STUB_PRECONDITION: stub.precondition ?? "expected",
+      STUB_REAL_BUN: process.execPath,
       STUB_REGISTRY: registry,
       STUB_ROW: stub.row ?? "expected",
       STUB_ROW_DELAY: String(stub.rowDelay ?? 0),
@@ -403,10 +463,17 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
     }
   );
   const lines = (name: string) => readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean);
+  const manifestReceipt = (name: string) => {
+    const path = join(dir, name);
+    return existsSync(path)
+      ? { path: readFileSync(`${path}-path`, "utf8").trimEnd(), text: readFileSync(path, "utf8") }
+      : undefined;
+  };
   const harnessFile = join(dir, "harness-env");
   const stdout = result.stdout.trim();
   return {
     code: result.code,
+    fleetReads: lines("fleet-reads").length,
     contractBuilds: lines("contracts").length,
     harness: existsSync(harnessFile)
       ? Object.fromEntries(
@@ -416,7 +483,9 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
         )
       : undefined,
     preconditions: lines("preconditions"),
+    preconditionManifest: manifestReceipt("precondition-manifest"),
     record: stdout === "" ? undefined : (JSON.parse(stdout) as SmokeRecord),
+    rowManifest: manifestReceipt("row-manifest"),
     rowsRun: lines("rows"),
     stderr: result.stderr,
     stdout,
@@ -446,7 +515,9 @@ describe.concurrent("release-smoke.sh", () => {
   test(
     "a stack that serves the tag's image and a row that passes exit 0, wanting the version tag's digest",
     async () => {
-      const passed = await smoke([tag, row]);
+      const passed = await smoke([tag, row], {
+        inheritedTagManifest: join(mini, "unrelated-manifest.json"),
+      });
       expect(verdict(passed), passed.stderr).toEqual({
         code: 0,
         digest_served: tagDigest,
@@ -478,6 +549,7 @@ describe.concurrent("release-smoke.sh", () => {
       expect(passed.contractBuilds).toBe(1);
       expect(passed.rowsRun).toHaveLength(1);
       expect(passed.rowsRun[0]).toContain("e2e/smoke.e2e.ts");
+      expect(passed.rowManifest).toBeUndefined();
     },
     rowLimit("short")
   );
@@ -612,6 +684,12 @@ describe.concurrent("release-smoke.sh", () => {
       DISPATCH_E2E_PROCESSES: "2",
       DISPATCH_E2E_WEB_DIST_B: join(earlier, "web"),
     });
+    expect(held.fleetReads).toBe(1);
+    expect(held.preconditionManifest?.text).toBe(tagManifest);
+    expect(held.rowManifest).toEqual(held.preconditionManifest);
+    expect(dirname(held.preconditionManifest?.path ?? "")).toBe(
+      dirname(held.harness?.DISPATCH_E2E_RELEASE_LOG_DIR ?? "")
+    );
   }, 55_000);
 
   test.serial(
@@ -636,6 +714,7 @@ describe.concurrent("release-smoke.sh", () => {
     const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
       precondition: "unexpected",
       schemaPairs: [JSON.stringify(pair)],
+      freshLive: psqlRows(pair.live),
     });
     expect(verdict(refused), refused.stderr).toMatchObject({
       code: 2,
@@ -700,10 +779,7 @@ describe.concurrent("release-smoke.sh", () => {
       schemaPairs: [
         JSON.stringify({
           ...pair,
-          live: [
-            { ...pair.live[0], instance: "33333333-3333-4333-8333-333333333333" },
-            pair.live[1],
-          ],
+          live: [{ ...pair.live[0], instance: replacementInstance }, pair.live[1]],
         }),
       ],
     });
@@ -716,6 +792,79 @@ describe.concurrent("release-smoke.sh", () => {
     expect(refused.rowsRun).toEqual([]);
   }, 55_000);
 
+  test("a passing writable report missing the named page precondition cannot start the row", async () => {
+    const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+      omitPagePrecondition: true,
+    });
+    expect(verdict(refused), refused.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${earlierRow} UNKNOWN`],
+    });
+    expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+    expect(refused.record?.rows[0]?.detail).toContain("the page of Dispatch B");
+    expect(refused.rowsRun).toEqual([]);
+  }, 55_000);
+
+  test("a writable report is rejected when its matching live numbers cannot admit the page", async () => {
+    const pair = writablePair();
+    pair.live[0] = { ...pair.live[0], schema_version: 17, schema_creatable: 17 };
+    const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+      freshLive: psqlRows(pair.live),
+      schemaPairs: [JSON.stringify(pair)],
+    });
+    expect(verdict(refused), refused.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${earlierRow} UNKNOWN`],
+    });
+    expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+    expect(refused.record?.rows[0]?.detail).toMatch(/writable.*read-only|does not admit/);
+    expect(refused.rowsRun).toEqual([]);
+  }, 55_000);
+
+  for (const { name, change } of [
+    { name: "a live row disappears", change: ([, b]: FixtureFleet) => [b] },
+    {
+      name: "Dispatch A has a new instance",
+      change: ([a, b]: FixtureFleet) => [{ ...a, instance: replacementInstance }, b],
+    },
+    {
+      name: "Dispatch A's schema numbers change without making the page read-only",
+      change: ([a, b]: FixtureFleet) => [{ ...a, schema_version: 24 }, b],
+    },
+  ]) {
+    test(`a bound writable report cannot start a row if ${name} after the precondition`, async () => {
+      const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+        freshLive: psqlRows(change(writablePair().live)),
+      });
+      expect(verdict(refused), refused.stderr).toMatchObject({
+        code: 2,
+        result: "UNKNOWN",
+        rows: [`${earlierRow} UNKNOWN`],
+      });
+      expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+      expect(refused.record?.rows[0]?.detail).toMatch(/live fleet|live process/);
+      expect(refused.rowsRun).toEqual([]);
+    }, 55_000);
+  }
+
+  test("a failed Playwright report cannot preserve a read-only verdict contradicted by its numbers", async () => {
+    const pair = { ...writablePair(), verdict: "read-only" };
+    const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
+      schemaPairs: [JSON.stringify(pair)],
+      precondition: "unexpected",
+    });
+    expect(verdict(refused), refused.stderr).toMatchObject({
+      code: 2,
+      result: "UNKNOWN",
+      rows: [`${earlierRow} UNKNOWN`],
+    });
+    expect(refused.record?.rows[0]?.schema_pair).toBe("UNKNOWN");
+    expect(refused.record?.rows[0]?.detail).toMatch(/read-only.*writable/);
+    expect(refused.rowsRun).toEqual([]);
+  }, 55_000);
+
   test("an earlier build without its schema manifest is refused before starting the stack", async () => {
     const refused = await smoke([tag, earlierRow, "--earlier", earlierWithoutManifest]);
     expect(refused.code, refused.stderr).toBe(2);
@@ -725,6 +874,17 @@ describe.concurrent("release-smoke.sh", () => {
     );
     expect(refused.contractBuilds).toBe(0);
     expect(refused.harness).toBeUndefined();
+  }, 55_000);
+
+  test("a tag commit without its schema manifest is refused before starting the stack", async () => {
+    const refused = await smoke([tagWithoutManifest, earlierRow, "--earlier", earlier], {
+      tags: { [`${image}:9.9.8`]: tagDigest, [`${image}:${rowsCommit}`]: tagDigest },
+    });
+    expect(refused.code, refused.stderr).toBe(2);
+    expect(refused.harness).toBeUndefined();
+    expect(refused.contractBuilds).toBe(0);
+    expect(refused.stderr).toContain(sourceManifest);
+    expect(refused.rowsRun).toEqual([]);
   }, 55_000);
 
   for (const { reading, args, server } of [

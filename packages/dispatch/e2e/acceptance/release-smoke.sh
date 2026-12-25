@@ -10,6 +10,8 @@ readonly digest_shape='^sha256:[0-9a-f]{64}$'
 readonly row_shape='^(e2e/[^:]+\.e2e\.ts)(:(.+))?$'
 readonly entry_shape='<script type="module" crossorigin src="(/assets/[^"]+\.js)"></script>'
 readonly schema_manifest=pmdoc/schema/blocks.json
+readonly page_check="the page of Dispatch B is the earlier build's, and sends no capability"
+readonly schema_check="the tag's server admits the page of Dispatch B writable"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -20,8 +22,9 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
   <row>              <spec>[:<grep>], a spec file from packages/dispatch and a Playwright --grep.
   --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT and
                      pmdoc/schema/blocks.json), run as Dispatch B of the two-process harness.
-                     This checkout must hold the commit in COMMIT so the manifest can be checked.
-                     A row runs only when its schema pair matches the two checked processes.
+                     This checkout must hold both commits and the tag's schema manifest.
+                     A row runs only when both earlier-page checks passed and the live schema
+                     pair still matches their writable readings for the two checked processes.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
@@ -99,6 +102,17 @@ schema_pair_of() {
   printf '"UNKNOWN"'
 }
 
+named_preconditions_passed() {
+  jq -e --arg page "$page_check" --arg schema "$schema_check" '
+    def passed($title):
+      map(select(.title == $title))
+      | length == 1 and (.[0].tests | length == 1
+        and (.[0] | .status == "expected" and .expectedStatus == "passed"
+          and (.results | length == 1 and .[0].status == "passed")));
+    [.suites[]? | recurse(.suites[]?) | .specs[]?]
+    | passed($page) and passed($schema)' "$1" >/dev/null 2>&1
+}
+
 registered_instance() {
   local log_dir=$1 pid=$2 log
   local -a lines
@@ -173,7 +187,7 @@ readings() {
 
 precondition() {
   local work=$1 number=$2 earlier=$3 status said pair tag_commit earlier_commit tag_instance
-  local earlier_instance manifest_sha unbound=""
+  local earlier_instance manifest_sha unbound="" result schema_verdict check_status check_detail
   local report=$work/precondition-$number.json
   tag_commit=$(<"$work/tag-commit")
   earlier_commit=$(jq -r .files.commit "$work/b.json")
@@ -184,14 +198,17 @@ precondition() {
   (cd "$dispatch_dir" &&
     RELEASE_SMOKE_EARLIER_WEB=$earlier/web RELEASE_SMOKE_EARLIER_DIR=$earlier \
       RELEASE_SMOKE_TAG_COMMIT=$tag_commit RELEASE_SMOKE_TAG_INSTANCE=$tag_instance \
+      RELEASE_SMOKE_TAG_MANIFEST="$work/tag-manifest.json" \
       RELEASE_SMOKE_EARLIER_INSTANCE=$earlier_instance \
       RELEASE_SMOKE_EARLIER_MANIFEST_SHA256=$manifest_sha PLAYWRIGHT_JSON_OUTPUT_NAME=$report \
       bunx playwright test e2e/acceptance/release-smoke-precondition.spec.ts --workers=1 \
       --retries=0 --reporter=list,json --output "$work/precondition-$number") >&2
   status=$?
   said=$(verdict "$report" "$status")
+  result=$(jq -r .result <<<"$said")
   pair=$(schema_pair_of "$report")
-  if jq -e 'objects | .verdict != "UNKNOWN"' <<<"$pair" >/dev/null; then
+  schema_verdict=$(jq -r 'objects | .verdict' <<<"$pair")
+  if [[ $schema_verdict == writable || $schema_verdict == read-only ]]; then
     if [[ ! $manifest_sha =~ ^[0-9a-f]{64}$ || $tag_commit == "$earlier_commit" ||
       $tag_instance == "$earlier_instance" ]] ||
       ! jq -e --arg ac "$tag_commit" --arg bc "$earlier_commit" \
@@ -200,18 +217,27 @@ precondition() {
           and (.page as $page | any(.live[];
             .instance == $bi and .schema_version == $page.version
             and .schema_creatable == $page.creatable))' <<<"$pair" >/dev/null; then
-      pair='"UNKNOWN"'
       unbound="the schema-pair readings do not match the checked processes or earlier manifest"
+    elif [[ $result == PASS && $schema_verdict == writable ]] && ! named_preconditions_passed "$report"; then
+      unbound="the report does not contain one passed test for each required check: $page_check; $schema_check"
+    else
+      check_detail=$(cd "$dispatch_dir" &&
+        bun e2e/acceptance/release-smoke-check-pair.ts <<<"$pair" 2>&1)
+      check_status=$?
+      case "$check_status:$schema_verdict" in
+        0:writable | 3:read-only) ;;
+        *) unbound="the schema-pair recheck failed: ${check_detail:-the recheck exited $check_status}" ;;
+      esac
     fi
   fi
+  [[ -z $unbound ]] || pair='"UNKNOWN"'
   printf '%s\n' "$pair" >"$work/schema-pair-$number.json"
-  if [[ $(jq -r .result <<<"$said") == PASS ]]; then
-    if jq -e 'objects | .verdict == "writable"' <<<"$pair" >/dev/null; then
-      return 0
-    fi
-    said=$(jq -c --arg unbound "$unbound" '{detail:
-      (if $unbound != "" then $unbound
-       elif type == "object" then "schema-pair verdict \(.verdict): \(.reason)"
+  if [[ -n $unbound ]]; then
+    said=$(jq -cn --arg detail "$unbound" '{detail: $detail}')
+  elif [[ $result == PASS ]]; then
+    [[ $schema_verdict != writable ]] || return 0
+    said=$(jq -c '{detail:
+      (if type == "object" then "schema-pair verdict \(.verdict): \(.reason)"
        else "the report did not contain exactly one usable schema-pair annotation" end)}' <<<"$pair")
   fi
   jq '{result: "UNKNOWN", detail: "the earlier-page precondition did not pass, so the row did not run: \(.detail)"}' \
@@ -221,12 +247,15 @@ precondition() {
 
 play() {
   local work=$1 number=$2 row=$3 status args
+  local -a schema_env=()
   local report=$work/row-$number.json
   [[ $row =~ $row_shape ]]
   args=(--config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0
     "--reporter=list,json" "${BASH_REMATCH[1]}")
   [[ -z ${BASH_REMATCH[3]} ]] || args+=(--grep "${BASH_REMATCH[3]}")
-  (cd "$dispatch_dir" && PLAYWRIGHT_JSON_OUTPUT_NAME=$report bunx playwright test "${args[@]}") >&2
+  [[ ! -f $work/tag-manifest.json ]] || schema_env+=("RELEASE_SMOKE_TAG_MANIFEST=$work/tag-manifest.json")
+  (cd "$dispatch_dir" && env -u RELEASE_SMOKE_TAG_MANIFEST "${schema_env[@]}" \
+    PLAYWRIGHT_JSON_OUTPUT_NAME="$report" bunx playwright test "${args[@]}") >&2
   status=$?
   verdict "$report" "$status" >"$work/rows.d/$number"
 }
@@ -326,6 +355,10 @@ image=$(bash "$root/.github/scripts/repo-paths.sh" envoy_image)
 commit=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
   printf 'release-smoke: this checkout holds no tag %s: fetch it with git fetch origin tag %s\n' "$tag" "$tag" >&2
 printf '%s' "$commit" >"$work/tag-commit"
+if [[ -n $earlier && -n $commit ]] &&
+  ! git -C "$root" show "$commit:packages/envoy/internal/dispatch/$schema_manifest" >"$work/tag-manifest.json"; then
+  refuse "the tag $tag at $commit does not supply packages/envoy/internal/dispatch/$schema_manifest"
+fi
 version_reference=$image:${tag#legion-envoy-v}
 version_tag_digest=$(tag_digest "$version_reference" "$work/crane-version")
 commit_tag_digest=UNKNOWN

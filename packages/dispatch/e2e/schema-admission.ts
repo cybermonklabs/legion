@@ -32,36 +32,22 @@ const commitShape = /^[0-9a-f]{40}$/;
 const instanceShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const sha256Shape = /^[0-9a-f]{64}$/;
 
-function manifestOf(dir: string): BlockSchema {
-  const path = join(dir, schemaManifest);
-  const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (
-    manifest === null ||
-    typeof manifest !== "object" ||
-    !("version" in manifest) ||
-    !Number.isInteger(manifest.version)
-  ) {
-    throw new Error(`${path} declares no schema version`);
-  }
-  const schema = manifest as BlockSchema;
-  return { ...schema, types: schema.types ?? [] };
-}
-
 let validateManifest: ValidateFunction<BlockSchema> | undefined;
 
-async function releasedManifestOf(dir: string, expectedSha256: string): Promise<BlockSchema> {
-  const path = join(dir, schemaManifest);
+async function manifestOf(path: string, expectedSha256?: string): Promise<BlockSchema> {
   const bytes = readFileSync(path);
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
-  if (sha256 !== expectedSha256) {
-    throw new Error(
-      `${path} has SHA-256 ${sha256}, expected ${expectedSha256} from the earlier commit`
-    );
+  if (expectedSha256 !== undefined) {
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    if (sha256 !== expectedSha256) {
+      throw new Error(
+        `${path} has SHA-256 ${sha256}, expected ${expectedSha256} from the earlier commit`
+      );
+    }
   }
   const text = bytes.toString("utf8");
   const manifest: unknown = JSON.parse(text);
   if (!validateManifest) {
-    // The Go parity test runs pageWritable with Bun but no installed npm packages.
+    // The Go parity runner uses the numeric rule without installed npm packages.
     const { Ajv2020 } = await import("ajv/dist/2020.js");
     const schema = new URL("../../contracts/schemas/block-schema.schema.json", import.meta.url);
     validateManifest ??= new Ajv2020({ strict: false }).compile<BlockSchema>(
@@ -161,13 +147,14 @@ function manifestNumbers(manifest: BlockSchema): PageNumbers {
   return { version: manifest.version, creatable: schemaCreatable(manifest) };
 }
 
-async function liveFleet(read: Read): Promise<LiveProcess[]> {
+export async function readLiveFleet(read: Read): Promise<LiveProcess[]> {
   const rows = await read(
     `select instance, commit, schema_version, schema_creatable
      from server_processes where heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})
      order by started_at, instance`
   );
   if (rows === "") return [];
+  const instances = new Set<string>();
   return rows.split("\n").map((line) => {
     const [instance, commit, version, creatable, extra] = line.split("|");
     if (
@@ -184,14 +171,21 @@ async function liveFleet(read: Read): Promise<LiveProcess[]> {
     }
     const schema_version = Number(version);
     const schema_creatable = Number(creatable);
+    if (instances.has(instance)) throw new Error(`duplicate live server instance ${instance}`);
+    instances.add(instance);
     if (!Number.isSafeInteger(schema_version) || !Number.isSafeInteger(schema_creatable)) {
       throw new Error(`invalid live server process row: ${JSON.stringify(line)}`);
+    }
+    if (schema_creatable < 1 || schema_creatable > schema_version) {
+      throw new Error(
+        `invalid live schema numbers for instance ${instance}, commit ${commit}: ${schema_version}/${schema_creatable}`
+      );
     }
     return { instance, commit, schema_version, schema_creatable };
   });
 }
 
-function admits(page: PageNumbers, live: readonly LiveProcess[]): boolean {
+export function admits(page: PageNumbers, live: readonly LiveProcess[]): boolean {
   let minVersion = Infinity;
   let maxCreatable = 0;
   for (const row of live) {
@@ -209,35 +203,95 @@ export async function pageWritable(
   read: Read,
   pageProcess: DispatchProcess,
   server: DispatchProcess,
-  { buildB, envoyDir }: { buildB: string | undefined; envoyDir: string }
-): Promise<boolean> {
-  if (buildB === undefined) return true;
-  const treeManifestDir = join(envoyDir, "internal", "dispatch");
-  let page: PageNumbers;
-  try {
-    page = manifestNumbers(manifestOf(pageProcess === "b" ? buildB : treeManifestDir));
-  } catch (error) {
-    if (
-      pageProcess !== "b" ||
-      !(error instanceof Error && "code" in error && error.code === "ENOENT") ||
-      assetsContain(join(buildB, "web"), "schema_creatable")
-    ) {
-      throw error;
-    }
-    page = {
-      version: manifestOf(server === "b" ? buildB : treeManifestDir).version,
-      creatable: 1,
-    };
+  {
+    buildB,
+    envoyDir,
+    readCommit,
+    tagManifestPath,
+  }: {
+    buildB: string | undefined;
+    envoyDir: string;
+    readCommit: (target: DispatchProcess) => Promise<string>;
+    tagManifestPath?: string | undefined;
   }
-  const live = await liveFleet(read);
-  if (live.length === 0) throw new Error("the registry has no live server processes");
-  return admits(page, live);
+): Promise<boolean> {
+  try {
+    const live = await readLiveFleet(read);
+    if (live.length !== 2) {
+      throw new Error(`expected two live server processes, found ${live.length}`);
+    }
+    const [commitA, commitB] = await Promise.all([readCommit("a"), readCommit("b")]);
+    if (commitA !== "" && !commitShape.test(commitA)) {
+      throw new Error(`Dispatch A reports a malformed commit: ${JSON.stringify(commitA)}`);
+    }
+    const manifestA = manifestNumbers(
+      await manifestOf(tagManifestPath ?? join(envoyDir, "internal", "dispatch", schemaManifest))
+    );
+    if (buildB === undefined) {
+      if (commitA !== commitB || live.some(({ commit }) => commit !== commitA)) {
+        throw new Error("the two source-tree servers and their registry rows disagree on commit");
+      }
+      for (const row of live) checkManifestNumbers(manifestA, row, "source-tree");
+      return admits(manifestA, live);
+    }
+    const expectedB = earlierCommitOf(buildB);
+    if (commitB !== expectedB) {
+      throw new Error(
+        `Dispatch B serves commit ${commitB || "(unstamped)"}, expected ${expectedB}`
+      );
+    }
+    if (commitA === commitB) {
+      throw new Error(`Dispatch A and the earlier build both serve commit ${commitA}`);
+    }
+    const a = liveProcessOf(live, commitA);
+    const b = liveProcessOf(live, commitB);
+    checkManifestNumbers(manifestA, a, "Dispatch A");
+    let manifestB: PageNumbers | undefined;
+    try {
+      manifestB = manifestNumbers(await manifestOf(join(buildB, schemaManifest)));
+    } catch (error) {
+      if (
+        !(error instanceof Error && "code" in error && error.code === "ENOENT") ||
+        assetsContain(join(buildB, "web"), "schema_creatable")
+      ) {
+        throw error;
+      }
+    }
+    if (manifestB !== undefined) checkManifestNumbers(manifestB, b, "Dispatch B");
+    // Markerless clients use the server's read version and default to creating version 1.
+    const page =
+      pageProcess === "a"
+        ? manifestA
+        : (manifestB ?? { version: (server === "a" ? a : b).schema_version, creatable: 1 });
+    return admits(page, live);
+  } catch (error) {
+    throw new Error(`UNKNOWN: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
+}
+
+function earlierCommitOf(build: string): string {
+  const path = join(build, "COMMIT");
+  const commit = readFileSync(path, "utf8").trim();
+  if (!commitShape.test(commit)) {
+    throw new Error(`${path} must name a 40-character hexadecimal commit`);
+  }
+  return commit;
+}
+
+function checkManifestNumbers(page: PageNumbers, row: LiveProcess, build: string): void {
+  if (page.version !== row.schema_version || page.creatable !== row.schema_creatable) {
+    throw new Error(
+      `schema numbers disagree for ${build} commit ${row.commit || "(unstamped)"}, instance ${row.instance}: manifest ${page.version}/${page.creatable}, live ${row.schema_version}/${row.schema_creatable}`
+    );
+  }
 }
 
 function liveProcessOf(
   live: readonly LiveProcess[],
   commit: string,
-  instance: string
+  instance?: string
 ): LiveProcess {
   let found: LiveProcess | undefined;
   let count = 0;
@@ -247,16 +301,13 @@ function liveProcessOf(
     count += 1;
   }
   if (count !== 1 || found === undefined) {
-    throw new Error(`expected exactly one live row for commit ${commit}, found ${count}`);
-  }
-  if (found.instance !== instance) {
     throw new Error(
-      `live row for commit ${commit} is instance ${found.instance}, expected ${instance}`
+      `expected exactly one live row for commit ${commit || "(unstamped)"}, found ${count}`
     );
   }
-  if (found.schema_creatable < 1 || found.schema_creatable > found.schema_version) {
+  if (instance !== undefined && found.instance !== instance) {
     throw new Error(
-      `invalid live schema numbers for instance ${instance}, commit ${commit}: ${found.schema_version}/${found.schema_creatable}`
+      `live row for commit ${commit} is instance ${found.instance}, expected ${instance}`
     );
   }
   return found;
@@ -266,12 +317,14 @@ export async function schemaPairVerdict(
   read: Read,
   {
     tagCommit,
+    tagManifestPath,
     earlierDir,
     tagInstance,
     earlierInstance,
     earlierManifestSha256,
   }: {
     tagCommit: string;
+    tagManifestPath: string;
     earlierDir: string;
     tagInstance: string;
     earlierInstance: string;
@@ -284,6 +337,7 @@ export async function schemaPairVerdict(
     if (!commitShape.test(tagCommit)) {
       throw new Error("RELEASE_SMOKE_TAG_COMMIT must be a 40-character hexadecimal commit");
     }
+    if (!tagManifestPath) throw new Error("RELEASE_SMOKE_TAG_MANIFEST is not set");
     if (!earlierDir) throw new Error("RELEASE_SMOKE_EARLIER_DIR is not set");
     if (!instanceShape.test(tagInstance) || !instanceShape.test(earlierInstance)) {
       throw new Error(
@@ -298,16 +352,12 @@ export async function schemaPairVerdict(
         "RELEASE_SMOKE_EARLIER_MANIFEST_SHA256 must be a SHA-256 digest in hexadecimal"
       );
     }
-    const commitPath = join(earlierDir, "COMMIT");
-    const earlierCommit = readFileSync(commitPath, "utf8").trim();
-    if (!commitShape.test(earlierCommit)) {
-      throw new Error(`${commitPath} must name a 40-character hexadecimal commit`);
-    }
+    const earlierCommit = earlierCommitOf(earlierDir);
     if (tagCommit === earlierCommit) {
       throw new Error(`the tag and earlier build both name commit ${tagCommit}`);
     }
-    live = await liveFleet(read);
-    liveProcessOf(live, tagCommit, tagInstance);
+    live = await readLiveFleet(read);
+    const tag = liveProcessOf(live, tagCommit, tagInstance);
     const earlier = liveProcessOf(live, earlierCommit, earlierInstance);
     const unexpected = live.find((row) => row.commit !== tagCommit && row.commit !== earlierCommit);
     if (unexpected) {
@@ -317,12 +367,11 @@ export async function schemaPairVerdict(
           : "unexpected live server process with no commit"
       );
     }
-    page = manifestNumbers(await releasedManifestOf(earlierDir, earlierManifestSha256));
-    if (page.version !== earlier.schema_version || page.creatable !== earlier.schema_creatable) {
-      throw new Error(
-        `schema numbers disagree for earlier commit ${earlierCommit}: manifest ${page.version}/${page.creatable}, live ${earlier.schema_version}/${earlier.schema_creatable}`
-      );
-    }
+    page = manifestNumbers(
+      await manifestOf(join(earlierDir, schemaManifest), earlierManifestSha256)
+    );
+    checkManifestNumbers(page, earlier, "earlier");
+    checkManifestNumbers(manifestNumbers(await manifestOf(tagManifestPath)), tag, "tag");
     const writable = admits(page, live);
     return {
       verdict: writable ? "writable" : "read-only",

@@ -12,12 +12,16 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import type { BlockSchema } from "../web/src/api/types";
+import type { DispatchProcess } from "./harness-processes";
 import { pageWritable, schemaPairVerdict } from "./schema-admission";
 
 const fixtures = join(import.meta.dir, "fixtures", "schema-admission");
 const v44Dir = join(fixtures, "legion-envoy-v44.1.0");
 const v37Dir = join(fixtures, "legion-envoy-v37.0.0");
 const manifestPath = "pmdoc/schema/blocks.json";
+const scratch = temporaryDirectory("schema-admission");
+const envoyDir = join(scratch, "envoy");
+const tagManifestPath = join(envoyDir, "internal", "dispatch", manifestPath);
 const tag = {
   instance: "053dd2ee-0316-490b-a410-a2b8923dffbf",
   commit: "478c2b4f29fed284bdb155d5b744e3e5f3a62ac8",
@@ -41,6 +45,7 @@ const otherInstance = "aaf8ace1-c14c-472e-bbdc-afcc9c862515";
 function releasePair(earlierDir: string, earlier: typeof tag) {
   return {
     tagCommit: tag.commit,
+    tagManifestPath,
     earlierDir,
     tagInstance: tag.instance,
     earlierInstance: earlier.instance,
@@ -61,8 +66,6 @@ function sqlFor(...rows: Row[]) {
     .join("\n");
   return async () => output;
 }
-
-const scratch = temporaryDirectory("schema-admission");
 
 function withoutMarker(name: string, hasManifest: boolean): string {
   const earlierDir = join(scratch, name);
@@ -97,11 +100,22 @@ function escapedMarker(name: string): string {
   return earlierDir;
 }
 
-const envoyDir = join(scratch, "envoy");
-const treeManifestDir = join(envoyDir, "internal", "dispatch", "pmdoc", "schema");
+const tagManifest = {
+  version: 23,
+  types: [
+    {
+      name: "fixture",
+      content: "block+",
+      render: "host",
+      attributes: {},
+      since: 18,
+      creatable_since: 18,
+    },
+  ],
+};
 beforeAll(() => {
-  mkdirSync(treeManifestDir, { recursive: true });
-  copyFileSync(join(v44Dir, manifestPath), join(treeManifestDir, "blocks.json"));
+  mkdirSync(join(envoyDir, "internal", "dispatch", "pmdoc", "schema"), { recursive: true });
+  writeFileSync(tagManifestPath, JSON.stringify(tagManifest));
 });
 
 test("admits the v44.1.0 page writable beside v45.0.0 from one fleet read", async () => {
@@ -126,6 +140,25 @@ test("admits the v37.0.0 page read-only beside v45.0.0", async () => {
     page: { version: 16, creatable: 16 },
     live: [tag, v37],
   });
+});
+
+test("returns UNKNOWN for the tag's stamped instance and commit with v37 schema numbers", async () => {
+  const wrongTag = { ...v37, instance: tag.instance, commit: tag.commit };
+  const result = await schemaPairVerdict(sqlFor(wrongTag, v37), oldPair);
+  expect(result).toMatchObject({ verdict: "UNKNOWN", live: [wrongTag, v37] });
+  expect(result.reason).toContain("manifest 23/18");
+  expect(result.reason).toContain("live 16/16");
+  expect(result.reason).toContain(tag.commit);
+});
+
+test("returns UNKNOWN when the tag's manifest is absent", async () => {
+  const missingManifest = join(scratch, "missing-tag-manifest.json");
+  const result = await schemaPairVerdict(sqlFor(tag, v44), {
+    ...pair,
+    tagManifestPath: missingManifest,
+  });
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain(missingManifest);
 });
 
 test.each([16, 22])(
@@ -230,7 +263,7 @@ test("returns UNKNOWN with the registry read error", async () => {
 
 test("uses the earlier manifest even when the page has no marker", async () => {
   const earlierDir = withoutMarker("no-marker", true);
-  const result = await schemaPairVerdict(sqlFor({ ...tag, schema_version: 24 }, v44), {
+  const result = await schemaPairVerdict(sqlFor(tag, v44), {
     ...pair,
     earlierDir,
   });
@@ -415,19 +448,150 @@ test("does not trust a changed manifest with the same schema bounds", async () =
   expect(result.reason).toContain("SHA-256");
 });
 
-test("the cross-build verdict uses the selected page's manifest when the asset escapes the marker", async () => {
-  const writable = await pageWritable(sqlFor(tag, v37), "b", "a", {
-    buildB: escapedMarker("cross-build-escaped-marker"),
+function rollingBuilds(
+  buildB: string | undefined,
+  { a = tag.commit, b = buildB === undefined ? a : v44.commit } = {}
+) {
+  return {
+    buildB,
     envoyDir,
+    readCommit: async (target: DispatchProcess) => (target === "a" ? a : b),
+  };
+}
+
+test("the cross-build verdict uses the tag manifest when the smoke runs a released A", async () => {
+  const read = sqlFor({ ...tag, schema_version: 22 }, v44);
+  const writable = await pageWritable(read, "b", "a", {
+    ...rollingBuilds(v44Dir),
+    tagManifestPath: join(v44Dir, manifestPath),
   });
+  expect(writable).toBe(true);
+});
+
+test("the cross-build verdict accepts an unstamped native A beside a released B", async () => {
+  const read = sqlFor(v44, { ...tag, commit: "" });
+  expect(await pageWritable(read, "b", "a", rollingBuilds(v44Dir, { a: "" }))).toBe(true);
+});
+
+test("the cross-build verdict does not attribute an unrelated row to native A", async () => {
+  await expect(
+    pageWritable(sqlFor(tag, v44), "b", "a", rollingBuilds(v44Dir, { a: "" }))
+  ).rejects.toThrow(/UNKNOWN: .*commit \(unstamped\).*found 0/);
+});
+
+test("the cross-build verdict uses the selected page's manifest when the asset escapes the marker", async () => {
+  const buildB = escapedMarker("cross-build-escaped-marker");
+  const writable = await pageWritable(
+    sqlFor(tag, v37),
+    "b",
+    "a",
+    rollingBuilds(buildB, { b: v37.commit })
+  );
   expect(writable).toBe(false);
 });
 
+test("the cross-build verdict rejects a duplicate node in the earlier build's manifest", async () => {
+  const buildB = changedManifest(v44Dir, "rolling-duplicate-node", (manifest) => ({
+    ...manifest,
+    nodes: [...(manifest.nodes ?? []), { name: "doc" }],
+  }));
+  await expect(pageWritable(sqlFor(tag, v44), "b", "a", rollingBuilds(buildB))).rejects.toThrow(
+    /UNKNOWN: .*declared twice/
+  );
+});
+
+test("the cross-build verdict rejects a malformed source-tree manifest even for a B page", async () => {
+  const envoyDir = join(scratch, "bad-tree");
+  const manifest = join(envoyDir, "internal", "dispatch", manifestPath);
+  mkdirSync(join(envoyDir, "internal", "dispatch", "pmdoc", "schema"), { recursive: true });
+  writeFileSync(manifest, JSON.stringify({ ...tagManifest, types: [null] }));
+  await expect(
+    pageWritable(sqlFor(tag, v44), "b", "a", { ...rollingBuilds(v44Dir), envoyDir })
+  ).rejects.toThrow(/UNKNOWN: .*\/types\/0/);
+});
+
+test.each([
+  [
+    "A creates newer schema than it can read",
+    [{ ...tag, schema_version: 18, schema_creatable: 21 }, v44],
+    /^UNKNOWN: invalid live schema numbers/,
+  ],
+  ["A is missing", [v44], /^UNKNOWN: expected two live server processes, found 1/],
+  [
+    "A and B reuse one UUID",
+    [{ ...tag, instance: v44.instance }, v44],
+    /^UNKNOWN: duplicate live server instance/,
+  ],
+  [
+    "A disagrees with its manifest",
+    [{ ...tag, schema_creatable: 17 }, v44],
+    /^UNKNOWN: .*manifest 23\/18, live 23\/17/,
+  ],
+] as const)("the cross-build verdict returns UNKNOWN when %s", async (_case, live, reason) => {
+  await expect(pageWritable(sqlFor(...live), "b", "a", rollingBuilds(v44Dir))).rejects.toThrow(
+    reason
+  );
+});
+
+test("the cross-build verdict checks the earlier process's numbers even for an A page", async () => {
+  const wrongB = { ...v44, schema_creatable: 17 };
+  await expect(pageWritable(sqlFor(tag, wrongB), "a", "a", rollingBuilds(v44Dir))).rejects.toThrow(
+    /UNKNOWN: .*manifest 22\/18, live 22\/17/
+  );
+});
+
+test("the cross-build verdict requires B's expected commit", async () => {
+  const unexpectedB = { ...v44, commit: "3".repeat(40) };
+  await expect(
+    pageWritable(
+      sqlFor(tag, unexpectedB),
+      "b",
+      "a",
+      rollingBuilds(v44Dir, { b: unexpectedB.commit })
+    )
+  ).rejects.toThrow(/UNKNOWN: .*Dispatch B serves commit.*expected/);
+});
+
+test("without a B override the cross-build verdict does not pass when the registry read fails", async () => {
+  const read = async () => {
+    throw new Error("no live read");
+  };
+  await expect(pageWritable(read, "b", "a", rollingBuilds(undefined))).rejects.toThrow(
+    /UNKNOWN: .*no live read/
+  );
+});
+
+test("without a B override the cross-build verdict can use two unstamped source-tree rows", async () => {
+  const read = sqlFor({ ...tag, commit: "" }, { ...tag, instance: v44.instance, commit: "" });
+  expect(await pageWritable(read, "b", "a", rollingBuilds(undefined, { a: "" }))).toBe(true);
+});
+
+test("without a B override the cross-build verdict rejects a lone source-tree row", async () => {
+  await expect(
+    pageWritable(sqlFor({ ...tag, commit: "" }), "b", "a", rollingBuilds(undefined, { a: "" }))
+  ).rejects.toThrow(/UNKNOWN:/);
+});
+
+test("without a B override both rows must agree with the source-tree manifest", async () => {
+  const read = sqlFor(
+    { ...tag, commit: "" },
+    { ...tag, instance: v44.instance, commit: "", schema_version: 22 }
+  );
+  await expect(pageWritable(read, "b", "a", rollingBuilds(undefined, { a: "" }))).rejects.toThrow(
+    /UNKNOWN: .*manifest 23\/18, live 22\/18/
+  );
+});
+
+test("a markerless page with no manifest still requires evidence from both processes", async () => {
+  const buildB = withoutMarker("legacy-no-live-A", false);
+  await expect(pageWritable(sqlFor(v44), "b", "a", rollingBuilds(buildB))).rejects.toThrow(
+    /UNKNOWN:/
+  );
+});
+
 test("the cross-build verdict still admits a markerless page with no manifest", async () => {
-  const writable = await pageWritable(sqlFor(tag, v44), "b", "a", {
-    buildB: withoutMarker("legacy-no-manifest", false),
-    envoyDir,
-  });
+  const buildB = withoutMarker("legacy-no-manifest", false);
+  const writable = await pageWritable(sqlFor(tag, v44), "b", "a", rollingBuilds(buildB));
   expect(writable).toBe(true);
 });
 
@@ -435,16 +599,20 @@ test("the cross-build verdict does not fall back when a markerless page's manife
   const buildB = withoutMarker("bad-legacy-manifest", false);
   mkdirSync(join(buildB, manifestPath), { recursive: true });
   await expect(
-    pageWritable(sqlFor(tag, v44), "b", "a", { buildB, envoyDir })
+    pageWritable(sqlFor(tag, v44), "b", "a", rollingBuilds(buildB))
   ).rejects.toMatchObject({
-    code: "EISDIR",
+    message: expect.stringMatching(/^UNKNOWN:/),
+    cause: { code: "EISDIR" },
   });
 });
 
 test("the cross-build verdict does not fall back when a markerless page's manifest has invalid JSON", async () => {
   const buildB = withoutMarker("invalid-legacy-manifest", true);
   writeFileSync(join(buildB, manifestPath), "{");
-  await expect(pageWritable(sqlFor(tag, v44), "b", "a", { buildB, envoyDir })).rejects.toThrow(
-    SyntaxError
-  );
+  await expect(
+    pageWritable(sqlFor(tag, v44), "b", "a", rollingBuilds(buildB))
+  ).rejects.toMatchObject({
+    message: expect.stringMatching(/^UNKNOWN:/),
+    cause: expect.any(SyntaxError),
+  });
 });

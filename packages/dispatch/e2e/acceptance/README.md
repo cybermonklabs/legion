@@ -981,7 +981,9 @@ For `--earlier`, include the schema manifest from the commit in the build direct
 The released image does not include that file. The smoke checks its bytes against that commit in the checkout.
 The registry must contain exactly the two running processes that the smoke checked.
 The smoke matches each registry instance to the process that logged it, not just to its commit.
-The earlier manifest's schema numbers must match that process's live row.
+Each process's live schema numbers must match its build's manifest.
+The earlier page must match its build and send no capability. Its schema must allow it to write.
+The smoke checks both results and reads the live registry again before it starts each row.
 The `schema_pair` entry for each row records the live servers' schema numbers and whether the earlier page can write.
 If the earlier page is read-only or the check cannot establish that it is writable, the row does not run and its result is `UNKNOWN`.
 
