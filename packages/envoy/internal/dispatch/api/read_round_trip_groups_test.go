@@ -24,6 +24,7 @@ const (
 	roundTripProjectInboxGroup     roundTripGroup = "project Inbox reads"
 	roundTripDisplayTreeGroup      roundTripGroup = "display-tree reads"
 	roundTripInboxDisplayTreeGroup roundTripGroup = "Inbox display-tree reads"
+	roundTripLimitedMemberGroup    roundTripGroup = "a limited member's ask reads"
 )
 
 type roundTripExtra string
@@ -73,7 +74,7 @@ func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
 	case read.extra == roundTripMissingRoots, read.extra == roundTripStoredRoster:
 		return roundTripThreadGroup
 	case read.extra == roundTripLimitedMember:
-		return roundTripAskGroup
+		return roundTripLimitedMemberGroup
 	case inbox && atCut && read.row.query == "assignee=me":
 		return roundTripAssignedInboxGroup
 	case inbox && atCut && strings.HasPrefix(read.row.query, "project="):
@@ -114,9 +115,29 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 	testRoundTripReads(t, false, roundTripInboxGroup)
 }
 
+// TestTheRoundTripCorpusHoldsEachKindAtItsSizeAtACut is the first case of
+// api_round_trips_at_a_cut_test, so the corpus fill it pays lands in no case that counts reads.
+//
+//nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
+func TestTheRoundTripCorpusHoldsEachKindAtItsSizeAtACut(t *testing.T) {
+	for _, n := range []int{1, 1000} {
+		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
+			database, corpus := openRoundTripCorpus(t, n)
+			cut := databaseCut(t, database)
+			handler, _, _ := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
+			requireRoundTripCorpusHolds(t, handler, corpus, n, func(path string) string { return withAsOf(t, path, cut) })
+		})
+	}
+}
+
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheAskReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
 	testRoundTripReads(t, true, roundTripAskGroup)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheLimitedMembersAskReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripLimitedMemberGroup)
 }
 
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.

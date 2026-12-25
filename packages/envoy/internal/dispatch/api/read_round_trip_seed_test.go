@@ -38,7 +38,6 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, served *server, databa
 	seedDocumentAskAlone(t, handler, body("document ask alone", 0))
 	ask := createPartAsk(t, handler, heavy, body("question", 0), map[string]string{"label": "Yes"})
 	c.ask = ask.ID
-	askPath := "/api/v1/asks/" + ask.ID
 	heavyComments := "/api/v1/issues/" + heavy + "/comments"
 	issueComments := "/api/v1/issues/" + issue + "/comments"
 	artifactPath := "/api/v1/artifacts/" + artifact.ID
@@ -163,11 +162,8 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, served *server, databa
 				handler: roundTripEventOf(t, database, "ask.answered", ask.ID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.answered", ask.ID, n-2)})
 	}
 
-	read := roundTripSeedRead[askRead](t, handler, askPath)
-	requireSeedCount(t, "long-ask replies", len(read.Replies), n)
+	read, comments := requireRoundTripCorpusHolds(t, handler, c, n, func(path string) string { return path })
 	requireRoundTripOmissionReplies(t, "ask", read.Replies, n)
-	requireSeedCount(t, "long-ask edits", len(read.Edits), n)
-	requireSeedCount(t, "long-ask answers", len(read.Answers), n)
 	if read.Ask.ReferencedByCount == nil {
 		t.Fatal("long ask returned no backlink count")
 	}
@@ -189,26 +185,9 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, served *server, databa
 	}
 	answers := roundTripSeedRead[struct{ Total int }](t, handler, "/api/v1/me/answers")
 	requireSeedCount(t, "long-ask answers on the answer list", answers.Total, n)
-	listed := roundTripSeedRead[[]issueAskRow](t, handler, "/api/v1/issues/"+issue+"/asks?thread=1")
-	requireSeedCount(t, "issue asks", len(listed), n)
-	for _, ask := range listed {
-		if ask.Thread == nil {
-			t.Fatalf("issue ask %s has no thread", ask.ID)
-		}
-		requireSeedCount(t, "replies in issue ask "+ask.ID, len(ask.Thread.Replies), 2)
-	}
-	document := roundTripSeedRead[[]model.Ask](t, handler, artifactPath+"/asks")
-	requireSeedCount(t, "unlinked document asks", len(document), n)
-	comments := roundTripSeedRead[commentRead](t, handler, "/api/v1/comments/"+comment.ID)
-	requireSeedCount(t, "comment thread replies", len(comments.Replies), n)
 	requireRoundTripOmissionReplies(t, "comment", comments.Replies, n)
 	if n > 1 && comments.Replies[0].ReplyBlock == nil {
 		t.Fatal("comment reply answered no block")
-	}
-	inbox := roundTripSeedRead[[]inboxAsk](t, handler, "/api/v1/inbox?project=RINB")
-	requireSeedCount(t, "open Inbox asks", len(inbox), n)
-	for _, ask := range inbox {
-		requireSeedCount(t, "replies in Inbox ask "+ask.ID, len(ask.Thread.Replies), 2)
 	}
 	readReplies := getMyReplies(t, handler, "alice", "?kind=reply,agent")
 	kinds := map[string]int{}
@@ -222,6 +201,32 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, served *server, databa
 	requireSeedCount(t, "personal reply threads", kinds["reply"], n)
 	requireSeedCount(t, "personal agent threads", kinds["agent"], agentCount)
 	return c
+}
+
+func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askRead, commentRead) {
+	t.Helper()
+	read := roundTripSeedRead[askRead](t, handler, at("/api/v1/asks/"+c.ask))
+	requireSeedCount(t, "long-ask replies", len(read.Replies), n)
+	requireSeedCount(t, "long-ask edits", len(read.Edits), n)
+	requireSeedCount(t, "long-ask answers", len(read.Answers), n)
+	listed := roundTripSeedRead[[]issueAskRow](t, handler, at("/api/v1/issues/"+c.issue+"/asks?thread=1"))
+	requireSeedCount(t, "issue asks", len(listed), n)
+	for _, ask := range listed {
+		if ask.Thread == nil {
+			t.Fatalf("issue ask %s has no thread", ask.ID)
+		}
+		requireSeedCount(t, "replies in issue ask "+ask.ID, len(ask.Thread.Replies), 2)
+	}
+	document := roundTripSeedRead[[]model.Ask](t, handler, at("/api/v1/artifacts/"+c.artifact+"/asks"))
+	requireSeedCount(t, "unlinked document asks", len(document), n)
+	comments := roundTripSeedRead[commentRead](t, handler, at("/api/v1/comments/"+c.comment))
+	requireSeedCount(t, "comment thread replies", len(comments.Replies), n)
+	inbox := roundTripSeedRead[[]inboxAsk](t, handler, at("/api/v1/inbox?project=RINB"))
+	requireSeedCount(t, "open Inbox asks", len(inbox), n)
+	for _, ask := range inbox {
+		requireSeedCount(t, "replies in Inbox ask "+ask.ID, len(ask.Thread.Replies), 2)
+	}
+	return read, comments
 }
 
 // seedDocumentAskAlone opens RDOC, whose Inbox holds one document ask with no reply and no issue

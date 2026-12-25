@@ -199,8 +199,10 @@ ROUND_TRIPS_AT_A_CUT = [
     "TestTheDisplayTreeReadsSendAFixedNumberOfStatementsAtACut",
     "TestTheInboxDisplayTreeReadsSendAFixedNumberOfStatementsAtACut",
     "TestTheInboxReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheLimitedMembersAskReadsSendAFixedNumberOfStatementsAtACut",
     "TestTheProjectInboxReadsSendAFixedNumberOfStatementsAtACut",
     "TestTheReplyThreadAndCommentReadsSendAFixedNumberOfStatementsAtACut",
+    "TestTheRoundTripCorpusHoldsEachKindAtItsSizeAtACut",
 ]
 
 _API_ENV = {
