@@ -258,7 +258,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS events.pull_request_credit_events_mv TO e
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, event_id, issued_at, payload, written_at
 FROM events.dispatch_events
-WHERE type = 'issue.pull_request_attribution_changed' AND event_id NOT BETWEEN 8020000 AND 8020511;
+WHERE type = 'issue.pull_request_attribution_changed';
 
 -- A credit event is an issue's event, so the twin finds an event's live copy as the issue facts'
 -- twin does: a live row in events.issue_facts, through its projection by_event_id, or a live row of
