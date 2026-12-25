@@ -28,6 +28,7 @@ go_library(
         "markers.go",
         "positions.go",
         "read.go",
+        "reader.go",
         "receipt.go",
         "recovery.go",
         "refusal.go",
@@ -46,7 +47,9 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
     ],
 )
@@ -81,6 +84,7 @@ go_test(
         "markers_test.go",
         "positions_test.go",
         "read_test.go",
+        "reader_test.go",
         "receipt_test.go",
         "recovery_test.go",
         "refusal_test.go",
@@ -99,7 +103,9 @@ go_test(
     embed = [":rolelease"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roleholder",
         "//packages/envoy/rolelease/leasetest",
     ],
 )
