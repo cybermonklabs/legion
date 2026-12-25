@@ -111,7 +111,10 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
-    small = ["web/src/features/push"],
+    small = [
+        "web/src/components/list",
+        "web/src/features/push",
+    ],
 )
 
 test_suite(
@@ -163,6 +166,7 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
@@ -458,7 +462,6 @@ filegroup(
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
-        "scripts/shell-quote.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -1154,6 +1157,34 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
+bun_script_test(
+    name = "e2e_going_agent",
+    size = "small",
+    before = _HOST_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-card-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-agent-answer.e2e.ts",
+        "e2e/going-answer.e2e.ts",
+        "e2e/going-card-ci.sh",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
@@ -1448,8 +1479,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        "scripts/shell-quote.ts",
         "tsconfig.json",
+        "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],

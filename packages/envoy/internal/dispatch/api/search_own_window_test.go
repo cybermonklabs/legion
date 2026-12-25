@@ -27,8 +27,8 @@ func ownWindowItemPositions(hits, items []string) []int {
 // TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning holds the page a
 // search of the present answers for a document and a comment that hold every word of the query
 // and mean it, beside more messages near the query in meaning than a page holds: the document and
-// the comment take the page's first two places. Which of the two leads is reciprocal rank fusion's
-// (searchBM25FusedSQL). The messages share no word with the query and are found by meaning alone,
+// the comment take the page's first two places, ordered by reciprocal rank fusion.
+// The messages share no word with the query and are found by meaning alone,
 // so the top message holds the meaning list's first place without the own-window term: the
 // document and the comment, at the keyword list's first two places, both stand above it only with
 // the meaning of their own windows.

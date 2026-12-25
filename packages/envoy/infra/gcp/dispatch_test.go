@@ -2286,6 +2286,17 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 	}
 }
 
+func TestDispatchInstanceCarriesTheDatabaseFlagsDispatchNeeds(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	settings := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["settings"].(map[string]any)
+	require.ElementsMatch(t, []any{
+		map[string]any{"name": "cloudsql.enable_pg_textsearch", "value": "on"},
+		map[string]any{"name": "pg_textsearch.compress_segments", "value": "off"},
+	}, settings["databaseFlags"])
+}
+
 func TestDispatchTrimsTheAgentSecretsUrlsTrailingSlash(t *testing.T) {
 	t.Parallel()
 	args := dispatchBrokerAndAppArgs(t)
