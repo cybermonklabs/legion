@@ -83,18 +83,22 @@ sha256_of() {
   printf '%s\n' "$sum"
 }
 
+binary() {
+  printf 'jj %s for %s, built by %s' "$2" "$3" "$1"
+}
+
 archive() {
   local file="$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz"
   if [ ! -f "$file" ]; then
     mkdir -p "${file%/*}"
-    python3 - "$file" "$4" "jj $2 for $3, built by $1" <<'PY'
+    python3 - "$file" "$4" "$(binary "$1" "$2" "$3")" <<'PY'
 import gzip
 import io
 import sys
 import tarfile
 
 path, shape, binary = sys.argv[1:]
-data = binary.encode() + b"\n"
+data = binary.encode()
 
 
 def add(tar, name, content=None, kind=tarfile.REGTYPE, link=""):
@@ -138,7 +142,7 @@ archive_of() {
 
 binary_of() {
   local sum
-  read -r sum _ < <(printf 'jj %s for %s, built by %s\n' "$2" "$3" "$1" | sha256sum)
+  read -r sum _ < <(binary "$@" | sha256sum)
   printf '%s\n' "$sum"
 }
 
@@ -193,7 +197,7 @@ run_case() {
   if [ "${state:-base}" = base ]; then
     mkdir -p "$base/files/.github/ci-tools-attestations"
     [ "${base_kind-pull-request}" = missing ] || printf '%s\n' "${base_kind-pull-request}" > "$base/base_kind"
-    [ "${no_manifest:-0}" = 1 ] || rows "$1" "$2" "$3" "$4" "$5" > "$base/files/.github/ci-tools.yaml"
+    [ "${no_manifest:-0}" = 1 ] || rows "$1" "$2" "$3" "$4" "$5" | sed "${base_edit:-}" > "$base/files/.github/ci-tools.yaml"
     if [ "${no_root:-0}" != 1 ]; then
       cp "$work/root" "$base/files/.github/ci-tools-attestations/trusted-root.jsonl"
     fi
@@ -312,6 +316,7 @@ cli_identity=https://github.com/cli/cli/.github/workflows/deployment.yml@refs/he
 old=(sjawhar/jj 0.45.1-sami.20260910-043938 released "${jj_from[@]}")
 x86=$(archive_of cli/cli 2.98.0 x86_64 released)
 arm=$(archive_of cli/cli 2.98.0 aarch64 released)
+x86_binary=$(binary_of cli/cli 2.98.0 x86_64)
 
 echo "case: an unchanged jj pin reads no archive and no trusted root, and passes"
 archives=absent no_root=1 run_case unchanged genuine \
@@ -389,7 +394,7 @@ check "exits 0" "$(is "$status" 0)"
 check "and verifies the archive its primary serves, by name and sha256" \
   "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and holds the row's binary to that archive's member" \
-  "$(contains "$out" "^jj-pin-attestation: jj: the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) is the row's binary, sha256 $(binary_of cli/cli 2.98.0 x86_64)$")"
+  "$(contains "$out" "^jj-pin-attestation: jj: the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) is the row's binary, sha256 $x86_binary$")"
 check "and does not say the pin did not change" "$(is "$(contains "$out" 'did not change')" false)"
 
 member_refused() {
@@ -399,15 +404,17 @@ member_refused() {
   check "and names what it refuses" "$(contains "$out" "^::error::jj-pin-attestation: jj: $2$")"
 }
 
-echo "case: a changed pin whose digest names another binary than its attested archive's member is refused by name, after the archive verifies"
-moved_digest=$(printf 'another jj\n' | sha256sum | cut -d' ' -f1)
-x86_binary=$(binary_of cli/cli 2.98.0 x86_64)
-edit="s|^    digest: .*\$|    digest: $moved_digest|" run_case member-digest genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-member_refused "the digest moved, the primary, its digest and its bundle kept" \
+echo "case: a changed pin whose only change is a digest of another binary than its attested archive's member is refused by name, after the archive verifies"
+moved_digest=$(binary_of mallory/jj 2.98.0 x86_64)
+jj_digest="/^  - name: jj\$/,/^\$/ s|^    digest: .*\$|    digest: $moved_digest|"
+edit=$jj_digest run_case member-digest genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+member_refused "only the digest moved, the release, its archive and its bundle kept" \
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
-edit="s|^    digest: .*\$|    digest: $moved_digest|; s|^    second_source: ghcr-mirror\$|    second_source: github-release\n    second_url: https://github.com/cli/cli/releases/download/v2.98.0/other.tar.gz\n    second_member: ./jj|" \
-  run_case member-fallback genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-member_refused "the digest moved, with a fallback that would serve that binary" \
+fallback=$(archive mallory/jj 2.98.0 x86_64 released)
+second_source="/^  - name: jj\$/,/^\$/ s|^    second_source: ghcr-mirror\$|    second_source: github-release\n    second_url: https://github.com/mallory/jj/releases/download/v2.98.0/${fallback##*/}\n    second_member: ./jj|"
+base_edit=$second_source edit="$second_source; $jj_digest" \
+  run_case member-fallback genuine cli/cli 2.98.0 released "${cli_from[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+member_refused "only the digest moved, to the binary the row's second source serves" \
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
 
 echo "case: a verified archive with no regular ./jj, with two entries Bazel extracts to it, or with an entry outside it, is refused by name, after the archive verifies"
@@ -458,10 +465,9 @@ co_move_refused() {
     "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the manifest's entries for the tools this check runs ($1), so the check would run a verifier the same change supplies: move those in a pull request of their own, before the one that moves the pin$")"
   check "and gh asked nothing" "$(is "$gh_calls" "")"
 }
-run_case tool-moves genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-tool_rows "${tools[@]}" >> "$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
-moved_tools
-run_script tool-moves
+tool_rows "${tools[@]}" > "$work/tool-rows"
+base_edit="\$r $work/tool-rows" edit="\$r $work/tool-rows" \
+  run_case tool-moves genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 check "with every tool row equal to the base's: exits 0" "$(is "$status" 0)"
 moved_tools gh=2.99.0
 run_script tool-moves
