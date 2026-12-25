@@ -654,14 +654,18 @@ def check(graph, scratch, base, *, base_graph=None):
             {target: (directory, words) for target, directory, words in graph_commands(base_graph, old, problems)}
             if base_graph is not None else source_commands(old)
         )
+        new_targets = (
+            {target for target, _, _ in current_commands} - old_commands.keys()
+            if base_graph is not None else set()
+        )
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
             after = command_timeout(words)
-            before_dir, before_words = old_commands.get(target, (directory, words))
+            before_dir, before_words = old_commands.get(target, (directory, () if target in new_targets else words))
             before = command_timeout(before_words, enforce=False)
-            if after > before:
+            if target not in new_targets and after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))
             members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held}
@@ -702,7 +706,7 @@ def check(graph, scratch, base, *, base_graph=None):
                 if base_graph is not None and target in old_commands else {}
             )
             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, base_preload_ids=base_preload_ids)
-            if new_limit > old_limit:
+            if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
         checked = after_ids if scope is None else {

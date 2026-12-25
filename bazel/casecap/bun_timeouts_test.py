@@ -206,9 +206,9 @@ class BunTimeoutTest(TestCase):
         target, path = "//test:control", "test/control.test.ts"
         args = ["$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test", "--parallel=4"]
 
-        def command_graph(command):
+        def command_graph(command, label=target):
             return RuleGraph([json.dumps({"type": "RULE", "rule": {
-                "name": target, "ruleClass": "sh_test", "ruleInput": ["//test:control.test.ts"],
+                "name": label, "ruleClass": "sh_test", "ruleInput": ["//test:control.test.ts"],
                 "attribute": [{"name": "args", "stringListValue": command}],
             }})])
 
@@ -229,7 +229,7 @@ class BunTimeoutTest(TestCase):
                 "test/bunfig.toml": '[test]\npreload = ["./setup.ts"]\n',
                 "test/worker-clock.ts": 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);',
                 "test/setup.ts": "export const fixture = 1;\n",
-                path: 'import {test} from "bun:test";\n',
+                path: 'import {test} from "bun:test";\ntest("existing row", () => {});\n',
             }
             for name, contents in files.items():
                 file = Path(name)
@@ -252,6 +252,27 @@ class BunTimeoutTest(TestCase):
                 check(graph, Path(directory), "HEAD", base_graph=old_graph)
             self.assertEqual(refused.exception.code, 1)
             self.assertIn("timeout rose from 5000 to 55000 ms", errors.getvalue())
+
+            build = Path("test/BUILD.bazel")
+            build.write_text(files[build.as_posix()].replace('name="control"', 'name="renamed"'))
+            Path(path).write_text(files[path].replace('() => {});', '() => {}, 55000);'))
+            renamed_graph = command_graph([*args, "--preload=./worker-clock.ts"], "//test:renamed")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as refused:
+                check(renamed_graph, Path(directory), "HEAD", base_graph=old_graph)
+            self.assertEqual(refused.exception.code, 1)
+            self.assertIn('["existing row",1]: timeout rose from 5000 to 55000 ms', errors.getvalue())
+
+            build.write_text('bun_test(name="renamed", script="", bun_args=["--parallel=4", "--timeout=55000"])\n')
+            Path(path).write_text(files[path].replace('"existing row"', '"fresh row"'))
+            numeric_graph = command_graph([*args, "--timeout=55000"], "//test:renamed")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                check(numeric_graph, Path(directory), "HEAD", base_graph=old_graph)
+            self.assertIn("compared 1 commands and 2 registration sources", output.getvalue())
+
+            build.write_text(files[build.as_posix()])
+            Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
 
             subprocess.run(commit, check=True)
             output = io.StringIO()
