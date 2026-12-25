@@ -1,36 +1,104 @@
-import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  replaceEqualDeep,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { queryContinuation } from "../../components/row-paging";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
-import { buildActivityItems, dateKey } from "./activity-model";
+import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
+
+const EVENT_ROW_PX = 44;
+
+const OLDER_ACTIVITY = {
+  loading: "Loading…",
+  more: "Load older",
+  refused: "Could not load older activity.",
+  retry: "Retry",
+};
+
+const DIVIDER_ROW_PX = 32;
 
 interface ActivityTabProps {
   issueKey: string;
   state: UserState | undefined;
 }
 
-export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
-  const queryClient = useQueryClient();
-  const log = useInfiniteQuery({
+function ActivityDivider({ children, unread }: { children: string; unread: boolean }): ReactNode {
+  return (
+    <li
+      aria-label={children}
+      className={`flex items-center gap-3 py-2 text-xs font-semibold ${
+        unread ? linkText : textMutedOnCanvas
+      }`}
+      {...useWindowRow()}
+    >
+      <span className={`h-px flex-1 ${newDividerLine}`} />
+      {children}
+      <span className={`h-px flex-1 ${newDividerLine}`} />
+    </li>
+  );
+}
+
+function ActivityRow({
+  author,
+  first,
+  issueKey,
+  item,
+  onPin,
+  pinned,
+}: {
+  author: string;
+  first: boolean;
+  issueKey: string;
+  item: Extract<ActivityItem, { kind: "event" }>;
+  onPin: () => void;
+  pinned: boolean;
+}): ReactNode {
+  return (
+    <li
+      className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
+      data-event-seq={item.seq}
+      {...useWindowRow()}
+    >
+      <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
+        <span className="min-w-0 truncate font-medium" title={author}>
+          <AgentName actor={item.author} inline />
+        </span>
+        <span aria-hidden="true">·</span>
+        <Timestamp at={item.at} />
+      </span>
+      <span
+        className="min-w-48 flex-1 break-words"
+        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
+      >
+        <ActivityLine
+          description={item.description}
+          event={item.event}
+          issueKey={issueKey}
+          oneLine
+        />
+      </span>
+      <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
+    </li>
+  );
+}
+
+function activityQuery(issueKey: string) {
+  return infiniteQueryOptions({
     initialPageParam: null as number | null,
     queryKey: ["events", issueKey],
     queryFn: ({ pageParam }) =>
@@ -38,13 +106,20 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         issueKey,
         pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
       ),
-    getNextPageParam: (page) => (page.length >= 200 ? page.at(-1)?.seq : undefined),
+    getNextPageParam: (page): number | null | undefined =>
+      page.length >= 200 ? page.at(-1)?.seq : undefined,
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(
         current,
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+}
+
+export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
+  const queryClient = useQueryClient();
+  const query = activityQuery(issueKey);
+  const log = useInfiniteQuery(query);
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   const agentText = useAgentText(events);
@@ -58,6 +133,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       }),
     [events, issueState.last_read_seq, today]
   );
+  const after = queryContinuation(queryClient, query, String, log);
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -68,7 +144,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
-  if (log.isError) {
+  if (log.isError && log.data === undefined) {
     return <p className={dangerText}>Could not load the activity.</p>;
   }
 
@@ -77,84 +153,39 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   )?.id;
 
   return (
-    <ViewportAnchor
-      as="section"
-      className="flex min-h-[60dvh] flex-col gap-3 pb-16"
-      item="data-event-seq"
-      label="Activity"
-    >
-      <ol aria-label="Issue activity" className="flex flex-col gap-1">
-        {items.map((item) => {
-          if (item.kind === "day-divider" || item.kind === "unread-divider") {
-            const label = item.kind === "day-divider" ? item.label : "New since you last read";
-            return (
-              <li
-                aria-label={label}
-                className={`my-2 flex items-center gap-3 text-xs font-semibold ${
-                  item.kind === "unread-divider" ? linkText : textMutedOnCanvas
-                }`}
-                key={item.id}
-              >
-                <span className={`h-px flex-1 ${newDividerLine}`} />
-                {label}
-                <span className={`h-px flex-1 ${newDividerLine}`} />
-              </li>
-            );
-          }
-
-          const author = agentText.label(item.author);
-          const pinned = isPinnedEvent(issueState.dismissed ?? [], item.event.id);
-          return (
-            <li
-              className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
-              data-event-seq={item.seq}
-              key={item.id}
-            >
-              {}
-              <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
-                <span className="min-w-0 truncate font-medium" title={author}>
-                  <AgentName actor={item.author} inline />
-                </span>
-                <span aria-hidden="true">·</span>
-                <Timestamp at={item.at} />
-              </span>
-              <span
-                className="min-w-48 flex-1 break-words"
-                {...{ elementtiming: item.id === firstRow ? "issue-panel-content" : undefined }}
-              >
-                <ActivityLine
-                  description={item.description}
-                  event={item.event}
-                  issueKey={issueKey}
-                  oneLine
-                />
-              </span>
-              <PinButton
-                label={pinned ? "Unpin" : "Pin"}
-                onClick={() => togglePin(item.event.id)}
-                pinned={pinned}
-                quiet
-              />
-            </li>
-          );
-        })}
-      </ol>
+    <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">
+      <RowWindow
+        after={after}
+        as="ol"
+        estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
+        gap={4}
+        label="Issue activity"
+        rowKey={(item) => item.id}
+        rows={items}
+        words={OLDER_ACTIVITY}
+      >
+        {(item) =>
+          item.kind === "event" ? (
+            <ActivityRow
+              author={agentText.label(item.author)}
+              first={item.id === firstRow}
+              issueKey={issueKey}
+              item={item}
+              onPin={() => togglePin(item.event.id)}
+              pinned={isPinnedEvent(issueState.dismissed ?? [], item.event.id)}
+            />
+          ) : (
+            <ActivityDivider unread={item.kind === "unread-divider"}>
+              {item.kind === "day-divider" ? item.label : "New since you last read"}
+            </ActivityDivider>
+          )
+        }
+      </RowWindow>
       {items.length === 0 ? (
         <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
           No activity yet.
         </p>
       ) : null}
-      {log.hasNextPage ? (
-        <div className="flex items-center justify-center">
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
-            type="button"
-          >
-            {log.isFetchingNextPage ? "Loading…" : "Load older"}
-          </button>
-        </div>
-      ) : null}
-    </ViewportAnchor>
+    </section>
   );
 }
