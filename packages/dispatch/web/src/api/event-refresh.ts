@@ -1000,6 +1000,7 @@ export const QUESTION_MAP_RULES: Record<
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",

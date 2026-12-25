@@ -1,0 +1,5 @@
+kind: Fixed
+body: Legion rereads a waiting issue's checks when Dispatch records a result supersession.
+time: 2026-12-25T21:28:14Z
+custom:
+  Issue: INFRA-3570

@@ -680,6 +680,12 @@ var (
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
+var (
+	ResultSupersessionConflict  = v2Only("RESULT_SUPERSESSION_CONFLICT", http.StatusConflict)
+	ResultSupersessionForbidden = v2Only("RESULT_SUPERSESSION_FORBIDDEN", http.StatusForbidden)
+	ResultSupersessionInput     = v2Only("RESULT_SUPERSESSION_INPUT", http.StatusBadRequest)
+)
+
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
 // path, the hit a person opened from a search's answer in the command bar (the api package's
 // search_opened_hits.go). One row serves both versions, so both answer each code alike.

@@ -293,6 +293,21 @@ func issuesTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				earlier := tour.result(t, issue)
+				later := recordResultAsSession(t, tour.handler, issue.Key, "ses-replay",
+					resultBody("k1", "pass", headCommit, map[string]any{"observed": "The replay also passed."}))
+				return tourRequest{
+					Path: map[string]string{"id": later.ID},
+					Body: map[string]any{"supersedes": earlier, "reason": "A clean environment confirmed the outcome."},
+					As:   alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
+		},
 	}
 }
 

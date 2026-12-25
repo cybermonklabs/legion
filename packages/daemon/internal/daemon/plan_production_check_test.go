@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -886,10 +885,10 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			}
 			result = checks.record("pass", doneByChecksMergeCommit)
 			at = checks.awaitResultFact(result)
-			checks.awaitCloseRead(r.key, "a pass still contradicts the concurrent failure", at, productionConflict(doneByChecksCheck))
+			checks.awaitCloseRead(r.key, "the later pass supersedes the concurrent failure", at, eachPasses(doneByChecksCheck))
 			recovered, recoveryID, _ := checks.lookOf(tester, nextLook, stepRecordsWait)
-			at = retractProductionResults(t, checks, concurrent)
-			checks.awaitCloseRead(r.key, "the concurrent failure is retracted", at, eachPasses(doneByChecksCheck))
+			at = supersedeProductionResult(t, checks, concurrent, result)
+			checks.awaitCloseRead(r.key, "the supersession requests another close read", at, eachPasses(doneByChecksCheck))
 			sibling := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
 			checks.awaitCloseRead(r.key, "every check the look runs passes", checks.awaitResultFact(sibling),
 				eachPasses(doneByChecksCheck, "c-sibling"))
@@ -1068,14 +1067,24 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 	r.dispatch.acceptProofsAt(server.URL)
 }
 
-func productionConflict(check string) func(doneByChecksRead) error {
-	return func(read doneByChecksRead) error {
-		block, held := read.check(check)
-		if !held || block.PassStands.Answer != dispatch.PassStandsUnknown || block.PassStands.Reason != dispatch.PassStandsReasonPassAndFail {
-			return fmt.Errorf("%s answers %+v, want unknown/pass_and_fail before retraction", check, block.PassStands)
+func supersedeProductionResult(t *testing.T, checks *doneByChecksRig, earlier, later string) time.Time {
+	t.Helper()
+	before := productionResultEvent(t, checks, earlier)
+	checks.person(http.MethodPut, "/api/v2/results/"+later+"/supersession", map[string]string{
+		"supersedes": earlier, "reason": "The later run repeated the check after recovery.",
+	}, http.StatusOK, nil)
+	at := checks.awaitApplied("the supersession of result "+earlier, checks.key, func(event doneByChecksEvent) bool {
+		var payload struct {
+			ResultID   string `json:"result_id"`
+			Supersedes string `json:"supersedes"`
 		}
-		return nil
+		return event.Type == "result.superseded" && json.Unmarshal(event.Payload, &payload) == nil &&
+			payload.ResultID == later && payload.Supersedes == earlier
+	})
+	if after := productionResultEvent(t, checks, earlier); !reflect.DeepEqual(before, after) {
+		t.Fatalf("superseding result %s changed its original event: before %+v, after %+v", earlier, before, after)
 	}
+	return at
 }
 
 func retractProductionResults(t *testing.T, checks *doneByChecksRig, results ...string) time.Time {
@@ -1205,9 +1214,9 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	opened, id, _ = checks.lookOf(tester, 2, stepRecordsWait)
 	recovery := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
 	recoveredAt := checks.awaitResultFact(recovery)
-	checks.awaitCloseRead(r.key, "a pass still contradicts the legacy failures", recoveredAt, productionConflict("c-sibling"))
-	retractedAt := retractProductionResults(t, checks, legacyResult, ownResult)
-	checks.awaitCloseRead(r.key, "the legacy failures are retracted", retractedAt, eachPasses(doneByChecksCheck, "c-sibling"))
+	checks.awaitCloseRead(r.key, "the later pass supersedes the legacy failures", recoveredAt, eachPasses(doneByChecksCheck, "c-sibling"))
+	annotatedAt := supersedeProductionResult(t, checks, ownResult, recovery)
+	checks.awaitCloseRead(r.key, "the supersession requests another close read", annotatedAt, eachPasses(doneByChecksCheck, "c-sibling"))
 	checks.reportLook(tester, opened, 2, id, "pass", nil)
 	tester.endTurn()
 	checks.awaitIssue(r.key, "recovery after the legacy report gained its fence", inPhase(phase.Verifying))

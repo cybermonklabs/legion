@@ -263,35 +263,39 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
 	}
-	for _, result := range check.Results {
-		switch standingCommit(result) {
-		case model.CommitUnknown:
-			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "not_placed", Results: []string{result.ID}, Commit: result.CommitSHA}
-		case model.CommitAtBasis:
-			var pass, fail string
-			var roles passRoles
-			for _, at := range check.Results {
-				if at.CommitSHA != result.CommitSHA || standingCommit(at) != model.CommitAtBasis {
-					continue
-				}
-				if at.Verdict == "pass" {
-					if pass == "" {
-						pass = at.ID
-					}
-					roles.add(at.Role)
-				} else if fail == "" {
-					fail = at.ID
-				}
+	for index, result := range check.Results {
+		placement := standingCommit(result)
+		if placement != model.CommitUnknown && placement != model.CommitAtBasis {
+			continue
+		}
+		stands := displaymodel.CheckPassStands{Results: []string{result.ID}, Commit: result.CommitSHA}
+		for _, tied := range check.Results[index+1:] {
+			if !tied.CreatedAt.Equal(result.CreatedAt) {
+				break
 			}
-			switch {
-			case pass != "" && fail != "":
-				return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "pass_and_fail", Results: []string{pass, fail}, Commit: result.CommitSHA}
-			case fail != "":
-				return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "fail", Results: []string{fail}, Commit: result.CommitSHA}
-			default:
-				return displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: roles.roles, NoRole: roles.noRole, Results: []string{pass}, Commit: result.CommitSHA}
+			if state := standingCommit(tied); state == model.CommitAtBasis || state == model.CommitUnknown {
+				stands.Results = append(stands.Results, tied.ID)
+				if tied.CommitSHA != result.CommitSHA {
+					stands.Commit = ""
+				}
 			}
 		}
+		switch {
+		case len(stands.Results) > 1:
+			stands.Answer, stands.Reason = model.PassStandsUnknown, "same_recorded_time"
+		case placement == model.CommitUnknown:
+			stands.Answer, stands.Reason = model.PassStandsUnknown, "not_placed"
+		case result.Verdict == "fail":
+			stands.Answer, stands.Reason = model.PassStandsNo, "fail"
+		default:
+			stands.Answer = model.PassStandsYes
+			if result.Role == "" {
+				stands.NoRole = true
+			} else {
+				stands.Roles = []string{result.Role}
+			}
+		}
+		return stands
 	}
 	return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
 }

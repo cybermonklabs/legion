@@ -337,6 +337,8 @@ function describe(
     }
     case "result.retracted":
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "result.superseded":
+      return `recorded why check ${event.payload.check_block_id}'s result ${event.payload.result_id} supersedes ${event.payload.supersedes}`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {

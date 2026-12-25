@@ -172,12 +172,12 @@ var _ = declareRoute(routeDecl{
 		"pass_and_fail until one no longer counts. An unreadable head or CI read leaves the answer unknown if " +
 		"it could still change the verdict. If compared_nothing is no_pull_request_or_branch, the check reads " +
 		"no.\n\n" +
-		"For a branch check that does not read a live deploy, the first result that counts in newest-first " +
-		"order selects the deciding commit. If both verdicts count there, pass_stands is unknown with reason " +
-		"pass_and_fail and names the newest of each. A fail alone gives no with reason fail. Passes alone " +
-		"give yes and list distinct roles. An earlier result in the list that Dispatch cannot place gives " +
-		"unknown with reason not_placed. Dispatch skips results known to be at another commit. If none " +
-		"remains, it gives no with reason no_result.\n\n" +
+		"For a branch check that does not read a live deploy, the newest result that counts decides pass_stands. " +
+		"A fail gives no with reason fail. A pass gives yes and identifies its role, if it has one. " +
+		"Two or more candidates with the same newest recorded time give unknown with reason same_recorded_time and name those results. " +
+		"A newest result that Dispatch cannot place gives unknown with reason not_placed. Dispatch skips results known to be at " +
+		"another commit. If none remains, it gives no with reason no_result. A later measurement can carry a supersession " +
+		"with the earlier result ID and reason. Both measurements remain readable.\n\n" +
 		"A production or graph check with when set to after_merge or default_branch reads its program's " +
 		"current deploy in its declared repository, or the issue's repository when unscoped. Only results " +
 		"for that build recorded at or after its deploy time count. A named " +

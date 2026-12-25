@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch's results API exposes supersession explanations and publishes a result.superseded event when an explanation is recorded.
+time: 2026-12-25T21:28:14Z
+custom:
+  Issue: INFRA-3570

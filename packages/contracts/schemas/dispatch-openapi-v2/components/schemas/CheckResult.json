@@ -101,6 +101,9 @@
     "skipped": {
       "type": "integer"
     },
+    "supersession": {
+      "$ref": "#/components/schemas/CheckResultSupersession"
+    },
     "surface": {
       "type": "string"
     },

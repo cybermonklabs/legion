@@ -10,9 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
+const checkResultSelect = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
-	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo`
+	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,
+	coalesce(earlier_result_id::text, ''), coalesce(reason, ''), recorded_by,
+	coalesce(check_result_supersessions.created_at, check_results.created_at)
+	from check_results left join check_result_supersessions on later_result_id = id`
 
 func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.CheckResult) error {
 	actorJSON, err := encodeJSON(result.Actor)
@@ -36,11 +39,9 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 }
 
 func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
-	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
-		from check_results
+	rows, err := q.Query(ctx, checkResultSelect+`
 		where check_artifact_id = $1::uuid
-		order by check_block_id, created_at desc, id desc
+		order by check_block_id, check_results.created_at desc, id desc
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
@@ -62,18 +63,26 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 
 func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 	var result displaymodel.CheckResult
-	var actorJSON []byte
+	var supersession displaymodel.CheckResultSupersession
+	var actorJSON, supersessionActor []byte
 	if err := row.Scan(
 		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+		&supersession.Supersedes, &supersession.Reason, &supersessionActor, &supersession.CreatedAt,
 	); err != nil {
 		return displaymodel.CheckResult{}, err
 	}
 	if err := json.Unmarshal(actorJSON, &result.Actor); err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
+	}
+	if supersession.Supersedes != "" {
+		if err := json.Unmarshal(supersessionActor, &supersession.Actor); err != nil {
+			return displaymodel.CheckResult{}, fmt.Errorf("decode a supersession's actor: %w", err)
+		}
+		result.Supersession = &supersession
 	}
 	return result, nil
 }

@@ -211,6 +211,7 @@ const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "message.delivery": true,
   "result.recorded": true,
   "result.retracted": true,
+  "result.superseded": true,
   "suggestion.accepted": true,
   "suggestion.rejected": true,
   "thread.follower_added": true,

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 )
@@ -59,12 +60,12 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Run("a pass then two fails", func(t *testing.T) {
 		t.Parallel()
 		rig := newBranchNewestRig(t)
-		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		rig.record(t, "c9", "tester", "pass", branchNewestC)
 		rig.record(t, "c9", "tester", "fail", branchNewestC)
 		newer := rig.record(t, "c9", "tester", "fail", branchNewestC)
-		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
-			!slices.Equal(got.Results, []string{pass, newer}) || got.Commit != branchNewestC {
-			t.Fatalf("c9 answers %+v, want unknown for pass_and_fail, named by the pass %s and the newer fail %s at %s", got, pass, newer, branchNewestC)
+		if got := rig.stands(t, "c9"); got.Answer != "no" || got.Reason != "fail" ||
+			!slices.Equal(got.Results, []string{newer}) || got.Commit != branchNewestC {
+			t.Fatalf("c9 answers %+v, want no for the newest failure %s at %s", got, newer, branchNewestC)
 		}
 	})
 	t.Run("a fail then a pass", func(t *testing.T) {
@@ -72,14 +73,119 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		rig := newBranchNewestRig(t)
 		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
 		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
-		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
-			!slices.Equal(got.Results, []string{pass, fail}) || got.Commit != branchNewestC {
-			t.Fatalf("c9 answers %+v, want unknown for pass_and_fail, named by the pass %s and the fail %s at %s", got, pass, fail, branchNewestC)
+		if got := rig.stands(t, "c9"); got.Answer != "yes" || got.Reason != "" ||
+			!slices.Equal(got.Results, []string{pass}) || got.Commit != branchNewestC {
+			t.Fatalf("pass_stands=%s reason=%s results=%v, want yes from recovery %s after failure %s at %s",
+				got.Answer, got.Reason, got.Results, pass, fail, branchNewestC)
 		}
-		later := rig.record(t, "c9", "tester", "pass", branchNewestC)
-		if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" ||
-			!slices.Equal(got.Results, []string{later, fail}) || got.Commit != branchNewestC {
-			t.Fatalf("after a later pass c9 answers %+v, want unknown for pass_and_fail, named by the later pass %s and the fail %s at %s", got, later, fail, branchNewestC)
+	})
+	t.Run("same recorded time", func(t *testing.T) {
+		t.Parallel()
+		rig := newBranchNewestRig(t)
+		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
+		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		_, err := rig.rig.database.Pool.Exec(t.Context(), `
+			update check_results set created_at = (select created_at from check_results where id = $1)
+			where id = $2`, fail, pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{fail, pass}
+		slices.Sort(want)
+		got := rig.stands(t, "c9")
+		slices.Sort(got.Results)
+		if got.Answer != "unknown" || got.Reason != "same_recorded_time" ||
+			!slices.Equal(got.Results, want) || got.Commit != branchNewestC {
+			t.Fatalf("c9 answers %+v, want unknown and both tied results %v", got, want)
+		}
+		annotation := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/supersession",
+			map[string]any{"supersedes": fail, "reason": "Same-time records cannot supersede each other."}, "alice")
+		if annotation.Code != http.StatusBadRequest {
+			t.Fatalf("annotate a tied result: status=%d body=%s", annotation.Code, annotation.Body.String())
+		}
+	})
+	t.Run("superseded failure stays readable", func(t *testing.T) {
+		t.Parallel()
+		rig := newBranchNewestRig(t)
+		other := rig.record(t, "d9", "tester", "pass", branchNewestC)
+		fail := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-failed-run",
+			resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "observed": "Gateway returned 403."}))
+		pass := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-recovery-run",
+			resultBody("c9", "pass", branchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After."}))
+		before := settledResultsCut(t, rig.rig.database, rig.rig.served)
+		const reason = "The gateway was fixed before the isolated replay."
+		path := "/api/v2/results/" + pass.ID + "/supersession"
+		annotate := func(session, earlier, why string) int {
+			t.Helper()
+			response := bearerRequest(t, rig.rig.handler, http.MethodPut, path, map[string]any{
+				"actor": map[string]any{"kind": "session", "id": session}, "supersedes": earlier, "reason": why,
+			})
+			t.Logf("annotate as %s: %d %s", session, response.Code, response.Body.String())
+			return response.Code
+		}
+		if got := annotate("ses-failed-run", fail.ID, reason); got != http.StatusForbidden {
+			t.Fatalf("another lane annotates the recovery: status=%d, want 403", got)
+		}
+		if got := annotate("ses-recovery-run", fail.ID, " "); got != http.StatusBadRequest {
+			t.Fatalf("blank supersession reason: status=%d, want 400", got)
+		}
+		if got := annotate("ses-recovery-run", other, reason); got != http.StatusBadRequest {
+			t.Fatalf("another check is accepted as a predecessor: status=%d, want 400", got)
+		}
+		for range 2 {
+			if got := annotate("ses-recovery-run", fail.ID, reason); got != http.StatusOK {
+				t.Fatalf("record or retry the supersession: status=%d, want 200", got)
+			}
+		}
+		if got := annotate("ses-recovery-run", fail.ID, "A different reason."); got != http.StatusConflict {
+			t.Fatalf("replace the recorded reason: status=%d, want 409", got)
+		}
+		var events int
+		err := rig.rig.database.Pool.QueryRow(t.Context(), `
+			select count(*) from events where issue_key = $1 and type = 'result.superseded'
+				and payload->>'result_id' = $2 and payload->>'supersedes' = $3`,
+			rig.issue, pass.ID, fail.ID).Scan(&events)
+		if err != nil || events != 1 {
+			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
+		}
+		check := checkOf(t, readResults(t, rig.rig.handler, rig.issue), "c9")
+		if len(check.Results) != 2 || check.Results[0].ID != pass.ID || check.Results[1].ID != fail.ID {
+			t.Fatalf("results = %+v, want both measurements in recorded order", check.Results)
+		}
+		recovery, original := check.Results[0], check.Results[1]
+		if recovery.Retracted != nil || original.Retracted != nil || original.Verdict != "fail" ||
+			recovery.Verdict != "pass" || original.Supersession != nil || recovery.Supersession == nil ||
+			recovery.Supersession.Supersedes != fail.ID || recovery.Supersession.Reason != reason {
+			t.Fatalf("the recorded measurements are %+v, want two intact measurements and the reason on the recovery", check.Results)
+		}
+		if got := rig.stands(t, "c9"); got.Answer != "yes" || !slices.Equal(got.Results, []string{pass.ID}) {
+			t.Fatalf("c9 answers %+v after supersession, want the recovery alone", got)
+		}
+		url := withAsOf(t, "/api/v1/issues/"+rig.issue+"/results", before)
+		history := dispatchRequest(t, rig.rig.handler, http.MethodGet, url, nil, "alice")
+		if history.Code != http.StatusOK {
+			t.Fatalf("read results at the earlier cut: status=%d body=%s", history.Code, history.Body.String())
+		}
+		asOf := checkOf(t, decodeBody[issueResults](t, history), "c9")
+		if len(asOf.Results) != 2 || asOf.Results[0].ID != pass.ID || asOf.Results[1].ID != fail.ID ||
+			asOf.Results[0].Supersession != nil || asOf.Results[1].Retracted != nil {
+			t.Fatalf("at the earlier cut both original results should appear without the later annotation: %+v", asOf.Results)
+		}
+	})
+	t.Run("retraction still removes a result from consideration", func(t *testing.T) {
+		t.Parallel()
+		rig := newBranchNewestRig(t)
+		fail := rig.record(t, "c9", "tester", "fail", branchNewestC)
+		pass := rig.record(t, "c9", "tester", "pass", branchNewestC)
+		response := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass+"/state",
+			map[string]any{"state": "retracted", "reason": "The replay used the wrong input."}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("retract the later pass: status=%d body=%s", response.Code, response.Body.String())
+		}
+		check := checkOf(t, readResults(t, rig.rig.handler, rig.issue), "c9")
+		if len(check.Results) != 2 || check.Results[0].ID != pass || check.Results[0].Retracted == nil ||
+			check.PassStands.Answer != "no" || !slices.Equal(check.PassStands.Results, []string{fail}) {
+			t.Fatalf("the retracted pass should remain readable and the original fail should count: %+v", check)
 		}
 	})
 	t.Run("three commits", func(t *testing.T) {
