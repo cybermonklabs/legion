@@ -4,27 +4,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-)
-
-// StandingMarksSeries and StandingMarkOldestAgeSeries are the standing-mark series each replica
-// exports from its registered standing-mark reader (RegisterStandingMark): the count of standing
-// marks, and now less the oldest marked_at, 0 with none. Each carries no label beyond the
-// scrape's and reads the same on every replica, since the reader lists every standing mark
-// whatever partition owns its session, so a reader of them takes their max across replicas, never
-// their sum. A scrape whose reader answers an error exports neither, so an absent series reads as
-// unknown, not as no marks.
-const (
-	StandingMarksSeries         = "envoy_fanout_standing_marks"
-	StandingMarkOldestAgeSeries = "envoy_fanout_standing_mark_oldest_age_seconds"
 )
 
 func (s *Service) registerHoldGauges() {
 	s.registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: native.FanoutHoldSecondsSeries, Help: "Seconds of the longest session hold over the held sessions of the replica's partitions that have presence or a standing mark, from the hold's hold_at; 0 with none."},
 		{Name: native.FanoutHoldOldestAgeSeries, Help: "Seconds since the stored time of the oldest source a hold position names over the held sessions of the replica's partitions that have presence or a standing mark; 0 with none."},
-		{Name: StandingMarksSeries, Help: "Standing marks, as the replica's standing-mark reader lists them; not exported while the reader fails."},
-		{Name: StandingMarkOldestAgeSeries, Help: "Seconds since the oldest standing mark's marked_at, 0 with none; not exported while the reader fails."},
+		{Name: listenerwire.FanoutStandingMarksSeries, Help: "Standing marks, as the replica's standing-mark reader lists them; not exported while the reader fails."},
+		{Name: listenerwire.FanoutStandingMarkOldestAgeSeries, Help: "Seconds since the oldest standing mark's marked_at, 0 with none; not exported while the reader fails."},
 	}, s.holdGauges)
 }
 

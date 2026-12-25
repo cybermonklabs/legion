@@ -166,6 +166,14 @@ const (
 // the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
 const FanoutCheckpointCodecVersion = 2
 
+// The standing-mark series each replica exports from its standing-mark reader: the count of
+// standing marks, and now less the oldest marked_at. Generated from FANOUT_STANDING_MARKS_SERIES and
+// FANOUT_STANDING_MARK_OLDEST_AGE_SERIES.
+const (
+	FanoutStandingMarksSeries         = "envoy_fanout_standing_marks"
+	FanoutStandingMarkOldestAgeSeries = "envoy_fanout_standing_mark_oldest_age_seconds"
+)
+
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
 // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
 // what each reports.

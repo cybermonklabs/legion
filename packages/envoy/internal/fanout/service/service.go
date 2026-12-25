@@ -30,8 +30,12 @@
 // hold position names, now less its stored time; each is 0 with none, carries no label beyond the
 // scrape's and is exported from the service's start. A partition the replica no longer runs counts
 // nothing. A standing-mark reader that answers an error counts every held session as standing, so
-// the gauges can only read high while that read fails, and that scrape exports neither
-// standing-mark series (StandingMarksSeries).
+// the gauges can only read high while that read fails. The standing-mark series
+// (listenerwire.FanoutStandingMarksSeries, FanoutStandingMarkOldestAgeSeries) are the count of the
+// marks that reader lists and now less the oldest marked_at, 0 with none; they read the same on
+// every replica, since the reader lists every standing mark whatever partition owns its session, so
+// a reader of them takes their max across replicas, never their sum, and a scrape whose reader
+// answers an error exports neither, so an absent series reads as unknown, not as no marks.
 package service
 
 import (
