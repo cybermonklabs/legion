@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"io"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -15,15 +15,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Client) {
 	t.Helper()
+	endpoint, client, _ = serveStubEmbed(t, stubEmbedOptions{key: key})
+	return endpoint, client
+}
+
+func serveStubEmbed(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *logtest.Buffer) {
+	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
-	stub, err := newStubEmbed(stubEmbedOptions{
-		listen: "127.0.0.1:0", certOut: certOut, key: key,
-		lg: log.New(io.Discard, "", 0),
-	})
+	logged = &logtest.Buffer{}
+	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(logged, "", 0)
+	stub, err := newStubEmbed(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +55,7 @@ func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Cli
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
 		Timeout:   30 * time.Second,
 	}
-	return "https://" + stub.addr(), client
+	return "https://" + stub.addr(), client, logged
 }
 
 func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *embed.AzureClient {
@@ -141,6 +147,81 @@ func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 		if _, err := stubEmbedArgs([]string{"-key-file", bad}); err == nil ||
 			!strings.Contains(err.Error(), "-key-file") || !strings.Contains(err.Error(), bad) {
 			t.Errorf("-key-file %s: refusal %v, want one naming the flag and the path", bad, err)
+		}
+	}
+}
+
+func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key", queryDelays: []time.Duration{delay}})
+	azure := azureClientFor(t, endpoint, "stub-key", client)
+
+	if _, err := azure.Embed(context.Background(), []string{"a document the queue embeds"}, embed.InputDocument); err != nil {
+		t.Fatalf("the batch was refused: %v", err)
+	}
+	batch := fmt.Sprintf("model %q, 1 texts, %d bytes, HTTP 200\n", "embed-v-4-0", len("a document the queue embeds"))
+	if line := logged.Lines("HTTP 200"); !strings.HasSuffix(line, batch) {
+		t.Fatalf("the stub logged the batch call as %q, want a line ending %q, which names no delay", line, batch)
+	}
+
+	started := time.Now()
+	if _, err := azure.Embed(context.Background(), []string{"the words of a search"}, embed.InputQuery); err != nil {
+		t.Fatalf("the query call was refused: %v", err)
+	}
+	took := time.Since(started)
+	if took < delay {
+		t.Errorf("the query call was answered in %v, before the %v drawn for it", took, delay)
+	}
+	query := fmt.Sprintf("model %q, 1 texts, %d bytes, HTTP 200, query delay %dus\n", "embed-v-4-0", len("the words of a search"), delay.Microseconds())
+	if line := logged.Lines("query delay"); !strings.HasSuffix(line, query) || strings.Count(line, "\n") != 1 {
+		t.Errorf("the stub logged the query calls as %q, want one line ending %q:\n%s", line, query, logged.String())
+	}
+	t.Logf("a query call answered in %v after a drawn %v; the stub logged:\n%s", took, delay, logged.String())
+}
+
+func TestStubEmbedAnswersAQueryCallAtOnceWithNoTimesGiven(t *testing.T) {
+	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key"})
+	azure := azureClientFor(t, endpoint, "stub-key", client)
+	if _, err := azure.Embed(context.Background(), []string{"the words of a search"}, embed.InputQuery); err != nil {
+		t.Fatalf("the query call was refused: %v", err)
+	}
+	want := fmt.Sprintf("1 texts, %d bytes, HTTP 200\n", len("the words of a search"))
+	if line := logged.Lines("HTTP 200"); !strings.HasSuffix(line, want) {
+		t.Errorf("the stub logged the query call as %q, want a line ending %q, which names no delay", line, want)
+	}
+}
+
+func TestStubEmbedReadsItsQueryDelaysFromAFile(t *testing.T) {
+	keyFile := credentialFileAt(t, "embed-key", "k\n")
+	write := func(name, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	opts, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", write("embed-us", "412000\n\n1250\n0\n")})
+	if err != nil {
+		t.Fatalf("-query-delays was refused: %v", err)
+	}
+	if want := []time.Duration{412 * time.Millisecond, 1250 * time.Microsecond, 0}; !slices.Equal(opts.queryDelays, want) {
+		t.Errorf("the stub read %v, want %v", opts.queryDelays, want)
+	}
+	if opts, err := stubEmbedArgs([]string{"-key-file", keyFile}); err != nil || opts.queryDelays != nil {
+		t.Errorf("with no -query-delays the stub read %v (%v), want none", opts.queryDelays, err)
+	}
+	for _, bad := range []struct{ path, want string }{
+		{filepath.Join(t.TempDir(), "absent"), "no such file"},
+		{write("words", "412000\nfast\n"), `line 2: "fast"`},
+		{write("fraction", "41.2\n"), `line 1: "41.2"`},
+		{write("negative", "-5\n"), `line 1: "-5"`},
+		{write("empty", "\n\n"), "holds no time"},
+	} {
+		_, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", bad.path})
+		if err == nil || !strings.Contains(err.Error(), "-query-delays") || !strings.Contains(err.Error(), bad.path) ||
+			!strings.Contains(err.Error(), bad.want) {
+			t.Errorf("-query-delays %s: refusal %v, want one naming the flag, the file and %q", bad.path, err, bad.want)
 		}
 	}
 }

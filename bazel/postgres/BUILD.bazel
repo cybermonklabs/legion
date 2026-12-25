@@ -129,6 +129,15 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_posix_dsm",
+    args = [
+        "-c",
+        "dynamic_shared_memory_type=posix",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_commit_ts",
     args = [
         "-c",

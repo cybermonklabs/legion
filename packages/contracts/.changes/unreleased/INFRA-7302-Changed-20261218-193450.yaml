@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `IDEMPOTENCY_KEY_HEADER`'s description says what a repeat of a keyed write now leaves out of the
+  kept answer: each item it names that the caller may no longer read, an offer of a related-item
+  check or a near copy that a create's `title_matches` or `likely_duplicate`, a
+  `409 POSSIBLE_DUPLICATE`'s candidates or the `near_copy_check` note of a create let in unchecked
+  name. Every other byte, a stored refusal's included, is
+  replayed as it was kept. No value, field or type changes.
+time: 2026-12-18T19:34:50Z
+custom:
+    Issue: INFRA-7302

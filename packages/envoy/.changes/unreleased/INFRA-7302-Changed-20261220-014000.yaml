@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The related-item check ranks the items its keywords match by idf-weighted coordination alone,
+  the sum of the idf of the chosen words an item holds, read from one probe of the word index for
+  each chosen word, and orders items of equal coordination by their latest update, newest first,
+  then by id. It reads no matched row's vector, where its `ts_rank_cd` tie-break read each one out
+  of TOAST. On the 2026-12-19 INFRA export of 9,315 issues, the check lists the target of 229 of
+  the 482 duplicate pairs whose target is open among its three related items, against 236 with the
+  tie-break. The check's keyword match and the term picker's statement over the search items queue
+  are planned for their values on every run.
+time: 2026-12-20T01:40:00Z
+custom:
+    Issue: INFRA-7302

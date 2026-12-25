@@ -3116,10 +3116,14 @@ export const dispatchToolSpecs = [
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
-      "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
-      "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
-      `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
+      "Issues, asks and messages are also found by meaning, and so are comments and documents in each " +
+      "searched project, one that shares no word with the query among them: a small project's windows " +
+      "are read exactly, and a large project's through its meaning vector graph once that graph is read " +
+      "into the database's shared buffers. Where a large project's graph is not ready yet (after a " +
+      "server or database restart, or a rebuild of the graph), a live search finds that project's " +
+      "comments and documents by keyword only and marks the answer degraded: meaning_partial: it takes " +
+      "the matched comments and documents in keyword order, each kind apart, and, while a " +
+      `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
       `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
       "its own windows and names its best block; the first of a kind that does not fit, and every " +
       "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
@@ -3180,8 +3184,8 @@ export const dispatchToolSpecs = [
       "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
-      "It searches by meaning and by the text's rarest words, and says how it searched; until " +
-      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "It searches by meaning and by the text's rarest words, and says how it searched; it finds " +
+      "comments and documents by their words, as a search does in a project whose meaning vector graph is not read. " +
       "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
       `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
       `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +

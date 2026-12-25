@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The term picker of the near-copy gate and the related-item check keeps, in each Dispatch process,
+  the words, issue and node of each item the search items worker has not taken yet, under the
+  version of each source row they are made from, and rebuilds from its sources only the items whose
+  rows were written since a pick of the process last read them. Each pick still reads whether the
+  item exists, its project, the read's filter and the reader's visibility live, so the picks give
+  the answers they gave before. The cache holds a sixteenth of the process's memory limit, at least
+  256 MiB and at most 1 GiB, evicts the least recently read rows past that, which the next pick
+  rebuilds, and logs its evictions at most once a minute. The pick reads the kept word counts in its
+  set statement rather than in a statement of their own.
+time: 2026-12-20T18:00:00Z
+custom:
+    Issue: INFRA-7302

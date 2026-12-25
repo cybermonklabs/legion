@@ -73,7 +73,6 @@ func relatedTreesFixture(t *testing.T, asking, other string) (http.Handler, stri
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", relatedTreesOtherAnswer, 0.9, 2)
 
-	refreshTermStats(t, database, asking)
 	processAllPending(t, database, embedder)
 	return handler, own, offered
 }

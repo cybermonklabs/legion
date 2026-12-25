@@ -398,7 +398,9 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	}
 }
 
-// A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
+// A meaning statement timeout returns marked keyword hits when the keyword read succeeds. The test
+// races the meaning statement's bound alone: the keyword fallback's takes a value past any run
+// (searchFallbackBudget), so beside the package's other tests a slow keyword read is not a timeout.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	t.Parallel()
 	const title, query = "Celestial navigation device maintenance", "navigation"
@@ -406,6 +408,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	served.searchFallbackBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
@@ -699,7 +702,9 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		case strings.HasPrefix(text, "set local "):
 			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
 			held := strings.Split(text, "; ")
-			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			holds := func(wanted string) bool {
+				return slices.ContainsFunc(held, func(setting string) bool { return setting == wanted || statementTimeoutWithin(setting, wanted) })
+			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
 			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
@@ -708,6 +713,18 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+func statementTimeoutWithin(setting, wanted string) bool {
+	const prefix = "set local statement_timeout = "
+	left, isTimeout := strings.CutPrefix(setting, prefix)
+	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
+	if !isTimeout || !wantsTimeout {
+		return false
+	}
+	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
+	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
+	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 type refusingQueryEmbedder struct {
@@ -768,16 +785,27 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
+	type meaningReach struct {
+		projects searchProjectScope
+		window   searchWindow
+	}
+	reachOf := map[string]meaningReach{}
+	for _, form := range new(searchMeaningForms).forms() {
+		reachOf[form.name] = meaningReach{form.projects, form.window}
+	}
 	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
 	for set := range searchKinds(sets) {
-		fields := set.statements().fields()
-		want += len(fields)
-		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
-			want -= 2
-		}
-		for _, field := range fields {
+		reached := map[meaningReach]bool{}
+		for _, field := range set.statements().fields() {
+			switch reach, meaning := reachOf[field.name]; {
+			case !meaning:
+				want++
+			case !reached[reach]:
+				reached[reach] = true
+				want++
+			}
 			if _, named := texts[field.text]; !named {
 				texts[field.text] = searchSetStatementName(set, field.name)
 			}
@@ -1068,13 +1096,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // keyword statement at a cut, whose page read names it (searchPageAndTailReading) as the present
 // one's does (holdKeywordStatements), and embeddings for the meaning one (holdMeaningStatements).
 // Nothing a search at a cut reads before its statement reads either: the reach of the keyword
-// table (store.TextVersionsAt), the key lookup and the numnode check read neither.
-//
-// A meaning search naming the issue's project also reads the embeddings project_key fill's
-// progress first, inside a savepoint of the statement's own transaction and under the same bound
-// (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT, its ROLLBACK TO or its
-// RELEASE as well as the statement, which leaves the transaction aborted; the search still answers
-// the 503 that names the bound, not the aborted transaction's error.
+// table (store.TextVersionsAt), the key lookup, the numnode check and the record of the embeddings
+// project_key fill, which a meaning search at a cut reads before its transaction opens
+// (embeddingProjectKeysFilledAtACut), read neither.
 func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
@@ -1783,7 +1807,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0)), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0), false), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}

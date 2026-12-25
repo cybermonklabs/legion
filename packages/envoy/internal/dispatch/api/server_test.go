@@ -76,6 +76,7 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// first makes each filled template a test this run selects opens (eagerTemplates), and afterwards
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
@@ -93,7 +94,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := storetest.RunEager(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, eagerTemplates()...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -184,6 +185,8 @@ type testServerOptions struct {
 	testHooks                bool
 	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
+	meaningVectors           *MeaningVectorResidency
+	forceMeaningVectorWalk   bool
 	servedOrigins            []string
 	formerOrigins            []string
 	pushPublicKey            string
@@ -222,6 +225,7 @@ type testServerOptions struct {
 	noAgentPublisher         bool
 	podView                  PodReader
 	embedder                 embed.Embedder
+	hedgeEmbedder            embed.Embedder
 	answerer                 Answerer
 	answerModel              string
 	files                    files.Store
@@ -248,11 +252,17 @@ type testServerOptions struct {
 	dashboardAssets              DashboardAssets
 	browserPeers                 bool
 	duplicateBound               time.Duration
+	meaningVectorExactWindows    int64
+	meaningWalkSettings          []meaningSetting
+	meaningGraphTuning           func(store.MeaningGraphKind) store.MeaningGraphKind
+	meaningColdBudget            time.Duration
+	meaningQueueHelpers          int
 	referencesBound              time.Duration
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
 	slotWait                     time.Duration
+	embedBudget                  time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
 	claimWalkBound               time.Duration
@@ -493,6 +503,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentStream:              options.agentStream,
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
+		HedgeEmbedder:            options.hedgeEmbedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
 		Files:                    options.files,
@@ -530,6 +541,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
+	deps.MeaningVectors = options.meaningVectors
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
@@ -556,6 +568,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.meaningVectorExactWindows = options.meaningVectorExactWindows
+	served.meaningWalkSettings = options.meaningWalkSettings
+	served.meaningGraphTuning = options.meaningGraphTuning
+	served.meaningColdBudget = options.meaningColdBudget
+	served.meaningQueueHelpers = options.meaningQueueHelpers
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit
@@ -563,9 +580,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+	served.embedBudget = options.embedBudget
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
+	served.forceMeaningVectorWalk = options.forceMeaningVectorWalk
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
@@ -780,7 +799,7 @@ func newDispatchRequest(t testing.TB, method, target string, body any, login str
 	return request
 }
 
-func multipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
+func multipartRequest(t testing.TB, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, bodyType, err := apitest.MultipartUpload(fields, filename, contentType, content)
 	if err != nil {
@@ -849,19 +868,8 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-func awaitBackgroundWrites(t *testing.T, srv *server) {
+func awaitBackgroundWrites(t testing.TB, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
-	if err != nil {
-		t.Fatalf("list projects: %v", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read project keys: %v", err)
-	}
-	for _, project := range projects {
-		awaitTermStatsRefresh(t, srv, project)
-	}
 	idle := make(chan struct{})
 	go func() {
 		srv.detached.Wait()
@@ -2622,21 +2630,9 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			return at + ": a read worker is running"
 		}
 	}
-	projects := quietProjects(t, database)
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
-		for _, project := range projects {
-			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			select {
-			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-				if result.Shared {
-					return refresh + " was running"
-				}
-			case <-ctx.Done():
-				return refresh + " is running: " + ctx.Err().Error()
-			}
-		}
+		at := fmt.Sprintf("server %d", index+1)
 		if quiet.documents == nil || joined[quiet.documents] {
 			continue
 		}
@@ -2665,15 +2661,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		return "a delivery intent is due to the relay beside a server"
 	}
 	return ""
-}
-
-func quietProjects(t testing.TB, database *store.Store) []string {
-	t.Helper()
-	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
-	}
-	return projects
 }
 
 func workRunning(work *duty.Work) bool {

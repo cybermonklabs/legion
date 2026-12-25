@@ -9,14 +9,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -69,7 +75,7 @@ func requireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) 
 	return body
 }
 
-func nearCopyVerdictBound(t *testing.T) time.Duration {
+func nearCopyVerdictBound(t testing.TB) time.Duration {
 	t.Helper()
 	return sharedWaitBound(t)
 }
@@ -551,10 +557,11 @@ var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obs
 	"flywheel gudgeon trunnion")
 
 // A share exactly on the refusal bar is at it, so the gate refuses it at every item count of the
-// project. The share is of the picked terms' weight, and where the term statistics hold none of a
-// text's words every word weighs the same, its idf at the project's item count N. Summed and
-// divided in float8, four such weights of five come out a bit above 0.80 or a bit below it as the
-// bits of that idf fall: above with no statistics yet and at 7 items, below at 2 and at 100,000.
+// project. The share is of the picked terms' weight, and where the project's kept word counts
+// (search_word_counts) hold none of a text's words every word weighs the same, its idf at the
+// project's item count N (search_word_projects). Summed and divided in float8, four such weights of
+// five come out a bit above 0.80 or a bit below it as the bits of that idf fall: above with no
+// statistics yet and at 7 items, below at 2 and at 100,000.
 // The case reads the bar's own decimal, the one duplicateScoreQuery compares with, as a fraction
 // in lowest terms, and builds a copy holding its numerator of its denominator's words, so it
 // holds for any refusal bar the case can score.
@@ -585,15 +592,16 @@ func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T)
 			}))
 			awaitBackgroundWrites(t, served)
 			ctx := context.Background()
-			if _, err := database.Pool.Exec(ctx, `delete from search_term_stats where project_key = $1`, c.project); err != nil {
-				t.Fatalf("clear %s's term statistics: %v", c.project, err)
+			drainSearchItems(t, ctx, database)
+			if _, err := database.Pool.Exec(ctx, `delete from search_word_counts where project_key = $1`, c.project); err != nil {
+				t.Fatalf("clear %s's word counts: %v", c.project, err)
 			}
 			var err error
 			if c.items == 0 {
-				_, err = database.Pool.Exec(ctx, `delete from search_term_totals where project_key = $1`, c.project)
+				_, err = database.Pool.Exec(ctx, `delete from search_word_projects where project_key = $1`, c.project)
 			} else {
-				_, err = database.Pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at) values ($1, $2, now())
-on conflict (project_key) do update set items = excluded.items, refreshed_at = excluded.refreshed_at`, c.project, c.items)
+				_, err = database.Pool.Exec(ctx, `insert into search_word_projects (project_key, items) values ($1, $2)
+on conflict (project_key) do update set items = excluded.items`, c.project, c.items)
 			}
 			if err != nil {
 				t.Fatalf("set %s's item count to %d: %v", c.project, c.items, err)
@@ -623,9 +631,6 @@ func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "COMMON", "title": "Astrolabe gimbal reseated", "force": true,
 	}))
-	if _, err := refreshSearchTermStats(context.Background(), database.Pool, "COMMON"); err != nil {
-		t.Fatalf("refresh the term statistics: %v", err)
-	}
 
 	copied := createIssueRequest(t, handler, map[string]any{
 		"project": "COMMON", "title": "Astrolabe gimbal reseated",
@@ -720,4 +725,513 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	if _, ok := rawCreatedPayload(t, handler, created.Key)["forced"]; ok {
 		t.Fatalf("an unforced create the gate could not check carries a forced record")
 	}
+}
+
+// searchItemsWorkerState is whether a row of search_items_queue names the issue key or one of its
+// documents, and whether search_items holds a row of either.
+func searchItemsWorkerState(t *testing.T, database *store.Store, key string) (queued, indexed bool) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from search_items_queue q
+		                where (q.kind = 'issue' and q.item_id = $1)
+		                   or (q.kind = 'document' and q.item_id in (select a.id::text from artifacts a where a.issue_key = $1))),
+		       exists (select 1 from search_items s
+		                where (s.kind = 'issue' and s.id = $1)
+		                   or (s.kind = 'document' and s.id in (select a.id::text from artifacts a where a.issue_key = $1)))
+	`, key).Scan(&queued, &indexed); err != nil {
+		t.Fatalf("read whether the worker took %s: %v", key, err)
+	}
+	return queued, indexed
+}
+
+// workStoppedOptions is the server of a case whose search items worker is stopped: it runs as a
+// server whose process runs that worker (searchItemsWorkerRuns), so nothing drains
+// search_items_queue before a read, and nothing in the case runs the worker between its steps.
+func workStoppedOptions(t *testing.T) testServerOptions {
+	t.Helper()
+	options := nearCopyVerdictOptions(t)
+	options.searchItemsWorkerRuns = true
+	return options
+}
+
+// TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped: the gate reads
+// every issue committed before the create, also one the search items worker has not taken.
+// Between the two creates the first issue and its spec are in the queue and not in search_items.
+// The second create still gets 409 naming the first. A gate that read only what search_items
+// holds lets it in.
+func TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, workStoppedOptions(t))
+	createDuplicateTestProject(t, handler, "TEST")
+	first := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("TEST")))
+	if queued, indexed := searchItemsWorkerState(t, database, first.Key); !queued || indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want it queued and not taken, the work after the commit stopped", first.Key, queued, indexed)
+	}
+
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("TEST")))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != first.Key {
+		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, first.Key)
+	}
+}
+
+// TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterTheCommitIsStopped:
+// an issue the worker took is then retitled and its spec rewritten into a near copy of the create,
+// and the worker takes neither edit, so search_items still holds the issue's old words. The create
+// gets 409 naming it: the gate reads an issue that a queue row names from the issue's own rows.
+// A gate that read any search_items row it found, queued or not, lets the create in.
+func TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, workStoppedOptions(t))
+	createDuplicateTestProject(t, handler, "EDIT")
+	edited := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+		"project": "EDIT", "title": "Orchard pickers cannot log a crate offline", "spec": duplicateSpecHarvest,
+	}))
+	drainSearchItems(t, context.Background(), database)
+	if queued, indexed := searchItemsWorkerState(t, database, edited.Key); queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want it taken by the worker before the edit", edited.Key, queued, indexed)
+	}
+
+	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+edited.Key,
+		map[string]any{"title": duplicateCopyBody("EDIT")["title"]}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("retitle %s: status=%d body=%s", edited.Key, retitled.Code, retitled.Body.String())
+	}
+	editSpec(t, handler, edited.Key, []map[string]any{{"op": "replace", "find": duplicateSpecHarvest, "with": duplicateSpecAstrolabe}})
+	if queued, indexed := searchItemsWorkerState(t, database, edited.Key); !queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want the edits queued and its old row still in search_items", edited.Key, queued, indexed)
+	}
+
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("EDIT")))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != edited.Key {
+		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, edited.Key)
+	}
+}
+
+// TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped: an
+// issue the worker took as a near copy of the create is then closed as done. A close writes no
+// search text, so no queue row names the issue and the gate reads its words from search_items;
+// its status it reads from issues, so the create is let in and names nothing. A gate that dropped
+// its exclusion of a done issue refuses it.
+func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, workStoppedOptions(t))
+	createDuplicateTestProject(t, handler, "CLOSE")
+	closed := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("CLOSE")))
+	drainSearchItems(t, context.Background(), database)
+	if queued, indexed := searchItemsWorkerState(t, database, closed.Key); queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t: want it taken by the worker before the close", closed.Key, queued, indexed)
+	}
+
+	if done := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed.Key,
+		map[string]any{"status": "done"}, "alice"); done.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", closed.Key, done.Code, done.Body.String())
+	}
+	if queued, indexed := searchItemsWorkerState(t, database, closed.Key); queued || !indexed {
+		t.Fatalf("%s queued=%t, in search_items=%t after its close: want no queue row, so the gate reads it from search_items",
+			closed.Key, queued, indexed)
+	}
+
+	response := createIssueRequest(t, handler, duplicateCopyBody("CLOSE"))
+	requireAnsweredCreate(t, response)
+	suggestions := createdSuggestions(t, response)
+	if slices.ContainsFunc(suggestions.TitleMatches, func(candidate model.DuplicateCandidate) bool { return candidate.Key == closed.Key }) ||
+		(suggestions.LikelyDuplicate != nil && suggestions.LikelyDuplicate.Key == closed.Key) {
+		t.Fatalf("title_matches = %#v, likely_duplicate = %#v, want neither to name the done %s",
+			suggestions.TitleMatches, suggestions.LikelyDuplicate, closed.Key)
+	}
+}
+
+// TestANearCopyInAListedProjectWithinTheBoundIsRefused: the kept counts of a project back on the
+// counts' list (store.RecountSearchWordCounts) do not answer for it, so the gate's pick counts the
+// project's rows of search_items live (relatedTermCountsSQL). The project holds one issue and its
+// spec, a count that ends far inside production's duplicateGateTimeout, and a near copy of that
+// issue gets 409 naming it. The server's process runs the search items worker as production's does
+// (searchItemsWorkerRuns), the worker runs beside the case (startSearchItemsWorker), and the copy
+// is sent once the worker has taken the issue, so the live count reads the issue's row. Nothing
+// walks the list in the case, and the case reads the project still on it after the create. A pick
+// that gave up on a listed project without counting, as one past the bound does, lets the copy in
+// unchecked.
+func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	options := nearCopyVerdictOptions(t)
+	options.searchItemsWorkerRuns = true
+	handler, database, _ := newTestServer(t, options)
+	startSearchItemsWorker(t, database)
+	createDuplicateTestProject(t, handler, "LISTED")
+	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("LISTED")))
+	testwait.Until(t, "the search items worker to take "+original.Key, func() (string, bool) {
+		queued, indexed := searchItemsWorkerState(t, database, original.Key)
+		return fmt.Sprintf("queued=%t, in search_items=%t", queued, indexed), !queued && indexed
+	})
+	if err := database.RecountSearchWordCounts(ctx, "LISTED"); err != nil {
+		t.Fatalf("put LISTED back on the counts' list: %v", err)
+	}
+
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("LISTED")))
+	if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != original.Key {
+		t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, original.Key)
+	}
+	var listed bool
+	if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, "LISTED").Scan(&listed); err != nil {
+		t.Fatalf("read whether LISTED is on the counts' list: %v", err)
+	}
+	if !listed {
+		t.Fatal("LISTED is off the counts' list after the create, so the gate may have read its kept counts rather than count it live")
+	}
+}
+
+// duplicateCopyBody is an exact copy of the astrolabe issue in project.
+func duplicateCopyBody(project string) map[string]any {
+	return map[string]any{
+		"project": project, "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+	}
+}
+
+// requireNamesCandidate fails unless the refusal names key among its candidates.
+func requireNamesCandidate(t *testing.T, what string, refusal duplicateRefusal, key string) {
+	t.Helper()
+	if !slices.ContainsFunc(refusal.Candidates, func(candidate model.DuplicateCandidate) bool { return candidate.Key == key }) {
+		t.Fatalf("%s: candidates = %#v, want %s among them", what, refusal.Candidates, key)
+	}
+}
+
+// requireNoNearCopyNamed fails unless a create the gate answered names no near copy: no candidate it
+// forced past and no likely duplicate, and no related item that is hidden.
+func requireNoNearCopyNamed(t *testing.T, what string, response *httptest.ResponseRecorder, hidden string) {
+	t.Helper()
+	requireAnsweredCreate(t, response)
+	suggestions := createdSuggestions(t, response)
+	if len(suggestions.TitleMatches) != 0 || suggestions.LikelyDuplicate != nil {
+		t.Fatalf("%s: title_matches = %#v, likely_duplicate = %#v, want neither", what, suggestions.TitleMatches, suggestions.LikelyDuplicate)
+	}
+	if slices.Contains(relatedOwnerKeys(suggestions.Related), hidden) {
+		t.Fatalf("%s: the related items %#v offer %s", what, suggestions.Related, hidden)
+	}
+}
+
+// TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy: no answer to a create tells its creator
+// of an issue of a project it may not read. bob, a full member, copies an issue of VAULT while VAULT
+// is public, and the copy is refused naming it, which shows the fixture meets the near-copy gate.
+// Once VAULT is alice's and private, the create holds the project its body names to bob's viewer
+// and answers 404 NOT_FOUND before the gate runs, naming nothing.
+func TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
+	createDuplicateTestProject(t, handler, "VAULT")
+	seedMember(t, database, deps, "bob", "full", "")
+	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("VAULT")))
+	copyAsBob := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("VAULT"), "bob")
+	}
+	requireNamesCandidate(t, "bob's copy while VAULT is public", requireDuplicateRefusal(t, copyAsBob()), original.Key)
+
+	ctx := context.Background()
+	accessWrite(t, database, "give VAULT to alice and make it private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
+		return err
+	})
+	refused := copyAsBob()
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), `"NOT_FOUND"`) ||
+		strings.Contains(refused.Body.String(), original.Key) {
+		t.Fatalf("bob's copy once VAULT is private: status=%d body=%s, want 404 NOT_FOUND naming nothing",
+			refused.Code, refused.Body.String())
+	}
+}
+
+// TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere: a broker token that
+// names a private project and acts for a person who cannot read it begins no near-copy read in that
+// project on any route that creates an issue, so the gate's test of what its creator reads
+// (access.ProjectClause in duplicateCandidateSQL) never meets such a creator. Both create routes
+// hold the project their body names to the person's own viewer, since the sight gate leaves no
+// write whose project is in its body to the token's list (holdsEveryCaller): the unlisted person's
+// copy of a private issue begins no read, writes nothing, and is answered byte for byte as a create
+// into a project that does not exist, 404 NOT_FOUND, so it names none of the project's issues. The
+// listed person's token's copy begins one read on each route and is refused naming the private
+// issue, which shows the copy meets the gate. The Legion outage's join, whose path names the
+// project, creates by the token's list, and its create runs no gate: the project's daemon token,
+// acting for the unlisted person, opens the outage's issue in the private project, begins no read,
+// and is answered the outage record alone.
+func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, nearCopyVerdictOptions(t))
+	original := requireCreatedIssue(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues", duplicateCopyBody(privateTestProject)))
+	var gateReads atomic.Int64
+	rig.served.beforeDuplicateRead = func(context.Context) error {
+		gateReads.Add(1)
+		return nil
+	}
+	// readsOf is send's answer and how many near-copy reads it began.
+	readsOf := func(send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, int64) {
+		before := gateReads.Load()
+		response := send()
+		return response, gateReads.Load() - before
+	}
+	listed, unlisted := rig.namingTokenOf(listedPerson), rig.namingTokenOf(unlistedPerson)
+	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("POST "+route, func(t *testing.T) {
+			copyAs := func(token, project string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return rig.send(t, token, http.MethodPost, route, duplicateCopyBody(project))
+				}
+			}
+			refused, began := readsOf(copyAs(listed, privateTestProject))
+			requireNamesCandidate(t, "the listed person's token's copy", requireDuplicateRefusal(t, refused), original.Key)
+			if began != 1 {
+				t.Fatalf("the listed person's token's copy began %d near-copy reads, want 1", began)
+			}
+			rig.refusedAsMissing(t, []string{original.Key}, http.StatusNotFound, "NOT_FOUND", privateTestProject, missingProject,
+				func() *httptest.ResponseRecorder {
+					response, began := readsOf(copyAs(unlisted, privateTestProject))
+					if began != 0 {
+						t.Errorf("the unlisted person's token's copy began %d near-copy reads, want none", began)
+					}
+					return response
+				}, copyAs(unlisted, missingProject))
+		})
+	}
+
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	answer := liveDaemonTokenOf(rig.caller.jkt, privateTestProject)
+	answer.Person = unlistedPerson
+	rig.broker.Says(daemon, answer)
+	joined, began := readsOf(func() *httptest.ResponseRecorder {
+		return rig.send(t, daemon, http.MethodPost, "/api/v2/projects/"+privateTestProject+"/legion-outages",
+			outageJoin(1, 1, privateTestProject+"-1/task", "launch refused"))
+	})
+	requireTaken(t, "the daemon's join of the private project's outage", joined, http.StatusOK)
+	opened := decodeBody[legionOutageRecord](t, joined).Issue
+	if countRows(t, rig.database, "select count(*) from issues where key = $1 and project_key = $2", opened, privateTestProject) != 1 {
+		t.Fatalf("the daemon's join answered %s, want the issue it opened in %s", joined.Body.String(), privateTestProject)
+	}
+	if began != 0 {
+		t.Errorf("the daemon's join, which opened %s, began %d near-copy reads, want none", opened, began)
+	}
+	if body, want := strings.TrimSpace(joined.Body.String()), fmt.Sprintf(`{"project":%q,"item":1,"issue":%q,"ended":false}`, privateTestProject, opened); body != want {
+		t.Errorf("the daemon's join answered %s, want the outage record alone, %s", body, want)
+	}
+}
+
+// TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson: the gate scores only the issues
+// its creator may see (refs.VisibleKind over the creator). bob copies alice's issue while every
+// reader of the project may read it, and the copy is refused naming it. Once the issue and its
+// primary document are reserved for alice, bob's copy goes in, the gate having answered, and names
+// nothing, while alice's own copy is still refused naming it. Visibility is per node, so the
+// document is reserved too: a document of a reserved issue is otherwise one every reader of the
+// project reads, which the related-item check would offer.
+func TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
+	createDuplicateTestProject(t, handler, "KEPT")
+	seedMember(t, database, deps, "bob", "full", "")
+	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("KEPT")))
+	copyAsBob := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("KEPT"), "bob")
+	}
+	requireNamesCandidate(t, "bob's copy while every reader reads the issue", requireDuplicateRefusal(t, copyAsBob()), original.Key)
+
+	reserveForItsAuthor(t, database, graphstore.KindIssue, original.Key)
+	var spec string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select ref_key from artifacts where issue_key = $1 and is_primary`, original.Key).Scan(&spec); err != nil {
+		t.Fatalf("read %s's primary document: %v", original.Key, err)
+	}
+	reserveForItsAuthor(t, database, graphstore.KindArtifact, spec)
+	requireNoNearCopyNamed(t, "bob's copy once the issue is alice's alone", copyAsBob(), original.Key)
+	requireNamesCandidate(t, "alice's copy of her own reserved issue",
+		requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("KEPT"))), original.Key)
+}
+
+// primaryDocumentProject is a primary document as the near-copy gate's document lookup reads it:
+// its issue and that issue's project, its artifact's project, and the project its row of
+// search_items carries, "" where search_items holds no row of it.
+type primaryDocumentProject struct {
+	issue, issueProject, artifactProject, rowProject string
+}
+
+// primaryDocumentProjects reads every primary document of database, in the order of its issue's key.
+func primaryDocumentProjects(t *testing.T, database *store.Store) []primaryDocumentProject {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select i.key, i.project_key, a.project_key, coalesce(s.project_key, '')
+		  from artifacts a
+		  join issues i on i.key = a.issue_key
+		  left join search_items s on s.kind = 'document' and s.id = a.id::text
+		 where a.is_primary
+		 order by i.key`)
+	if err != nil {
+		t.Fatalf("read the primary documents: %v", err)
+	}
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (primaryDocumentProject, error) {
+		var document primaryDocumentProject
+		return document, row.Scan(&document.issue, &document.issueProject, &document.artifactProject, &document.rowProject)
+	})
+	if err != nil {
+		t.Fatalf("read the primary documents: %v", err)
+	}
+	return documents
+}
+
+// outsideTheirIssuesProject answers each of documents whose artifact, or whose row of
+// search_items, is in a project other than its issue's.
+func outsideTheirIssuesProject(documents []primaryDocumentProject) []primaryDocumentProject {
+	var outside []primaryDocumentProject
+	for _, document := range documents {
+		if document.artifactProject != document.issueProject ||
+			(document.rowProject != "" && document.rowProject != document.issueProject) {
+			outside = append(outside, document)
+		}
+	}
+	return outside
+}
+
+// TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite: the near-copy gate's document lookup
+// (duplicateScoreQuery) tests the project of a primary document's row of search_items, which is its
+// artifact's project, where the issue's project is what decides, so the two read alike only while
+// every primary document's artifact is in its issue's project. The case runs each write that sets
+// an issue's project or an artifact's project, issue or primacy: the create, the one write of a
+// primary document's row (createIssueFrom), through /api/v1/issues with a spec, with none and under
+// a parent of another project, and through /api/v2/issues as an import; an upload of a document
+// onto an issue and onto a project; and the spec's edit and its upload under its name, the writes
+// of a primary document after its create. No route moves an issue or an artifact to another
+// project or issue (project_scope.go), and the spec's title takes no correction
+// (renameArtifactTo). After each write, once the search items worker has taken it, every issue has
+// one primary document, and each one's artifact and row of search_items are in its issue's
+// project. The control is the move no route makes: an issue's project changed on its row alone, to
+// a project with no issues, its spec left where it was, which the check must find.
+func TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newDuplicateTestHandler(t)
+	createDuplicateTestProject(t, handler, "ALPHA")
+	createDuplicateTestProject(t, handler, "BETA")
+	createDuplicateTestProject(t, handler, "GAMMA")
+
+	var astrolabe, weighbridge, orchard model.Issue
+	created := 0
+	create := func(t *testing.T, path string, body map[string]any) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("POST %s %v: status=%d body=%s", path, body, response.Code, response.Body.String())
+		}
+		created++
+		return decodeBody[model.Issue](t, response)
+	}
+	for _, write := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"an issue created with a spec", func(t *testing.T) {
+			astrolabe = create(t, "/api/v1/issues", map[string]any{
+				"project": "ALPHA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+			})
+		}},
+		{"an issue created with no spec", func(t *testing.T) {
+			weighbridge = create(t, "/api/v1/issues", map[string]any{"project": "BETA", "title": "Weighbridge sensor reads damp"})
+		}},
+		{"an issue created under a parent of another project", func(t *testing.T) {
+			orchard = create(t, "/api/v1/issues", map[string]any{
+				"project": "BETA", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest, "parent": astrolabe.Key,
+			})
+		}},
+		{"an issue imported through /api/v2/issues", func(t *testing.T) {
+			create(t, "/api/v2/issues", map[string]any{
+				"project": "BETA", "external": "owner/repo#41", "title": "Quarry sluice gate sticks in frost",
+			})
+		}},
+		{"a document uploaded onto an issue", func(t *testing.T) {
+			uploadIssueDocument(t, handler, weighbridge.Key, "notes.md", "Damp readings start after the dock floods.\n")
+		}},
+		{"a document uploaded onto a project", func(t *testing.T) {
+			createProjectDocument(t, handler, "ALPHA", "handbook.md", "Log every reseat of the gnomon.\n")
+		}},
+		{"the spec edited", func(t *testing.T) {
+			editSpec(t, handler, astrolabe.Key, []map[string]any{{"op": "replace", "find": "constant offset", "with": "fixed offset"}})
+		}},
+		{"the spec uploaded under its name", func(t *testing.T) {
+			uploaded := uploadIssueDocument(t, handler, orchard.Key, "spec.md", duplicateSpecHarvest+"\n\nWeigh the crates twice.\n")
+			if uploaded.ID != orchard.PrimaryArtifactID {
+				t.Fatalf("the upload of spec.md onto %s wrote document %s, want its spec %s", orchard.Key, uploaded.ID, orchard.PrimaryArtifactID)
+			}
+		}},
+	} {
+		write.run(t)
+		drainSearchItems(t, ctx, database)
+		documents := primaryDocumentProjects(t, database)
+		if len(documents) != created {
+			t.Fatalf("after %s: %d primary documents %v, want one for each of the %d issues created", write.name, len(documents), documents, created)
+		}
+		if outside := outsideTheirIssuesProject(documents); len(outside) > 0 {
+			t.Errorf("after %s: primary documents outside their issue's project: %+v", write.name, outside)
+		}
+	}
+
+	seedExec(t, database, "the control, a move of "+astrolabe.Key+" to GAMMA that leaves its spec in ALPHA",
+		`update issues set project_key = 'GAMMA' where key = $1`, astrolabe.Key)
+	drainSearchItems(t, ctx, database)
+	outside := outsideTheirIssuesProject(primaryDocumentProjects(t, database))
+	if !slices.ContainsFunc(outside, func(document primaryDocumentProject) bool { return document.issue == astrolabe.Key }) {
+		t.Fatalf("the control, %s moved to GAMMA with its spec left in ALPHA, leaves %+v outside their issue's project, "+
+			"so the check cannot tell a primary document left in another project", astrolabe.Key, outside)
+	}
+	t.Logf("the control, %s moved to GAMMA with its spec left in ALPHA, fails the check, as it must: %+v", astrolabe.Key, outside)
+}
+
+// TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck: an issue create's access-log
+// line names its near-copy gate and its related-item check, each with how long the create waited
+// on it, and the check's time from its choice of answer to its answer, and marks a step that did
+// not run: a create the gate refuses ends before its check (related_check_step=refused), and an
+// import of a GitHub issue skips the gate (near_copy_step=external). A step that did not run names
+// no time.
+func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	options := nearCopyVerdictOptions(t)
+	options.logger = logger
+	handler, _, _ := newTestServer(t, options)
+	createDuplicateTestProject(t, handler, "STEPS")
+	lineOf := func(what string, request func() *httptest.ResponseRecorder, check func(*httptest.ResponseRecorder)) string {
+		t.Helper()
+		before := len(accessLines(t, logged))
+		check(request())
+		line := oneAccessLogLine(t, logged, before)
+		if !strings.Contains(line, "route=/api/v1/issues ") {
+			t.Fatalf("%s: the line %q is no create's", what, line)
+		}
+		return line
+	}
+	requireFields := func(what, line string, carried, absent []string) {
+		t.Helper()
+		for _, want := range carried {
+			if !strings.Contains(line, " "+want) {
+				t.Errorf("%s: the line %q carries no %q", what, line, want)
+			}
+		}
+		for _, forbidden := range absent {
+			if strings.Contains(line, " "+forbidden) {
+				t.Errorf("%s: the line %q carries %q", what, line, forbidden)
+			}
+		}
+	}
+	create := func() *httptest.ResponseRecorder { return createIssueRequest(t, handler, duplicateCopyBody("STEPS")) }
+
+	ran := lineOf("a create", create, func(response *httptest.ResponseRecorder) { requireAnsweredCreate(t, response) })
+	requireFields("a create", ran,
+		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=ran ", "related_check_ms=", "related_answer_ms="}, nil)
+
+	refused := lineOf("a refused copy", create, func(response *httptest.ResponseRecorder) { requireDuplicateRefusal(t, response) })
+	requireFields("a refused copy", refused,
+		[]string{"near_copy_step=ran ", "near_copy_ms=", "related_check_step=refused"}, []string{"related_check_ms=", "related_answer_ms="})
+
+	imported := lineOf("an import", func() *httptest.ResponseRecorder {
+		body := duplicateCopyBody("STEPS")
+		body["external"] = "owner/repo#41"
+		return createIssueRequest(t, handler, body)
+	}, func(response *httptest.ResponseRecorder) { requireCreatedIssue(t, response) })
+	requireFields("an import", imported,
+		[]string{"near_copy_step=external ", "related_check_step=ran ", "related_check_ms=", "related_answer_ms="}, []string{"near_copy_ms="})
 }

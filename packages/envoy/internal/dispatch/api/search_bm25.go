@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -39,13 +40,21 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, count int
+	words, must, status, author, since, until, seen, viewer, top, count, vectors int
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, count: seen + 10}
 	if window == searchUntil {
 		p.until = base + 4
+	}
+	return p
+}
+
+func (p searchBM25Params) withVectors(missing store.SearchIndexSet) searchBM25Params {
+	p.vectors = p.count + 1
+	if missing.Has(searchBM25CountIndex) {
+		p.vectors = p.count
 	}
 	return p
 }
@@ -560,7 +569,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-     and ` + searchNamedKeyMeets(`i.search @@ q.tsq`)
+     and ` + searchNamedKeyMeets(`exists (select from search_items s where s.kind = 'issue' and s.id = i.key and s.search @@ q.tsq)`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -655,9 +664,12 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	// offset 0 keeps the probe a correlated subplan, one probe of search_items for each fused hit:
+	// without it the planner may pull the test up into an anti join and, once the meaning arms'
+	// candidates make the fused hits look many, serve it by reading search_items whole.
 	unmatched := `(select count(*) from fused f
     where f.kind <> 'comment'
-      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + ` offset 0))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -757,7 +769,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen, p.vectors) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
@@ -869,8 +881,14 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
+}
+
+// readBM25By is readBM25 under the search's deadline, a moment of parameters.boundClock(), fixed
+// before the search's transaction began, so every connection of a search's meaning queue and its
+// page end by one deadline (runMeaningSearch).
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
-	started := boundClock.Now()
 	var engine searchEngine
 	if parameters.engine != nil {
 		engine = *parameters.engine
@@ -886,14 +904,14 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-boundClock.Now().Sub(started))/2); err != nil {
+		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, deadline.Sub(boundClock.Now())/2); err != nil {
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-boundClock.Now().Sub(started))); err != nil {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	read.deadline = started.Add(bound)
+	read.deadline = deadline
 	return read, nil
 }
 
@@ -1059,22 +1077,18 @@ func searchBroadenedSnippetQuery(ranked string) string {
 
 var searchItemsNotFilledRefusal = apicode.Refusal{Condition: apicode.SearchItemsUnfilled, Code: apicode.SearchItemsNotFilled}
 
-func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchIndexSet, error) {
-	if err := s.searchItemsReady(ctx); err != nil {
+func (s *server) prepareSearchOfThePresent(ctx context.Context, reads store.Queryer) (store.SearchIndexSet, error) {
+	if err := s.searchItemsReady(ctx, reads); err != nil {
 		return 0, err
 	}
-	missing, err := s.searchIndexesMissing(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return missing, s.drainSearchItemsBeforeSearch(ctx)
+	return s.searchIndexesMissing(ctx, reads)
 }
 
-func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
+func (s *server) searchIndexesMissing(ctx context.Context, reads store.Queryer) (store.SearchIndexSet, error) {
 	if s.searchIndexesBuilt.Load() {
 		return 0, nil
 	}
-	missing, err := s.deps.Store.MissingSearchIndexes(ctx)
+	missing, err := store.ReadMissingSearchIndexes(ctx, reads)
 	if err != nil {
 		return 0, err
 	}
@@ -1084,11 +1098,11 @@ func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet
 	return missing, nil
 }
 
-func (s *server) searchItemsReady(ctx context.Context) error {
+func (s *server) searchItemsReady(ctx context.Context, reads store.Queryer) error {
 	if s.searchItemsFilled.Load() {
 		return nil
 	}
-	done, err := s.deps.Store.SearchItemsFillDone(ctx)
+	done, err := store.ReadSearchItemsFillDone(ctx, reads)
 	if errors.Is(err, store.ErrSearchItemsFillGone) {
 		slog.ErrorContext(ctx, searchItemsFillGoneLine, "error", err)
 		return errorf(apicode.SearchItemsNotFilled,
@@ -1107,17 +1121,40 @@ func (s *server) searchItemsReady(ctx context.Context) error {
 
 const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
+// It stands in for the worker, which runs outside every request, so its batches run on a context
+// that ends with ctx and carries none of ctx's values (searchItemsWorkerContext): they are the
+// worker's transactions, not the request's, and take none of the request's steps or marks, such
+// as the step that marks its key committed.
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
+	worker, stop := searchItemsWorkerContext(ctx)
+	defer stop()
 	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		taken, err := s.deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
 		if err != nil {
+			if ended := ctx.Err(); ended != nil {
+				// The batch was cut off because ctx ended: answer ctx's own error, as a batch run on
+				// ctx would, so a caller can tell a deadline from a cancellation.
+				return fmt.Errorf("%w: %v", ended, err)
+			}
 			return err
 		}
 		if taken < store.SearchItemsQueueBatch {
 			return nil
 		}
+	}
+}
+
+// searchItemsWorkerContext is a context that ends when ctx does and holds none of its values,
+// tracked by the pool as a background entry point's is (poolguard.WithTransactionTracking). It
+// takes ctx's end, not its deadline: a test's deadline can be a fake clock's. stop releases it.
+func searchItemsWorkerContext(ctx context.Context) (worker context.Context, stop context.CancelFunc) {
+	worker, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
+	unlink := context.AfterFunc(ctx, cancel)
+	return worker, func() {
+		unlink()
+		cancel()
 	}
 }

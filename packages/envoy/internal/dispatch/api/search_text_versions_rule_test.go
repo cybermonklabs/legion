@@ -592,7 +592,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
 		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
-		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
+		keys, err := searchOwnIssueKeysOn(ctx, w.served.deps.Store.Pool, text, parameters.numberScope())
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
@@ -618,7 +618,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
 	for index, at := range cuts {
-		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+		versions, err := database.TextVersionsAt(ctx, at.cut.Time(), store.RoleStatementTimeout)
 		if err != nil {
 			answered[index].refused = err
 			continue

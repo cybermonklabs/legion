@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/url"
 	"testing"
 
@@ -34,7 +33,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-	ctx := context.Background()
 
 	issue := createInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
 	answer := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
@@ -44,7 +42,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 		"tide":       searchComment(t, handler, issue.Key, "alice", "Spring tide floods the slipway."),
 		"dawn":       searchComment(t, handler, issue.Key, "alice", "Fog cleared well before dawn."),
 	}
-	RefreshEverySearchTermStats(ctx, database.Pool)
 
 	const held = "lighthouse keeper logs the tide at dawn"
 	for _, q := range []string{held, held + " zzzabsent"} {

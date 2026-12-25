@@ -413,7 +413,7 @@ func (p *Program) render(fn *Func) string {
 		for _, kind := range []struct {
 			kind StatementKind
 			name string
-		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
+		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}, {SearchItemsWrite, "searchitems"}} {
 			if statement.Kinds&kind.kind != 0 {
 				items = append(items, kind.name)
 			}

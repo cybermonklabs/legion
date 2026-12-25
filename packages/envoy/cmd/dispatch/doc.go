@@ -306,6 +306,29 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
+// envoy_dispatch_search_degraded_total{reason, cause} counts each search answer that carried a
+// degraded mark once: reason is embedder_unavailable, meaning_timeout, indexes_building or
+// meaning_partial, and cause the first in order of graph_missing, graph_cold, reach_failed,
+// graph_held or filter_budget beside meaning_partial, slots_busy or the fallback reason
+// (no_embedder, embed_timeout, embed_cancelled or embed_failed) beside embedder_unavailable, and
+// empty where the reason has none. The search's request line and its search record name the same
+// pair; a search abandoned while embedding has no answer and is not counted.
+//
+// envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue the
+// last repeat pass of this process left for a later pass (store.MarkMeaningVectorRepeats), with no
+// sample before that process's first pass.
+//
+// envoy_dispatch_meaning_graph_misses{graph} is, for each meaning graph the prewarm records warm,
+// the blocks of the graph read from outside shared buffers between the prewarm's last two readings,
+// a pass apart (api.RegisterMeaningGraphMisses). A graph that keeps missing is one shared buffers
+// no longer hold.
+//
+// envoy_dispatch_meaning_prewarm_bytes_total{session, scope, read},
+// envoy_dispatch_meaning_prewarm_read_seconds_total{session, scope} and
+// envoy_dispatch_meaning_prewarm_passes_total{session, scope} count each prewarm session's
+// sequential and row-read bytes, backend I/O time and passes. session is the zero-based ordinal its
+// pass line names; a missing backend reading adds no time.
+//
 // envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
 // caller kind: person, session, token or address. It has no series for an individual caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
@@ -420,8 +443,9 @@
 // the migrate process beside them.
 //
 // The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
-// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
+// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections,
+// store.IndexUpkeepConnections and store.HealthRetirementConnections (see the [Operating limits]
+// reference for their values).
 // It refuses to start when the product is above the budget, and names the budget, the processes,
 // the connections of one process, the product and how to fix it. It checks the configured worst
 // case, not the connections open now, because the worst case is what reaches the database's
@@ -658,9 +682,11 @@
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); the
+//     stale meaning vector sweep's progress row and the owner locks of the copies a batch deletes
+//     (lockStaleSweepProgress, lockStaleSweepOwners); a meaning graph build's session-level lock
+//     on its own connection (readyMeaningGraphBuildSession); and a GitHub GraphQL lane's slot, a
+//     session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

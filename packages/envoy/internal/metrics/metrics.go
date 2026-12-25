@@ -69,11 +69,12 @@ func (r *Registry) register(ms ...metric) {
 func New() *Registry { return &Registry{} }
 
 type Counter struct {
-	name   string
-	help   string
-	mu     sync.Mutex
-	series map[string]*counterEntry
-	names  []string
+	name    string
+	help    string
+	divisor int64
+	mu      sync.Mutex
+	series  map[string]*counterEntry
+	names   []string
 }
 
 type counterEntry struct {
@@ -89,10 +90,24 @@ func (r *Registry) NewCounter(name, help string) *Counter {
 	return c
 }
 
+// NewDurationCounter registers a counter whose Add takes nanoseconds and whose samples are seconds.
+// It accumulates integer nanoseconds so subsecond additions lose no precision before a scrape.
+func (r *Registry) NewDurationCounter(name, help string) *Counter {
+	c := &Counter{name: name, help: help, divisor: int64(time.Second), series: make(map[string]*counterEntry)}
+	r.mu.Lock()
+	r.counters = append(r.counters, c)
+	r.mu.Unlock()
+	return c
+}
+
+// Inc increments the stored counter by 1, one nanosecond for a duration counter.
 func (c *Counter) Inc(labels ...[2]string) {
 	c.Add(1, labels...)
 }
 
+// Add takes integer units, nanoseconds for a NewDurationCounter.
+// Negative deltas are ignored because counter rates require monotonic samples.
+// A nil counter counts nothing so callers without a registry can still run.
 func (c *Counter) Add(delta int64, labels ...[2]string) {
 	if c == nil || delta <= 0 {
 		return
@@ -382,7 +397,12 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		c.mu.Lock()
 		for _, key := range sortedKeys(c.series) {
 			e := c.series[key]
-			fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+			if c.divisor == 0 {
+				fmt.Fprintf(&w, "%s%s %d\n", c.name, e.formatted, e.value.Load())
+			} else {
+				seconds := float64(e.value.Load()) / float64(c.divisor)
+				fmt.Fprintf(&w, "%s%s %s\n", c.name, e.formatted, strconv.FormatFloat(seconds, 'g', -1, 64))
+			}
 		}
 		c.mu.Unlock()
 	}

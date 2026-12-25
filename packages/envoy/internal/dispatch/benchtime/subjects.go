@@ -23,7 +23,6 @@ type Subjects struct {
 	RareWord         string
 	MediumWord       string
 	CommonWord       string
-	ProbeLexemes     []string
 	AnswersSince     time.Time
 	AnswerSessions   []AnswerSession
 }
@@ -38,9 +37,8 @@ func (s AnswerSession) String() string {
 }
 
 const (
-	rareWordFloor    = 100
-	mediumWordFloor  = 1000
-	probeLexemeCount = 20
+	rareWordFloor   = 100
+	mediumWordFloor = 1000
 )
 
 func (s Subjects) String() string {
@@ -49,10 +47,10 @@ func (s Subjects) String() string {
 		sessions = append(sessions, session.String())
 	}
 	return fmt.Sprintf(
-		"project=%s issue=%s anchored_document=%s sessions=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s probe_lexemes=%d answers_since=%s answer_sessions=[%s]",
+		"project=%s issue=%s anchored_document=%s sessions=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s answers_since=%s answer_sessions=[%s]",
 		s.Project, s.Issue, s.AnchoredDocument, strings.Join(s.Sessions, ","),
 		s.EmbeddingModel, len(s.QueryVector), s.Issue, s.RareWord, s.MediumWord, s.CommonWord,
-		len(s.ProbeLexemes), s.AnswersSince.Format(time.RFC3339Nano), strings.Join(sessions, "; "))
+		s.AnswersSince.Format(time.RFC3339Nano), strings.Join(sessions, "; "))
 }
 
 func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
@@ -105,21 +103,6 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 	subjects.CommonWord = word(t, conn, subjects.Project, "the commonest", `
 		select s.lexeme from search_term_stats s
 		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc desc, s.lexeme limit 1`, 0)
-	probeRows, err := conn.Query(ctx, `
-		select s.lexeme from search_term_stats s
-		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit $3`,
-		subjects.Project, rareWordFloor, probeLexemeCount)
-	if err != nil {
-		t.Fatalf("read %s's rarest words: %v", subjects.Project, err)
-	}
-	subjects.ProbeLexemes, err = pgx.CollectRows(probeRows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read %s's rarest words: %v", subjects.Project, err)
-	}
-	if len(subjects.ProbeLexemes) < probeLexemeCount {
-		t.Fatalf("%s holds %d words in at least %d of its items, and the probe's subject is %d: the term statistics of this database are not the seed's",
-			subjects.Project, len(subjects.ProbeLexemes), rareWordFloor, probeLexemeCount)
-	}
 	subjects.AnswersSince, subjects.AnswerSessions = answerSubjects(t, conn)
 	return subjects
 }

@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -179,6 +180,21 @@ bun_test(
     ],
     script = "test:harness",
     tools = ["tar"],
+)
+
+bun_test(
+    name = "cross_build_driver_test",
+    size = "small",
+    srcs = [
+        "e2e/cross-build-channel.ts",
+        "e2e/cross-build-driver.test.ts",
+        "e2e/cross-build-driver.ts",
+        "e2e/harness-reaper.ts",
+        "e2e/reaper.ts",
+    ],
+    bun_args = ["e2e/cross-build-driver.test.ts"],
+    script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
@@ -1174,6 +1190,11 @@ _MULTIPROCESS_PHASES = [
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     ),
     (
+        "define_repeated_recovery",
+        ["define-repeated-recovery"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+    ),
+    (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
@@ -1256,30 +1277,159 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
-bun_script_test(
-    name = "e2e_cross_build_previous",
-    size = "small",
-    command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _MULTIPROCESS_DATA + [
-        "e2e/cross-build.multiprocess.e2e.ts",
-        "e2e/cross-build-run.sh",
+genrule(
+    name = "cross_build_previous_pg_key",
+    testonly = True,
+    outs = ["cross-build-previous-pg.key"],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "key",
+        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '> "$@"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+genrule(
+    name = "cross_build_previous_pg_template",
+    testonly = True,
+    srcs = [
+        ":cross_build_previous_pg_key",
         _MULTIPROCESS_RELEASE,
     ],
-    directory = "packages/dispatch",
-    env = _BUILT_RUNFILES | {
-        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-    },
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:2",
-        "release-comparison",
-        "x86_64",
+    outs = [
+        "cross-build-previous-pg.sha256",
+        "cross-build-previous-pg.tar.gz",
     ],
-    tools = _HOST_BROWSER_TOOLS + ["cc"],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "build",
+        '"$(location %s)"' % _MULTIPROCESS_RELEASE,
+        '"$(location :cross_build_previous_pg_key)"',
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '"$(location :cross-build-previous-pg.tar.gz)"',
+        '"$(location :cross-build-previous-pg.sha256)"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
 )
+
+cc_binary(
+    name = "cross-build-chromium-netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    linkshared = True,
+)
+
+e2e_import_closure(
+    name = "e2e_cross_build_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {
+        path: modules
+        for path, modules in _E2E_READERS.items()
+        if path != "e2e/shard-weights.json"
+    },
+    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    stack = "real",
+)
+
+_CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
+
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!returning tab:)"
+
+_CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
+
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page of|three texts)"
+
+_CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
+
+_CROSS_BUILD_TRANSPORT = "works against the server"
+
+_CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
+
+_CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
+
+_CROSS_BUILD_MOVED = [
+    (
+        suffix,
+        "^(?!.*(?:" + _CROSS_BUILD_ROLLBACK + ")).*(?:" + pattern + ")",
+    )
+    for suffix, pattern in [
+        ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
+        ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
+        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
+        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
+        ("_transport", _CROSS_BUILD_TRANSPORT),
+        ("_store", _CROSS_BUILD_STORE),
+        ("_reload", _CROSS_BUILD_RELOAD),
+    ]
+]
+
+_CROSS_BUILD_PHASES = [
+    (
+        "",
+        "--grep-invert",
+        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+    ),
+] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
+
+# If this test fails because it is brittle, delete it.
+[
+    bun_script_test(
+        name = "e2e_cross_build_previous" + suffix,
+        size = "small",
+        command = _BUILT + [
+            "e2e/cross-build-run.sh",
+            filter_flag,
+            shell.quote(pattern),
+        ],
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+            "e2e/cross-build-driver.ts",
+            "e2e/cross-build-run.sh",
+            ":cross-build-chromium-netlink.so",
+            ":cross-build-previous-pg.sha256",
+            ":cross-build-previous-pg.tar.gz",
+            ":cross_build_previous_pg_key",
+            ":e2e_group_inputs",
+            _MULTIPROCESS_RELEASE,
+            "//packages/contracts:dist",
+        ],
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-previous-pg.sha256)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = ":e2e_cross_build_closure",
+        tags = [
+            "cpu:2",
+            "release-comparison",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+]
 
 bun_script_test(
     name = "e2e_github_bodies",

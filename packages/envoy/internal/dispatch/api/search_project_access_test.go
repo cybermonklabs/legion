@@ -57,7 +57,11 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		answering = custom
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
+	// The write checks' verdict here is what their meaning stage offers (another project's answered
+	// question), so a machine slower than a write's search budget must not decide it.
+	served.writeSearchBudget = meaningVerdictBound(t)
 	database.TextVersionsReachMargin = asOfReachMargin
+	served.withRelatedBound(sharedWaitBound(t))
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
 	projects := []string{"OPEN"}
@@ -391,13 +395,17 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
 			return err
 		}},
+		{"related match", func() error {
+			_, err := relatedMatchKeywords(ctx, nil, "OPEN", model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"})
+			return err
+		}},
 		{"related", func() error {
 			_, err := empty.relatedSearch(ctx, nil, relatedKeywordStatement, "OPEN",
-				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil, false)
+				model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, relatedMatches{}, nil, false, nil)
 			return err
 		}},
 		{"other projects", func() error {
-			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{})
+			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{}, nil)
 			return err
 		}},
 	}
@@ -687,8 +695,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 
 // TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
 // file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
-// arm's limit): to the conversation's own session whatever project is private, to an open reader
+// access.OwnedRowClause; for the present's meaning ask arm, inside its read of the asks of no
+// project, before that read's limit, meaningVectorAskArm): to the conversation's own session whatever project is private, to an open reader
 // while no project is private (nothing then ties the session to a project), and never to a
 // restricted member whom no party of the conversation names. The comment is found by its words,
 // the ask by its meaning alone (its window is the query's own vector, and no word of the query is
@@ -824,10 +832,9 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 // for as long as the lock is held.
 func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SLOWACC")
 	source := createSearchIssue(t, handler, "SLOWACC", "Zymurgy ledger totals drift", "")
-	awaitTermStatsRefresh(t, served, "SLOWACC")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -845,11 +852,12 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheckOf(request, relatedInput{
+		suggestions, _ := srv.relatedCheckOf(request, relatedInput{
 			project: "SLOWACC", text: "Zymurgy ledger totals drift",
 			source: suggestionSource{kind: "issue", issueKey: source, actor: model.Actor{Kind: "user", ID: "alice"}},
 			record: true,
 		})
+		answered <- suggestions
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)

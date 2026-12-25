@@ -11,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -166,8 +169,9 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		{"a comment", `insert into comments (issue_key, author, body) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"comments_search"}},
 		{"an ask", `insert into asks (issue_key, author, question) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"asks_search"}},
 		{"a message", `insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, []any{text}, []string{"messages_search"}},
-		{"the related-item picker", relatedTermsSQL, []any{"PARSE", text, "", nil, "Parser input"}, []string{"search_vector"}},
-		{"the duplicate check", duplicateEqualLexemesQuery, []any{"PARSE", retitled, text, []string{}}, []string{"search_vector"}},
+		{"the related-item picker", relatedTermsSQL, []any{text, "Parser input"}, []string{"search_vector"}},
+		{"the duplicate check", duplicateEqualLexemesQuery, []any{"PARSE", retitled, text, []string{},
+			refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, []string{"search_vector"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			take()

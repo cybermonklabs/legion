@@ -17,6 +17,19 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// search_items (migration 20261201082431) holds one row for every item the five keyword arms
+// search (api's test oracle searchColumnKeywordLegs), and a search of the present reads it through its
+// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
+// only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
+// person's write (DrainSearchItemsQueue), and the fill, which walks every item once
+// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
+// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
+
+// SearchNameWords is the one normalization of the name field: the words of text in lower case,
+// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
+// space at either end. Every stored name goes through it (SearchNameOfIssue,
+// SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
+// `infra-controller` are the one name `infra controller`.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
@@ -74,88 +87,127 @@ func documentNameExtension(name string) (stem, extension string) {
 }
 
 type searchItemSource struct {
-	// selected is the select list and the from clause, with no where.
+	// columns is the statement's select list and from its from clause, with no where.
+	// versions names, as text, each row of from that the item's words, issue and node are made
+	// of, by its identity and its version (xmin): an issue's own row and the latest version of its
+	// primary document as issue_embedding_spec finds it, or none; a document's artifact, its
+	// document_search row and the version that row names; a comment's, an ask's and a message's own
+	// row. Every function the words, the issue and the node are made with is stable or immutable,
+	// so two reads that answer the same versions for an item answer the same words, issue and node
+	// for it, and a committed write of any of those rows gives the row a new version. A change that
+	// makes them read another row adds that row here (packages/envoy/ARCHITECTURE.md).
 	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
 	// key is the source's primary key, which the fill's keyset walks and the worker reads by,
 	// and keyType the type its values compare as: text for an issue's key, uuid for the others,
 	// so that the keyset is the order the primary key's index holds.
-	kind         string
-	selected     string
-	filter       string
-	key, keyType string
+	kind          string
+	columns, from string
+	versions      string
+	filter        string
+	key, keyType  string
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
 
-	byIDsQuery, firstQuery, afterQuery string
+	// selected is the select list and the from clause, with no where. byIDsQuery reads the items
+	// of the kind whose key is one of $1, for the worker. firstQuery reads the first $1 items of
+	// the kind in key order, and afterQuery the $2 items after $1, for the fill. They are two
+	// statements rather than one whose predicate tests whether the cursor is empty or the key is
+	// past it, so that each one's plan is a range of the primary key's index: an `or` the planner
+	// cannot resolve at plan time is no index condition, and a generic plan of that statement
+	// would read the kind from its first key in every batch. liveQuery reads byIDsQuery's items as
+	// SearchItemLiveRows answers them: each one's key, project, issue and node, and the words
+	// searchItemWords makes of its search text, and no text, which nothing of that answer needs.
+	// All five are built once, from the parts above, as searchItemSources is
+	// (withSearchItemStatements).
+	selected, byIDsQuery, firstQuery, afterQuery, liveQuery string
 }
 
+// newSearchItemSources are the five kinds over a database of form, in the order the fill walks
+// them. Each one's from and where are its arm's (api's test oracle searchColumnKeywordLegs,
+// searchColumnDocumentKeywordLeg), and each text and each vector are made of the item's own
+// columns by the functions its kind's search trigger uses, so a row holds the vector today's arm of
+// the kind matches and none reads a vector a trigger keeps: the triggers that keep the per-table
+// search columns are no input of the table. An issue's vector is issue_search_vector of its key,
+// its title and the newest version of its primary document, a document's is search_vector of the
+// text of the version its document_search row names (Form.TextOf), as artifact_versions_search
+// makes it, and a comment's, an ask's and a message's is search_vector of its text. A document's
+// name and slug are in its text and its name, and not in its vector, as they are not in the vector
+// today's arm matches: a vector of the two beside the markdown would pass Postgres's 1 MB limit
+// where the markdown's alone does not, and search_vector would then keep only the markdown's first
+// half. A strict function is never handed a null: a null spec is the empty spec, and a null
+// markdown the empty markdown.
 func newSearchItemSources(form versions.Form) []searchItemSource {
 	return withSearchItemStatements([]searchItemSource{
 		{
 			kind: "issue",
-			selected: `
-		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
+			columns: `i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
-		  from issues i`,
+		       issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))::text`,
+			from: `issues i`,
+			versions: `i.xmin::text || ' ' || coalesce((
+		         select v.artifact_id::text || ':' || v.number || ':' || v.xmin::text
+		           from artifacts a join artifact_versions v on v.artifact_id = a.id
+		          where a.issue_key = i.key and a.is_primary
+		          order by v.number desc
+		          limit 1), 'none')`,
 			key: "i.key", keyType: "text",
 			nameParts: SearchNameOfIssue,
 		},
 		{
 			kind: "document",
-			selected: `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+			columns: `a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
-		       coalesce(d.search, ''::tsvector)::text
-		  from artifacts a
+		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text`,
+			from: `artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
-			filter: `a.kind = 'doc'`,
-			key:    "a.id", keyType: "uuid",
+			versions: `a.xmin::text || ' ' || d.xmin::text || ' ' || v.artifact_id::text || ':' || v.number || ':' || v.xmin::text`,
+			filter:   `a.kind = 'doc'`,
+			key:      "a.id", keyType: "uuid",
 			nameParts: SearchNameOfDocument,
 		},
 		{
 			kind: "comment",
-			selected: `
-		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
+			columns: `c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
-		  from comments c
+		       search_vector('', search_text(c.body))::text`,
+			from: `comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-			key: "c.id", keyType: "uuid",
+			versions: `c.xmin::text`,
+			key:      "c.id", keyType: "uuid",
 		},
 		{
 			kind: "ask",
-			selected: `
-		select k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
+			columns: `k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
-		  from asks k
+		       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))::text`,
+			from: `asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
-			key: "k.id", keyType: "uuid",
+			versions: `k.xmin::text`,
+			key:      "k.id", keyType: "uuid",
 		},
 		{
 			kind: "message",
-			selected: `
-		select m.id::text, i.project_key, m.issue_key, m.author::text,
+			columns: `m.id::text, i.project_key, m.issue_key, m.author::text,
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
-		  from messages m
+		       search_vector('', search_text(m.body))::text`,
+			from: `messages m
 		  join issues i on i.key = m.issue_key`,
-			key: "m.id", keyType: "uuid",
+			versions: `m.xmin::text`,
+			key:      "m.id", keyType: "uuid",
 		},
 	})
 }
@@ -179,9 +231,19 @@ func (source searchItemSource) where(predicate string) string {
 	return source.filter + " and " + predicate
 }
 
+// selectOf is the source's statement with extra after its select list, and no where.
+func (source searchItemSource) selectOf(extra string) string {
+	return `
+		select ` + source.columns + extra + `
+		  from ` + source.from
+}
+
+// withSearchItemStatements sets each source's five statements from its parts and answers the
+// sources.
 func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 	for at := range sources {
 		source := &sources[at]
+		source.selected = source.selectOf("")
 		source.byIDsQuery = source.selected + `
 		 where ` + source.where(source.key+` = any($1::`+source.keyType+`[])`)
 		first := source.selected
@@ -196,8 +258,72 @@ func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 		 where ` + source.where(source.key+` > $1::`+source.keyType) + `
 		 order by ` + source.key + `
 		 limit $2`
+		// The column list names byIDsQuery's answer in the order searchItemSource gives it. Every
+		// function the source computes its text with is immutable or stable, so the planner folds
+		// the subquery into this one and computes no text that nothing reads.
+		source.liveQuery = `
+		select r.id, coalesce(r.project_key, ''), coalesce(r.issue_key, ''), r.node_kind, r.node_id,
+		       tsvector_to_array(` + searchItemWords("r.search") + `)
+		  from (` + source.byIDsQuery + `
+		       ) as r ` + searchItemSourceColumns
 	}
 	return sources
+}
+
+// searchItemSourceColumns names the columns of a source's statement in the order searchItemSource
+// gives them.
+const searchItemSourceColumns = `(id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search)`
+
+// SearchItemQueuedLiveRowsSQL is a select of the row each item of queued would have were the
+// worker to take it now, as SearchItemLiveRows answers it, for the items of project alone. queued
+// names a relation of the caller's statement with the columns kind and id, as a row of
+// search_items_queue names an item, and project is an expression of a project's key. It answers
+// kind, id, issue_key (null for none), node_kind, node_id and words: each kind from its source's
+// own from and joins (searchItemSources), its key among queued's ids of its kind, its project
+// expression equal to project, and its words made by searchItemWords from its search text.
+//
+// Each kind's select is a subquery of its own fenced by `offset 0`, so the planner pushes none of
+// the caller's conditions into it, and makes its select list once for each row it answers, after
+// its where has held the row to project: no word is made for another project's item, nor twice
+// for one row, whatever the caller tests of the words. Inside the fence the source's statement is
+// folded into the select, as liveQuery's is, so no text is computed.
+func SearchItemQueuedLiveRowsSQL(queued, project string) string {
+	return searchItemQueuedSQL(queued, project, false,
+		`r.issue_key, r.node_kind, r.node_id, `+searchItemWords("r.search")+` as words`)
+}
+
+// SearchItemQueuedVersionsSQL is SearchItemQueuedLiveRowsSQL answering, in place of each item's
+// issue, node and words, the versions of the rows they are made of (searchItemSource.versions):
+// kind, id and versions, for the items of queued that would have a row of project were the worker
+// to take them now, read through the same from, joins and filter, and with no word made.
+func SearchItemQueuedVersionsSQL(queued, project string) string {
+	return searchItemQueuedSQL(queued, project, true, `r.versions`)
+}
+
+// searchItemQueuedSQL is the select SearchItemQueuedLiveRowsSQL describes, answering the kind and
+// then columns, a select list over each kind's row r, which holds the source's versions where
+// versions says so.
+func searchItemQueuedSQL(queued, project string, versions bool, columns string) string {
+	selects := make([]string, len(searchItemSources))
+	for at, source := range searchItemSources {
+		kind := QuoteLiteral(source.kind)
+		ids := `array(select q.id from ` + queued + ` q where q.kind = ` + kind + `)::` + source.keyType + `[]`
+		selected, named := source.selected, searchItemSourceColumns
+		if versions {
+			selected = source.selectOf(`,
+		       ` + source.versions)
+			named = strings.TrimSuffix(searchItemSourceColumns, ")") + `, versions)`
+		}
+		selects[at] = `(
+		select ` + kind + `::text as kind, r.id, ` + columns + `
+		  from (` + selected + `
+		 where ` + source.where(source.key+` = any(`+ids+`)`) + `
+		       ) as r ` + named + `
+		 where r.project_key = ` + project + `
+		offset 0)`
+	}
+	return strings.Join(selects, `
+		union all `)
 }
 
 func searchItemSourceOf(kind string) (searchItemSource, int, error) {
@@ -244,10 +370,16 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 	return items, nil
 }
 
-const upsertSearchItemsQuery = `
+// searchItemWords is the one expression that makes a row's stored words out of the search text
+// its source answers (searchItemSource): the upsert stores what it makes, and the pick's rebuild
+// of a queued item (SearchItemQueuedLiveRowsSQL) and SearchItemLiveRows read its words through
+// it, so an item holds the same words before the worker takes it as after.
+func searchItemWords(search string) string { return search + "::tsvector" }
+
+var upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
-	       u.search::tsvector
+	       ` + searchItemWords("u.search") + `
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
 	              $9::text[], $10::text[], $11::text[])
 	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
@@ -291,6 +423,67 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 }
 
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+
+// SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+// its kind and its id.
+type SearchItemKey struct{ Kind, ID string }
+
+// SearchItemLiveRow is the row of search_items the worker would write for an item now, as much
+// of it as a count of its words reads: its key, its project and its issue ("" for none), the node
+// refs.VisibleEnd reads for it, and its words.
+type SearchItemLiveRow struct {
+	Kind, ID, ProjectKey, IssueKey, NodeKind, NodeID string
+	Words                                            []string
+}
+
+// SearchItemLiveRows answers the row each of keys would have were the worker to take it now: read
+// from the worker's own source of its kind (searchItemSources) and with the words searchItemWords
+// makes, which is what the upsert stores, on q, the caller's transaction, so in its snapshot. A
+// key whose item is gone or no longer searched (a document turned image, a message whose issue
+// went) has no row, as the worker deletes that item's row, and so does a key of a kind no source
+// reads. Each item is answered once, however many of keys name it.
+//
+// Only tests call it: it is their oracle of the worker's source and word function, read in Go one
+// kind at a time, which the pick's rebuild (SearchItemQueuedLiveRowsSQL) is held to.
+func SearchItemLiveRows(ctx context.Context, q Queryer, keys []SearchItemKey) ([]SearchItemLiveRow, error) {
+	ids := map[string][]string{}
+	for _, key := range keys {
+		ids[key.Kind] = append(ids[key.Kind], key.ID)
+	}
+	var live []SearchItemLiveRow
+	for _, source := range searchItemSources {
+		if len(ids[source.kind]) == 0 {
+			continue
+		}
+		read, err := readSearchItemLiveRows(ctx, q, source, ids[source.kind])
+		if err != nil {
+			return nil, err
+		}
+		live = append(live, read...)
+	}
+	return live, nil
+}
+
+// readSearchItemLiveRows runs source's liveQuery over ids and answers its rows.
+func readSearchItemLiveRows(ctx context.Context, q Queryer, source searchItemSource, ids []string) ([]SearchItemLiveRow, error) {
+	rows, err := q.Query(ctx, source.liveQuery, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the live %s items: %w", source.kind, err)
+	}
+	defer rows.Close()
+	var live []SearchItemLiveRow
+	for rows.Next() {
+		row := SearchItemLiveRow{Kind: source.kind}
+		if err := rows.Scan(&row.ID, &row.ProjectKey, &row.IssueKey, &row.NodeKind, &row.NodeID, &row.Words); err != nil {
+			return nil, fmt.Errorf("read a live %s item: %w", source.kind, err)
+		}
+		live = append(live, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live %s items: %w", source.kind, err)
+	}
+	return live, nil
+}
 
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
@@ -341,8 +534,14 @@ const (
 )
 
 func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
+	return ReadSearchItemsFillDone(ctx, s.Pool)
+}
+
+// ReadSearchItemsFillDone is SearchItemsFillDone read on q, such as a search's reads under its
+// deadline.
+func ReadSearchItemsFillDone(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
+	if err := q.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the search items fill is finished: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	return done, nil

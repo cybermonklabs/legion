@@ -892,6 +892,12 @@ func (s *server) answerHeldKey(
 			}
 			if ended {
 				stored = nil
+			} else {
+				if held, err = s.heldLessUnreadableNames(r, held); err != nil {
+					s.refuseKeyed(w, r, route, err, nil)
+					return true
+				}
+				stored = held.storedSuccess()
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
@@ -1031,6 +1037,12 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
 		return
+	}
+	if !ended {
+		if held, err = s.heldLessUnreadableNames(r, held); err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
 	}
 	s.replayStoredAnswer(w, r, route, held, ended)
 }

@@ -19,11 +19,11 @@ var _ = declareRoute(routeDecl{
 		"text, with their separating newline, must fit %s UTF-16 code units. A longer value returns 400 "+
 		"CAP_EXCEEDED. An invalid project key returns 400 INVALID_PROJECT. An unknown project returns 404 "+
 		"PROJECT_NOT_FOUND.",
-		relatedExcludeLimit, searchOwnWindowBudgetDescription(), contracts.SearchQueryMax, routeDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
+		relatedExcludeLimit, searchOwnWindowBudgetDescription(relatedVectorArmsLead), contracts.SearchQueryMax, routeDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
 	),
 	Handler:   (*server).getRelated,
 	Successor: deletedFor(http.MethodPost, "/projects/{key}/related-searches"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "When the project has no search_term_totals row, the related-item check starts a refresh of the project's term statistics on the server's own context (ensureSearchTermStats, once per project and process): it inserts and updates search_term_totals, deletes and inserts search_term_stats, and deletes the project's search_term_queue rows. The statistics are a cache of what the project holds, which every related check reads and the first to find them missing rebuilds; nothing else is written."},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing: the related-item check counts the frequencies of its words live, over search_items, and starts no refresh of the term statistics."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Params: relatedQuery{},
 	},

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,6 +84,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.HNSWFreezeThreshold = value
 		}
 	}
+	indexUpkeepTestSettings(env, &boot, problems)
 	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.DeliveryReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", boot.TestHooksEnabled, &boot.IntakeTakeDeadline))
@@ -174,6 +176,80 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		}
 	}
 	return boot
+}
+
+func indexUpkeepTestSettings(env settingValues, boot *bootConfig, problems *settingProblems) {
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_DATABASE_GAUGE_FILE")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_DATABASE_GAUGE_FILE", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DATABASE_GAUGE_FILE"))
+		} else {
+			boot.DatabaseGaugeFile = raw
+		}
+	}
+	for _, setting := range []struct {
+		name          string
+		target        *time.Duration
+		least, most   time.Duration
+		postgresWaits bool
+	}{
+		{"DISPATCH_TEST_INDEX_UPKEEP_INTERVAL", &boot.IndexUpkeep.Interval, 0, indexupkeep.Interval, false},
+		// Both reach PostgreSQL as a lock_timeout in whole milliseconds, which reads 0ms as none.
+		{"DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT", &boot.IndexUpkeep.RebuildWait, time.Millisecond, indexupkeep.RebuildWait, true},
+		{"DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT", &boot.IndexUpkeep.OptionWait, time.Millisecond, indexupkeep.OptionWait, true},
+	} {
+		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
+			problems.invalid(setting.name, err)
+			continue
+		}
+		if value := *setting.target; value > 0 && (value < setting.least || value > setting.most) {
+			why := "a test shortens it, never lengthens it"
+			if setting.postgresWaits {
+				why += ", and PostgreSQL takes it in whole milliseconds"
+			}
+			problems.invalid(setting.name, fmt.Errorf("%s=%q (expected a Go duration of at least %s and at most %s: %s)",
+				setting.name, strings.TrimSpace(env.get(setting.name)), max(setting.least, time.Nanosecond), setting.most, why))
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT"))
+		} else if value, err := strconv.ParseInt(raw, 10, 64); err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
+			problems.invalid("DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT", fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT=%q (expected a positive int64 age)", raw))
+		} else {
+			boot.IndexUpkeep.NearLimit = value
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_RETIRED")); raw != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_INDEX_UPKEEP_RETIRED", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_RETIRED"))
+		} else {
+			boot.IndexUpkeep.ExtraRetired = retiredIndexEntries(raw, problems)
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES")); raw != "" {
+		switch {
+		case !boot.TestHooksEnabled:
+			problems.invalid("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES"))
+		case raw != "1":
+			problems.invalid("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES", fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_NO_PASSES=%q (expected 1)", raw))
+		default:
+			boot.IndexUpkeep.NoPasses = true
+		}
+	}
+}
+
+func retiredIndexEntries(raw string, problems *settingProblems) []string {
+	var entries []string
+	for entry := range strings.SplitSeq(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		schema, name, found := strings.Cut(entry, ".")
+		if !found || schema == "" || name == "" || strings.Contains(entry, "*") {
+			problems.invalid("DISPATCH_TEST_INDEX_UPKEEP_RETIRED", fmt.Errorf("DISPATCH_TEST_INDEX_UPKEEP_RETIRED=%q: the entry %q is no <schema>.<index> as the catalog spells it", raw, entry))
+			return nil
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 const oidcDiscoveryRetryBound = time.Second

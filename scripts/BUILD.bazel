@@ -316,6 +316,18 @@ harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "index_upkeep_copy_ported_test",
+    size = "small",
+    src = "index-upkeep-copy-ported.test.sh",
+    data = glob(["e2e/index-upkeep-copy/**"]),
+    tags = [
+        "requires-network",
+        "x86_64",
+    ],
+    tools = ["uv"],
+)
+
 bun_test(
     name = "bun_test_third_party_notices",
     size = "small",

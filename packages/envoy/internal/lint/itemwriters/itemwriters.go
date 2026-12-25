@@ -1,3 +1,49 @@
+// Package itemwriters holds the names half of the invariant the advisory owner lock rests on:
+// every function of the module that writes a comment, a message, an ask or one of their
+// block-state rows is named by the census ItemRowWriters, with the owner lock it takes.
+//
+// Every writer of an item row takes that item's owner lock first (store.LockOwner, through
+// refs.LockItemOwner, api's lockedComment and lockCommentOwner, docs' lockArtifactOwner,
+// internal/dispatch/store/ownerlock.go). A row lock, the item's row taken `for no key update`,
+// would exclude every other writer of that row, whether or not that writer took the owner's lock;
+// the advisory lock excludes only the writers that take it, so the one thing a row lock covers and
+// this lock does not is a writer that changes or deletes the item row without taking its owner.
+// What this rule keeps out is a writer arriving unnamed: a delete of a comment added later is
+// reported until its function is on the census with the lock it takes.
+//
+// What it catches is a missing name, in either direction: a writer the rule finds that no entry
+// names, and an entry whose function no longer writes an item row. What it does not catch is the
+// lock. The reason beside an entry is prose, and nothing here reads it. The lock is proved by
+// holding it: TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites
+// (internal/dispatch/api/item_row_owner_lock_test.go) requires each serving writer to wait for its
+// item's owner lock, and TestTheLockTablePlacesEveryWriterTheCensusNames
+// (internal/dispatch/api/item_writer_census_test.go) places every entry of ItemRowWriters in that
+// lock table or in its gap map.
+//
+// The rule reads each statement of every non-test file of the module as package sqltext folds
+// it, for a write of an item row by name, wherever in the statement it sits: a data-modifying
+// common table expression writes one as readily as a top-level statement. Two shapes write a
+// table the rule cannot read, and both are read as writers, since either may be an item row: a
+// table a format verb fills (`update %s as target`, docs/anchor_refresh.go), read off the
+// statement's text, and a table a runtime value fills (`update ` + tables.state + ` set ...`,
+// refs/item_blocks.go), which leaves no table word in the folded statement and is read off the
+// expression instead. The second is deliberately loose: a batch label built the same way
+// ("update "+table+" anchor") is read beside the statement it labels, and the entry says so. Every
+// shape, a table named by a literal among them, is read under the ONLY and the schema that may
+// qualify its table (tableQualifier): `update public.comments` is a write of comments, and `update
+// public.` + name a write of a table the rule cannot read, as the same writes are unqualified. A
+// statement declared outside any function, a package-level constant holding SQL, is no writer:
+// the function that runs it folds that constant and is found there. A test writes these rows
+// directly on purpose, so test files are outside the rule.
+//
+// One entry admits a writer whose table a runtime value fills for a list of tables alone: store's
+// CursorFill.batch, for the fills CursorFillTables declares. In the pass of
+// internal/dispatch/store, the one package CursorFill is declared in, the rule reads each
+// composite literal of a non-test file whose type is CursorFill or *CursorFill, written so or left
+// out as an element, a key or a value of an array, slice or map literal of that element type, at
+// any depth, and reports one whose table field is no string literal or names a table
+// CursorFillTables does not, and a table of the list that no such literal names. It reads no
+// later assignment to the field and no literal of a named type defined over CursorFill.
 package itemwriters
 
 import (
@@ -29,12 +75,14 @@ var itemRowTables = []string{
 	"comment_block_state", "message_block_state", "ask_block_state",
 }
 
+const tableQualifier = `(?:only\s+)?(?:(?:\w+|"[^"]+"|%[sq])\.)?`
+
 var (
 	itemRowWrite = regexp.MustCompile(
-		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)\b`)
+		`\b(?:insert\s+into|update|delete\s+from)\s+` + tableQualifier + `(?:` + strings.Join(itemRowTables, "|") + `)\b`)
 	formattedTableWrite = regexp.MustCompile(
-		`\b(?:insert\s+into|delete\s+from)\s+%[sq]\b|\bupdate\s+%[sq]\b[^%]*\bset\b`)
-	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+$`)
+		`\b(?:insert\s+into|delete\s+from)\s+` + tableQualifier + `%[sq]\b|\bupdate\s+` + tableQualifier + `%[sq]\b[^%]*\bset\b`)
+	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+` + tableQualifier + `$`)
 )
 
 const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one of their block-state rows takes that item's " +
@@ -48,6 +96,33 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 	"holds (TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites, " +
 	"item_row_owner_lock_test.go). This census reads names; that test reads locks"
 
+// ItemRowWriters is the census: every function of this module that writes an item row, or that
+// writes a table the rule cannot read, keyed by its file's path within packages/envoy and its
+// name (a method by its own name), with the owner lock it takes before the write. A writer the
+// rule finds and this map does not name is reported; an entry no writer answers is reported too,
+// since a census that keeps a function it no longer covers stops saying anything.
+//
+// The reason beside each entry is for the reader, not for the rule: nothing compares it with the
+// lock the function takes, or with any lock at all. It is how one writer of this module tells the
+// next why their write is safe, and whoever adds an entry writes the reason the entry above
+// theirs is written in - the lock named, and the caller or helper that takes it.
+//
+// Thirty-eight entries take no owner lock - thirteen exceptions, since cmd/dispatch-seed's five
+// loaders share one, going/eval's three writers share another, the migration runners' five
+// writers of their version tables share a third, the broker's hold store's five writers share a
+// fourth, the baseline cut's two writers share a fifth, the relay's two claims share a sixth, the
+// index upkeep's proof harness's eight writers share a seventh and cmd/event-jobs's three share an
+// eighth.
+// Everything else on the list holds the item's owner, which is what makes the advisory lock at
+// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
+// table, which proves it by holding it (item_row_owner_lock_test.go). Those that write inside
+// a transaction their caller opened rest on the lock that caller took, which no test here or
+// there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why.
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two.
+//
+// One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
+// row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
+// declares alone, and the rule reports a CursorFill on any other table.
 var ItemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/inbox_reader.go": {
 		"writeInboxReader":         seedLoaderException,
@@ -58,6 +133,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
 	},
+	"cmd/event-jobs/codesurvival.go":       {"Error": eventStoreException},
+	"cmd/event-jobs/codesurvival_store.go": {"insert": eventStoreException},
+	"cmd/event-jobs/gitfacts_store.go":     {"insert": eventStoreException},
 	"going/eval/write.go": {
 		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
@@ -165,6 +243,20 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/hnswfreeze/freezetest/scenarios.go": {
+		"makeTable": "none, and none to take: the table is a scratch table of the HNSW freeze's " +
+			"proof harness, in its own schema, freeze_proof, which it names at run time, never an " +
+			"item row",
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     upkeepProofException,
+		"caseC":     upkeepProofException,
+		"grow":      upkeepProofException,
+		"makeTable": upkeepProofException,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": upkeepProofException, "deadlockRun": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": upkeepProofException},
 	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,
 	},
@@ -263,6 +355,15 @@ const relayClaimException = "none, and none to take: these build a claim stateme
 const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
 	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +
 	"never an item row, and no server runs it"
+
+const upkeepProofException = "none, and none to take: the table is a scratch table that a case " +
+	"of the index upkeep's proof makes and names at run time, in the harness's own schema, " +
+	"upkeep_proof, or a partition of meaning_vectors under a project key no project holds, never " +
+	"an item row"
+
+const eventStoreException = "none, and none to take: the table is one of the event store's " +
+	"ClickHouse database, events, which the job names at run time, never an item row, in a " +
+	"database no item's owner lock reaches"
 
 type located struct {
 	at        token.Pos

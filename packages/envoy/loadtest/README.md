@@ -31,7 +31,7 @@ same step before and after its change, and compares the two rows.
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
-| `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
+| `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource, and with `-query-delays` each query call answered after a time drawn from production's query embedding times (The embedding gate and the stub embedder, below) |
 | `run.go` | One step: its phases (the dashboard probe, the window, the dashboard streams, the event and request generators on one open-loop schedule, the probes) and `summary.json` |
 | `schedule.go` | The `-schedule` parser and the rate plan that the open-loop schedule follows |
 | `recovery.go` | The recovery after the schedule's last drop, in 10 s windows |
@@ -1314,7 +1314,8 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] \
+  [-query-delays <file>]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
@@ -1333,6 +1334,25 @@ production deployment — and background work gets two thirds of it. The stub an
 can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
 server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
 queue's throttle path without a real quota.
+
+**A query call waits as long as production's do, given `-query-delays`.**
+A query call (`input_type` `query`) is the one a reader waits for: a search, or a related-item
+check, embeds its own text and waits for the vector up to its bound (`internal/dispatch/api`,
+`embedQuery`). Answered as fast as a hash, that wait costs a run nothing, which production never
+sees. `-query-delays <file>` names production's query embedding times, one a line in whole
+microseconds: the `embed_us` of each record of `GET /api/v2/search-records` in the window read,
+leaving out the records whose `embed_us` is null, which made no call; the route answers at most
+500 records a page, so a whole window is every page of it (`jq -r '.items[].embed_us // empty'`
+over each page's body). The stub answers each query call that it would answer with vectors after
+a time drawn from those times uniformly at random, or until its caller gives up, and the call's
+log line ends `, query delay <n>us` with the time drawn, so a run's count and percentiles of what
+its embedder drew come from the stub's log. A batch (`input_type` `document`) is the embedding
+queue's, which the pace above bounds, and a refusal is what Azure answers before any model runs:
+both are answered at once, and their lines name no delay. Without `-query-delays` every call is
+answered at once. A line that is not a whole number of microseconds, 0 or more, and a file with no
+time in it are refused naming the file and the line, before the port is taken. Each request whose
+body the stub read names its model (deployment) on its line, as `model "<name>"`, so a run whose
+Dispatch sends two deployments, as a hedged embedding call does, can tell their calls apart.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another

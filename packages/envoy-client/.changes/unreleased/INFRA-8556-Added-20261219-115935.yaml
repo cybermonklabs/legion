@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A search answer marked `degraded: meaning_partial`, which Dispatch gives when the document and
+  comment meaning arms skipped a project whose meaning index is not ready yet, prints "A project's
+  meaning index is not ready yet: its documents and comments were searched by keyword only, and
+  other kinds and projects by meaning." and carries the mark in its details. A client released
+  before this drops the mark and prints no notice.
+time: 2026-12-19T11:59:35Z
+custom:
+    Issue: INFRA-8556

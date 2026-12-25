@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` (default `1GB`), `DISPATCH_MEANING_GRAPH_BUILD_CPUS`
+  (default `1`) and `DISPATCH_MEANING_GRAPH_BUILD_WORKERS` (default `0`), read at boot, budget the
+  meaning graph builds. Each build gets a `maintenance_work_mem` of its graph's rows times 2,769
+  bytes (issue, ask and message graphs) or 845 bytes (document and comment graphs), times 1.25, at
+  least 64 MB, and builds run side by side, largest first, while their memory stays within the
+  memory budget, their CPUs, one and the workers each until a build only waits for older snapshots,
+  stay within the CPU budget, and at most twice the CPUs are in flight; a graph that needs more
+  than the memory budget builds last and alone at the budget, logged at WARN. The defaults build
+  one graph at a time at up to 1 GB. Every other concurrent index build keeps the migration
+  runner's serial 1 GB rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
+  Graph builds, the search index build and the index upkeep's rebuilds keep out of each other:
+  each graph build's connection holds `store.MeaningGraphBuildsKey`, a graph pass starts nothing
+  while the search index build's key or the upkeep's is held, the search index build stops before
+  its next index while graph builds run (`store.ErrMeaningGraphBuildsRunning`, logged at INFO, so a
+  boot leaves the indexes to its background task and serves), and the upkeep starts no rebuild
+  under its new guard `graph_builds`. Ship no index migration while graphs build: its concurrent
+  build would wait for a running partial graph build for 5 minutes and fail. `envoy-infra`'s
+  `gcp:Dispatch` takes `meaningGraphBuildMemory`, `meaningGraphBuildCpus` and
+  `meaningGraphBuildWorkers`, each rendered only where set.
+time: 2026-12-23T08:00:01Z
+custom:
+  Issue: INFRA-7302

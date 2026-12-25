@@ -62,7 +62,11 @@
 // noted on the request (Caller), which is the line's caller but for a broker token whose proved
 // session the line names, where the record keeps the token's writer. It keeps the same cut of
 // shared text a database column can store. Where it cannot, the record replaces first and then
-// cuts (searchorigin).
+// cuts (searchorigin). An issue create's line says how long the create waited on the two searches
+// it makes of its project, the near-copy gate before its write and the related-item check after
+// its commit, marks a step that did not run, and says how long the check took from its choice of
+// answer to its answer where it chose one and how long its embedding call ran where one did
+// (NoteCreateSteps).
 package accesslog
 
 import (
@@ -138,17 +142,20 @@ type callerKey struct{}
 
 type recorder struct {
 	http.ResponseWriter
-	route                 string
-	mu                    sync.Mutex
-	caller                callerFacts
-	logID                 string
-	messageID             string
-	envoyEnvelopeID       string
-	envoyStoredAt         time.Time
-	pluginReceiptAcceptMS float64
-	searchKey             string
-	searchShape           string
-	searchFallback        string
+	route                  string
+	mu                     sync.Mutex
+	caller                 callerFacts
+	logID                  string
+	messageID              string
+	envoyEnvelopeID        string
+	envoyStoredAt          time.Time
+	pluginReceiptAcceptMS  float64
+	searchKey              string
+	searchShape            string
+	searchFallback         string
+	searchDegraded         string
+	searchDegradedCause    string
+	nearCopy, relatedCheck notedStep
 
 	uploadArtifactID      string
 	uploadArtifactVersion int
@@ -764,6 +771,114 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
+// of the answer's degraded member, which the line names as search_degraded, and cause, the
+// reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
+// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
+// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+func NoteSearchDegraded(ctx context.Context, reason, cause string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchDegraded, rec.searchDegradedCause = reason, cause
+	rec.mu.Unlock()
+}
+
+// The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
+// CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
+// request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
+// import of a GitHub issue, which no gate reads. The related-item check is CreateStepRan once it
+// ran after the create's commit, and CreateStepRefused for a create answered before its commit:
+// the gate's 409, or any later refusal, so no check ran.
+const (
+	CreateStepRan      = "ran"
+	CreateStepBound    = "bound"
+	CreateStepFailed   = "failed"
+	CreateStepExternal = "external"
+	CreateStepRefused  = "refused"
+)
+
+// CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
+// the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
+// step that did not run (CreateStepExternal, CreateStepRefused). AnswerMS and EmbedMS are the
+// related-item check's alone. AnswerMS is how long the check took from the moment it chose its
+// answer to the moment that answer was ready, its work after the choice (fillRelatedItems), nil
+// where it chose none. EmbedMS is how long its embedding call to the model provider ran, which
+// starts with the create's request and runs beside both steps, nil where no call ran.
+type CreateStep struct {
+	Step     string
+	MS       *int
+	AnswerMS *int
+	EmbedMS  *int
+}
+
+// notedStep is a CreateStep as the recorder keeps it, copied so the line reads no caller's memory.
+type notedStep struct {
+	step     string
+	ms       int
+	timed    bool
+	answerMS int
+	answered bool
+	embedMS  int
+	embedded bool
+}
+
+func noted(step CreateStep) notedStep {
+	kept := notedStep{step: step.Step}
+	if step.MS != nil {
+		kept.ms, kept.timed = *step.MS, true
+	}
+	if step.AnswerMS != nil {
+		kept.answerMS, kept.answered = *step.AnswerMS, true
+	}
+	if step.EmbedMS != nil {
+		kept.embedMS, kept.embedded = *step.EmbedMS, true
+	}
+	return kept
+}
+
+// attrs appends the step to a line's attributes under name: name_step, name_ms where the step
+// ran, answerName where it chose an answer, and embedName where an embedding call ran. A step
+// nothing noted appends nothing.
+func (s notedStep) attrs(attrs []any, name, answerName, embedName string) []any {
+	if s.step == "" {
+		return attrs
+	}
+	attrs = append(attrs, name+"_step", s.step)
+	if s.timed {
+		attrs = append(attrs, name+"_ms", s.ms)
+	}
+	if s.answered {
+		attrs = append(attrs, answerName, s.answerMS)
+	}
+	if s.embedded {
+		attrs = append(attrs, embedName, s.embedMS)
+	}
+	return attrs
+}
+
+// NoteCreateSteps records on an issue create's line (POST /api/v1/issues, POST /api/v2/issues)
+// the two searches the create makes of its project: nearCopy, the near-copy gate before its
+// write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
+// commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
+// run, with the check's time from its choice of answer to its answer as related_answer_ms where it
+// chose one and its embedding call as related_embed_ms where one ran. The create calls it once
+// its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
+// commit names both, and again once the check has run, before it writes its answer; a later call
+// replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it
+// refuses, an import Dispatch already holds) names neither.
+func NoteCreateSteps(ctx context.Context, nearCopy, relatedCheck CreateStep) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.nearCopy, rec.relatedCheck = noted(nearCopy), noted(relatedCheck)
+	rec.mu.Unlock()
+}
+
 // NoteReadShape records on its request's line the form a route that reads in more than one form
 // read the request in, which the line names as read_shape: the line holds the path and never the
 // query, so a reader of the log tells the forms of one path apart by it. The route calls it once it
@@ -1152,6 +1267,10 @@ const (
 
 	fieldSearchFallback = "search_fallback"
 
+	fieldSearchDegraded = "search_degraded"
+
+	fieldSearchCausePrefix = "search_"
+
 	fieldCut = "cut"
 
 	fieldWebBuild = "web_build"
@@ -1195,6 +1314,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	caller := rec.caller
 	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
+	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -1268,6 +1389,14 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if searchFallback != "" {
 		attrs = append(attrs, fieldSearchFallback, searchFallback)
 	}
+	if searchDegraded != "" {
+		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
+		if searchDegradedCause != "" {
+			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
+		}
+	}
+	attrs = nearCopy.attrs(attrs, "near_copy", "", "")
+	attrs = relatedCheck.attrs(attrs, "related_check", "related_answer_ms", "related_embed_ms")
 	if ciHeadsSet {
 		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
 			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)

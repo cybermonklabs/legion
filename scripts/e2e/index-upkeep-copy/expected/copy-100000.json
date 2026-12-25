@@ -1,0 +1,46 @@
+{
+  "btree_indexes": [
+    "embeddings_dead_model",
+    "embeddings_kind_project",
+    "embeddings_pending",
+    "embeddings_pkey",
+    "embeddings_vector_model",
+    "embeddings_window_embedded_since",
+    "embeddings_window_owner",
+    "embeddings_window_unembedded_since"
+  ],
+  "deleted_rows": 11832,
+  "hnsw_indexes": [
+    "embeddings_cosine",
+    "embeddings_cosine_ask_part",
+    "embeddings_cosine_issue",
+    "embeddings_cosine_message_block"
+  ],
+  "live_rows": 100875,
+  "live_rows_target": 100000,
+  "loaded_rows": 112707,
+  "reembedded_rows": 31756,
+  "rows_by_kind": {
+    "ask_part": 432,
+    "comment_block": 31636,
+    "document_block": 67048,
+    "issue": 420,
+    "message_block": 1339
+  },
+  "text_bytes": {
+    "ask_part": [1030.8, 1813.0, 2551.7000000000003],
+    "comment_block": [337.0, 924.0, 1359.0],
+    "document_block": [275.0, 1237.0, 1490.0],
+    "issue": [2149.8, 5965.0, 34289.60000000001],
+    "message_block": [244.8, 702.0, 1396.2]
+  },
+  "vacuum_index_cleanup": "off",
+  "vectors_by_kind": {
+    "ask_part": 432,
+    "comment_block": 31636,
+    "document_block": 67048,
+    "issue": 420,
+    "message_block": 1339
+  },
+  "zzdel_remaining": 0
+}

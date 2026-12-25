@@ -464,6 +464,51 @@ func TestConstructTakesAzureInputsFromAnotherResource(t *testing.T) {
 	}
 }
 
+// The hedge deployment, the keep-warm's interval and the keep-warm's deployment each render on the
+// app's envoy-dispatch container only when set. The two deployments are Inputs, here another
+// resource's outputs, rendered as they resolve; the interval is plain, rendered as written, 0 among
+// the values Dispatch takes. Unset, none of the three renders, so the pod is the one the component
+// rendered before them.
+func TestConstructRendersTheHedgeAndTheKeepWarmOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	federation := func() map[string]property.Value {
+		inputs := dispatchConstructBaseInputs()
+		inputs["azureEmbedTokensPerMinute"] = property.New(300000.0)
+		for _, form := range azureConstructForms {
+			if form.name == "federation" {
+				for key, value := range form.inputs {
+					inputs[key] = property.New(value)
+				}
+			}
+		}
+		return inputs
+	}
+	for _, interval := range []string{"45s", "1s", "0"} {
+		t.Run("set_"+interval, func(t *testing.T) {
+			inputs := federation()
+			inputs["azureEmbedHedgeDeployment"] = property.New("example-hedge-deployment").WithDependencies([]resource.URN{upstream})
+			inputs["azureEmbedKeepWarmInterval"] = property.New(interval)
+			inputs["azureEmbedKeepWarmDeployment"] = property.New("example-hedge-deployment").WithDependencies([]resource.URN{upstream})
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			require.Equal(t, "example-embed-deployment", env["DISPATCH_AZURE_EMBED_DEPLOYMENT"])
+			require.Equal(t, "example-hedge-deployment", env["DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"])
+			require.Equal(t, interval, env["DISPATCH_EMBED_KEEP_WARM_INTERVAL"])
+			require.Equal(t, "example-hedge-deployment", env["DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"])
+		})
+	}
+	t.Run("unset", func(t *testing.T) {
+		m, _, err := constructDispatch(t, federation(), false)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, "example-embed-deployment", env["DISPATCH_AZURE_EMBED_DEPLOYMENT"])
+		for _, name := range []string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT", "DISPATCH_EMBED_KEEP_WARM_INTERVAL", "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"} {
+			require.NotContains(t, env, name)
+		}
+	})
+}
+
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	t.Parallel()
 	for _, form := range azureConstructForms {
@@ -508,6 +553,8 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}{
 		{"a seed inside the Azure endpoint", "key", "azureEmbedEndpoint", "https://" + lower + ".services.ai.azure.com/models"},
 		{"a seed as the Azure deployment", "federation", "azureEmbedDeployment", seed},
+		{"a seed as the Azure hedge deployment", "federation", "azureEmbedHedgeDeployment", seed},
+		{"a seed as the Azure keep-warm deployment", "federation", "azureEmbedKeepWarmDeployment", lower},
 		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed},
 		{"a seed as the Azure tenant", "federation", "azureTenantId", seed},
 		{"a seed as the Azure client", "federation", "azureClientId", lower},
