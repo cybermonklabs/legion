@@ -35,21 +35,31 @@ import (
 //     family;
 //   - the Documents family (documentsFamilyRoutes), all the lines of its routes, downloads among
 //     them, at the same limits, with each of its routes' count of lines;
-//   - each of R1's 20 largest issues, the cohort's first largestJudged issues: the p99 of its v1
-//     issue reads and of all its reads at most 1,000 ms (P2);
+//   - each issue of the cohort, R1's 20 largest issues and each dimension's largest: the p99 of its
+//     v1 issue reads and of all its reads at most 1,000 ms (P2);
 //   - the boot read's variant, at p95 300 ms and p99 50 ms (R3, check c-boot-read).
 //
 // These rows are printed as figures and judged on no limit: each other variant, its lines but its
 // downloads; on the head's lines, which name the form each read was read in (read_shape), each form
-// of a variant read in more than one; the downloads (a version read in its download=true form, and
-// every version of a file or an image; the copy's file store is a local S3-compatible server in the
-// Job's pod, dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4); and each cohort
-// issue after the first largestJudged.
+// of a variant read in more than one; and the downloads (a version read in its download=true form,
+// and every version of a file or an image; the copy's file store is a local S3-compatible server in
+// the Job's pod, dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4).
 //
 // The run itself is judged too: every status below 500 other than a variant's expected one fails;
 // each variant whose query is fixed is held to the read_shape its query reads as (the boot read's
 // exclude=artifacts alone); an achieved rate more than 5% under the offered one fails, as does a
 // sent request with no access line, and a variant with a rate that received no request.
+//
+// The v1 issue read's lines are judged three times, each at the route's limits: as the route, and
+// in each part the driver splits them into (partShares), the reads at the present, which read the
+// issue's backlink count, and the reads at a cut, which read none. A part with no read fails, and
+// each cohort issue's reads of a part are held to p99 1,000 ms on their own. The head's lines name
+// where each count came from (count_source), whose rows are figures.
+//
+// Each judged row says how many reads it rests on and what their lines name: the route, the form
+// (read_shape), the part and the count_source (readSplit). A judged row with no read is held to no
+// limit: it is none planned, and passes, where the driver's plan had no request of it come due in
+// the window, and otherwise it is no reading, and fails.
 //
 // At a head that carries the backlink count, the step's log also says what the count's fill did
 // (reportFill): the definition the process holds, the passes its fill runs at once and the time
@@ -58,8 +68,10 @@ import (
 // gives the passes and the time the fill ended, and the fill verdict fails where that end does not
 // lie inside the window. The fill window's length is the fill's, which no run chooses, so it fails
 // no variant that its rate expected less than one request of in it; that verdict passes and still
-// gives the expected requests. Without -fill, a step whose log holds the fill's end is a window
-// after the fill, and the fill verdict fails where that window started before the fill ended.
+// gives the expected requests. It also gives when the window's first request began and, for each of
+// the cohort's issues, when its count was stored and how many reads began before that. Without
+// -fill, a step whose log holds the fill's end is a window after the fill, and the fill verdict
+// fails where that window started before the fill ended.
 //
 // The exit status is non-zero on any limit missed.
 
@@ -72,10 +84,6 @@ const (
 	limitRateShort  = 0.05
 	bootVariant     = "v2-boot-read"
 	v1IssueVariant  = "v1-issue-read"
-	// largestJudged is how many of the cohort's issues the report judges: R1's 20 largest, the
-	// cohort's first issues (issue_reads_rates.go's cohort puts the ranking's issues first, then
-	// each dimension's largest issue and the named issues, whose rows are figures).
-	largestJudged = 20
 )
 
 // legacyProjectList is the one route the report judges otherwise: R1 judges the legacy list that
@@ -127,7 +135,7 @@ type reportLine struct {
 	at                     time.Time
 	route, path, userAgent string
 	status, elapsed, bytes int
-	readShape              string
+	readShape, countSource string
 	hasShape               bool
 }
 
@@ -150,16 +158,45 @@ func reportLineOf(l accessLine) (reportLine, error) {
 		return reportLine{}, err
 	}
 	return reportLine{at: at, route: l.get("route"), path: l.get("path"), userAgent: l.get("user_agent"),
-		status: status, elapsed: elapsed, bytes: bytes, readShape: l.get("read_shape"), hasShape: l.has("read_shape")}, nil
+		status: status, elapsed: elapsed, bytes: bytes, readShape: l.get("read_shape"), hasShape: l.has("read_shape"),
+		countSource: l.get("count_source")}, nil
 }
 
-// variantOfAgent is the variant a driver's user agent names, "" for another user agent.
+// countSourceLive is the count_source of a v1 issue read that counted the issue's links itself
+// (accesslog.CountSourceLive, which a base before the backlink count does not hold).
+const countSourceLive = "live"
+
+// variantOfAgent is the variant a driver's user agent names, without the part a split variant's
+// agent ends in, "" for another user agent.
 func variantOfAgent(ua string) string {
 	name, ok := strings.CutPrefix(ua, issueReadsAgentProduct+"/")
 	if !ok {
 		return ""
 	}
+	name, _, _ = strings.Cut(name, ".")
 	return name
+}
+
+// partOfAgent is the part a split variant's user agent ends in (driverVariant.agent), "" for any
+// other user agent.
+func partOfAgent(ua string) string {
+	name, ok := strings.CutPrefix(ua, issueReadsAgentProduct+"/")
+	if !ok {
+		return ""
+	}
+	_, part, _ := strings.Cut(name, ".")
+	return part
+}
+
+// addLatency adds a line to the row kept under two keys.
+func addLatency(rows map[string]map[string]*latency, a, b string, r reportLine) {
+	if rows[a] == nil {
+		rows[a] = map[string]*latency{}
+	}
+	if rows[a][b] == nil {
+		rows[a][b] = &latency{}
+	}
+	rows[a][b].add(r)
 }
 
 // readShapeOfQuery is the read_shape a query reads as (api/read_shape.go's rule for the v2 issue
@@ -188,11 +225,52 @@ func readShapeOfQuery(query string) (string, error) {
 	return strings.Join(members, ";"), nil
 }
 
+// readSplit is how many of a row's reads came by each route, form (read_shape), part and
+// count_source that its lines name.
+type readSplit struct {
+	Route       map[string]int `json:"route"`
+	Form        map[string]int `json:"form"`
+	Part        map[string]int `json:"part"`
+	CountSource map[string]int `json:"count_source"`
+}
+
+// noName stands in a readSplit for the lines that name no value.
+const noName = "(none)"
+
+func (s *readSplit) add(r reportLine) {
+	if s.Route == nil {
+		*s = readSplit{Route: map[string]int{}, Form: map[string]int{}, Part: map[string]int{}, CountSource: map[string]int{}}
+	}
+	s.Route["GET "+r.route]++
+	s.Form[cmp.Or(r.readShape, noName)]++
+	s.Part[cmp.Or(partOfAgent(r.userAgent), noName)]++
+	s.CountSource[cmp.Or(r.countSource, noName)]++
+}
+
+// splitText is a split's values, the most reads first, each with its count.
+func splitText(split map[string]int) string {
+	names := slices.SortedFunc(maps.Keys(split), func(a, b string) int {
+		return cmp.Or(cmp.Compare(split[b], split[a]), strings.Compare(a, b))
+	})
+	for i, name := range names {
+		names[i] = fmt.Sprintf("%s ×%d", name, split[name])
+	}
+	return strings.Join(names, ", ")
+}
+
+func (s readSplit) sentence(count int) string {
+	if count == 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%d; route %s; form %s; part %s; count_source %s", count, splitText(s.Route), splitText(s.Form), splitText(s.Part), splitText(s.CountSource))
+}
+
 // latency is one row's elapsed_ms, its statuses and the largest bytes of its lines.
 type latency struct {
 	times    []int
 	statuses map[int]int
 	maxBytes int
+	reads    readSplit
 }
 
 func (l *latency) add(r reportLine) {
@@ -202,6 +280,7 @@ func (l *latency) add(r reportLine) {
 	}
 	l.statuses[r.status]++
 	l.maxBytes = max(l.maxBytes, r.bytes)
+	l.reads.add(r)
 }
 
 // reportRow is one row of the report.
@@ -223,10 +302,12 @@ type reportRow struct {
 	// for the rows of legacyProjectList; "" for a row judged by its own verdicts.
 	JudgedWith string `json:"judged_with,omitempty"`
 	// Figure is whether the row is printed as figures and judged on no limit: a variant's row but
-	// the boot read's, a form's, the downloads' and a cohort issue's after the first largestJudged.
+	// the boot read's, a form's, a count_source's and the downloads'.
 	Figure bool `json:"figure,omitempty"`
 	// Members are a family row's routes, each with its count of lines; nil on any other row.
 	Members map[string]int `json:"members,omitempty"`
+	// Reads is what the row's lines name, on a judged row; nil on a row of figures.
+	Reads *readSplit `json:"reads,omitempty"`
 }
 
 func newReportRow(kind, name string, l *latency) reportRow {
@@ -235,7 +316,7 @@ func newReportRow(kind, name string, l *latency) reportRow {
 		sorted[i] = int64(t)
 	}
 	slices.Sort(sorted)
-	row := reportRow{Kind: kind, Name: name, Count: len(sorted), Statuses: map[string]int{}, MaxBytes: l.maxBytes}
+	row := reportRow{Kind: kind, Name: name, Count: len(sorted), Statuses: map[string]int{}, MaxBytes: l.maxBytes, Reads: &l.reads}
 	if len(sorted) > 0 {
 		row.P50, row.P95, row.P99 = int(nearestRank(sorted, 50)), int(nearestRank(sorted, 95)), int(nearestRank(sorted, 99))
 	}
@@ -275,7 +356,9 @@ type rateRow struct {
 	Dropped          int64   `json:"dropped_at_in_flight_cap"`
 	Transport        int64   `json:"failed_on_transport"`
 	Lines            int     `json:"lines"`
-	Window           string  `json:"count_window"`
+	// Parts is a split variant's lines by part, nil for any other variant.
+	Parts  map[string]int `json:"parts,omitempty"`
+	Window string         `json:"count_window"`
 }
 
 // issueReadsReportFile is issue-reads-report.json.
@@ -302,6 +385,7 @@ const (
 	backlinkUnverifiableMessage = "dispatch: backlink count definition unverifiable"
 	backlinkFillPassesMessage   = "dispatch: backlink count fill passes"
 	backlinkFillEndedMessage    = "dispatch: backlink count fill ended"
+	backlinkStoredMessage       = "dispatch: backlink count stored"
 	fillSubject                 = "backlink count fill"
 )
 
@@ -314,13 +398,37 @@ type reportFill struct {
 	Definition string `json:"definition"`
 	Passes     int    `json:"passes,omitempty"`
 	EndedAt    string `json:"ended_at,omitempty"`
+	// HealthyAt is the server's first healthy answer, by the driver that waited for it;
+	// FirstRequestAt is when the fill window's first request began, by the server's clock on the
+	// same machine, and FirstRequestSeconds the seconds between the two.
+	HealthyAt           string  `json:"healthy_at,omitempty"`
+	FirstRequestAt      string  `json:"first_request_at,omitempty"`
+	FirstRequestSeconds float64 `json:"first_request_after_healthy_s,omitempty"`
+	// Cohort is, in the fill window, each of the cohort's issues.
+	Cohort []fillIssue `json:"cohort,omitempty"`
 }
 
-// fillLog follows a log's backlink count lines in their order.
+// fillIssue is one of the cohort's issues in the fill window: when its count was first stored
+// under the definition the process holds, "" where the log holds no such line, its v1 issue reads at
+// the present that began before that, all of them where it was not stored, and its reads that
+// answered a live count.
+type fillIssue struct {
+	Issue       string `json:"issue"`
+	StoredAt    string `json:"stored_at,omitempty"`
+	ReadsBefore int    `json:"present_reads_before_stored"`
+	LiveReads   int    `json:"live_reads"`
+}
+
+// definitionIssue is one issue under one definition of the backlink count.
+type definitionIssue struct{ definition, issue string }
+
+// fillLog follows a log's backlink count lines in their order. stored is when each issue's count
+// was first stored under each definition.
 type fillLog struct {
 	held   string
 	passes int
 	ended  map[string]time.Time
+	stored map[definitionIssue]time.Time
 }
 
 func (f *fillLog) read(l accessLine) error {
@@ -344,6 +452,18 @@ func (f *fillLog) read(l accessLine) error {
 			f.ended = map[string]time.Time{}
 		}
 		f.ended[l.get("definition")] = at
+	case backlinkStoredMessage:
+		at, err := time.Parse(time.RFC3339Nano, l.get("committed_at"))
+		if err != nil {
+			return fmt.Errorf("field committed_at: %w", err)
+		}
+		key := definitionIssue{l.get("definition"), l.get("issue")}
+		if f.stored == nil {
+			f.stored = map[definitionIssue]time.Time{}
+		}
+		if _, held := f.stored[key]; !held {
+			f.stored[key] = at
+		}
 	}
 	return nil
 }
@@ -590,10 +710,23 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 			out.Missed++
 		}
 	}
+	// read is whether a judged row holds a read. A row with none is judged here, on no limit: none
+	// planned, where no request of it came due in the window, passes; else it is no reading, and fails.
+	read := func(row reportRow, subject, reads string, planned int64) bool {
+		if row.Count > 0 {
+			return true
+		}
+		if planned == 0 {
+			verdict(true, "reads", subject, "%s: none planned", reads)
+		} else {
+			verdict(false, "reads", subject, "%s: no reading, with %d planned in the window and no access line", reads, planned)
+		}
+		return false
+	}
 	// judge holds a row to the latency limits and judge5xx to the 5xx limit; a row whose lines
 	// another subject judges in its stead (JudgedWith), or a row of figures, gets neither verdict.
 	judge := func(row reportRow, subject string, p99Limit int) {
-		if row.Count == 0 || row.JudgedWith != "" || row.Figure {
+		if row.JudgedWith != "" || row.Figure {
 			return
 		}
 		verdict(row.P95 <= limitP95Ms, "p95", subject, "%d ms over %d requests, limit %d ms", row.P95, row.Count, limitP95Ms)
@@ -620,6 +753,9 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 	lineCount := map[string]int{}
 	statuses := map[string]map[int]int{}
 	otherShape := map[string]map[string]int{}
+	parts, sources, cohortParts := map[string]map[string]*latency{}, map[string]map[string]*latency{}, map[string]map[string]*latency{}
+	presentBegan, liveReads := map[string][]time.Time{}, map[string]int{}
+	var firstRequest time.Time
 	for _, r := range lines {
 		name := variantOfAgent(r.userAgent)
 		v, ok := variants[name]
@@ -640,10 +776,30 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 			familyLines.add(r)
 		}
 		vals := lineValues(r)
-		if key := x.issueOf(r, vals); cohort[key] {
+		key := x.issueOf(r, vals)
+		if cohort[key] {
 			cohortAll[key].add(r)
 			if name == v1IssueVariant {
 				cohortV1[key].add(r)
+			}
+		}
+		began := r.at.Add(-time.Duration(r.elapsed) * time.Millisecond)
+		if firstRequest.IsZero() || began.Before(firstRequest) {
+			firstRequest = began
+		}
+		if part := partOfAgent(r.userAgent); part != "" {
+			addLatency(parts, name, part, r)
+			if r.countSource != "" {
+				addLatency(sources, name, r.countSource, r)
+			}
+			if cohort[key] {
+				addLatency(cohortParts, key, part, r)
+			}
+			if part == partPresent {
+				presentBegan[key] = append(presentBegan[key], began)
+			}
+			if r.countSource == countSourceLive {
+				liveReads[key]++
 			}
 		}
 		if out.HeadFormat && !v.HiddenQuery && v.Route == "/api/v2/issues/{key}" {
@@ -678,13 +834,26 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 		}
 	}
 
+	offered, familyOffered := map[string]int64{}, int64(0)
+	for _, d := range in.driver.Variants {
+		route := "GET " + variants[d.Name].Route
+		offered[route] += d.Offered
+		if routes[route] == nil {
+			routes[route] = &latency{}
+		}
+		if family[route] {
+			familyOffered += d.Offered
+		}
+	}
 	for _, route := range slices.Sorted(maps.Keys(routes)) {
 		row := newReportRow("route", route, routes[route])
 		row.JudgedWith = judgedWithOf(route)
 		out.Rows = append(out.Rows, row)
 		subject := "route " + route
-		judge(row, subject, limitP99Ms)
-		judge5xx(row, subject)
+		if read(row, subject, "its reads", offered[route]) {
+			judge(row, subject, limitP99Ms)
+			judge5xx(row, subject)
+		}
 	}
 	if len(family) > 0 {
 		row := newReportRow("family", documentsFamily, familyLines)
@@ -697,25 +866,33 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 			row.Members[route] = n
 		}
 		out.Rows = append(out.Rows, row)
-		judge(row, documentsSubject, limitP99Ms)
-		judge5xx(row, documentsSubject)
+		if read(row, documentsSubject, "its reads", familyOffered) {
+			judge(row, documentsSubject, limitP99Ms)
+			judge5xx(row, documentsSubject)
+		}
 	}
 	for _, d := range in.driver.Variants {
 		v := variants[d.Name]
 		subject := "variant " + d.Name
 		window := countWindow(v, in.workload)
 		judgedWith := judgedWithOf("GET " + v.Route)
-		if l := byVariant[d.Name]; l != nil {
+		l := byVariant[d.Name]
+		if l == nil && d.Name == bootVariant {
+			l = &latency{}
+		}
+		if l != nil {
 			row := newReportRow("variant", d.Name, l)
 			row.Window = window
 			row.JudgedWith = judgedWith
 			row.Figure = d.Name != bootVariant
 			out.Rows = append(out.Rows, row)
-			limit := limitP99Ms
-			if d.Name == bootVariant {
-				limit = limitBootP99Ms
+			if d.Name != bootVariant || read(row, subject, "its reads", d.Offered) {
+				limit := limitP99Ms
+				if d.Name == bootVariant {
+					limit = limitBootP99Ms
+				}
+				judge(row, subject, limit)
 			}
-			judge(row, subject, limit)
 		}
 		var others []string
 		for status, n := range statuses[d.Name] {
@@ -749,6 +926,35 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 		rr := rateRow{Variant: d.Name, RatePerSecond: d.RatePerSecond, RunFloorRequests: d.RunFloorRequests,
 			Offered: d.Offered, Sent: d.Sent, Answered: d.Answered, Dropped: d.Dropped,
 			Transport: d.TransportFailed, Lines: lineCount[d.Name], Window: window}
+		for _, part := range slices.Sorted(maps.Keys(d.Parts)) {
+			l := parts[d.Name][part]
+			if l == nil {
+				l = &latency{}
+			}
+			row := newReportRow("part", d.Name+" "+part, l)
+			out.Rows = append(out.Rows, row)
+			subject := "part " + d.Name + " " + part
+			if row.Count > 0 {
+				judge(row, subject, limitP99Ms)
+				judge5xx(row, subject)
+			}
+			unexpected := fillWindow && d.Parts[part].Sent == 0 && d.RatePerSecond*in.to.Sub(in.from).Seconds() < 1
+			reading := ""
+			if row.Count == 0 && !unexpected {
+				reading = ": no reading"
+			}
+			verdict(unexpected || row.Count > 0 && int64(row.Count) >= d.Parts[part].Sent, "part", subject,
+				"%d sent, %d access lines in the window, at least one read of each part%s", d.Parts[part].Sent, row.Count, reading)
+			if rr.Parts == nil {
+				rr.Parts = map[string]int{}
+			}
+			rr.Parts[part] = row.Count
+		}
+		for _, source := range slices.Sorted(maps.Keys(sources[d.Name])) {
+			row := newReportRow("count-source", d.Name+" count_source="+source, sources[d.Name][source])
+			row.Figure = true
+			out.Rows = append(out.Rows, row)
+		}
 		out.Rates = append(out.Rates, rr)
 		switch {
 		case fillWindow && d.RatePerSecond > 0 && d.Offered == 0 && d.RatePerSecond*in.to.Sub(in.from).Seconds() < 1:
@@ -770,18 +976,38 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 		row.Figure = true
 		out.Rows = append(out.Rows, row)
 	}
-	for i, key := range in.workload.Cohort {
+	cohortPlans := map[string]cohortRecord{}
+	for _, c := range in.driver.Cohort {
+		cohortPlans[c.Issue] = c
+	}
+	for _, key := range in.workload.Cohort {
 		v1, all := newReportRow("cohort-v1", key, cohortV1[key]), newReportRow("cohort-all", key, cohortAll[key])
-		v1.Figure, all.Figure = i >= largestJudged, i >= largestJudged
 		out.Rows = append(out.Rows, v1, all)
-		if i >= largestJudged {
+		subject := "cohort " + key
+		plan, planned := cohortPlans[key]
+		if !planned {
+			verdict(false, "reads", subject, "no reading: the driver recorded no plan for it")
 			continue
 		}
-		subject := "cohort " + key
-		if v1.Count > 0 {
+		for _, part := range []string{partCut, partPresent} {
+			l, n := cohortParts[key][part], int64(plan.PlannedParts[part])
+			if _, split := plan.PlannedParts[part]; !split && l == nil {
+				continue
+			}
+			row := newReportRow("cohort-part", key+" "+part, cmp.Or(l, &latency{}))
+			out.Rows = append(out.Rows, row)
+			if read(row, subject, "v1 issue reads of the part "+part, n) {
+				verdict(row.P99 <= limitP99Ms, "cohort-p99", subject, "v1 issue reads of the part %s p99 %d ms over %d, limit %d ms", part, row.P99, row.Count, limitP99Ms)
+			}
+		}
+		offered := int64(0)
+		for _, counts := range plan.ByVariant {
+			offered += counts.Offered
+		}
+		if read(v1, subject, "v1 issue reads", plan.ByVariant[v1IssueVariant].Offered) {
 			verdict(v1.P99 <= limitP99Ms, "cohort-p99", subject, "v1 issue reads p99 %d ms over %d, limit %d ms", v1.P99, v1.Count, limitP99Ms)
 		}
-		if all.Count > 0 {
+		if read(all, subject, "all its reads", offered) {
 			verdict(all.P99 <= limitP99Ms, "cohort-p99", subject, "all its reads p99 %d ms over %d, limit %d ms", all.P99, all.Count, limitP99Ms)
 		}
 	}
@@ -789,6 +1015,30 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 	switch {
 	case fillWindow:
 		out.Fill = &reportFill{Window: "fill", Definition: fill.held, Passes: fill.passes}
+		out.Fill.HealthyAt = in.driver.HealthyAt
+		if !firstRequest.IsZero() {
+			out.Fill.FirstRequestAt = firstRequest.UTC().Format(time.RFC3339Nano)
+			if in.driver.HealthyAt != "" {
+				healthy, err := time.Parse(time.RFC3339Nano, in.driver.HealthyAt)
+				if err != nil {
+					return out, fmt.Errorf("the driver's healthy_at: %w", err)
+				}
+				out.Fill.FirstRequestSeconds = firstRequest.Sub(healthy).Seconds()
+			}
+		}
+		for _, key := range in.workload.Cohort {
+			issue := fillIssue{Issue: key, LiveReads: liveReads[key]}
+			stored := fill.stored[definitionIssue{fill.held, key}]
+			if !stored.IsZero() {
+				issue.StoredAt = stored.UTC().Format(time.RFC3339Nano)
+			}
+			for _, began := range presentBegan[key] {
+				if stored.IsZero() || began.Before(stored) {
+					issue.ReadsBefore++
+				}
+			}
+			out.Fill.Cohort = append(out.Fill.Cohort, issue)
+		}
 		switch {
 		case fill.held == "":
 			verdict(false, "fill", fillSubject, "the log names no backlink count definition the process holds, so the window holds no fill")
@@ -810,6 +1060,11 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 	if out.Fill != nil && !ended.IsZero() {
 		out.Fill.EndedAt = ended.UTC().Format(time.RFC3339Nano)
 	}
+	for i := range out.Rows {
+		if out.Rows[i].Figure {
+			out.Rows[i].Reads = nil
+		}
+	}
 	return out, nil
 }
 
@@ -823,6 +1078,15 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 	fmt.Fprintf(&b, "# The issue-read run's report\n\nWindow %s to %s (lines until %s); the lines' form: %s.\n\n", rep.WindowStart, rep.WindowEnd, rep.LinesUntil, format)
 	if rep.Fill != nil {
 		b.WriteString(rep.Fill.sentence() + "\n\n")
+		if start := rep.Fill.startSentence(); start != "" {
+			b.WriteString(start + "\n\n")
+		}
+		for _, i := range rep.Fill.Cohort {
+			b.WriteString("- " + i.sentence() + "\n")
+		}
+		if len(rep.Fill.Cohort) > 0 {
+			b.WriteString("\n")
+		}
 	}
 	if rep.Missed == 0 {
 		b.WriteString("Every limit holds.\n\n")
@@ -838,8 +1102,9 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 	b.WriteString(rep.FileStore + "\n\n")
 	for _, kind := range []struct{ kind, title string }{
 		{"route", "Routes"}, {"family", "Families (each judged as one row over all the lines of its routes)"},
-		{"variant", "Variants (their downloads in the download row)"}, {"form", "Forms of a variant (the head's read_shape)"},
-		{"download", "Downloads"}, {"cohort-v1", "Cohort issues: their v1 issue reads"}, {"cohort-all", "Cohort issues: all their reads"},
+		{"variant", "Variants (their downloads in the download row)"}, {"part", "Parts of the v1 issue read (at the present and at a cut, each judged as the route is)"},
+		{"count-source", "Where the v1 issue read's count came from (the head's count_source)"}, {"form", "Forms of a variant (the head's read_shape)"},
+		{"download", "Downloads"}, {"cohort-v1", "Cohort issues: their v1 issue reads"}, {"cohort-part", "Cohort issues: their v1 issue reads in each part"}, {"cohort-all", "Cohort issues: all their reads"},
 	} {
 		var rows []reportRow
 		for _, r := range rep.Rows {
@@ -876,6 +1141,18 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString("## The reads each judged row rests on\n\nBy the route, the form (read_shape), the part and the count_source each access line names; a base's line names no form and no count_source.\n\n| Row | Reads | By route | By form | By part | By count_source |\n| --- | --- | --- | --- | --- | --- |\n")
+	for _, r := range rep.Rows {
+		if r.Reads == nil {
+			continue
+		}
+		cells := []string{r.Kind + " " + r.Name, strconv.Itoa(r.Count), splitText(r.Reads.Route), splitText(r.Reads.Form), splitText(r.Reads.Part), splitText(r.Reads.CountSource)}
+		for i, c := range cells {
+			cells[i] = strings.ReplaceAll(c, "|", "\\|")
+		}
+		fmt.Fprintf(&b, "| %s |\n", strings.Join(cells, " | "))
+	}
+	b.WriteString("\n")
 	b.WriteString("## Requests\n\nThe per-run floor adds load without changing the configured rate or its count's window. A dash means no per-run floor was recorded.\n\n| Variant | Configured rate /s | Its count's window | Per-run floor | Offered | Sent | Answered | Dropped | Transport | Lines |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, r := range rep.Rates {
 		floor := "—"
@@ -903,6 +1180,27 @@ func (f reportFill) sentence() string {
 		return fmt.Sprintf("This is the fill window: the backlink count's fill of definition %s, %s, did not end in it.", f.Definition, passes)
 	}
 	return fmt.Sprintf("This is the fill window: the backlink count's fill of definition %s, %s, ended at %s.", f.Definition, passes, f.EndedAt)
+}
+
+// startSentence says when the fill window's first request began and how long after the server's
+// first healthy answer, "" where the window sent none.
+func (f reportFill) startSentence() string {
+	switch {
+	case f.FirstRequestAt == "":
+		return ""
+	case f.HealthyAt == "":
+		return fmt.Sprintf("Its first request began at %s; the driver recorded no first healthy answer.", f.FirstRequestAt)
+	}
+	return fmt.Sprintf("Its first request began at %s, %.3f s after the server's first healthy answer, at %s.", f.FirstRequestAt, f.FirstRequestSeconds, f.HealthyAt)
+}
+
+// sentence says how many of the issue's reads the fill window timed before its count was stored.
+func (i fillIssue) sentence() string {
+	stored := "its count was not stored in the window's log"
+	if i.StoredAt != "" {
+		stored = "its count was stored at " + i.StoredAt
+	}
+	return fmt.Sprintf("%s: %s; %d v1 issue reads at the present began before that, and %d answered a live count", i.Issue, stored, i.ReadsBefore, i.LiveReads)
 }
 
 // issueReadsReport is loadgen issue-reads-report, its verdict lines to out.
@@ -949,9 +1247,27 @@ func issueReadsReport(args []string, out io.Writer) error {
 	if _, err := fmt.Fprintf(out, "issue-reads-report: %d lines of %d variants in the window, %d verdicts, %d missed; %s\n", len(lines), len(in.driver.Variants), len(rep.Verdicts), rep.Missed, fileStoreNote); err != nil {
 		return err
 	}
+	for _, r := range rep.Rows {
+		if r.Reads == nil {
+			continue
+		}
+		if _, err := fmt.Fprintf(out, "issue-reads-report: reads %s %s: %s\n", r.Kind, r.Name, r.Reads.sentence(r.Count)); err != nil {
+			return err
+		}
+	}
 	if rep.Fill != nil {
 		if _, err := fmt.Fprintf(out, "issue-reads-report: %s\n", rep.Fill.sentence()); err != nil {
 			return err
+		}
+		if start := rep.Fill.startSentence(); start != "" {
+			if _, err := fmt.Fprintf(out, "issue-reads-report: %s\n", start); err != nil {
+				return err
+			}
+		}
+		for _, i := range rep.Fill.Cohort {
+			if _, err := fmt.Fprintf(out, "issue-reads-report: %s\n", i.sentence()); err != nil {
+				return err
+			}
 		}
 	}
 	if skipped > 0 {

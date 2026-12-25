@@ -20844,8 +20844,8 @@
           "base": ""
         },
         "todays-page": {
-          "head": "referenced_by_count=stored_or_live",
-          "base": ""
+          "head": "artifacts=documents\u0026referenced_by_count=stored_or_live\u0026versions=latest",
+          "base": "artifacts=documents\u0026versions=latest"
         }
       },
       "count": {
@@ -45455,6 +45455,7 @@
       "hidden_query": true,
       "forms": [
         "",
+        "versions=latest",
         "as_of={cut}",
         "include_deleted=true"
       ],
@@ -62050,6 +62051,7 @@
       "forms": [
         "",
         "blocks=true",
+        "blocks=true\u0026task-identities=true",
         "download=true"
       ],
       "narrowing_filters": [],
@@ -68607,6 +68609,7 @@
       "forms": [
         "",
         "blocks=true",
+        "blocks=true\u0026task-identities=true",
         "download=true"
       ],
       "narrowing_filters": [],
@@ -90548,6 +90551,7 @@
       "forms": [
         "",
         "blocks=true",
+        "blocks=true\u0026task-identities=true",
         "download=true"
       ],
       "narrowing_filters": [],
@@ -95456,9 +95460,11 @@
       "forms": [
         "",
         "blocks=true",
+        "blocks=true\u0026task-identities=true",
         "download=true",
         "as_of={cut}",
         "blocks=true\u0026as_of={cut}",
+        "blocks=true\u0026task-identities=true\u0026as_of={cut}",
         "download=true\u0026as_of={cut}"
       ],
       "narrowing_filters": [],
@@ -108250,6 +108256,7 @@
       "forms": [
         "",
         "include=blocks",
+        "include=blocks\u0026task-identities=true",
         "download=true"
       ],
       "narrowing_filters": [],

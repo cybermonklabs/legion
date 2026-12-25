@@ -46,18 +46,20 @@ func formsVariant(t *testing.T, name string, target readTarget) workloadVariant 
 func TestTheFormChoiceTakesTheSlowestMeasuredForm(t *testing.T) {
 	misspelled := formsVariant(t, "v2-artifact-version", readTarget{Artifact: "file-2", Number: 1})
 	misspelled.Forms = []string{"", "blocks=true"}
-	// forms-lines.log measured the lists' six page forms; include_deleted=true, which the lists
-	// took after it was captured, has no line there.
+	// forms-lines.log measured the lists' six page forms and the version read's three; the forms the
+	// lists and the version read took after it was captured have no line there.
 	issueList := formsVariant(t, "v2-issue-artifacts", readTarget{OwnerKind: "issue", Owner: "PRJA-1"})
 	projectList := formsVariant(t, "v2-project-artifacts", readTarget{OwnerKind: "project", Owner: "PRJA"})
-	for _, list := range []*workloadVariant{&issueList, &projectList} {
-		list.Forms = slices.DeleteFunc(slices.Clone(list.Forms), func(form string) bool { return form == "include_deleted=true" })
+	version := formsVariant(t, "v2-artifact-version", readTarget{Artifact: "file-2", Number: 2})
+	unmeasured := []string{"include_deleted=true", "include=blocks&task-identities=true"}
+	for _, v := range []*workloadVariant{&issueList, &projectList, &version} {
+		v.Forms = slices.DeleteFunc(slices.Clone(v.Forms), func(form string) bool { return slices.Contains(unmeasured, form) })
 	}
 	w := issueReadsWorkload{Variants: []workloadVariant{
 		issueList,
 		projectList,
 		formsVariant(t, "v2-artifact", readTarget{Artifact: "doc-1"}),
-		formsVariant(t, "v2-artifact-version", readTarget{Artifact: "file-2", Number: 2}),
+		version,
 		misspelled,
 		// A variant whose query the log kept is no hidden query, and the pass measures none of it.
 		formsVariant(t, "v1-issue-summary", readTarget{Issue: "PRJA-1"}),

@@ -726,29 +726,51 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 			t.Fatalf("cohortShortfall = %q, want only PRJC-9, which no target of the v1 issue read names", short)
 		}
 	})
-	t.Run("each caller of the v1 issue read sends its own form at the head and at the base", func(t *testing.T) {
+	t.Run("a cohort issue's planned parts are those due before the window's end", func(t *testing.T) {
+		split := driverVariant{workloadVariant: workloadVariant{CallerForms: v1IssueReadCallerForms}, cohortOf: []int{0, 0, 1}, parts: []string{partCut, partPresent, partCut}}
+		plan := [][]plannedArrival{{{at: 0, target: 1}, {at: time.Second, target: 0}, {at: 2 * time.Second, target: 2}, {at: 3 * time.Second, target: 1}, {at: 3 * time.Second, target: 0}}}
+		for _, row := range []struct {
+			window time.Duration
+			want   map[string]int
+		}{{4 * time.Second, map[string]int{partCut: 2, partPresent: 2}}, {3 * time.Second, map[string]int{partCut: 1, partPresent: 1}}, {time.Second, map[string]int{partCut: 0, partPresent: 1}}} {
+			if got := plannedParts([]driverVariant{split}, plan, 0, row.window); !maps.Equal(got, row.want) {
+				t.Errorf("planned parts of a window of %s = %v, want %v", row.window, got, row.want)
+			}
+		}
+	})
+	t.Run("each caller of the v1 issue read sends its own query, a page's at the present alone and every other caller's half at a cut", func(t *testing.T) {
 		callers := issueRead
 		callers.CallerForms = v1IssueReadCallerForms
 		callers.Weights = []targetWeight{
 			{Target: readTarget{Issue: "PRJA-1"}, Weight: 6, Callers: map[string]float64{callerTodaysPage: 0.25, callerNewPage: 0.25, callerDispatch: 0.5}},
 			{Target: readTarget{Issue: "PRJB-1"}, Weight: 2, Callers: map[string]float64{callerOther: 1}},
 		}
+		measured := func(issue, cut string) formsTarget {
+			return formsTarget{Variant: "v1-issue-read", Target: readTarget{Issue: issue}, Forms: []formMeasurement{
+				{Candidate: ""}, {Candidate: "as_of=" + cutPlaceholder, Query: "as_of=" + cut}}}
+		}
+		split := forms
+		split.Targets = []formsTarget{measured("PRJA-1", "2026-12-01T00:00:00Z"), measured("PRJB-1", "2026-12-02T00:00:00Z")}
 		for _, build := range []struct {
 			build string
 			want  []string
 		}{
 			{buildHead, []string{
 				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=none",
-				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=stored",
-				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=stored_or_live",
+				"/api/v1/issues/PRJA-1?referenced_by_count=none",
+				"/api/v1/issues/PRJA-1?referenced_by_count=stored",
+				"/api/v1/issues/PRJA-1?artifacts=documents&referenced_by_count=stored_or_live&versions=latest",
+				"/api/v1/issues/PRJB-1?as_of=2026-12-02T00:00:00Z",
 				"/api/v1/issues/PRJB-1"}},
 			{buildBase, []string{
 				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z&referenced_by_count=none",
-				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z",
-				"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z",
+				"/api/v1/issues/PRJA-1?referenced_by_count=none",
+				"/api/v1/issues/PRJA-1",
+				"/api/v1/issues/PRJA-1?artifacts=documents&versions=latest",
+				"/api/v1/issues/PRJB-1?as_of=2026-12-02T00:00:00Z",
 				"/api/v1/issues/PRJB-1"}},
 		} {
-			prepared, err := prepareIssueReads(issueReadsWorkload{Variants: []workloadVariant{callers}, Cohort: w.Cohort}, driverTargets, forms, build.build)
+			prepared, err := prepareIssueReads(issueReadsWorkload{Variants: []workloadVariant{callers}, Cohort: w.Cohort}, driverTargets, split, build.build)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -756,11 +778,18 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 			if !slices.Equal(v.requests, build.want) {
 				t.Fatalf("at the %s the requests are %q, want %q", build.build, v.requests, build.want)
 			}
-			// Each caller's request takes its share of its target's weight: PRJA-1's 6 split 3, 1.5
-			// and 1.5, PRJB-1's 2 whole.
-			if want := []float64{3, 4.5, 6, 8}; !slices.Equal(v.cumulative, want) {
+			// PRJA-1's 6 give the command 3, half at a cut, and each page 1.5 at the present; PRJB-1's
+			// 2 go half at a cut. The target's total stays its weight.
+			if want := []float64{1.5, 3, 4.5, 6, 7, 8}; !slices.Equal(v.cumulative, want) {
 				t.Errorf("at the %s the cumulative weights are %v, want %v", build.build, v.cumulative, want)
 			}
+			if want := []string{partCut, partPresent, partPresent, partPresent, partCut, partPresent}; !slices.Equal(v.parts, want) {
+				t.Errorf("at the %s the parts are %v, want %v", build.build, v.parts, want)
+			}
+		}
+		if _, err := prepareIssueReads(issueReadsWorkload{Variants: []workloadVariant{callers}}, driverTargets, forms, buildHead); err == nil ||
+			!strings.Contains(err.Error(), "forms.json measured no read of it at a cut") {
+			t.Errorf("a caller that reads at a cut is sent where the dry pass measured none: %v", err)
 		}
 		bare := callers
 		bare.Weights = []targetWeight{{Target: readTarget{Issue: "PRJA-1"}, Weight: 1}}
@@ -772,6 +801,109 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 			t.Error("a run of a build neither head nor base is sent")
 		}
 	})
+}
+
+// TestTheDriverStartsAtTheServersFirstHealthyAnswer runs the driver with -wait-healthy against a
+// server that answers /healthz five times without being healthy, twice of them ok with no NATS: the
+// driver sends nothing else before the first healthy answer, starts its window at that answer and
+// records it. The run also holds the split end to end: each request of the v1 issue read goes under
+// its part's user agent, one at a cut with as_of and one at the present without, and the driver's
+// counts of each part are the requests the server saw.
+func TestTheDriverStartsAtTheServersFirstHealthyAnswer(t *testing.T) {
+	var mu sync.Mutex
+	var healthReads int
+	var healthyAt time.Time
+	var early []string
+	seen := map[string]int64{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/healthz" {
+			healthReads++
+			switch {
+			case healthReads <= 3:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case healthReads <= 5:
+				_, _ = fmt.Fprint(w, `{"ok":true,"nats":false}`)
+			default:
+				if healthyAt.IsZero() {
+					healthyAt = time.Now()
+				}
+				_, _ = fmt.Fprint(w, `{"ok":true,"nats":true}`)
+			}
+			return
+		}
+		if healthyAt.IsZero() {
+			early = append(early, r.URL.Path)
+		}
+		if r.URL.Path == "/v1/sessions" && r.Header.Get("Authorization") != "Bearer listener-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/api/v1/issues/PRJA-1" {
+			seen[fmt.Sprintf("%s as_of=%t", r.Header.Get("User-Agent"), r.URL.Query().Has("as_of"))]++
+		}
+		_, _ = fmt.Fprint(w, "[]")
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	target := readTarget{Issue: "PRJA-1"}
+	for name, value := range map[string]any{
+		"workload.json": issueReadsWorkload{Variants: []workloadVariant{{Name: v1IssueVariant, Method: http.MethodGet, Path: "/api/v1/issues/{key}",
+			TargetKind: targetIssue, Credential: credentialAgent, UserAgent: issueReadsAgentProduct + "/" + v1IssueVariant,
+			RatePerSecond: 200, ExpectedStatus: http.StatusOK, HiddenQuery: true, Forms: []string{"", "as_of=" + cutPlaceholder},
+			CallerForms: v1IssueReadCallerForms, Weights: []targetWeight{{Target: target, Weight: 1, Callers: map[string]float64{callerOther: 1}}}}}},
+		"targets.json": issueReadsTargets{},
+		"forms.json": issueReadsForms{
+			Choices: []formChoice{{Variant: v1IssueVariant, Target: target, Query: ""}},
+			Targets: []formsTarget{{Variant: v1IssueVariant, Target: target, Forms: []formMeasurement{
+				{Candidate: ""}, {Candidate: "as_of=" + cutPlaceholder, Query: "as_of=2026-12-01T00:00:00Z"}}}},
+		},
+	} {
+		if err := writeJSONOut(filepath.Join(dir, name), value, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, value := range map[string]string{"token": "agent-token", "listener-token": "listener-token"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := filepath.Join(dir, "step")
+	if err := runIssueReads([]string{"-allow-foreign", "-url", server.URL, "-listener", server.URL, "-nats", "nats://127.0.0.1:1",
+		"-nats-mon", server.URL, "-pprof", server.URL, "-pg", "postgres://127.0.0.1:1/none", "-token-file", filepath.Join(dir, "token"),
+		"-listener-token-file", filepath.Join(dir, "listener-token"), "-workload", filepath.Join(dir, "workload.json"),
+		"-targets", filepath.Join(dir, "targets.json"), "-forms", filepath.Join(dir, "forms.json"), "-build", buildHead,
+		"-duration", "500ms", "-out", step, "-wait-healthy", "30s"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(early) > 0 {
+		t.Fatalf("the driver sent %d requests before the server's first healthy answer, the first to %s", len(early), early[0])
+	}
+	var driver driverFile
+	if err := readJSONFile(filepath.Join(step, "issue-reads-driver.json"), &driver); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := time.Parse(time.RFC3339Nano, driver.HealthyAt)
+	if err != nil {
+		t.Fatalf("the driver recorded healthy_at %q: %v", driver.HealthyAt, err)
+	}
+	start, err := time.Parse(time.RFC3339Nano, driver.WindowStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded.Before(healthyAt.Round(0)) || start.Before(recorded) {
+		t.Errorf("the server was healthy at %s, the driver recorded %s and its window starts at %s: want them in that order", healthyAt, recorded, start)
+	}
+	parts := driver.Variants[0].Parts
+	want := map[string]int64{
+		"loadgen-issue-reads/v1-issue-read.cut as_of=true":      parts[partCut].Sent,
+		"loadgen-issue-reads/v1-issue-read.present as_of=false": parts[partPresent].Sent,
+	}
+	if !maps.Equal(seen, want) || parts[partCut].Sent == 0 || parts[partPresent].Sent == 0 ||
+		parts[partCut].Sent+parts[partPresent].Sent != driver.Variants[0].Sent {
+		t.Errorf("the server saw %v, and the driver counts %+v of %d sent: want each part's reads under its agent, in its form", seen, parts, driver.Variants[0].Sent)
+	}
 }
 
 // TestTheUntilFileEndsTheWindowAndLetsEachRequestFinish holds the driver's early end, the fill

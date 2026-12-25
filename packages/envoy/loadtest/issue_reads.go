@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,9 +27,11 @@ import (
 
 // loadgen issue-reads sends every executable variant of the workload file at its configured
 // Poisson rate, or exactly variantMinRequests evenly spread requests when its expected count in
-// the run is lower. Each request uses its variant's user agent and weighted target draw. It writes
-// the configured rates, applied run floors and actual per-variant and per-cohort request counts
-// to issue-reads-driver.json, and the window to meta.json, which the report reads with dispatch.log.
+// the run is lower. Each request uses its variant's user agent and weighted target draw, and the v1
+// issue read's requests split between the present and a cut (partShares), each part under a user
+// agent of its own. It writes the configured rates, applied run floors and actual per-variant,
+// per-part and per-cohort request counts to issue-reads-driver.json, and the window to meta.json,
+// which the report reads with dispatch.log.
 // The window ends at -duration, or earlier when the file -until-file names appears: the fill
 // window's length is the backlink count's fill's, which no run knows before it ends.
 
@@ -76,10 +79,12 @@ type seededArtifact struct {
 	Kind      string `json:"kind"`
 }
 
-// issueReadsForms is forms.json, the dry pass's choice of each hidden-query target's form (P10):
-// the query its traffic is sent with, its cut filled.
+// issueReadsForms is forms.json: the dry pass's choice of each hidden-query target's form (P10),
+// the query its traffic is sent with, its cut filled, and each target's measured forms, whose cut a
+// split variant's reads at a cut take (prepareIssueReads).
 type issueReadsForms struct {
-	Choices []formChoice `json:"choices"`
+	Choices []formChoice  `json:"choices"`
+	Targets []formsTarget `json:"targets"`
 }
 
 type formChoice struct {
@@ -89,12 +94,57 @@ type formChoice struct {
 }
 
 // driverVariant is one variant ready to send: each target's request path and query, the
-// cumulative weights its draw reads, and the cohort issue each target reads, -1 for none.
+// cumulative weights its draw reads, the cohort issue each target reads, -1 for none, and the part
+// each request of a split variant is of, "" for any other's.
 type driverVariant struct {
 	workloadVariant
 	requests   []string
 	cumulative []float64
 	cohortOf   []int
+	parts      []string
+}
+
+func (v *driverVariant) add(path, query, part string, cumulative float64, cohort int) {
+	if query != "" {
+		path += "?" + query
+	}
+	v.requests = append(v.requests, path)
+	v.cumulative = append(v.cumulative, cumulative)
+	v.cohortOf = append(v.cohortOf, cohort)
+	v.parts = append(v.parts, part)
+}
+
+func (v *driverVariant) partOf(target int32) string {
+	if v.parts == nil {
+		return ""
+	}
+	return v.parts[target]
+}
+
+// agent is the user agent a request is sent under: its variant's, and for a split variant the
+// request's part after it, since the access line keeps no query to tell the parts apart by.
+func (v *driverVariant) agent(target int32) string {
+	if part := v.partOf(target); part != "" {
+		return v.UserAgent + "." + part
+	}
+	return v.UserAgent
+}
+
+// The parts of the v1 issue read: a read at the present, which reads the issue's backlink count in
+// the form its caller sends, and a read at a cut, at which the server reads no count.
+const (
+	partPresent = "present"
+	partCut     = "cut"
+)
+
+// partShares is the share of a caller's v1 issue reads each part takes: an issue page never sends
+// a cut, and every other caller's reads split evenly.
+func partShares(caller string) map[string]float64 {
+	switch caller {
+	case callerTodaysPage, callerNewPage:
+		return map[string]float64{partPresent: 1}
+	}
+	return map[string]float64{partCut: 0.5, partPresent: 0.5}
 }
 
 // The builds a run drives, whose callers send the forms of referenced_by_count each names
@@ -106,12 +156,14 @@ const (
 
 // prepareIssueReads resolves each variant's targets into requests: the path filled from the
 // target and targets.json, the query its variant's or, for a hidden-query variant, the form the
-// dry pass chose for that target, and, for a variant whose callers name their forms (the v1 issue
-// read), a request for each caller of the target at its share of the target's weight, with the
-// form that caller sends at build. It refuses, before any request, a variant of no known kind or
+// dry pass chose for that target. A variant whose callers name their forms (the v1 issue read) is
+// split instead (partShares): each target gets a request for each caller and part at its share of
+// the target's weight, in the form that caller sends at build, a read at a cut at the cut the dry
+// pass measured for the target. It refuses, before any request, a variant of no known kind or
 // credential, a target it cannot fill, a hidden-query target forms.json chose no form for, a form
-// whose cut is unfilled, a target of such a variant that names no caller or a caller whose form
-// the variant does not name, and a variant with a rate and no weight.
+// whose cut is unfilled, a target of a split variant that names no caller, a caller whose form the
+// variant does not name or no measured cut where a caller reads at one, and a variant with a rate
+// and no weight.
 func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms issueReadsForms, build string) ([]driverVariant, error) {
 	if build != buildHead && build != buildBase {
 		return nil, fmt.Errorf("the build is %q, and a run drives the head or the base", build)
@@ -119,6 +171,14 @@ func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms is
 	chosen := map[string]string{}
 	for _, c := range forms.Choices {
 		chosen[c.Variant+" "+targetText(c.Target)] = c.Query
+	}
+	cuts := map[string]string{}
+	for _, t := range forms.Targets {
+		for _, f := range t.Forms {
+			if strings.Contains(f.Candidate, cutPlaceholder) && f.Refused == "" {
+				cuts[t.Variant+" "+targetText(t.Target)] = f.Query
+			}
+		}
 	}
 	cohort := map[string]int{}
 	for i, key := range w.Cohort {
@@ -178,22 +238,28 @@ func prepareIssueReads(w issueReadsWorkload, targets issueReadsTargets, forms is
 				shares += share
 			}
 			for _, caller := range slices.Sorted(maps.Keys(callers)) {
-				sent := query
-				if len(v.CallerForms) > 0 {
-					form, named := v.CallerForms[caller]
-					if !named {
-						return nil, fmt.Errorf("variant %s: target %s: its caller %s sends no form the variant names", v.Name, targetText(tw.Target), caller)
+				weight := tw.Weight * callers[caller] / shares
+				if len(v.CallerForms) == 0 {
+					total += weight
+					dv.add(path, query, "", total, cohortAt(owner))
+					continue
+				}
+				form, named := v.CallerForms[caller]
+				if !named {
+					return nil, fmt.Errorf("variant %s: target %s: its caller %s sends no form the variant names", v.Name, targetText(tw.Target), caller)
+				}
+				parts := partShares(caller)
+				for _, part := range slices.Sorted(maps.Keys(parts)) {
+					at := ""
+					if part == partCut {
+						var ok bool
+						if at, ok = cuts[v.Name+" "+targetText(tw.Target)]; !ok {
+							return nil, fmt.Errorf("variant %s: target %s: forms.json measured no read of it at a cut", v.Name, targetText(tw.Target))
+						}
 					}
-					sent = joinQuery(query, form.at(build))
+					total += weight * parts[part]
+					dv.add(path, joinQuery(at, form.at(build)), part, total, cohortAt(owner))
 				}
-				request := path
-				if sent != "" {
-					request += "?" + sent
-				}
-				total += tw.Weight * callers[caller] / shares
-				dv.requests = append(dv.requests, request)
-				dv.cumulative = append(dv.cumulative, total)
-				dv.cohortOf = append(dv.cohortOf, cohortAt(owner))
 			}
 		}
 		if v.RatePerSecond > 0 && total <= 0 {
@@ -392,9 +458,11 @@ type requestCounts struct {
 
 // driverFile is issue-reads-driver.json.
 type driverFile struct {
-	WindowStart string          `json:"window_start"`
-	WindowEnd   string          `json:"window_end"`
-	DrainedAt   string          `json:"drained_at"`
+	WindowStart string `json:"window_start"`
+	WindowEnd   string `json:"window_end"`
+	DrainedAt   string `json:"drained_at"`
+	// HealthyAt is the server's first healthy answer, where the run waited for it (-wait-healthy).
+	HealthyAt   string          `json:"healthy_at,omitempty"`
 	RNGSeed     uint64          `json:"rng_seed"`
 	MaxInFlight int             `json:"max_in_flight"`
 	Variants    []driverRecord  `json:"variants"`
@@ -412,11 +480,35 @@ type driverRecord struct {
 	// Older drivers recorded no floor.
 	RunFloorRequests int `json:"run_floor_requests,omitempty"`
 	requestCounts
+	// Parts is a split variant's counts by part (partShares), nil for any other variant.
+	Parts map[string]requestCounts `json:"parts,omitempty"`
 }
 
 type cohortRecord struct {
 	Issue     string                   `json:"issue"`
 	ByVariant map[string]requestCounts `json:"by_variant"`
+	// PlannedParts is how many reads of each part the plan held for the issue up to the window's end,
+	// which -until-file can bring before -duration, a part with none among them, nil where no variant
+	// splits.
+	PlannedParts map[string]int `json:"planned_parts,omitempty"`
+}
+
+func plannedParts(variants []driverVariant, plans [][]plannedArrival, cohort int, window time.Duration) map[string]int {
+	var planned map[string]int
+	for i, v := range variants {
+		if len(v.CallerForms) == 0 {
+			continue
+		}
+		if planned == nil {
+			planned = map[string]int{partCut: 0, partPresent: 0}
+		}
+		for _, a := range plans[i] {
+			if a.at < window && v.cohortOf[a.target] == cohort {
+				planned[v.parts[a.target]]++
+			}
+		}
+	}
+	return planned
 }
 
 // variantStatus counts the statuses a variant's answers carried.
@@ -433,7 +525,9 @@ type issueReadsSender struct {
 	variants    []driverVariant
 	counts      []sendCounts
 	// cohort is each cohort issue's counts of each variant, by variant then cohort index.
-	cohort   [][]sendCounts
+	cohort [][]sendCounts
+	// parts is each split variant's counts by part, an empty map for any other variant.
+	parts    []map[string]*sendCounts
 	statusMu sync.Mutex
 	statuses []map[int]int
 	work     sync.WaitGroup
@@ -448,23 +542,22 @@ func (s *issueReadsSender) send(arrivals, requests context.Context, start time.T
 		if !sleepUntil(arrivals, start.Add(a.at)) {
 			return
 		}
-		cohort := v.cohortOf[a.target]
-		s.count(i, cohort, func(c *sendCounts) { c.offered.Add(1) })
+		s.count(i, a.target, func(c *sendCounts) { c.offered.Add(1) })
 		select {
 		case s.inFlight <- struct{}{}:
 		default:
-			s.count(i, cohort, func(c *sendCounts) { c.dropped.Add(1) })
+			s.count(i, a.target, func(c *sendCounts) { c.dropped.Add(1) })
 			continue
 		}
-		s.count(i, cohort, func(c *sendCounts) { c.sent.Add(1) })
+		s.count(i, a.target, func(c *sendCounts) { c.sent.Add(1) })
 		s.work.Go(func() {
 			defer func() { <-s.inFlight }()
-			status, err := s.request(requests, v, v.requests[a.target])
+			status, err := s.request(requests, v, a.target)
 			if err != nil {
-				s.count(i, cohort, func(c *sendCounts) { c.transport.Add(1) })
+				s.count(i, a.target, func(c *sendCounts) { c.transport.Add(1) })
 				return
 			}
-			s.count(i, cohort, func(c *sendCounts) { c.answered.Add(1) })
+			s.count(i, a.target, func(c *sendCounts) { c.answered.Add(1) })
 			s.statusMu.Lock()
 			s.statuses[i][status]++
 			s.statusMu.Unlock()
@@ -494,22 +587,26 @@ func endWhenFileAppears(ctx context.Context, path string, end context.CancelFunc
 	}
 }
 
-func (s *issueReadsSender) count(variant, cohort int, add func(*sendCounts)) {
+func (s *issueReadsSender) count(variant int, target int32, add func(*sendCounts)) {
+	v := &s.variants[variant]
 	add(&s.counts[variant])
-	if cohort >= 0 {
-		add(&s.cohort[variant][cohort])
+	if c := v.cohortOf[target]; c >= 0 {
+		add(&s.cohort[variant][c])
+	}
+	if part := v.partOf(target); part != "" {
+		add(s.parts[variant][part])
 	}
 }
 
-// request sends one read under its variant's credential and user agent and reads its whole
+// request sends one of a variant's reads under its credential and user agent and reads its whole
 // answer, so the server's time covers the body it wrote.
-func (s *issueReadsSender) request(ctx context.Context, v *driverVariant, path string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, v.Method, s.base+path, nil)
+func (s *issueReadsSender) request(ctx context.Context, v *driverVariant, target int32) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, v.Method, s.base+v.requests[target], nil)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", v.UserAgent)
+	req.Header.Set("User-Agent", v.agent(target))
 	if v.Credential == credentialPerson {
 		req.Header.Set("X-Dispatch-User", issueReadsPerson)
 	} else {
@@ -526,6 +623,40 @@ func (s *issueReadsSender) request(ctx context.Context, v *driverVariant, path s
 	return resp.StatusCode, nil
 }
 
+// healthyPoll is how long firstHealthyAnswer waits between two reads of /healthz.
+const healthyPoll = 20 * time.Millisecond
+
+// firstHealthyAnswer is when the server at base first answered /healthz with ok and nats true, which
+// is what stack.sh's reset waits for (dispatch_healthy). A server that does not listen yet is one
+// more read.
+func firstHealthyAnswer(ctx context.Context, base string, within time.Duration) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	client := &http.Client{Timeout: 5 * time.Second}
+	healthy := func() bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/healthz", nil)
+		if err != nil {
+			return false
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var health struct {
+			OK   bool `json:"ok"`
+			NATS bool `json:"nats"`
+		}
+		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&health) == nil && health.OK && health.NATS
+	}
+	for !healthy() {
+		if !sleepUntil(ctx, time.Now().Add(healthyPoll)) {
+			return time.Time{}, fmt.Errorf("%s/healthz gave no healthy answer within %s", redactURL(base), within)
+		}
+	}
+	return time.Now(), nil
+}
+
 // runIssueReads is loadgen issue-reads.
 func runIssueReads(args []string) error {
 	fs := flag.NewFlagSet("issue-reads", flag.ExitOnError)
@@ -538,8 +669,9 @@ func runIssueReads(args []string) error {
 	out := fs.String("out", "", "the step directory: issue-reads-driver.json and meta.json")
 	rngSeed := fs.Uint64("rng-seed", 1, "the seed of every variant's schedule and draws")
 	maxInFlight := fs.Int("max-in-flight", 512, "requests in flight at most; an arrival past it is dropped and counted")
-	build := fs.String("build", "", "the build the stack runs, head or base: each caller of the v1 issue read sends the form of referenced_by_count it sends at that build (required)")
+	build := fs.String("build", "", "the build the stack runs, head or base: each caller of the v1 issue read sends the query it sends at that build (required)")
 	untilFile := fs.String("until-file", "", "a file whose appearance ends the window early: from the moment the driver sees it (it looks every 100 ms) it sends no arrival, lets each request in flight finish and records that moment as the window's end (the fill window, which ends when the fill does)")
+	waitHealthy := fs.Duration("wait-healthy", 0, "start with the server: once the run is planned, wait up to this long for the stack's /healthz to answer ok with NATS, and start the window at that answer, which issue-reads-driver.json records as healthy_at (0: the server already runs)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -577,10 +709,16 @@ func runIssueReads(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkStack(ctx, e); err != nil {
+	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(*out, 0o755); err != nil {
+	var healthyAt time.Time
+	if *waitHealthy > 0 {
+		if healthyAt, err = firstHealthyAnswer(ctx, e.dispatch, *waitHealthy); err != nil {
+			return err
+		}
+	}
+	if err := checkStack(ctx, e); err != nil {
 		return err
 	}
 	s := &issueReadsSender{
@@ -593,10 +731,16 @@ func runIssueReads(args []string) error {
 			IdleConnTimeout:     90 * time.Second,
 		}},
 		counts: make([]sendCounts, len(variants)), cohort: make([][]sendCounts, len(variants)),
-		statuses: make([]map[int]int, len(variants)),
+		parts: make([]map[string]*sendCounts, len(variants)), statuses: make([]map[int]int, len(variants)),
 	}
 	for i := range variants {
 		s.cohort[i] = make([]sendCounts, len(w.Cohort))
+		s.parts[i] = map[string]*sendCounts{}
+		for _, part := range variants[i].parts {
+			if part != "" && s.parts[i][part] == nil {
+				s.parts[i][part] = &sendCounts{}
+			}
+		}
 		s.statuses[i] = map[int]int{}
 	}
 	planned := 0
@@ -610,9 +754,9 @@ func runIssueReads(args []string) error {
 	if *untilFile != "" {
 		watcher.Go(func() { seen = endWhenFileAppears(arrivals, *untilFile, endArrivals) })
 	}
-	start := time.Now().Add(time.Second).Truncate(time.Second)
+	start := time.Now()
 	end := start.Add(*duration)
-	fmt.Printf("issue-reads: %d variants, %d requests planned over %s from %s\n", len(variants), planned, *duration, start.UTC().Format(time.RFC3339))
+	fmt.Printf("issue-reads: %d variants, %d requests planned over %s from %s\n", len(variants), planned, *duration, start.UTC().Format(time.RFC3339Nano))
 	var senders sync.WaitGroup
 	for i := range variants {
 		senders.Go(func() { s.send(arrivals, ctx, start, i, plans[i]) })
@@ -634,10 +778,20 @@ func runIssueReads(args []string) error {
 		DrainedAt: drained.UTC().Format(time.RFC3339Nano), RNGSeed: *rngSeed, MaxInFlight: *maxInFlight,
 		Cohort: []cohortRecord{},
 	}
+	if !healthyAt.IsZero() {
+		rec.HealthyAt = healthyAt.UTC().Format(time.RFC3339Nano)
+	}
 	for i, v := range variants {
-		rec.Variants = append(rec.Variants, driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
+		dr := driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
 			RatePerSecond: v.RatePerSecond, ExpectedStatus: v.ExpectedStatus, RunFloorRequests: v.runFloorRequests(*duration),
-			requestCounts: s.counts[i].record()})
+			requestCounts: s.counts[i].record()}
+		for part, counts := range s.parts[i] {
+			if dr.Parts == nil {
+				dr.Parts = map[string]requestCounts{}
+			}
+			dr.Parts[part] = counts.record()
+		}
+		rec.Variants = append(rec.Variants, dr)
 		st := variantStatus{Name: v.Name, Statuses: map[string]int{}}
 		for status, n := range s.statuses[i] {
 			st.Statuses[strconv.Itoa(status)] = n
@@ -645,7 +799,7 @@ func runIssueReads(args []string) error {
 		rec.Statuses = append(rec.Statuses, st)
 	}
 	for c, key := range w.Cohort {
-		cr := cohortRecord{Issue: key, ByVariant: map[string]requestCounts{}}
+		cr := cohortRecord{Issue: key, ByVariant: map[string]requestCounts{}, PlannedParts: plannedParts(variants, plans, c, end.Sub(start))}
 		for i, v := range variants {
 			if counts := s.cohort[i][c].record(); counts.Offered > 0 {
 				cr.ByVariant[v.Name] = counts

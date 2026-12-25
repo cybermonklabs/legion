@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -231,13 +232,23 @@ type reportStep struct {
 	counts    map[string]requestCounts
 	runFloors map[string]int
 	rates     map[string]float64
+	// parts is the driver's counts of a part of the v1 issue read, in place of its lines' own.
+	parts map[string]requestCounts
+	// planned is the driver's planned reads of each part, by cohort issue.
+	planned map[string]map[string]int
+	// offered is the driver's counts of a cohort issue's requests, by variant.
+	offered map[string]map[string]requestCounts
+	// unrecorded is whether the driver's record leaves the cohort out.
+	unrecorded bool
+	healthyAt  string
 }
 
 // gen is n lines of variant from the template of its form, each at path with elapsed_ms ms, its
-// bytes and the status.
+// bytes and the status; of a split variant's part, and with the count_source, where it names them.
 type gen struct {
 	variant, shape, path      string
 	n, elapsed, bytes, status int
+	part, source              string
 }
 
 var reportWindowStart = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
@@ -268,6 +279,12 @@ func (s *reportStep) add(t *testing.T, templates map[string]accessLine, head boo
 			l = withField(l, "elapsed_ms", strconv.Itoa(g.elapsed))
 			l = withField(l, "bytes", strconv.Itoa(g.bytes))
 			l = withField(l, "status", strconv.Itoa(cmp.Or(g.status, 200)))
+			if g.part != "" {
+				l = withField(l, "user_agent", l.get("user_agent")+"."+g.part)
+			}
+			if g.source != "" {
+				l = withField(l, "count_source", g.source)
+			}
 			if head {
 				if g.shape != "" {
 					l = withField(l, "read_shape", g.shape)
@@ -300,14 +317,22 @@ func (s *reportStep) write(t *testing.T) string {
 	if err := readJSONFile("issue-reads-workload.json", &committed); err != nil {
 		t.Fatal(err)
 	}
-	lines := map[string]int64{}
+	lines, parts := map[string]int64{}, map[string]map[string]requestCounts{}
 	var log strings.Builder
 	log.WriteString(`time=2026-12-03T11:59:59.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:0` + "\n")
 	for _, l := range s.backlink {
 		log.WriteString(l + "\n")
 	}
 	for _, l := range s.lines {
-		lines[variantOfAgent(l.get("user_agent"))]++
+		variant, part := variantOfAgent(l.get("user_agent")), partOfAgent(l.get("user_agent"))
+		lines[variant]++
+		if part != "" {
+			if parts[variant] == nil {
+				parts[variant] = map[string]requestCounts{}
+			}
+			n := parts[variant][part].Sent + 1
+			parts[variant][part] = requestCounts{Offered: n, Sent: n, Answered: n}
+		}
 		log.WriteString(l.String() + "\n")
 	}
 	w := issueReadsWorkload{Baseline: committed.Baseline, Factor: committed.Factor, Cohort: s.cohort}
@@ -315,7 +340,7 @@ func (s *reportStep) write(t *testing.T) string {
 		w.Cohort = []string{}
 	}
 	driver := driverFile{WindowStart: reportWindowStart.Format(time.RFC3339Nano), WindowEnd: reportWindowStart.Add(30 * time.Minute).Format(time.RFC3339Nano),
-		DrainedAt: reportWindowStart.Add(30*time.Minute + time.Second).Format(time.RFC3339Nano)}
+		DrainedAt: reportWindowStart.Add(30*time.Minute + time.Second).Format(time.RFC3339Nano), HealthyAt: s.healthyAt}
 	for _, v := range committed.Variants {
 		n, sent := lines[v.Name]
 		counts, given := s.counts[v.Name]
@@ -330,8 +355,19 @@ func (s *reportStep) write(t *testing.T) string {
 		if !configured {
 			rate = float64(max(counts.Offered, 1)) / 1800
 		}
-		driver.Variants = append(driver.Variants, driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
-			RatePerSecond: rate, ExpectedStatus: v.ExpectedStatus, RunFloorRequests: s.runFloors[v.Name], requestCounts: counts})
+		record := driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
+			RatePerSecond: rate, ExpectedStatus: v.ExpectedStatus, RunFloorRequests: s.runFloors[v.Name], requestCounts: counts, Parts: parts[v.Name]}
+		if v.Name == v1IssueVariant {
+			for part, counts := range s.parts {
+				record.Parts[part] = counts
+			}
+		}
+		driver.Variants = append(driver.Variants, record)
+	}
+	for _, key := range s.cohort {
+		if !s.unrecorded {
+			driver.Cohort = append(driver.Cohort, cohortRecord{Issue: key, ByVariant: s.offered[key], PlannedParts: s.planned[key]})
+		}
 	}
 	meta := map[string]string{"window_start": driver.WindowStart, "window_end": driver.WindowEnd}
 	forms := issueReadsForms{Choices: []formChoice{}}
@@ -385,9 +421,9 @@ func checksOn(rep issueReadsReportFile, subject string) (checks, failing []strin
 // p95 300 ms passes and 301 fails; p99 1,000 passes and 1,001 fails; 1 5xx in 1,000 requests of a
 // route passes and 2 fail; a 404, or any status below 500 other than the variant's expected one,
 // fails; an achieved rate more than 5% under the offered rate fails and 5% under passes; a sent
-// request with no access line fails; one of the 20 largest issues' p99 of 1,001 fails among a
-// variant whose own p99 passes, a cohort issue after the 20th fails no limit at that p99, and no
-// cohort issue needs a minimum of reads; the boot read's p99 of 51 fails and 50 passes; a slow
+// request with no access line fails; a cohort issue's p99 of 1,001 fails among a variant whose own
+// p99 passes, the 21st issue's as the first's and one part's where its v1 reads as a whole hold it,
+// and no cohort issue needs a minimum of reads; the boot read's p99 of 51 fails and 50 passes; a slow
 // variant under a route whose own row passes is printed as figures and fails no limit; interleaved
 // boot and children lines of one route, of different times, are judged apart in the base's
 // format, by user agent, and in the head's, by user agent with the read_shape cross-check, and
@@ -403,7 +439,11 @@ func checksOn(rep issueReadsReportFile, subject string) (checks, failing []strin
 // are judged by the same limits; it fails where the fill did not end in it or ended before it, and
 // where the definition that ended is not the one the process holds; it fails no variant its rate
 // expected less than one request of; a window after the fill passes where the fill ended before
-// its start and fails where it ended after. A failing row's report names the check it fails.
+// its start and fails where it ended after. The v1 issue read's reads at the present and at a cut are
+// each held to the route's limits where the route as a whole meets them, and to one read at least; the
+// fill window gives its first request's time after the first healthy answer and, for each largest
+// issue, its reads before its count was stored under the definition the process holds. A failing row's
+// report names the check it fails.
 func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	base, head := reportTemplates(t)
 	const (
@@ -428,6 +468,9 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	ended := func(at, d string) string {
 		return `time=` + at + ` level=INFO msg="dispatch: backlink count fill ended" process=p-1 definition=` + d
 	}
+	stored := func(at, d, issue string) string {
+		return `time=` + at + ` level=INFO msg="dispatch: backlink count stored" process=p-1 definition=` + d + ` issue=` + issue + ` generation=1 oldest_mark_at=none claimed_at=` + at + ` committed_at=` + at
+	}
 	type row struct {
 		name string
 		head bool
@@ -441,9 +484,19 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		counts    map[string]requestCounts
 		runFloors map[string]int
 		rates     map[string]float64
+		// parts, planned and healthyAt are the driver's counts of a part beside its lines' own, its
+		// planned reads of each part by cohort issue, and the first healthy answer it waited for, where
+		// the row sets them.
+		parts     map[string]requestCounts
+		planned   map[string]map[string]int
+		healthyAt string
 		// fails is the check and the subject the report fails, "" for a row that passes.
 		fails, subject string
 		check          func(t *testing.T, rep issueReadsReportFile)
+		// offered is the driver's counts of a cohort issue's requests, by variant; unrecorded is
+		// whether the driver's record leaves the cohort out.
+		offered    map[string]map[string]requestCounts
+		unrecorded bool
 		// md are texts ISSUE-READS.md holds, and printed texts the report prints, where the row
 		// names any.
 		md, printed []string
@@ -535,20 +588,13 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 					t.Errorf("the cohort issue's verdicts are %v, want its two p99 verdicts alone", checks)
 				}
 			}},
-		{name: "a cohort issue after the 20th at p99 1,001 ms is printed as figures and fails no limit",
+		{name: "the 21st cohort issue's p99 of 1,001 ms fails as the first's does",
 			cohort: []string{"PRJB-1", "PRJB-2", "PRJB-3", "PRJB-4", "PRJB-5", "PRJB-6", "PRJB-7", "PRJB-8", "PRJB-9", "PRJB-10",
 				"PRJB-11", "PRJB-12", "PRJB-13", "PRJB-14", "PRJB-15", "PRJB-16", "PRJB-17", "PRJB-18", "PRJB-19", "PRJB-20", "PRJA-1"},
 			gens: []gen{
 				{variant: "v1-issue-read", path: issue2, n: 1000, elapsed: 10},
 				{variant: "v1-issue-read", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", path: issue1, n: 2, elapsed: 1001}},
-			check: func(t *testing.T, rep issueReadsReportFile) {
-				if r, _ := reportRowNamed(rep, "cohort-v1", "PRJA-1"); r.P99 != 1001 || !r.Figure {
-					t.Errorf("the 21st cohort issue's row: p99 %d, figures only %t: want 1001, printed as figures", r.P99, r.Figure)
-				}
-				if checks, _ := checksOn(rep, "cohort PRJA-1"); len(checks) > 0 {
-					t.Errorf("the 21st cohort issue holds the verdicts %v, want none", checks)
-				}
-			}},
+			fails: "cohort-p99", subject: "cohort PRJA-1"},
 		{name: "a slow variant under a route whose own row passes is printed as figures and fails no limit",
 			gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 980, elapsed: 5}, {variant: "v2-children-read", path: v2issue, n: 20, elapsed: 400}},
 			check: func(t *testing.T, rep issueReadsReportFile) {
@@ -740,8 +786,8 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 			md:       []string{"This is the fill window: the backlink count's fill of definition " + definition + ", 2 passes at once, ended at 2026-12-03T12:00:00.05Z."},
 			printed:  []string{"issue-reads-report: This is the fill window: the backlink count's fill of definition " + definition + ", 2 passes at once, ended at 2026-12-03T12:00:00.05Z."},
 			check: func(t *testing.T, rep issueReadsReportFile) {
-				want := reportFill{Window: "fill", Definition: definition, Passes: 2, EndedAt: "2026-12-03T12:00:00.05Z"}
-				if rep.Fill == nil || *rep.Fill != want {
+				want := &reportFill{Window: "fill", Definition: definition, Passes: 2, EndedAt: "2026-12-03T12:00:00.05Z", FirstRequestAt: "2026-12-03T11:59:59.996Z"}
+				if !reflect.DeepEqual(rep.Fill, want) {
 					t.Errorf("the report's fill is %+v, want %+v", rep.Fill, want)
 				}
 				if checks, failing := checksOn(rep, fillSubject); !slices.Equal(checks, []string{"fill"}) || len(failing) > 0 {
@@ -792,6 +838,110 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 					t.Errorf("the report's fill is %+v, want a window after the fill", rep.Fill)
 				}
 			}},
+		{name: "the v1 issue read's cut part fails its p95 where the route holds it", head: true,
+			gens: []gen{{variant: "v1-issue-read", part: partPresent, source: "stored", path: issue1, n: 1000, elapsed: 10},
+				{variant: "v1-issue-read", part: partCut, path: issue1, n: 90, elapsed: 10}, {variant: "v1-issue-read", part: partCut, path: issue1, n: 10, elapsed: 301}},
+			fails: "p95", subject: "part v1-issue-read cut"},
+		{name: "the v1 issue read's present part fails its p99 where the route holds it, and each count_source has a row that is a figure", head: true,
+			gens: []gen{{variant: "v1-issue-read", part: partCut, path: issue1, n: 1000, elapsed: 10},
+				{variant: "v1-issue-read", part: partPresent, source: "stored", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", part: partPresent, source: "live", path: issue1, n: 2, elapsed: 1001}},
+			fails: "p99", subject: "part v1-issue-read present",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				for name, count := range map[string]int{"v1-issue-read count_source=stored": 98, "v1-issue-read count_source=live": 2} {
+					if got, ok := reportRowNamed(rep, "count-source", name); !ok || got.Count != count || !got.Figure {
+						t.Errorf("the row of %s is %+v (found %t), want a figure of %d lines", name, got, ok, count)
+					}
+				}
+			}},
+		{name: "a part of the v1 issue read with no read fails", head: true,
+			gens:  []gen{{variant: "v1-issue-read", part: partCut, path: issue1, n: 100, elapsed: 10}},
+			parts: map[string]requestCounts{partPresent: {}},
+			fails: "part", subject: "part v1-issue-read present"},
+		{name: "a cohort issue's reads at the present fail their p99 where all its v1 reads and the whole part hold it", head: true, cohort: []string{"PRJA-1"},
+			gens: []gen{{variant: "v1-issue-read", part: partCut, path: issue1, n: 1000, elapsed: 10}, {variant: "v1-issue-read", part: partPresent, path: issue2, n: 1000, elapsed: 10},
+				{variant: "v1-issue-read", part: partPresent, path: issue1, n: 49, elapsed: 10}, {variant: "v1-issue-read", part: partPresent, path: issue1, n: 1, elapsed: 1001}},
+			fails: "cohort-p99", subject: "cohort PRJA-1",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if checks, failing := checksOn(rep, "cohort PRJA-1"); len(checks) != 4 || len(failing) != 1 {
+					t.Errorf("the cohort issue's verdicts are %v, %v failing: want its two parts, its v1 reads and all its reads, the part at the present alone failing", checks, failing)
+				}
+			}},
+		{name: "a cohort issue's part whose plan holds no read is reported as none planned and fails nothing", head: true, cohort: []string{"PRJA-1"},
+			gens:    []gen{{variant: "v1-issue-read", part: partCut, path: issue2, n: 100, elapsed: 10}, {variant: "v1-issue-read", part: partPresent, path: issue1, n: 100, elapsed: 10}},
+			planned: map[string]map[string]int{"PRJA-1": {partCut: 0, partPresent: 100}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if !slices.ContainsFunc(rep.Verdicts, func(v reportVerdict) bool {
+					return v.Pass && v.Check == "reads" && v.Subject == "cohort PRJA-1" && v.Detail == "v1 issue reads of the part cut: none planned"
+				}) {
+					t.Errorf("the report does not say that PRJA-1's part at a cut had none planned: %v", rep.Verdicts)
+				}
+			}},
+		{name: "a judged row's reads are counted by route, form, part and count_source", head: true, cohort: []string{"PRJA-1"},
+			gens: []gen{{variant: "v1-issue-read", shape: "artifacts=documents;versions=latest", part: partPresent, source: "stored", path: issue1, n: 60, elapsed: 10},
+				{variant: "v1-issue-read", part: partPresent, source: "none", path: issue1, n: 25, elapsed: 10}, {variant: "v1-issue-read", part: partCut, path: issue1, n: 15, elapsed: 10}},
+			printed: []string{"issue-reads-report: reads route GET /api/v1/issues/{key}: 100; route GET /api/v1/issues/{key} ×100; form artifacts=documents;versions=latest ×60, (none) ×40; part present ×85, cut ×15; count_source stored ×60, none ×25, (none) ×15\n",
+				"issue-reads-report: reads cohort-part PRJA-1 cut: 15; route GET /api/v1/issues/{key} ×15; form (none) ×15; part cut ×15; count_source (none) ×15\n"},
+			md: []string{"| part v1-issue-read present | 85 | GET /api/v1/issues/{key} ×85 | artifacts=documents;versions=latest ×60, (none) ×25 | present ×85 | stored ×60, none ×25 |"},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				for _, r := range rep.Rows {
+					if r.Figure != (r.Reads == nil) {
+						t.Errorf("row %s %s: figure %t, its reads %v: want the reads of each judged row and of no other", r.Kind, r.Name, r.Figure, r.Reads)
+					}
+				}
+			}},
+		{name: "a cohort issue whose planned reads left no line is no reading and fails", head: true, cohort: []string{"PRJA-1"},
+			gens:    []gen{{variant: "v1-issue-read", part: partCut, path: issue2, n: 100, elapsed: 10}, {variant: "v1-issue-read", part: partPresent, path: issue2, n: 100, elapsed: 10}},
+			planned: map[string]map[string]int{"PRJA-1": {partCut: 3, partPresent: 4}},
+			offered: map[string]map[string]requestCounts{"PRJA-1": {"v1-issue-read": {Offered: 7, Sent: 7, Answered: 7}}},
+			fails:   "reads", subject: "cohort PRJA-1",
+			printed: []string{"FAIL reads cohort PRJA-1: v1 issue reads of the part cut: no reading, with 3 planned in the window and no access line\n"},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if checks, failing := checksOn(rep, "cohort PRJA-1"); !slices.Equal(checks, []string{"reads", "reads", "reads", "reads"}) || len(failing) != 4 {
+					t.Errorf("the verdicts of an issue with no read are %v, %v failing: want its two parts, its v1 reads and all its reads, each no reading", checks, failing)
+				}
+			}},
+		{name: "a cohort issue the driver recorded no plan for is no reading and fails", head: true, cohort: []string{"PRJA-1"}, unrecorded: true,
+			gens:  []gen{{variant: "v1-issue-read", part: partCut, path: issue1, n: 100, elapsed: 10}, {variant: "v1-issue-read", part: partPresent, path: issue1, n: 100, elapsed: 10}},
+			fails: "reads", subject: "cohort PRJA-1"},
+		{name: "a route whose requests left no line is no reading and gets no empty 5xx pass",
+			gens:   []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			counts: map[string]requestCounts{"v1-issue-summary": {Offered: 10, Sent: 10, Answered: 10}},
+			fails:  "reads", subject: "route GET /api/v1/issues/{key}/summary",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if checks, _ := checksOn(rep, "route GET /api/v1/issues/{key}/summary"); !slices.Equal(checks, []string{"reads"}) {
+					t.Errorf("the verdicts of a route with no line are %v, want reads alone", checks)
+				}
+			}},
+		{name: "a boot read whose requests left no line is no reading",
+			gens:   []gen{{variant: "v1-issue-summary", path: summary, n: 100, elapsed: 5}},
+			counts: map[string]requestCounts{"v2-boot-read": {Offered: 10, Sent: 10, Answered: 10}},
+			fails:  "reads", subject: "variant v2-boot-read"},
+		{name: "a Documents family whose requests left no line is no reading",
+			gens:   []gen{{variant: "v1-issue-summary", path: summary, n: 100, elapsed: 5}},
+			counts: map[string]requestCounts{"v1-artifact-version": {Offered: 10, Sent: 10, Answered: 10}},
+			fails:  "reads", subject: "family Documents"},
+		{name: "a route no request of which came due in the fill window is none planned and fails nothing", fill: true,
+			backlink: []string{registered(definition), ended("2026-12-03T12:00:00.050Z", definition)},
+			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
+			counts:   map[string]requestCounts{"v1-issue-summary": {}}, rates: map[string]float64{"v1-issue-summary": 0.0001},
+			printed: []string{"PASS reads route GET /api/v1/issues/{key}/summary: its reads: none planned\n"}},
+		{name: "the fill window gives its start after the first healthy answer and each cohort issue's reads before its count was stored", head: true, fill: true,
+			cohort: []string{"PRJA-1", "PRJA-2"}, healthyAt: "2026-12-03T11:59:59.9Z",
+			backlink: []string{registered(definition), stored("2026-12-03T12:00:00.001Z", other, "PRJA-1"), stored("2026-12-03T12:00:00.005Z", definition, "PRJA-1"),
+				stored("2026-12-03T12:00:00.009Z", definition, "PRJA-1"), ended("2026-12-03T12:00:00.010Z", definition)},
+			// The lines of the three interleave a millisecond apart: PRJA-1's reads at the present begin
+			// at 1, 4, 7, 10 and 13 ms.
+			gens: []gen{{variant: "v1-issue-read", part: partPresent, source: "live", path: issue1, n: 5},
+				{variant: "v1-issue-read", part: partPresent, source: "live", path: issue2, n: 5}, {variant: "v1-issue-read", part: partCut, path: issue1, n: 5}},
+			md: []string{"Its first request began at 2026-12-03T12:00:00.001Z, 0.101 s after the server's first healthy answer, at 2026-12-03T11:59:59.9Z."},
+			printed: []string{"issue-reads-report: Its first request began at 2026-12-03T12:00:00.001Z, 0.101 s after the server's first healthy answer, at 2026-12-03T11:59:59.9Z.",
+				"issue-reads-report: PRJA-1: its count was stored at 2026-12-03T12:00:00.005Z; 2 v1 issue reads at the present began before that, and 5 answered a live count"},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				want := []fillIssue{{Issue: "PRJA-1", StoredAt: "2026-12-03T12:00:00.005Z", ReadsBefore: 2, LiveReads: 5}, {Issue: "PRJA-2", ReadsBefore: 5, LiveReads: 5}}
+				if rep.Fill == nil || !slices.Equal(rep.Fill.Cohort, want) {
+					t.Errorf("the report's fill is %+v, want its cohort issues %+v", rep.Fill, want)
+				}
+			}},
 		{name: "a window that starts before the fill ended fails",
 			backlink: []string{registered(definition), ended("2026-12-03T12:00:00.050Z", definition)},
 			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
@@ -799,7 +949,8 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			step := reportStep{backlink: r.backlink, cohort: r.cohort, counts: r.counts, runFloors: r.runFloors, rates: r.rates}
+			step := reportStep{backlink: r.backlink, cohort: r.cohort, counts: r.counts, runFloors: r.runFloors, rates: r.rates, parts: r.parts, planned: r.planned,
+				offered: r.offered, unrecorded: r.unrecorded, healthyAt: r.healthyAt}
 			templates := base
 			if r.head {
 				templates = head

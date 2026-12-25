@@ -18,8 +18,8 @@ import (
 // (packages/envoy/loadtest/issue-reads-workload.json, dispatch://INFRA-7290 plan task 6): the
 // route it reads, the query it is sent with, and, for a route whose logged lines kept no query
 // (hidden_query), the forms of P10 the run measures on each target and the filters that only
-// narrow the read; for the v1 issue read, the form of referenced_by_count each caller of its lines
-// sends at the head and at the base, and each target's callers' shares of its reads. The loadtest
+// narrow the read; for the v1 issue read, the query each caller of its lines sends at the head and
+// at the base, and each target's callers' shares of its reads. The loadtest
 // package writes and sends the file; these tests hold it to the route table, which only this
 // package can read.
 type issueReadsVariant struct {
@@ -37,7 +37,7 @@ type issueReadsVariant struct {
 	} `json:"weights"`
 }
 
-// issueReadsCallers is the form of referenced_by_count a caller sends at the head and at the base.
+// issueReadsCallers is the query a caller sends at the head and at the base.
 type issueReadsCallers struct {
 	Head string `json:"head"`
 	Base string `json:"base"`
@@ -173,12 +173,13 @@ func TestTheIssueReadsWorkloadNamesEveryRouteOfR1(t *testing.T) {
 	})
 }
 
-// issueReadCallerForms is the form each caller of the v1 issue read sends: at the head each issue
-// page its own, stored_or_live today's page and stored the new page, and the dispatch command
-// none; at the base the pages none, as main's pages send none, and the dispatch command none;
-// every other caller none at either.
+// issueReadCallerForms is the query each caller of the v1 issue read sends: at the head each issue
+// page its own count form, stored_or_live today's page and stored the new page, and the dispatch
+// command none; at the base the pages name no count form, as main's pages name none, and the
+// dispatch command none; every other caller sends no query. Today's page reads its documents with
+// their newest version alone at both.
 var issueReadCallerForms = map[string]issueReadsCallers{
-	"todays-page": {Head: "referenced_by_count=stored_or_live"},
+	"todays-page": {Head: "artifacts=documents&referenced_by_count=stored_or_live&versions=latest", Base: "artifacts=documents&versions=latest"},
 	"new-page":    {Head: "referenced_by_count=stored"},
 	"dispatch":    {Head: "referenced_by_count=none", Base: "referenced_by_count=none"},
 	"other":       {},

@@ -61,9 +61,9 @@ type workloadVariant struct {
 	ExpectedStatus   int            `json:"expected_status"`
 	TargetKind       string         `json:"target_kind"`
 	Weights          []targetWeight `json:"weights"`
-	// CallerForms is, for the v1 issue read, the form of referenced_by_count each caller of its
-	// lines sends, at the head and at the base (v1IssueReadCallerForms), which each target's reads
-	// take by its callers' shares (targetWeight.Callers).
+	// CallerForms is, for the v1 issue read, the query each caller of its lines sends, at the head
+	// and at the base (v1IssueReadCallerForms), which each target's reads take by its callers'
+	// shares (targetWeight.Callers).
 	CallerForms map[string]callerForm `json:"caller_forms,omitempty"`
 	// Count is the window the rate was counted over: the baseline day, the newest window for a
 	// route the day holds no line of, or the census's targets for a route neither window holds a
@@ -100,8 +100,8 @@ type targetWeight struct {
 	Callers map[string]float64 `json:"callers,omitempty"`
 }
 
-// callerForm is the form of the referenced_by_count option a caller of the v1 issue read sends at
-// the head and at the base, "" for none.
+// callerForm is the query a caller of the v1 issue read sends at the head and at the base, "" for
+// none.
 type callerForm struct {
 	Head string `json:"head"`
 	Base string `json:"base"`
@@ -115,11 +115,13 @@ const (
 	callerOther      = "other"
 )
 
-// v1IssueReadCallerForms is the form each caller of the v1 issue read sends: at the head each
-// issue page its own and the dispatch command none; at the base the pages none, as main's pages
-// send none, and the dispatch command none; every other caller none at either.
+// v1IssueReadCallerForms is the query each caller of the v1 issue read sends. The pages' are the web
+// app's (issuePageQuery in packages/dispatch/web/src/api/queries.ts at the head, issueQuery at the
+// base): today's page reads its documents with their newest version alone at both builds and names
+// its count form at the head; the new page reads the whole issue and names its own. The dispatch
+// command asks for no count at either, and every other caller sends no query.
 var v1IssueReadCallerForms = map[string]callerForm{
-	callerTodaysPage: {Head: "referenced_by_count=stored_or_live"},
+	callerTodaysPage: {Head: "artifacts=documents&referenced_by_count=stored_or_live&versions=latest", Base: "artifacts=documents&versions=latest"},
 	callerNewPage:    {Head: "referenced_by_count=stored"},
 	callerDispatch:   {Head: "referenced_by_count=none", Base: "referenced_by_count=none"},
 	callerOther:      {},
@@ -234,21 +236,24 @@ type variantSpec struct {
 }
 
 // The forms of P10, by the members each route declares: a cut of a route that answers one; the
-// v1 text and version reads' blocks=true and a version's download; the v2 rows' include= members
+// v1 text and version reads' blocks=true and a version's download; the version reads' blocks with
+// their plan tasks' identities, as the Legion daemon reads a plan; the v2 rows' include= members
 // in each combination; a page at its default, at its largest, and the page after its largest (a
 // deep offset is read and passed over before the page); a versions list in its one sort; an issue's
-// or a project's document list with its deleted documents (include_deleted=true).
+// document list with each document's newest version alone, as the web app reads it; an issue's or a
+// project's document list with its deleted documents (include_deleted=true).
 var (
 	formsAtACut       = []string{"", "as_of=" + cutPlaceholder}
 	formsListAtACut   = []string{"", "as_of=" + cutPlaceholder, "include_deleted=true"}
+	formsIssueList    = []string{"", "versions=latest", "as_of=" + cutPlaceholder, "include_deleted=true"}
 	formsTextV1       = []string{"", "blocks=true"}
-	formsVersionV1    = []string{"", "blocks=true", "download=true"}
+	formsVersionV1    = []string{"", "blocks=true", "blocks=true&task-identities=true", "download=true"}
 	formsV2ListPage   = []string{"", "limit=200", "limit=200&offset=200", "include=text&limit=20", "include=blocks&limit=20", "include=text,blocks&limit=20", "include_deleted=true"}
 	formsV2PlainPage  = []string{"", "limit=200", "limit=200&offset=200"}
 	formsV2Versions   = []string{"", "limit=200", "limit=200&offset=200", "sort=number"}
 	formsTextV1AtACut = []string{"", "blocks=true", "as_of=" + cutPlaceholder, "blocks=true&as_of=" + cutPlaceholder}
-	formsVersionAtCut = []string{"", "blocks=true", "download=true", "as_of=" + cutPlaceholder,
-		"blocks=true&as_of=" + cutPlaceholder, "download=true&as_of=" + cutPlaceholder}
+	formsVersionAtCut = []string{"", "blocks=true", "blocks=true&task-identities=true", "download=true", "as_of=" + cutPlaceholder,
+		"blocks=true&as_of=" + cutPlaceholder, "blocks=true&task-identities=true&as_of=" + cutPlaceholder, "download=true&as_of=" + cutPlaceholder}
 )
 
 // issueReadVariants are R1's reads (dispatch://INFRA-7290/spec#b-r-issue-read-limits): the v1 and
@@ -267,7 +272,7 @@ var issueReadVariants = []variantSpec{
 	{name: "v2-boot-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", query: "exclude=artifacts", kind: targetIssue, daemon: true},
 	{name: "v2-children-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", query: "exclude=artifacts&include=children", kind: targetIssue, daemon: true},
 
-	{name: "v1-issue-artifacts", route: "/api/v1/issues/{key}/artifacts", path: "/api/v1/issues/{key}/artifacts", forms: formsListAtACut, kind: targetOwnerList},
+	{name: "v1-issue-artifacts", route: "/api/v1/issues/{key}/artifacts", path: "/api/v1/issues/{key}/artifacts", forms: formsIssueList, kind: targetOwnerList},
 	{name: "v1-project-artifacts", route: "/api/v1/projects/{key}/artifacts", path: "/api/v1/projects/{project}/artifacts", forms: formsListAtACut, narrowing: []string{"unlinked"}, kind: targetOwnerList},
 	{name: "v1-session-artifacts", route: "/api/v1/agents/{session_id}/artifacts", path: "/api/v1/agents/{session}/artifacts", credential: credentialPerson, kind: targetOwnerList},
 	{name: "v2-issue-artifacts", route: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/{key}/artifacts", forms: formsV2ListPage, narrowing: []string{"slug"}, kind: targetOwnerList},
@@ -290,7 +295,7 @@ var issueReadVariants = []variantSpec{
 		forms: []string{"", "include=text", "include=blocks", "include=text,blocks"}},
 	{name: "v2-artifact-versions", route: "/api/v2/artifacts/{id}/versions", path: "/api/v2/artifacts/{id}/versions", forms: formsV2Versions, kind: targetArtifact},
 	{name: "v2-artifact-version", route: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/{id}/versions/{number}", kind: targetArtifact,
-		forms: []string{"", "include=blocks", "download=true"}},
+		forms: []string{"", "include=blocks", "include=blocks&task-identities=true", "download=true"}},
 }
 
 // publishedDayCounts are the baseline's published counts of the routes of R1 it publishes, per

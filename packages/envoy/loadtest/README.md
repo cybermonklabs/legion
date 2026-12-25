@@ -3887,8 +3887,9 @@ counted over (`the baseline day`, `the newest window`, or `the census's targets`
 holds the path and not the query, so a route whose query production's lines did not keep is
 `hidden_query`: its `forms` are
 the forms of its declared query (each `include=` combination, a page at its default and its
-largest, `blocks=true`, `download=true`, a read at a cut `as_of={cut}`, a document list with its
-deleted documents `include_deleted=true`), measured on each target
+largest, `blocks=true`, alone and with `task-identities=true`, `download=true`, a read at a cut
+`as_of={cut}`, a document list with its deleted documents `include_deleted=true`, an issue's
+document list at `versions=latest`), measured on each target
 before the clock, and each target's traffic is sent in the form that measured slowest there
 (`forms.json`). `narrowing_filters` are the members left out because they only narrow the read
 (`slug`, `issue`, `unlinked`). A production line whose target the census found does not resolve
@@ -4013,14 +4014,17 @@ target, since a dropped line would take its weight from the run. The cohort is t
 issues, the census's largest issue of each dimension and the issues `-named` names; each gets at
 least 60 v1 issue reads in 30 minutes on average.
 
-Each v1 issue read is sent in the form of `referenced_by_count` its caller sends
-(`caller_forms`, by each target's `callers`, its reads' shares by caller from the rates' user-agent
-classes): at the head today's issue page `stored_or_live`, the new page `stored` and the `dispatch`
-command `none`; at the base the pages no form, as main's pages send none, and the `dispatch`
-command `none`; every other caller no form at either. The browsers' lines go half to each page,
-since no access line tells the two pages apart (the new page is the same browser with
-`issue_page=new` in the page's own address), so each page is read at half the browsers' rate. The
-driver's `-build head|base` picks the build's forms, each sent beside the target's P10 form.
+Each v1 issue read is sent with the query its caller sends (`caller_forms`, by each target's
+`callers`, its reads' shares by caller from the rates' user-agent classes). Today's issue page sends
+`artifacts=documents&versions=latest` at both builds, with `referenced_by_count=stored_or_live` at the
+head; the new page reads the whole issue, with `referenced_by_count=stored` at the head; the
+`dispatch` command sends `referenced_by_count=none` at both; every other caller sends no query. The
+browsers' lines go half to each page, since no access line tells the two pages apart (the new page is
+the same browser with `issue_page=new` in the page's own address), so each page is read at half the
+browsers' rate. The driver's `-build head|base` picks the build's queries. The read takes no P10
+choice: a page's reads all go at the present, and every other caller's reads of a target split evenly
+between the present and the cut the dry pass measured for it, each part under a user agent of its own
+(`loadgen-issue-reads/v1-issue-read.present` and `.cut`), since the access line keeps no query.
 
 `issue-reads-copy-gate` reads a copy of R7 before any clock and fails the run where it holds less
 than its read: the issues with links and the rows of `refs` and `block_refs` into an issue; each of
@@ -4061,7 +4065,10 @@ on transport) and `meta.json` (`window_start`, `window_end`) into the step direc
 With `-until-file`, the window ends early once that file appears (the driver looks every 100 ms):
 no arrival after it is offered, each request in flight finishes under the driver's own context
 rather than failing on transport, and `window_end` is the moment it saw the file. The Job's fill
-window, which ends when the backlink count's fill ends, uses it.
+window, which ends when the backlink count's fill ends, uses it, with `-wait-healthy`: the driver
+plans its run first, waits for the stack's first healthy `/healthz` answer (ok, with NATS), starts
+the window at it and records it as `healthy_at`. Start it before the server, with no other server on
+the stack's port.
 
 `issue-reads-forms` is the dry pass of P10 (the architect's decision,
 dispatch://INFRA-7290/comment/07a8867a-c014-4511-bdea-c13e1398d7e7): for each target of each
@@ -4078,11 +4085,12 @@ pass; each recorded miss's target is read once and must answer its status. `form
 `issue-reads-report` judges the driver's lines (each variant's user agent) inside the window by
 `elapsed_ms`, with no minimum count of requests, on the rows c-limits names: each route as the
 access log names it, at p95 at most 300 ms, p99 at most 1,000 ms and 5xx at most 1 in 1,000 of
-its requests; the boot read's variant, at p95 300 ms and p99 50 ms (c-boot-read); and each of
-R1's 20 largest issues, the cohort's first 20 (the ranking's issues), at a p99 of its v1 reads and
-of all its reads of at most 1,000 ms. Every other variant, each form of a variant read in more than
-one on the head's lines (which name their form, `read_shape`), the downloads and each cohort issue
-after the 20th are rows of figures: count, nearest-rank p50, p95 and p99, 5xx count and largest
+its requests; the boot read's variant, at p95 300 ms and p99 50 ms (c-boot-read); each part of the v1
+issue read, its reads at the present and its reads at a cut, at the route's limits; and each cohort
+issue, at a p99 of at most 1,000 ms of its v1 reads, of those of each part and of all its reads.
+Every other variant, each form of a variant read in more than one on the head's lines (which name
+their form, `read_shape`), each `count_source` of the v1 issue read and the downloads are rows of
+figures: count, nearest-rank p50, p95 and p99, 5xx count and largest
 wire bytes, marked `(figures only)`, with no verdict. The run's own verdicts stay: no status
 below 500 but the variant's expected one, an achieved rate at most 5% under the offered one, and
 an access line for every sent request.
@@ -4105,6 +4113,11 @@ store is a local S3-compatible server (the architect's decision,
 dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4). It writes
 `issue-reads-report.json` and `ISSUE-READS.md` into the step directory, prints one verdict line
 per limit (a cohort issue's lines name its key), and exits 1 on any miss.
+For each judged row it also prints how many reads the row rests on, by the route, the form
+(`read_shape`), the part (the present or a cut) and the `count_source` that its lines name, and
+`ISSUE-READS.md` holds the same as a table. A judged row with no read is held to no limit. Its
+`reads` verdict passes as `none planned` where no request of it came due in the window, and
+otherwise fails as `no reading`.
 The Requests table and JSON rate rows show the per-run floor separately from the configured
 rate and its count's window.
 Older driver records without `run_floor_requests` remain readable and are not labelled as floored.
@@ -4121,9 +4134,11 @@ by the same limits, the report's `fill` member, `ISSUE-READS.md` and an end line
 definition, its passes and the time its fill ended, and the `fill` verdict fails where the fill did
 not end inside the window. The fill window's length is the fill's, which no run chooses, so it asks
 no cohort issue for 30 reads and fails no variant whose rate expected less than one request in
-it; those verdicts pass and still give the count, the minimum or the expected requests. Without
-`-fill`, a step whose log holds the fill's end is a window after the fill, and the
-`fill` verdict fails where that window started before the fill ended.
+it; those verdicts pass and still give the count, the minimum or the expected requests. It also gives
+the seconds from the server's first healthy answer (`healthy_at`) to the first request and, for each
+cohort issue, when its count was stored, its reads at the present that began before that and its
+reads that answered a live count. Without `-fill`, a step whose log holds the fill's end is a window
+after the fill, and the `fill` verdict fails where that window started before the fill ended.
 
 An answer's skeleton (`skeletonOf`, `skeleton.go`) is its status and type, a download's length (an
 answer whose `Content-Disposition` is `attachment`, a JSON file's among them, on both sides),
