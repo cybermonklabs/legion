@@ -815,6 +815,45 @@ func TestProblemOfTurnsARefusalBodyIntoAProblem(t *testing.T) {
 	}
 }
 
+// RestatedProblem makes a problem's detail again from its error member, as ProblemOf makes it, for
+// a replay that rewrote a kept problem: every other member keeps its bytes and its place, a body
+// that does not begin with a problem's header is answered as it is, and a problem with no error
+// string is refused.
+func TestRestatedProblemMakesTheDetailAgainFromTheError(t *testing.T) {
+	t.Parallel()
+	const header = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale","title":"Conflict","status":409,`
+	const kept = header + `"detail":"m names SIDE-1 (in_progress)","code":"STATE_STALE","error":"m names SIDE-1 (in_progress)","issues":[{"key":"SIDE-1"}]}` + "\n"
+	const rewritten = header + `"detail":"m names SIDE-1 (in_progress)","code":"STATE_STALE","error":"m","issues":[]}` + "\n"
+	const restated = header + `"detail":"m","code":"STATE_STALE","error":"m","issues":[]}` + "\n"
+	if made, err := apirefusal.ProblemOf("STATE_STALE", "Conflict", http.StatusConflict, []byte(`{"code":"STATE_STALE","error":"m","issues":[]}`)); err != nil || string(made) != restated {
+		t.Fatalf("ProblemOf = %q, %v, want %q", made, err, restated)
+	}
+	for _, row := range []struct {
+		name, body, want string
+	}{
+		{"a problem whose error a replay rewrote", rewritten, restated},
+		{"a problem as ProblemOf made it", kept, kept},
+		{"a plain refusal", `{"code":"STATE_STALE","error":"m"}` + "\n", `{"code":"STATE_STALE","error":"m"}` + "\n"},
+		{"a body with a detail and no problem's header", `{"code":"STATE_STALE","error":"m","detail":"d"}`, `{"code":"STATE_STALE","error":"m","detail":"d"}`},
+		{"a header out of its order", `{"title":"Conflict","type":"t","status":409,"detail":"d","error":"m"}`, `{"title":"Conflict","type":"t","status":409,"detail":"d","error":"m"}`},
+		{"no JSON", "<html>Bad Gateway</html>", "<html>Bad Gateway</html>"},
+	} {
+		if got, err := apirefusal.RestatedProblem([]byte(row.body)); err != nil || string(got) != row.want {
+			t.Errorf("%s: RestatedProblem = %q, %v, want %q", row.name, got, err, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name, body string
+	}{
+		{"no error member", header + `"detail":"d","code":"STATE_STALE"}`},
+		{"an error that is no string", header + `"detail":"d","code":"STATE_STALE","error":null}`},
+	} {
+		if got, err := apirefusal.RestatedProblem([]byte(row.body)); err == nil {
+			t.Errorf("%s: RestatedProblem(%q) = %q, want it refused", row.name, row.body, got)
+		}
+	}
+}
+
 // ObjectMembers reads the members of one JSON object in their order, each value's bytes as the
 // object holds them, and refuses every other body; JoinMembers writes members back as one object
 // with nothing between them.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -124,7 +125,11 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		}
 		offset = edit.end
 	}
-	return append(projected, body[offset:]...), true, nil
+	projected, notRestated := apirefusal.RestatedProblem(append(projected, body[offset:]...))
+	if notRestated != nil {
+		return nil, false, fmt.Errorf("restate the detail of a kept problem: %w", notRestated)
+	}
+	return projected, true, nil
 }
 
 func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, conflict bool) {

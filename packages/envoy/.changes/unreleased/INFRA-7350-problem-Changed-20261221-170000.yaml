@@ -11,7 +11,9 @@ body: |-
   server starts. The own refusals of the rows of the INFRA-979 tree and
   of the test hooks under `/api/v2/_test/` keep `{code, error}` under `application/json`, and
   `/api/v1`, `/auth` and the GitHub proxy keep their bytes. A refusal an earlier build kept under an
-  `Idempotency-Key` of a bound route is replayed as a problem. The new package
+  `Idempotency-Key` of a bound route is replayed as a problem. A kept refusal replayed to a caller
+  who may no longer see an issue it named leaves that issue out of `detail` as it does of `error`
+  and `issues`. The new package
   `github.com/sjawhar/envoy/dispatchwire` exports `Problem` and `QueryKeyUnknown` for a Go client.
   The `errorbody` analyzer counts every `+json` content type as JSON.
 time: 2026-12-21T17:00:00Z

@@ -216,35 +216,62 @@ func ProblemHeaderMembers() [4]string {
 // then every member of body as body has them, in their order and with their bytes, then one
 // newline; detail is the bytes of the body's error member. So a plain refusal's problem is the
 // bytes of dispatchwire.Problem encoded, and a rich body keeps every member it carries. The live
-// writer and a replay of a refusal an earlier build kept both make a problem here alone. It refuses
-// a body that is not one JSON object, one whose error member is missing or no string, and one that
-// holds a member of the header already.
+// writer and a replay of a refusal an earlier build kept both make a problem here alone, and a
+// replay that rewrites a kept problem makes its detail again as this does (RestatedProblem). It
+// refuses a body that is not one JSON object, one whose error member is missing or no string, and
+// one that holds a member of the header already.
 func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 	members, err := ObjectMembers(body)
 	if err != nil {
 		return nil, err
 	}
 	header := ProblemHeaderMembers()
-	var detail json.RawMessage
-	for _, member := range members {
-		if slices.Contains(header[:], member.Name) {
-			return nil, errProblemMember
-		}
-		if member.Name == "error" {
-			detail = member.Value
-		}
-	}
-	if len(detail) == 0 || detail[0] != '"' {
-		return nil, errNoMessage
+	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
+		return nil, errProblemMember
 	}
 	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name)) // a string always encodes
 	titleText, _ := json.Marshal(title)
-	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status)), detail}
+	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status))}
 	problem := make([]Member, 0, len(header)+len(members))
 	for i, memberName := range header {
 		problem = append(problem, Member{Name: memberName, Value: values[i]})
 	}
-	return append(JoinMembers(append(problem, members...)), '\n'), nil
+	return problemBytes(append(problem, members...))
+}
+
+// RestatedProblem is body, a problem ProblemOf made whose members a replay has rewritten since,
+// with its detail made again from its error member as ProblemOf makes it, and every other member
+// as body holds it, in its place: so a problem's detail never repeats text that a rewrite took out
+// of its error. A body that does not begin with the members of a problem's header
+// (ProblemHeaderMembers), in their order, is no problem, and is answered as it is. It refuses a
+// problem whose error member is missing or no string.
+func RestatedProblem(body []byte) ([]byte, error) {
+	members, err := ObjectMembers(body)
+	header := ProblemHeaderMembers()
+	if err != nil || len(members) < len(header) {
+		return body, nil
+	}
+	for i, name := range header {
+		if members[i].Name != name {
+			return body, nil
+		}
+	}
+	return problemBytes(members)
+}
+
+func problemBytes(members []Member) ([]byte, error) {
+	header := ProblemHeaderMembers()
+	var message json.RawMessage
+	for _, member := range members[len(header):] {
+		if member.Name == "error" {
+			message = member.Value
+		}
+	}
+	if len(message) == 0 || message[0] != '"' {
+		return nil, errNoMessage
+	}
+	members[slices.Index(header[:], "detail")].Value = message
+	return append(JoinMembers(members), '\n'), nil
 }
 
 // Member is one member of a JSON object: its name, and its value's bytes as the object holds them.
