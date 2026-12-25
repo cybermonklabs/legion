@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -435,6 +436,16 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 }
 
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	return provisionTaskCopy(ctx, checkout, run, issueWorkspace, branch, log, nil)
+}
+
+type taskCopySeed struct {
+	lock         sync.Locker
+	prepareIssue func() error
+	pin          func() (string, error)
+}
+
+func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string), seed *taskCopySeed) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -452,10 +463,13 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
 		return Workspace{}, err
 	}
-	if cloned, err := pathExists(filepath.Join(task.Clone, ".jj")); err != nil {
+	canPrepare := seed != nil && seed.prepareIssue != nil
+	if canPrepare {
+		if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+			return Workspace{}, err
+		}
+	} else if err := requireTaskClone(task); err != nil {
 		return Workspace{}, err
-	} else if !cloned {
-		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
@@ -470,22 +484,52 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	if err != nil {
 		return Workspace{}, err
 	}
-	if exists {
+	if canPrepare {
+		if !exists {
+			if err := seed.prepareIssue(); err != nil {
+				return Workspace{}, err
+			}
+		}
+		if err := requireTaskClone(task); err != nil {
+			return Workspace{}, err
+		}
+	}
+	if exists && seed != nil {
+		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "--ignore-working-copy", "root"}); err != nil {
+			return Workspace{}, err
+		}
+	} else if exists {
 		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
 	}
 
-	lock := CloneLock(task.Clone)
-	if !lock.TryLock() {
-		log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
-		if err := lock.LockContext(ctx); err != nil {
-			return Workspace{}, err
-		}
+	var sharedLock sync.Locker
+	if seed != nil {
+		sharedLock = seed.lock
 	}
-	store := &storeLock{locker: lock, held: true}
+	if sharedLock == nil {
+		sharedLock = CloneLock(task.Clone)
+	}
+	store := &storeLock{locker: sharedLock}
+	if lock, ok := sharedLock.(*CloneLocker); ok {
+		if !lock.TryLock() {
+			log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
+			if err := lock.LockContext(ctx); err != nil {
+				return Workspace{}, err
+			}
+		}
+		store.held = true
+	} else {
+		store.lock()
+	}
 	defer store.unlock()
-	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
+	var unfinished, marked bool
+	if exists && seed != nil {
+		unfinished, err = resumeExactCheckout(ctx, run, task)
+	} else {
+		unfinished, marked, err = prepareCheckoutMarker(ctx, run, task, exists, nil)
+	}
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -494,6 +538,14 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	} else if seed != nil {
+		revision, err := seed.pin()
+		if err != nil {
+			return Workspace{}, err
+		}
+		if err := registerWorkspace(ctx, run, task, revision, nil); err != nil {
 			return Workspace{}, err
 		}
 	} else {
@@ -519,4 +571,12 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		}
 	}
 	return task, nil
+}
+
+func requireTaskClone(task Workspace) error {
+	cloned, err := pathExists(filepath.Join(task.Clone, ".jj"))
+	if err == nil && !cloned {
+		return fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, task.Bookmark)
+	}
+	return err
 }

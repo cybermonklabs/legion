@@ -122,6 +122,36 @@ func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace,
 	return true, marked, nil
 }
 
+func resumeExactCheckout(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
+	marked, err := HasCheckoutMarker(workspace.Dir)
+	if err != nil {
+		return false, err
+	}
+	_, recorded, err := Created(workspace.Dir)
+	if err != nil || recorded && !marked {
+		return false, err
+	}
+	whole, err := CheckedOut(ctx, run, workspace)
+	if err != nil {
+		return false, err
+	}
+	if whole {
+		if marked {
+			return false, removeCheckoutMarker(workspace.Dir)
+		}
+		return false, nil
+	}
+	if !marked {
+		if err := writeCheckoutMarker(workspace.Dir); err != nil {
+			return false, err
+		}
+	}
+	if !recorded {
+		return true, RecordCreated(workspace.Dir, time.Now())
+	}
+	return true, nil
+}
+
 func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound time.Duration, acquire func(context.Context) (func(), error)) error {
 	var release func()
 	if acquire != nil {

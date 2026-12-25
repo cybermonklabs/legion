@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -288,11 +289,9 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if origin.IsZero() {
 		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(fetch.ids, ", "))
 	}
-	protocol := "https"
-	if filepath.IsAbs(origin.URL) {
-		protocol = "file"
-	} else if !strings.HasPrefix(origin.URL, "https://") {
-		return fmt.Errorf("review origin is not HTTPS or a local repository")
+	protocol, err := reviewOriginProtocol(origin)
+	if err != nil {
+		return err
 	}
 	cred, err := origin.credential()
 	if err != nil {
@@ -310,7 +309,9 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if fetch.refetch {
 		args = append(args, "--refetch")
 	}
-	args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	if fetch.depth > 0 {
+		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	}
 	if fetch.have != "" {
 		args = append(args, "--negotiation-tip="+fetch.have)
 	}
@@ -330,4 +331,151 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 		return fetchErr
 	}
 	return nil
+}
+
+func reviewOriginProtocol(origin ReviewOrigin) (string, error) {
+	switch {
+	case filepath.IsAbs(origin.URL):
+		return "file", nil
+	case strings.HasPrefix(origin.URL, "https://"):
+		return "https", nil
+	default:
+		return "", errors.New("review origin is not HTTPS or a local repository")
+	}
+}
+
+func (store *reviewObjectStore) checkoutCommits(ctx context.Context, origin ReviewOrigin, target Checkout) (head, base string, err error) {
+	if target.Commit != "" && !store.format.valid(target.Commit) {
+		return "", "", fmt.Errorf("checkout needs a full commit ID, got %q", target.Commit)
+	}
+	ctx, cancel := context.WithTimeout(ctx, CloneTimeout)
+	defer cancel()
+	ref, err := store.checkoutRef(ctx, target.Ref)
+	if err != nil {
+		return "", "", err
+	}
+	baseRef, err := store.checkoutRef(ctx, target.Base)
+	if err != nil {
+		return "", "", err
+	}
+	tips, err := store.checkoutTips(ctx, origin, ref, baseRef)
+	if err != nil {
+		return "", "", err
+	}
+	tip := tips[ref]
+	head, base = cmp.Or(target.Commit, tip), tips[baseRef]
+	var absent []string
+	for _, id := range []string{tip, head, base} {
+		if id == "" || slices.Contains(absent, id) {
+			continue
+		}
+		result, err := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id+"^{commit}")
+		if err != nil {
+			return "", "", err
+		}
+		if result.ExitCode != 0 {
+			absent = append(absent, id)
+		}
+	}
+	if len(absent) > 0 {
+		have, err := store.reviewFetchTip(ctx, "")
+		if err != nil {
+			return "", "", err
+		}
+		if err := store.fetchAbsentCommits(ctx, origin, absent, have, 0); err != nil {
+			return "", "", err
+		}
+	}
+	if tip != "" && head != tip {
+		if _, err := store.gitOK(ctx, store.objects, "", "merge-base", "--is-ancestor", head, tip); err != nil {
+			return "", "", fmt.Errorf("checkout commit %s is not reachable from %s: %w", head, target.Ref, err)
+		}
+	}
+	if head, err = store.checkoutCommitID(ctx, head); err != nil {
+		return "", "", err
+	}
+	if base, err = store.checkoutCommitID(ctx, base); err != nil {
+		return "", "", err
+	}
+	return head, base, nil
+}
+
+func (store *reviewObjectStore) checkoutCommitID(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	resolved, err := store.gitOK(ctx, store.objects, "", "rev-parse", "--verify", id+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(resolved.Stdout), nil
+}
+
+func (store *reviewObjectStore) checkoutRef(ctx context.Context, name string) (string, error) {
+	if name == "" || name == "HEAD" {
+		return name, nil
+	}
+	if format, ok := reviewFormatOf(name); ok {
+		if format != store.format {
+			return "", fmt.Errorf("checkout ID %q does not match the clone's %s object format", name, store.format.name)
+		}
+		return name, nil
+	}
+	ref := name
+	if !strings.HasPrefix(ref, "refs/") {
+		ref = "refs/heads/" + ref
+	}
+	if _, err := store.gitOK(ctx, store.objects, "", "check-ref-format", ref); err != nil {
+		return "", fmt.Errorf("invalid checkout ref %q: %w", name, err)
+	}
+	return ref, nil
+}
+
+func (store *reviewObjectStore) checkoutTips(ctx context.Context, origin ReviewOrigin, refs ...string) (map[string]string, error) {
+	tips := make(map[string]string, len(refs))
+	var listed []string
+	for _, ref := range refs {
+		if store.format.valid(ref) {
+			tips[ref] = ref
+		} else if ref != "" {
+			listed = append(listed, ref)
+		}
+	}
+	if len(listed) == 0 {
+		return tips, nil
+	}
+	if origin.IsZero() {
+		return nil, fmt.Errorf("the checkout names %s and no fetch is configured", strings.Join(listed, ", "))
+	}
+	protocol, err := reviewOriginProtocol(origin)
+	if err != nil {
+		return nil, err
+	}
+	cred, err := origin.credential()
+	if err != nil {
+		return nil, fmt.Errorf("prepare the read credential for the checkout's refs: %w", err)
+	}
+	defer func() { _ = cred.remove() }()
+	args := slices.Concat(reviewGit, []string{"--git-dir=" + store.metadata, "ls-remote", "--", origin.URL}, listed)
+	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
+	result, runErr := store.run.Run(ctx, Command{Argv: args, Env: env, Dir: store.metadata, Timeout: store.run.Timeout()})
+	result.Stderr = cred.scrub(result.Stderr)
+	if _, err := checkedResult(args, result, runErr); err != nil {
+		return nil, fmt.Errorf("list the checkout's refs: %s", cred.scrub(err.Error()))
+	}
+	listing, err := parseRemoteListing(result.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range listed {
+		tip := listing.Refs[ref]
+		if ref == "HEAD" {
+			tip = listing.HeadID
+		}
+		if !store.format.valid(tip) {
+			return nil, fmt.Errorf("checkout ref %s is not on the remote", ref)
+		}
+		tips[ref] = tip
+	}
+	return tips, nil
 }
