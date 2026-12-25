@@ -16,27 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-const singleflightPath = "golang.org/x/sync/singleflight"
-
 type sharedWork struct {
-	pass     *analysis.Pass
-	table    Census
-	strips   map[string][]string
-	decls    map[*types.Func]*ast.FuncDecl
-	params   map[*ast.FuncDecl]map[*types.Var]bool
-	parents  map[*ast.BlockStmt]map[ast.Node]ast.Node
-	clean    map[string]map[bound]bool
-	cleared  map[string]bool
-	runners  map[*types.Func]runnerKind
-	wrappers map[*types.Func]bool
+	pass    *analysis.Pass
+	table   Census
+	strips  map[string][]string
+	decls   map[*types.Func]*ast.FuncDecl
+	params  map[*ast.FuncDecl]map[*types.Var]bool
+	parents map[*ast.BlockStmt]map[ast.Node]ast.Node
+	clean   map[string]map[bound]bool
+	cleared map[string]bool
 }
-
-type runnerKind uint8
-
-const (
-	groupRunner runnerKind = iota + 1
-	onceRunner
-)
 
 type bound struct {
 	scope    *ast.BlockStmt
@@ -96,8 +85,7 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 	}
 	w := &sharedWork{pass: pass, table: table, strips: map[string][]string{}, decls: map[*types.Func]*ast.FuncDecl{},
 		params: map[*ast.FuncDecl]map[*types.Var]bool{}, parents: map[*ast.BlockStmt]map[ast.Node]ast.Node{}, clean: map[string]map[bound]bool{},
-		cleared: map[string]bool{}, runners: map[*types.Func]runnerKind{}, wrappers: map[*types.Func]bool{}}
-	w.readRunners()
+		cleared: map[string]bool{}}
 	for _, strip := range slices.Sorted(maps.Keys(table.RequestStrips)) {
 		key := table.RequestStrips[strip]
 		w.strips[key] = append(w.strips[key], strip)
@@ -172,61 +160,11 @@ func sharedWorkFaults(pass *analysis.Pass, table Census) []sharedFact {
 	return found
 }
 
-func (w *sharedWork) readRunners() {
-	method := func(path, typeName, name string, kind runnerKind) {
-		pkg := importedPackage(w.pass.Pkg, path)
-		if pkg == nil {
-			return
-		}
-		declared, ok := pkg.Scope().Lookup(typeName).(*types.TypeName)
-		if !ok {
-			return
-		}
-		if fn, ok := lookedUpMethod(declared, name); ok {
-			w.runners[fn] = kind
-		}
+func (w *sharedWork) runnerOf(fn *types.Func) program.RunnerKind {
+	if kind := program.Runner(fn); kind != program.OnceWrapper {
+		return kind
 	}
-	method(singleflightPath, "Group", "Do", groupRunner)
-	method(singleflightPath, "Group", "DoChan", groupRunner)
-	method("sync", "Once", "Do", onceRunner)
-	if sync := importedPackage(w.pass.Pkg, "sync"); sync != nil {
-		for _, name := range []string{"OnceFunc", "OnceValue", "OnceValues"} {
-			if fn, ok := sync.Scope().Lookup(name).(*types.Func); ok {
-				w.wrappers[fn] = true
-			}
-		}
-	}
-}
-
-func lookedUpMethod(declared *types.TypeName, name string) (*types.Func, bool) {
-	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(declared.Type()), false, declared.Pkg(), name)
-	fn, ok := object.(*types.Func)
-	return fn, ok
-}
-
-func importedPackage(from *types.Package, path string) *types.Package {
-	seen := map[*types.Package]bool{}
-	queue := []*types.Package{from}
-	for len(queue) > 0 {
-		pkg := queue[0]
-		queue = queue[1:]
-		if seen[pkg] {
-			continue
-		}
-		seen[pkg] = true
-		if pkg.Path() == path {
-			return pkg
-		}
-		queue = append(queue, pkg.Imports()...)
-	}
-	return nil
-}
-
-func (w *sharedWork) runnerOf(fn *types.Func) runnerKind {
-	if fn == nil {
-		return 0
-	}
-	return w.runners[fn.Origin()]
+	return 0
 }
 
 func (w *sharedWork) call(decl *ast.FuncDecl, c *ast.CallExpr) []sharedFault {
@@ -237,7 +175,7 @@ func (w *sharedWork) call(decl *ast.FuncDecl, c *ast.CallExpr) []sharedFault {
 	}
 	receiver, operands := w.callOperands(c)
 	how := "handed to " + funcName(fn) + ", which runs it once for every caller that joins its key"
-	if kind == onceRunner {
+	if kind == program.OnceRunner {
 		if receiver == nil || receiver.result < 0 && w.own(receiver.expr) {
 			return nil
 		}
@@ -299,7 +237,7 @@ func (w *sharedWork) runnerValue(selector *ast.SelectorExpr) []sharedFault {
 	}
 	fn := selection.Obj().(*types.Func)
 	kind := w.runnerOf(fn)
-	if kind == 0 || kind == onceRunner && selection.Kind() == types.MethodVal && w.own(selector.X) {
+	if kind == 0 || kind == program.OnceRunner && selection.Kind() == types.MethodVal && w.own(selector.X) {
 		return nil
 	}
 	var faults []sharedFault
@@ -371,7 +309,7 @@ func (w *sharedWork) check(decl *ast.FuncDecl, value operand, operands []operand
 			var inputs []input
 			unread := ""
 			bind := func(handed operand, param func() *bound, how string) {
-				if handed.t == nil || !contextual(handed.t) || w.stripped(handed, key) {
+				if handed.t == nil || !program.Contextual(handed.t) || w.stripped(handed, key) {
 					return
 				}
 				if held := param(); held != nil {
@@ -431,7 +369,7 @@ func (w *sharedWork) captured(literal *ast.FuncLit) []input {
 		}
 		variable, ok := info.Uses[ident].(*types.Var)
 		if !ok || seen[variable] || packageLevel(variable) || variable.IsField() || variable.Pos() >= literal.Pos() && variable.Pos() < literal.End() ||
-			!contextual(variable.Type()) {
+			!program.Contextual(variable.Type()) {
 			return true
 		}
 		seen[variable] = true
@@ -481,7 +419,7 @@ func (w *sharedWork) stripped(value operand, key string) bool {
 	switch at := max(value.result, 0); {
 	case w.table.strip(fn) == key:
 		return true
-	case fn.Pkg().Path() == "context" && at < results.Len() && carriesContext(results.At(at).Type()):
+	case fn.Pkg().Path() == "context" && at < results.Len() && program.CarriesContext(results.At(at).Type()):
 		return w.stripped(w.operandOf(c.Args[0]), key)
 	}
 	return false
@@ -529,7 +467,7 @@ func (w *sharedWork) resolve(decl *ast.FuncDecl, value ast.Expr, seen map[*types
 		var handed []ast.Expr
 		fn := calledIn(info, x)
 		switch {
-		case info.Types[x.Fun].IsType(), fn != nil && w.wrappers[fn.Origin()]:
+		case info.Types[x.Fun].IsType(), program.Runner(fn) == program.OnceWrapper:
 			handed = x.Args
 		case appendCall(info, x):
 			handed = x.Args[1:]
@@ -797,7 +735,7 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 				return true, nil
 			case index == 0 && w.table.strip(fn) == key:
 				return false, nil
-			case index == 0 && fn.Pkg().Path() == "context" && carriesContext(info.TypeOf(x)):
+			case index == 0 && fn.Pkg().Path() == "context" && program.CarriesContext(info.TypeOf(x)):
 				at = x
 				continue
 			}
@@ -813,7 +751,7 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 			}
 			switch selection.Kind() {
 			case types.FieldVal:
-				if !contextual(selection.Type()) {
+				if !program.Contextual(selection.Type()) {
 					return false, nil
 				}
 				at = x
@@ -834,7 +772,7 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 				if receiver := w.receiverOf(method); receiver != nil {
 					return false, []bound{*receiver}
 				}
-				return contextual(method.Signature().Recv().Type()), nil
+				return program.Contextual(method.Signature().Recv().Type()), nil
 			}
 			return true, nil
 		case *ast.StarExpr:
@@ -852,10 +790,6 @@ func (w *sharedWork) walk(scope *ast.BlockStmt, use *ast.Ident, key string) (boo
 			return true, nil
 		}
 	}
-}
-
-func contextual(t types.Type) bool {
-	return carriesContext(t) || holdsContext(t)
 }
 
 func (census Census) strip(fn *types.Func) string {
@@ -894,50 +828,11 @@ func contextMethod(fn *types.Func) bool {
 func handsContext(t types.Type) bool {
 	if tuple, ok := t.(*types.Tuple); ok {
 		for each := range tuple.Variables() {
-			if contextual(each.Type()) {
+			if program.Contextual(each.Type()) {
 				return true
 			}
 		}
 		return false
 	}
-	return contextual(t)
-}
-
-func carriesContext(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	if named := namedOf(t); named != nil && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "Request" {
-		return true
-	}
-	if _, tuple := t.(*types.Tuple); tuple {
-		return false
-	}
-	methods := types.NewMethodSet(t)
-	for _, name := range []string{"Deadline", "Done", "Err", "Value"} {
-		if methods.Lookup(nil, name) == nil {
-			return false
-		}
-	}
-	return true
-}
-
-func holdsContext(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	if pointer, ok := t.Underlying().(*types.Pointer); ok {
-		t = pointer.Elem()
-	}
-	structure, ok := t.Underlying().(*types.Struct)
-	if !ok {
-		return false
-	}
-	for index := range structure.NumFields() {
-		field := structure.Field(index).Type()
-		if _, value := field.Underlying().(*types.Struct); carriesContext(field) || value && holdsContext(field) {
-			return true
-		}
-	}
-	return false
+	return program.Contextual(t)
 }

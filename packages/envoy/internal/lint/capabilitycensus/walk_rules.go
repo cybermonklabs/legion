@@ -290,20 +290,29 @@ func (r *reader) rowDerived(caller *node, expr *ast.CallExpr) bool {
 }
 
 func (r *run) codesBeneath(n *node) []code {
+	codes, _ := r.refusalsBeneath(n)
+	return codes
+}
+
+func (r *run) refusalsBeneath(n *node) ([]code, []string) {
 	w := r.walkFrom("", n)
 	var codes []code
+	var makers []string
 	for visited := range w.visited {
 		if visited.api {
 			for _, refusal := range w.made(visited) {
 				codes = unionCodes(codes, refusal.codes)
+				makers = append(makers, visited.function())
 			}
 			continue
 		}
 		for _, each := range r.makersBeneath(w, visited) {
 			codes = unionCodes(codes, each.codes)
+			makers = append(makers, each.node.function())
 		}
 	}
-	return codes
+	slices.Sort(makers)
+	return codes, slices.Compact(makers)
 }
 
 func (r *run) renderingFaults(entries map[string]CarryEntry) []finding {
@@ -314,7 +323,7 @@ func (r *run) renderingFaults(entries map[string]CarryEntry) []finding {
 		if !n.rendering() || !r.c.inProduction(n) {
 			continue
 		}
-		codes := r.codesBeneath(n)
+		codes, makers := r.refusalsBeneath(n)
 		if len(codes) == 0 {
 			continue
 		}
@@ -330,6 +339,7 @@ func (r *run) renderingFaults(entries map[string]CarryEntry) []finding {
 			continue
 		}
 		faults = append(faults, r.c.findingAt(n, checkRule, "a method that renders or unwraps a value makes "+codesText(codes)+
+			" (in "+strings.Join(makers, ", ")+")"+
 			", and the walks of the rules leave every such method out (edges.go), so no judge is held to it: make the refusal in a "+
 			"function the write calls, and leave the method to render what it is handed, or name it in Census.Renderings with why no "+
 			"refusal comes of it, pinning its code"))

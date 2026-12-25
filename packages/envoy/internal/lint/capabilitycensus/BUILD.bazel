@@ -74,6 +74,17 @@ _WRITES_TREES = [
     "built-read-case-end-piece-beside-a-leaf",
 ]
 
+# The rows of five of the sink corpus's trees, which capabilitycensus_corpus_sink_trees_test runs
+# and capabilitycensus_corpus_sink_test skips, split as _WRITES_TREES is.
+_SINK_TREES = [
+    "wrapper-status-from-row",
+    "writer-maps-by-message",
+    "writer-fallback-refuses",
+    "ctx-err-with-module-context",
+    "default-transport-assigned",
+    "admitted-default-client-nil",
+]
+
 go_library(
     name = "capabilitycensus",
     srcs = [
@@ -259,6 +270,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestCorpusSink"]),
+        "-test.skip",
+        "^TestCorpusSink$$/^sink$$/^(" + "|".join(_SINK_TREES) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_sink_trees_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpusSink$$/^sink$$/^(" + "|".join(_SINK_TREES) + ")$$",
     ],
     deadline = 60,
     shared = True,

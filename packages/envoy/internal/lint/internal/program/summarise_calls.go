@@ -316,6 +316,7 @@ func (b *builder) readEffects(n *node) {
 	b.readCensus(n)
 	b.readLeaves(n)
 	b.readStatus(n)
+	b.readWorks(n)
 	followed := func(each Returns) bool {
 		return slices.ContainsFunc(each.From, func(origin Origin) bool {
 			return origin.Kind != ReadNil && (origin.Kind != ReadUnread || origin.Var != nil)
