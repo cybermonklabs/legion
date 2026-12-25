@@ -81,7 +81,8 @@ var ErrPublishCarriesMsgID = errors.New("bus: the write's headers carry a Nats-M
 // stream message get naming last_by_subj, never a direct get (this file's header says why). It
 // answers the message as the stream stores it: its subject, its sequence, the time the stream
 // stored it, its headers and its data. A wildcard subject reads the newest message on any subject
-// it matches. A key is read as its bucket's stream message: stream KV_<bucket>, subject
+// it matches, and ">" the newest the stream still holds, whatever has left after it
+// (newestOnAnySubject). A key is read as its bucket's stream message: stream KV_<bucket>, subject
 // $KV.<bucket>.<key>, whose KV-Operation header is DEL or PURGE for a marker.
 //
 // A subject the stream holds no message on is ErrNoMessage, the leader's answer; a stream that does
@@ -190,10 +191,57 @@ func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request 
 // answerStreamRead answers read, whose stream message get is request: from read.Stream's leader, or
 // from a test's answer in the leader's place (AnswerStreamReadsForTest).
 func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
-	if answer := c.streamReads.Load(); answer != nil {
-		return (*answer)(read, func() (SubjectMessage, error) { return c.leaderMessageGet(ctx, read.Stream, request) })
+	leader := func() (SubjectMessage, error) {
+		message, err := c.leaderMessageGet(ctx, read.Stream, request)
+		if last, ok := request.(lastStoredMessageRequest); ok && last.LastFor == ">" && errors.Is(err, ErrNoMessage) {
+			return c.newestOnAnySubject(ctx, read.Stream, err)
+		}
+		return message, err
 	}
-	return c.leaderMessageGet(ctx, read.Stream, request)
+	if answer := c.streamReads.Load(); answer != nil {
+		return (*answer)(read, leader)
+	}
+	return leader()
+}
+
+// newestOnAnySubject is the newest message stream holds once a get by last_by_subj ">" has answered
+// none, a "no message". nats-server answers that get from the stream's last sequence, which stays
+// after its message has left by age or a delete, whatever the stream still holds (v2.15.4
+// server/filestore.go and memstore.go, LoadLastMsg). It answers a get on "*.>" and one on "*" from
+// its index of subjects, and the newer of the two is the stream's newest. One that answers "no
+// message" too is read again where the leader's index lists a subject under it, and a second one is
+// ErrUnreadableSubject, so an older message on one of them never stands for a newer one on the other
+// that the leader cannot read. Where the index lists none under either, the answer is none.
+func (c *Client) newestOnAnySubject(ctx context.Context, stream string, none error) (SubjectMessage, error) {
+	var newest SubjectMessage
+	for _, filter := range []string{"*.>", "*"} {
+		for missed := false; ; missed = true {
+			message, err := c.leaderMessageGet(ctx, stream, lastStoredMessageRequest{LastFor: filter})
+			if err == nil {
+				if message.Sequence > newest.Sequence {
+					newest = message
+				}
+				break
+			}
+			if !errors.Is(err, ErrNoMessage) {
+				return SubjectMessage{}, err
+			}
+			status, err := c.StreamStatus(ctx, stream, filter)
+			if err != nil {
+				return SubjectMessage{}, err
+			}
+			if len(status.Subjects) == 0 {
+				break
+			}
+			if missed {
+				return SubjectMessage{}, &UnreadableSubjectError{Stream: stream, Subject: filter}
+			}
+		}
+	}
+	if newest.Sequence == 0 {
+		return SubjectMessage{}, none
+	}
+	return newest, nil
 }
 
 // StoredHeaderBlock reads the header block stream stores for its message at sequence seq from the
