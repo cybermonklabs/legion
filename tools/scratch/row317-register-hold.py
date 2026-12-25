@@ -259,7 +259,7 @@ def traced_link(argv, env, cwd, stderr_path, sites, max_hold):
         try:
             os.chdir(cwd)
             os.dup2(stderr_fd, 2)
-            ptrace(PTRACE_TRACEME)
+            ptrace(PTRACE_TRACEME, 0)
             os.execve(argv[0], argv, env)
         except BaseException as e:
             os.write(2, f"trace start failed: {e!r}\n".encode())
@@ -343,7 +343,12 @@ def traced_link(argv, env, cwd, stderr_path, sites, max_hold):
             ptrace(PTRACE_CONT, tid)
     if not events:
         log("no thread reached the x86 list-head write")
-    code = os.WEXITSTATUS(status_main) if os.WIFEXITED(status_main) else 128 + os.WTERMSIG(status_main)
+    if status_main is None:
+        code = -1
+    elif os.WIFEXITED(status_main):
+        code = os.WEXITSTATUS(status_main)
+    else:
+        code = 128 + os.WTERMSIG(status_main)
     return code, events
 
 
