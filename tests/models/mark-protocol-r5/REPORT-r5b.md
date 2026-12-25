@@ -199,7 +199,7 @@ marks repair from a backup at most 72 hours old.
 ## Open findings from the final focused run
 
 The focused run on the decided rules (seeds 81 to 91) found three violations: one is accepted as a loss of two repairs
-(A), one was a fault of the model that spec v19 line 125 settles (B), and one was a gap in a property that a written
+(A), one led the model to write back on every refusal (spec v19 line 125) and leaves an open question for INFRA-9512 on what the owner is told (B), and one was a gap in a property that a written
 rule covers. Their traces are in `evidence/r5b/focus-final/`.
 
 **Finding A, a repair of `envoy_fanout` inside the marks reconcile (`tombstoneHolds`, start `initMarksRepairedTomb`,
@@ -217,8 +217,8 @@ deleted, as fix 7's covers the earlier order. `fanoutRepairInsideMarksReconcileT
 its reconcile deletes S, `envoy_fanout` repaired before `marks-reconciled`), and fault
 `repair-inside-reconcile-unexempt`, without that clause, fails `tombstoneHolds` on it.
 
-**Finding B, a record write refused by compare-and-set (`settledAgree`, start `initPlainStartInFlight`, seed 85). A
-fault of the model, fixed by spec v19 line 125.** At a plain start this process creates S's mark N=2; the deposed
+**Finding B, a record write refused by compare-and-set (`settledAgree`, start `initPlainStartInFlight`, seed 85). The
+write-back is in the model; what the owner is told is an open question for INFRA-9512 (below).** At a plain start this process creates S's mark N=2; the deposed
 process's create of N=1 lands first, so this process's record write is refused by compare-and-set, and the model
 dropped the write with its copy of N=2 as written. Spec v19 line 125: "Where the store refuses the record's write, it
 first returns its own copy in `envoy_fanout` to its state before the mark: a create's copy holds `prior` ... a refused
@@ -235,6 +235,15 @@ answer the owner has not heard. Once none is owed the copy must agree, since cop
 `envoy_session_marks` alone delete a record with neither a copy nor a tombstone (CR6, CR43). Fault
 `reconcile-leaves-record-without-copy`, a reconcile that reads such a record and does not rewrite its copy, fails
 `settledAgree` on `fanoutRepairRewritesCopiesTest`. `settledAgree` itself is unchanged.
+
+*Open question for INFRA-9512.* At a takeover the replay at P creates over the deposed process's live copy; the
+deposed record put of the same mark lands first; this process's compare-and-set is refused; its write-back removes or
+tombstones the copy, and the owner is told refused (model lines 472 and 497 at 7db408b2) while that mark's own record
+stands. `refusedNeverStands` lets this pass through the refused answer still on the lane and then the owner's end
+intent (lines 1022 and 1024). It fails safe, since the owner's end (a) of that N then ends the mark, but a suspend that
+applied is reported refused. For a compare-and-set refusal whose record now holds the same mark, should fan-out answer
+refused (contract v3 rows 2 and 3, lines 16-17), as the model does, or answer again from the record (spec v19 line
+135, the reanswer case of contract v3 row 3)?
 
 **Fixed: an end intent whose key a restore of `envoy_session_ends` lost (`refusedNeverStands`, start
 `initRaiseCopiedCrash`, seed 86).** S's raise of N=2 was refused full, a retry of that N sent before the refusal
@@ -287,6 +296,10 @@ row 10, is owned by INFRA-9604 (task mark-model). Its inputs from this round:
   only for a pending view's decision (spec v19 line 135); after a plain write it asks for no head test. Loosened to the
   spec (`val ok = not(endStands(...))`, a scratch patch) at 7db408b2, all 45 scripted runs still pass, so no run
   depends on it (evidence/r5b/final/line498-loosened.out).
+- Two limits of the `settledAgree` exception (finding B): fault `reconcile-leaves-record-without-copy` disables only
+  the reconcile's rewrite of a copy; no fault disables the core's own rewrite (`fanCopyFromRecord`). And `readOwed`
+  also counts a mark past the checkpoint that is older than the stream's age, which `fanMark` skips without reading the
+  record, so the exception can last up to 72 hours longer than needed; it stays bounded.
 - Left out (r5b-differences.md B13): `held.<sid>`, `markheld.<sid>`, unreadable keys, `reconcile-gen` and the fence F,
   `wake-key`, the repair's counts and `restored`, the first turn-on and the marks-off setting, the end key's raw-block
   checks, the contexts' absence rules, the wakes, more than one partition.
@@ -297,8 +310,9 @@ row 10, is owned by INFRA-9604 (task mark-model). Its inputs from this round:
 properties, five witnesses, the faults of `tools/copy-faults.json`, a `ci` depth (limit 5 minutes, seed 0x51a7, 300
 samples of 60 steps, timeout 4 minutes) and a `deep` depth (20,000 samples of 80 steps and an exhaustive run).
 
-Limits of the entry. It validates: at 7d33c576, with the entry added to `tests/models/manifest.json` in a full
-checkout, `go -C tools run ./models/cmd/models validate` printed "manifest: valid (26 models)", exit 0. It took two
+Limits of the entry. It validates: with the entry added to `tests/models/manifest.json` in a full checkout,
+`go -C tools run ./models/cmd/models validate` printed "manifest: valid (26 models)", exit 0, first at 7d33c576 (when
+the two changes below were made) and again at 7db408b2 with the 14 faults (evidence/r5b/final/validate.out). It took two
 changes: the `ci` limit came down from 10 to 5 minutes (the validator's bound; the simulation timeout to 4 minutes),
 and `depths.ci.faults` was removed, since the validator's fault module is a module whose runs each start with one
 planted fault and declare a witness `caught_<fault>`, which `mark_copy_focus.qnt` (focused starts) is not.
