@@ -119,11 +119,8 @@ func seedDocumentSearchFixture(t *testing.T, sheetMarkdown string) documentSearc
 		from generate_series(1, $1::integer) n`, sheets); err != nil {
 		t.Fatalf("seed the other documents: %v", err)
 	}
-	batchSize := sheets
-	if sheetMarkdown != "" {
-		// Build the larger vectors in batches within the database's statement deadline.
-		batchSize = 250
-	}
+	// Bound the trigger and index work in each statement for both sheet bodies.
+	const batchSize = 250
 	for first := 1; first <= sheets; first += batchSize {
 		last := min(sheets, first+batchSize-1)
 		written, err := database.Pool.Exec(ctx, `

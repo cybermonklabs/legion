@@ -799,7 +799,7 @@ func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T
 
 func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReadsCase) bool) {
 	t.Helper()
-	for _, every := range cutReadsChangeEveries {
+	for at, every := range cutReadsChangeEveries {
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every)
 		}
@@ -810,7 +810,8 @@ func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReads
 			if !visit(c) {
 				return
 			}
-			if c.few {
+			// Only the next case needs the unfiltered graph; the last case's clone is dropped.
+			if c.few && at+1 < len(cutReadsChangeEveries) {
 				cutReadsFewItems(t, database, false)
 			}
 		}
