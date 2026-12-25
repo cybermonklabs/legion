@@ -203,6 +203,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &ConditionalEditQueue:
 		return LockConditionalEditQueue(in["artifact"])
 	case &ProjectCopies:
+		if mode == Tried {
+			return TryProjectCopies(in["project"])
+		}
 		return LockProjectCopies(in["project"])
 	case &DecisionStep:
 		return LockDecisionStep(mode)

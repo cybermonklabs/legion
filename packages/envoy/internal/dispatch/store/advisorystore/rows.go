@@ -447,7 +447,8 @@ var (
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Copies of asks and their source mappings in a project.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, projectCopiesSQL}, {Tried, Transaction, projectCopiesTry}},
+		Statements:        []Statement{{Exclusive, Transaction, projectCopiesSQL}, {Tried, Transaction, projectCopiesTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "e2000570"}},
 	}
 	DecisionStep = Row{
 		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
