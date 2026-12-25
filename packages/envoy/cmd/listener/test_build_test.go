@@ -27,6 +27,11 @@ func silentCutListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
 }
 
+func heldInterestScanListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.interestScanIdleBuild=1000h")
+}
+
 func shortGrantBackoffListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms")
