@@ -113,11 +113,18 @@ func (s *server) claimPosition(ctx context.Context, c supervise.Claim) (completi
 	return s.handoffPosition(ctx, c.Issue, c.Role, c.Token, openedAt, &held, true)
 }
 
+func (s *server) readWaitRun(ctx context.Context, tx pgx.Tx, issue record.Issue, c supervise.Claim) (record.Run, bool, error) {
+	if c.Role == claim.RoleArchitect && s.claimTasks != nil {
+		return s.claimTasks.WaitRun(ctx, tx, issue, c.Token)
+	}
+	return s.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, c.Token)
+}
+
 func (s *server) claimRun(ctx context.Context, c supervise.Claim, issue record.Issue) (*record.Run, bool, error) {
 	var held *record.Run
 	standing := false
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, issue.Generation, c.Token)
+		run, found, err := s.readWaitRun(ctx, tx, issue, c)
 		if err != nil || !found {
 			return err
 		}
