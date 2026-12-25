@@ -64,9 +64,9 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if err != nil {
 		return sweepPassError(ctx, err)
 	}
-	sent := s.sendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
 	err = s.settleUnsendableMentions(ctx)
+	sent := s.sendOwedSideQuestions(ctx, owed)
 	sent()
 	return err
 }
