@@ -563,7 +563,7 @@ retire_latency_acquisition() {
 }
 
 aggregate_latency() {
-  local figure=$1 dir=$2 superseded=$3 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe disposition
+  local figure=$1 dir=$2 superseded=$3 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe disposition journal
   local -a bases=() heads=()
   [ ! -e "$dir/raw-report.txt" ] && [ ! -L "$dir/raw-report.txt" ] || return 0
   if [ -e "$dir/disposition" ] || [ -L "$dir/disposition" ]; then
@@ -581,41 +581,45 @@ aggregate_latency() {
   fi
   [ -f "$dir/completed-inputs.txt" ] && [ -r "$dir/completed-inputs.txt" ] ||
     die "figure $figure: registered acquisition inputs are unavailable: $dir/completed-inputs.txt"
-  while IFS=$'\t' read -r side step status extra; do
-    [ "$side" = "$expected" ] && [ -n "$step" ] && [ -z "$extra" ] &&
-      { [ "$status" = pending ] || [ "$status" = complete ]; } ||
-      die "figure $figure: malformed acquisition input journal"
-    case $side in
-      base) bases+=("$step") expected=head ;;
-      head) heads+=("$step") expected=base ;;
-    esac
-    [ -d "$step" ] || {
-      [ "$status" = pending ] && [ "$figure" = answers ] && [ -d "${step%/*}" ] ||
-        die "figure $figure: registered measurement input is missing: $step"
-    }
-    if [ "$figure" = answers ]; then
-      verdict=${step%/*}/verdicts.txt
-      if [ -e "$verdict" ] || [ -L "$verdict" ]; then
-        [ -f "$verdict" ] && [ -r "$verdict" ] || die "figure answers: poll verdict is unreadable: $verdict"
-        probe=0
-        grep -q "^$side-polls: " "$verdict" || probe=$?
-        case $probe in
-          0) ;;
-          1)
-            [ "$status" != complete ] || die "figure answers: completed poll verdict is missing: $step"
-            complete=false
-            ;;
-          *) die "figure answers: poll verdict could not be read: $verdict" ;;
-        esac
-      else
-        [ "$status" != complete ] || die "figure answers: completed poll verdict is missing: $step"
-        complete=false
+  journal=$(cat -- "$dir/completed-inputs.txt") ||
+    die "figure $figure: registered acquisition inputs could not be read: $dir/completed-inputs.txt"
+  if [ -n "$journal" ]; then
+    while IFS=$'\t' read -r side step status extra; do
+      [ "$side" = "$expected" ] && [ -n "$step" ] && [ -z "$extra" ] &&
+        { [ "$status" = pending ] || [ "$status" = complete ]; } ||
+        die "figure $figure: malformed acquisition input journal"
+      case $side in
+        base) bases+=("$step") expected=head ;;
+        head) heads+=("$step") expected=base ;;
+      esac
+      [ -d "$step" ] || {
+        [ "$status" = pending ] && [ "$figure" = answers ] && [ -d "${step%/*}" ] ||
+          die "figure $figure: registered measurement input is missing: $step"
+      }
+      if [ "$figure" = answers ]; then
+        verdict=${step%/*}/verdicts.txt
+        if [ -e "$verdict" ] || [ -L "$verdict" ]; then
+          [ -f "$verdict" ] && [ -r "$verdict" ] || die "figure answers: poll verdict is unreadable: $verdict"
+          probe=0
+          grep -q "^$side-polls: " "$verdict" || probe=$?
+          case $probe in
+            0) ;;
+            1)
+              [ "$status" != complete ] || die "figure answers: completed poll verdict is missing: $step"
+              complete=false
+              ;;
+            *) die "figure answers: poll verdict could not be read: $verdict" ;;
+          esac
+        else
+          [ "$status" != complete ] || die "figure answers: completed poll verdict is missing: $step"
+          complete=false
+        fi
+      elif [ "$status" != complete ]; then
+        if ! replay_completed "$step"; then complete=false; fi
       fi
-    elif [ "$status" != complete ]; then
-      if ! replay_completed "$step"; then complete=false; fi
-    fi
-    count=$((count + 1))
-  done <"$dir/completed-inputs.txt"
+      count=$((count + 1))
+    done <<<"$journal"
+  fi
   ((count <= 6)) || die "figure $figure: acquisition input journal holds too many runs"
   if ((count != 6)) || ! $complete; then
     retire_latency_acquisition "$dir" incomplete
@@ -674,17 +678,11 @@ reconcile_latency_references() {
 recover_latency() {
   local figure=$1 dir acquisition kind evidence flag tmp reference expected_size max=0 n index last_six=0
   local prior="" latest_raw="" references
-  local -a inputs=() flags=()
+  local -a inputs=() flags=() kinds=()
   reconcile_latency_references "$figure"
   dir=$LATENCY_DIR
   references=$LATENCY_REFERENCES
   max=$(latency_acquisition_max "$dir") || die "figure $figure: acquisition sequence could not be read"
-  for ((n = 1; n <= max; n++)); do
-    if [ -f "$dir/acquisition-$n/kind" ] && [ -r "$dir/acquisition-$n/kind" ] &&
-      [ "$(cat -- "$dir/acquisition-$n/kind")" = six-run ]; then
-      last_six=$n
-    fi
-  done
   for ((n = 1; n <= max; n++)); do
     acquisition=$dir/acquisition-$n
     [ -d "$acquisition" ] || die "figure $figure: acquisition directory is missing: $acquisition"
@@ -694,6 +692,17 @@ recover_latency() {
     [ -f "$acquisition/kind" ] && [ -r "$acquisition/kind" ] ||
       die "figure $figure: acquisition kind is unreadable: $acquisition/kind"
     kind=$(cat -- "$acquisition/kind") || die "figure $figure: acquisition kind could not be read"
+    case $kind in
+      original | six-run) ;;
+      *) die "figure $figure: invalid acquisition kind '$kind' in $acquisition" ;;
+    esac
+    kinds[n]=$kind
+    if [ "$kind" = six-run ]; then last_six=$n; fi
+  done
+  for ((n = 1; n <= max; n++)); do
+    acquisition=$dir/acquisition-$n
+    kind=${kinds[n]:-}
+    [ -n "$kind" ] || continue
     case $kind/$figure in
       original/writes) evidence=$acquisition/parity.json flag=-latency-parity ;;
       original/answers) evidence=$acquisition/head-polls-latency.txt flag=-latency-answers-report ;;

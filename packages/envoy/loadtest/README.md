@@ -3238,6 +3238,11 @@ retry; a retained earlier six-run acquisition replaced by a later one without a 
 `superseded`.
 Later recovery never probes their reusable step paths again; the retry starts under a new
 `acquisition-<n>/`.
+Recovery reads every registered kind with checked status before it processes acquisitions, then
+reuses that kind inventory.
+A six-run journal must be read successfully in full before recovery decides it is incomplete;
+valid empty and shorter journals remain retryable.
+A read failure changes no lifecycle, raw report or judgment.
 Top-level `state.json`, `raw-report.txt` and public JSON/text are derived outputs.
 Recovery strictly validates any existing `state.json` for schema and identity before replacing it,
 refusing malformed or foreign snapshots without repeating measurements; it never uses `state.json`

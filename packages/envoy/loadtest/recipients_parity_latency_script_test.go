@@ -494,7 +494,14 @@ func (r *parityLatencyScriptRig) run(env []string, args ...string) (string, erro
 func (r *parityLatencyScriptRig) runScript(env []string, script string, args ...string) (string, error) {
 	r.t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(r.harness, script)}, args...)...)
-	cmd.Env = append(os.Environ(), "PATH="+r.harness+string(os.PathListSeparator)+os.Getenv("PATH"),
+	childEnv := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		switch name, _, _ := strings.Cut(entry, "="); name {
+		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
+			return true
+		}
+		return false
+	})
+	cmd.Env = append(childEnv, "PATH="+r.harness+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"LOADTEST_ROOT="+r.root, "LOADTEST_SRC="+r.harness, "LOADTEST_PG_BINDIR="+r.harness, "LOADTEST_LOCK_TOKEN=", "LOADTEST_POLLS_DURATION=",
 		"PARITY_LATENCY_TEST_CHILD=1", "PARITY_LATENCY_TEST_EXECUTABLE="+r.executable)
 	cmd.Env = append(cmd.Env, env...)
