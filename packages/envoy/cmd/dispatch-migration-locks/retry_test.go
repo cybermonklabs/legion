@@ -260,13 +260,14 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 // A fill whose own bound is 10 s, the longest that a proof takes, gets a budget for three attempts at
 // it. One whose bound is above that, none, or unknown fails with no proof.
 func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
-	t.Parallel()
 	fill := func(bound string) string {
 		return "set local lock_timeout = '" + bound + "';\nupdate things set kind = 'filled';\n"
 	}
 	t.Run("ten_seconds", func(t *testing.T) {
+		judging := startAdded(t, "20261207180000_fill_at_10s.up.sql", fill("10s"), "")
+		judging.awaitProof(t, "things")
 		t.Parallel()
-		result, _, _, _ := judgeAdded(t, "20261207180000_fill_at_10s.up.sql", fill("10s"), "")
+		result, _, _, _ := judging.finish(t)
 		if !result.Report.passed() {
 			t.Errorf("the fill at 10 s does not pass: %+v", result.Report)
 		}
@@ -275,6 +276,49 @@ func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
 		if proof.Retry.Attempts != 3 && os.Getenv(productionBudgetVariable) != "1" {
 			t.Errorf("the proof made %d attempts, want 3", proof.Retry.Attempts)
 		}
+	})
+	t.Run("explicit_bound_without_existing_requests", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name, sql, bound string
+		}{
+			{"new_table", "set local lock_timeout = '20s';\ncreate table made (id int);\n", "20s"},
+			{"replaced_before_fill", "set local lock_timeout = '20s';\nset local lock_timeout = '500ms';\nupdate things set kind = 'filled';\n", "20s"},
+			{"no_relation", "set local lock_timeout = '20s';\nselect 1;\n", "20s"},
+			{"new_table_without_bound", "set local lock_timeout = '0';\ncreate table made (id int);\n", "0s"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				result, _, _, _ := judgeAdded(t, "20261207190000_explicit_bound.up.sql", row.sql, "")
+				if result.Report.passed() || len(result.Report.Failures) != 1 {
+					t.Fatalf("the explicit bound %s passed %t with failures %q; want one bound refusal", row.bound, result.Report.passed(), result.Report.Failures)
+				}
+				if slices.ContainsFunc(result.Runs, func(r runResult) bool { return r.Options.ExpectRetries }) {
+					t.Error("an explicit refused bound ran a retry proof")
+				}
+				for _, want := range []string{"lock_timeout", row.bound, "remedy: a lock_timeout of 10s or less"} {
+					if !strings.Contains(result.Report.Failures[0], want) {
+						t.Errorf("the bound refusal %q does not name %q", result.Report.Failures[0], want)
+					}
+				}
+				for _, v := range result.Report.verdicts() {
+					if !v.Verdict.passed() {
+						t.Errorf("the bound refusal changed the %s verdict: %+v", v.Rule, *v.Verdict)
+					}
+				}
+			})
+		}
+		t.Run("new_table_at_limit", func(t *testing.T) {
+			t.Parallel()
+			result, _, _, _ := judgeAdded(t, "20261207190000_explicit_bound.up.sql",
+				"set local lock_timeout = '10s';\ncreate table made (id int);\n", "")
+			if !result.Report.passed() {
+				t.Fatalf("a new table at the allowed bound failed: %+v", result.Report)
+			}
+			if slices.ContainsFunc(result.Runs, func(r runResult) bool { return r.Options.ExpectRetries }) {
+				t.Error("a new table with no existing relation ran a retry proof")
+			}
+		})
 	})
 	for _, row := range []struct{ name, sql, bound string }{
 		{"twenty_seconds", fill("20s"), "a lock_timeout of 20s"},
@@ -302,6 +346,7 @@ func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
 			}
 		})
 	}
+	t.Parallel()
 }
 
 func retryBudgetRecords(overshoot bool) []map[string]any {

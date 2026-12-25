@@ -204,7 +204,6 @@ func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 //     index that does not exist fires a DROP INDEX event trigger with that same effect, so the
 //     attempts time out in the concurrent-drop phase under the failed child's one-second bound.
 func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
-	t.Parallel()
 	const (
 		sequence = "retry_effect_sequence"
 		view     = "retry_effect_view"
@@ -288,10 +287,12 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			judging := startAdded(t, row.file, row.sql, row.setup)
+			judging.awaitProof(t, row.effect)
 			t.Parallel()
 			ctx := judgingContext(t)
 			effectKind := relationInfo{Kind: row.kind}.kindName()
-			result, c, applied, added := judgeAdded(t, row.file, row.sql, row.setup)
+			result, c, applied, added := judging.finish(t)
 			if !result.Report.passed() {
 				t.Fatalf("the migration whose effect locks the %s %s does not pass: %+v", effectKind, row.effect, result.Report)
 			}
@@ -339,4 +340,5 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 			}
 		})
 	}
+	t.Parallel()
 }

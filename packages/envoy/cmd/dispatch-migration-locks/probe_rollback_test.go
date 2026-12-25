@@ -80,7 +80,7 @@ func TestProbeRecordsRollbackFailuresAndPreservesStatementErrors(t *testing.T) {
 				}
 				t.Cleanup(func() { conn.Close(ctx) })
 				p := probes{ctx: ctx, relation: relation, run: "rollback-failure", reader: time.Second, running: map[int32]bool{}}
-				_, err = p.probe(conn, kind, "granted", transactionKey{}, false)
+				_, err = p.probe(conn, p.command(conn, kind), "granted", transactionKey{}, false)
 				if !tracer.completed || tracer.closeErr != nil || tracer.rollbackErr == nil {
 					t.Fatalf("the real statement/close/rollback sequence did not complete: completed %t, close %v, rollback %v", tracer.completed, tracer.closeErr, tracer.rollbackErr)
 				}

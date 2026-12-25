@@ -166,10 +166,12 @@ func TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof(t *testing
 }
 
 func TestSettingAComputedSequenceDefaultDoesNotExecuteIt(t *testing.T) {
+	judging := startAdded(t, "20261208160000_change_sequence_default.up.sql", "set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n",
+		"create sequence alternate_default_seq;\n")
+	judging.awaitProof(t, "things")
 	t.Parallel()
 	ctx := judgingContext(t)
-	result, c, applied, added := judgeAdded(t, "20261208160000_change_sequence_default.up.sql", "set local lock_timeout = '200ms';\nalter table things alter column id set default nextval(format('%s','alternate_default_seq')::regclass);\n",
-		"create sequence alternate_default_seq;\n")
+	result, c, applied, added := judging.finish(t)
 	if !result.Report.passed() {
 		t.Fatal("a stored default was treated as executed")
 	}
