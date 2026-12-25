@@ -36,6 +36,7 @@ const (
 )
 
 const v1CompareStreamBlock = 500
+const v1CompareStreamCap = 1000
 
 const v1CompareSigningKey = "issue-list-v1-compare-signing-key"
 
@@ -616,13 +617,13 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 // decoded: each case without and with `Dispatch-Trees: 1`, in identity and in gzip, at the present
 // and at the fixed cut v1CompareCut, where the base's refusal of pinned and route_status at a cut
 // is compared as a body. The corpus is issuelistseed.Production, or AccessTree where
-// ISSUE_LIST_V1_CORPUS=access-tree, as the issue pod runs it, with components of mode none on
-// some issues (writeV1NoneComponents), so the reads at the present with the header compare the
-// tree of each reason; storetest.Open migrates it with this tree's migrations, so the base serves
-// the head's schema. Both builds read their route roster from v1Roster, which is down for the
-// cases that read a judged route_status with no roster. It logs the comparisons it expected, those
-// it read and those that were identical, and fails naming the first case and the header or byte
-// that differ.
+// ISSUE_LIST_V1_CORPUS=access-tree, with components of mode none (writeV1NoneComponents). Each
+// build's first list response carries trees and a unique reason on the final row of a rank-ordered
+// project listing, in its verified nonempty final block. storetest.Open migrates the database
+// with this tree's migrations, so the base serves the head's schema. Both builds read their
+// route roster from v1Roster, which is down for cases that read a judged route_status with no
+// roster. It logs the comparisons it expected, those it read and those that were identical,
+// and fails naming the first case and the header or byte that differ.
 //
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
@@ -675,13 +676,15 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	if err != nil {
 		t.Fatalf("seed %s: %v", profile, err)
 	}
-	writeV1NoneComponents(t, database)
+	finalKey, finalReason := writeV1NoneComponents(t, database, corpus.LargestProject)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+	var tally v1Tally
+	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
 	f.priorityAfter = v1PriorityCursor(t, pair.reader, pair.head, corpus.Priorities[0].ID)
 	if baseAfter := v1PriorityCursor(t, pair.reader, pair.base, corpus.Priorities[0].ID); baseAfter != f.priorityAfter {
 		t.Fatalf("the first priority pages answered different cursors: head=%q base=%q", f.priorityAfter, baseAfter)
@@ -698,10 +701,8 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	t.Logf("%s: %d issues; the head is this tree's build, the base %s; %d cases, %d with the roster down, each read 8 ways at the present and at %s",
 		profile, f.issues, baseServer, len(cases), len(down), v1CompareCut)
 
-	var tally v1Tally
 	pair.compareAll(t, up, &tally)
 	streamed := v1StreamedAnswers(pair.head)
-	requireV1ReasonTrees(t, pair, corpus.LargestProject)
 
 	t.Run("the negative control: a title changed between the two reads", func(t *testing.T) {
 		v1NegativeControl(t, pair, database, corpus)
@@ -725,7 +726,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	before := v1StreamedAnswers(pair.head)
 	pair.compareAll(t, down, &tally)
 	roster.down.Store(false)
-	t.Logf("%s: the head streamed %d of its answers to the matrix (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
+	t.Logf("%s: the head streamed %d of its comparison answers (their request lines carry stream_fetches)", profile, streamed+v1StreamedAnswers(pair.head)-before)
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
@@ -975,22 +976,22 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if err != nil {
 		t.Fatalf("seed %s: %v", profile, err)
 	}
-	writeV1NoneComponents(t, database)
+	finalKey, finalReason := writeV1NoneComponents(t, database, corpus.LargestProject)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, v1SessionRoutes(t, database)), corpus.PinnedBy)
 	var tally v1Tally
+	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
 	pair.compareAll(t, []v1CompareCase{
 		{name: profile.String() + ": every issue", query: ""},
 		{name: profile.String() + ": project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)},
 	}, &tally)
 	t.Logf("%s: the head streamed %d of its answers (their request lines carry stream_fetches)", profile, v1StreamedAnswers(pair.head))
-	requireV1ReasonTrees(t, pair, corpus.LargestProject)
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
-func writeV1NoneComponents(t *testing.T, database *store.Store) {
+func writeV1NoneComponents(t *testing.T, database *store.Store, project string) (key, reason string) {
 	t.Helper()
 	written, err := database.Pool.Exec(context.Background(), `
 		insert into issue_components (issue_key, mode, reason)
@@ -1003,13 +1004,94 @@ func writeV1NoneComponents(t *testing.T, database *store.Store) {
 	if written.RowsAffected() == 0 {
 		t.Fatal("UNKNOWN: no issue took components of mode none, so no read compares a components_reason_tree")
 	}
+	if err := database.Pool.QueryRow(context.Background(), `
+		with final_leaf as (
+			select i.key from issues i
+			where i.project_key = $1
+			  and not exists (select 1 from issues child where child.parent_key = i.key and child.project_key = i.project_key)
+			  and not exists (select 1 from issue_components own where own.issue_key = i.key and own.mode = 'explicit')
+			order by i.rank desc, i.created_at desc, i.key collate "C" desc limit 1
+		)
+		update issues i set rank = (select max(rank) || 'z' from issues where project_key = $1)
+		from final_leaf where i.key = final_leaf.key returning i.key
+	`, project).Scan(&key); err != nil {
+		t.Fatalf("place a leaf last by rank in %s: %v", project, err)
+	}
+	reason = "The cold final-block reason for " + key + ": it touches no **component**."
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)
+		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason
+	`, key, reason); err != nil {
+		t.Fatalf("write the final reason of %s: %v", key, err)
+	}
+	return key, reason
 }
 
-func requireV1ReasonTrees(t *testing.T, pair *v1Pair, project string) {
+func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, project, key, reason string, tally *v1Tally) {
 	t.Helper()
-	read := v1CompareRead{name: "the listing of " + project + " with Dispatch-Trees: 1", path: "/api/v1/issues?" + v1Query("project", project), trees: true}
-	if answer := pair.reader.read(t, pair.head, read); answer.status != http.StatusOK || !bytes.Contains(answer.body, []byte(`"components_reason_tree"`)) {
-		t.Fatalf("UNKNOWN: the head answered %s %d with no components_reason_tree, so the reads with the header compare no tree", read.name, answer.status)
+	var stored bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from text_trees where sum = sha256(convert_to($1, 'UTF8')))
+	`, reason).Scan(&stored); err != nil {
+		t.Fatalf("check the cold reason of %s: %v", key, err)
+	}
+	if stored {
+		t.Fatalf("the reason of %s already has a stored tree before either build's first list read", key)
+	}
+	read := v1CompareRead{
+		name: "the cold final-block reason of project " + project + " (at the present, with Dispatch-Trees: 1, gzip)",
+		path: "/api/v1/issues?" + v1Query("project", project, "order", "rank"), trees: true, gzip: true,
+	}
+	comparison := pair.compare(t, read, nil)
+	tally.expected++
+	tally.add(comparison)
+	for _, build := range []struct {
+		name   string
+		answer v1Answer
+	}{{"head", comparison.head}, {"base", comparison.base}} {
+		answer := build.answer
+		if answer.status != http.StatusOK || answer.cut != nil || !answer.gzipped {
+			t.Fatalf("%s: the %s answered status=%d cut=%v gzip=%v: %.300s", read.name, build.name, answer.status, answer.cut, answer.gzipped, answer.body)
+		}
+		var listed []struct {
+			Key        string
+			Components struct {
+				Mode          string
+				Reason        string
+				InheritedFrom *string `json:"inherited_from"`
+			}
+			ReasonTree json.RawMessage `json:"components_reason_tree"`
+		}
+		if err := json.Unmarshal(answer.body, &listed); err != nil {
+			t.Fatalf("%s: decode the %s's answer: %v", read.name, build.name, err)
+		}
+		if len(listed) <= v1CompareStreamBlock {
+			t.Fatalf("%s: the %s listed %d issues, want more than the first block of %d", read.name, build.name, len(listed), v1CompareStreamBlock)
+		}
+		finalStart := v1CompareStreamBlock + (len(listed)-v1CompareStreamBlock)/v1CompareStreamCap*v1CompareStreamCap
+		if finalStart == len(listed) {
+			t.Fatalf("%s: the %s's final fetch holds no issue", read.name, build.name)
+		}
+		final := listed[len(listed)-1]
+		if final.Key != key || final.Components.Mode != "none" || final.Components.Reason != reason || final.Components.InheritedFrom != nil {
+			t.Fatalf("%s: the %s's last row is %+v, want %s with its own reason %q", read.name, build.name, final, key, reason)
+		}
+		if tree := bytes.TrimSpace(final.ReasonTree); len(tree) == 0 || tree[0] != '{' || !bytes.Contains(tree, []byte(`"type"`)) {
+			t.Fatalf("%s: the %s's final row %s carries no components_reason_tree object: %s", read.name, build.name, key, final.ReasonTree)
+		}
+		for index, issue := range listed[:len(listed)-1] {
+			if issue.Components.Reason == reason {
+				t.Fatalf("%s: the %s's row %d (%s) could prime %s's reason before the final row", read.name, build.name, index, issue.Key, key)
+			}
+		}
+		t.Logf("%s: the %s's unique reason tree is at row %d in the final block [%d,%d)", read.name, build.name, len(listed)-1, finalStart, len(listed))
+		if build.name == "head" {
+			fetches := 2 + (len(listed)-v1CompareStreamBlock)/v1CompareStreamCap
+			line := v1RequestLine(t, pair.head, answer.agent)
+			if !slices.Contains(strings.Fields(line), "stream_fetches="+strconv.Itoa(fetches)) {
+				t.Fatalf("%s: want %d streamed fetches: %s", read.name, fetches, line)
+			}
+		}
 	}
 }
 

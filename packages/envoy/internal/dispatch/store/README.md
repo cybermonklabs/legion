@@ -348,8 +348,6 @@ No index of `issues` covers `last_seq`, in a key, an include or a predicate, sin
 **One partial index finds the issues under a hidden parent.**
 Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on `issues (parent_key) include (key, project_key) where split_part(parent_key, '-', 1) <> project_key`, concurrently: every issue whose parent is in another project, the parent's project taken from its key, which no write changes.
 The `/api/v2` list's cut of inherited `advances` starts at a reader's cut roots (`v2_cut_roots`), the issues it may read under a parent it may not, and such a parent is in a project the reader may not see, so it is in another project than the child: the cut reads this index alone, by an index-only scan, and tests each row's project and its parent's against the reader's project clause, where it probed the children of every issue of the projects the reader may not see.
-Without the include columns the planner prefers an index-only scan of every issue in `issues_project_list_order` to a heap fetch of each row's key.
-It covers `parent_key`, `key` and `project_key`, which earlier indexes cover, so an update that was heap-only stays heap-only.
 
 **The database guards the key prefix that these reads use.**
 Migration `20261225135946_issues_key_has_project_prefix` holds that rule; its header describes the trigger, the stored-row check and their locks.

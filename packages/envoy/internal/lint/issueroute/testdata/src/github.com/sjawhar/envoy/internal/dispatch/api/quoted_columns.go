@@ -9,4 +9,7 @@ func quotedColumns(route any) {
 	set("'route'", route)
 	set(`"route" || title`, route)
 	set(`"ROUTE"`, route)
+	set(`"route`, route)
+	set(`route /* unfinished`, route)
+	set(`"route" /* unfinished`, route)
 }

@@ -4930,8 +4930,9 @@ mode, which the script's header describes in full:
   which `testpg.txt` records beside each setting the server read from its command line
   and the database's `datcollate`, `datctype` and `datlocprovider`)
   with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the five scale
-  tests skip and which CI never sets: the nine stream tests in one run, the heap test in a run of
-  its own, and the four priority-list harness tests in a third. Then the stream's block on the
+  tests skip and which CI never sets: the eleven stream tests in one run, the heap test in a run of
+  its own, and the four priority-list harness tests in a third.
+  Then the stream's block on the
   7,558-issue listing: for each fixed block of 250, 500 and 1,000 rows, the same binary runs the
   first-row test and the heap test again, each in a run of its own, with
   `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two tests give their server through
@@ -4953,6 +4954,7 @@ mode, which the script's header describes in full:
   The issue list's tests that read these variables skip, or read less, without them, and CI sets none of them.
   `TestEveryChangedV1IssueListFormAnswersTheBaseBytes` boots this tree's `envoy-dispatch` and then the one `DISPATCH_BASE_SERVER` names on one seeded database.
   It holds each changed form of `GET /api/v1/issues` to the same status and bytes from both, without and with `Dispatch-Trees: 1`, in identity and gzip, at the present and at a cut.
+  Each build's first listing compares a unique cold component-reason tree on the final row of a nonempty final block, before any matrix read can cache it.
   It skips, naming how to build the base, where `DISPATCH_BASE_SERVER` is unset.
   `ISSUE_LIST_V1_CORPUS` chooses `production`, the default, or `access-tree`, the small corpus an issue pod can seed; any other value fails the test.
   `ISSUE_LIST_V1_SCALE=1` adds the unpaged listings of 7,558 and 75,580 issues, each on a database of its own.

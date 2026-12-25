@@ -16,4 +16,12 @@ func identityLiterals(exec func(string, ...any), key string) {
 	exec(`update "public"."issues" as "i" set "project_key" = 'OTHER' where "i".key=$1`, key) // want `^issuecolumns: .* changes an existing issue's key or project_key`
 	exec(`update "ISSUES" set project_key = 'OTHER' where key=$1`, key)
 	exec(`update issues set "PROJECT_KEY" = 'OTHER' where key=$1`, key)
+	exec(`update issues set project_key = 'OTHER' /* unfinished`, key) // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	exec(`update issues set key = 'OTHER-1'; select "unfinished`, key) // want `^issuecolumns: .* changes an existing issue's key or project_key`
+	set := func(column string, value any) {}
+	set(`"key`, key)
+	set(`"project_key`, key)
+	set(`key /* unfinished`, key)
+	set(`"project_key" /* unfinished`, key)
+	set(`"key" /* complete */`, key) // want `^issuecolumns: .* changes an existing issue's key or project_key`
 }

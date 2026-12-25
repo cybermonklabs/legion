@@ -113,6 +113,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	largest := cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap)
 	fetch := issueStreamFetch(block)
 	stream.issues = make([]displaymodel.IssueSummary, 0, block)
+	shapingRequest := stream.r.WithContext(ctx)
 	for fetches := 1; ; fetches++ {
 		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
 			if err := hook(ctx, fetches, tx); err != nil {
@@ -130,6 +131,10 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
+		stream.s.shapeComponentsReasons(shapingRequest, issues)
+		if err := ctx.Err(); err != nil {
+			return accesslog.StreamEndTimeout, err
+		}
 		last := fetched < block
 		if next := min(2*block, largest); next > block {
 			block, fetch = next, issueStreamFetch(next)
@@ -141,9 +146,11 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 			}
 			release()
 		}
-		stream.s.shapeComponentsReasons(stream.r, issues)
-		if err := stream.write(issues, last); err != nil {
+		if err := stream.write(ctx, issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
+		}
+		if err := ctx.Err(); err != nil {
+			return accesslog.StreamEndTimeout, err
 		}
 		if last {
 			return "", nil
@@ -186,7 +193,7 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 	return stream.issues, fetched, nil
 }
 
-func (stream *issueStream) write(issues []displaymodel.IssueSummary, last bool) error {
+func (stream *issueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {
 	stream.block.Reset()
 	for index := range issues {
 		if stream.opened {
@@ -209,6 +216,9 @@ func (stream *issueStream) write(issues []displaymodel.IssueSummary, last bool) 
 	}
 	if stream.block.Len() == 0 {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if !stream.began {
 		stream.w.Header().Set("Content-Type", "application/json")

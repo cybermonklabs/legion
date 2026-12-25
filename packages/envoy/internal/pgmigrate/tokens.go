@@ -40,8 +40,10 @@ func (t Token) Identifier(text string) (string, bool) {
 }
 
 // WalkTokens calls visit for each token of text in order, leaving string contents opaque.
-func WalkTokens(text string, visit func(Token)) {
-	lexSQL(text, true, func(token sqlToken) {
+// It returns -1 on success, or the byte offset of the first token that failed lexing.
+// Tokens from a failed walk can be incomplete.
+func WalkTokens(text string, visit func(Token)) int {
+	return lexSQL(text, true, func(token sqlToken) {
 		kind := TokenOther
 		switch token.kind {
 		case sqlSpace:

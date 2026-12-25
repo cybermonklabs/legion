@@ -75,7 +75,9 @@ body: |-
   and twice as many in each next one up to 1,000, with `work_mem` set to 16 MB for its own
   transaction so that the largest project's sort stays in memory, under `DISPATCH_ISSUE_STREAM_BOUND`
   (default `130s`), but for the list of one priority (`advances=<id>`) once the server reads its
-  stored order, which answers whole; a failure after its first write, a stored row it cannot
+  stored order, which answers whole. Component-reason trees, including the final block's, are
+  shaped while the cursor's bounded transaction is held, so a cold reason borrows no connection
+  after the recorded hold. A failure after its first write, a stored row it cannot
   resolve among them, ends the body early. On
   every route, a gzip trailer that fails, or a failed last write of an answer already flushed or of
   more than 2,048 bytes, is now an early end, whose request line reads `aborted=true`, beside

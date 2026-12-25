@@ -298,7 +298,7 @@
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
 #                 --command) with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which the five scale
-#                 tests skip: the nine stream tests in one run, the heap test in a run of its own,
+#                 tests skip: the eleven stream tests in one run, the heap test in a run of its own,
 #                 and the four priority-list harness tests in a third. Then the block on the
 #                 7,558-issue listing: for each fixed B of 250, 500 and 1,000, the same binary runs
 #                 the first-row test and the heap test again, each in a run of its own, with
@@ -513,6 +513,8 @@ stream_tests=(
   TestAStalledReaderEndsAtTheStreamsBound
   TestEveryUnpagedListingFormStreams
   TestEveryStreamedListingAnswersTheUnpagedStatementsBytes
+  TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction
+  TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds
 )
 heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
 first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast

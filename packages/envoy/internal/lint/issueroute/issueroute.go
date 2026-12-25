@@ -149,7 +149,7 @@ func SetCalls(file *ast.File) []SetCall {
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 			if written, err := strconv.Unquote(literal.Value); err == nil {
 				column, count := "", 0
-				pgmigrate.WalkTokens(written, func(part pgmigrate.Token) {
+				failure := pgmigrate.WalkTokens(written, func(part pgmigrate.Token) {
 					if part.Kind == pgmigrate.TokenSpace || part.Kind == pgmigrate.TokenComment {
 						return
 					}
@@ -158,7 +158,7 @@ func SetCalls(file *ast.File) []SetCall {
 						column = name
 					}
 				})
-				if count != 1 {
+				if failure >= 0 || count != 1 {
 					column = ""
 				}
 				calls = append(calls, SetCall{Call: call, Column: column, Written: written})

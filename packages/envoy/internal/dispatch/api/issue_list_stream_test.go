@@ -36,9 +36,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func splitCursorDeclare(sql string) (query string, ok bool) {
@@ -1734,6 +1736,281 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			})
 		}
 	})
+}
+
+type issueStreamTreeRead struct {
+	deadline time.Time
+	bounded  bool
+	held     bool
+}
+
+type issueStreamTreeTrace struct {
+	reads chan issueStreamTreeRead
+}
+
+func (trace *issueStreamTreeTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.TrimSpace(data.SQL) == strings.TrimSpace(texttrees.ReadStatement) {
+		deadline, bounded := ctx.Deadline()
+		select {
+		case trace.reads <- issueStreamTreeRead{deadline: deadline, bounded: bounded, held: poolguard.HoldsPooledConnection(ctx)}:
+		default:
+		}
+	}
+	return ctx
+}
+
+func (*issueStreamTreeTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction verifies that a cold
+// final reason completes with its display tree while text_trees stays locked, without a second
+// connection, and answers the buffered listing's bytes.
+//
+// Base verdict: fails at the base commit (the base has no cursor stream or block-size seam).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *testing.T) {
+	rawDB := storetest.Open(t)
+	trace := &issueStreamTreeTrace{reads: make(chan issueStreamTreeRead, 1)}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: rawDB, identity: headerIdentity(rawDB), tracer: trace,
+	})
+	if !setIssueStreamBlocks(served, 2, 2) {
+		t.Fatal("the server has no cursor stream or block-size seam")
+	}
+	keys := seedSmallStreamIssues(t, rawDB, "FINAL", 3)
+	reason := unshownText(t.Name() + " cold final reason")
+	if _, err := rawDB.Pool.Exec(t.Context(),
+		`insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, keys[2], reason); err != nil {
+		t.Fatalf("seed the final issue's component reason: %v", err)
+	}
+	const bound = 2 * time.Second
+	setIssueStreamBound(served, bound)
+	baseAcquired := database.Pool.Stat().AcquiredConns()
+	lockTx, err := rawDB.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the text_trees lock transaction: %v", err)
+	}
+	unlock := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lockTx.Rollback(ctx)
+	})
+	defer unlock()
+	locked := make(chan struct{})
+	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
+		if fetch != 2 {
+			return nil
+		}
+		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
+			return err
+		}
+		if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+1 {
+			return fmt.Errorf("before the final fetch: acquired=%d, want %d", got, baseAcquired+1)
+		}
+		close(locked)
+		return nil
+	})
+	logged := captureLog(t)
+	ended := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		handler.ServeHTTP(w, r)
+	}))
+	defer func() {
+		unlock()
+		ts.CloseClientConnections()
+		ts.Close()
+	}()
+	client := ts.Client()
+	client.Timeout = 5 * time.Second
+	target := "/api/v1/issues?project=FINAL"
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
+	if err != nil {
+		t.Fatalf("new stream request: %v", err)
+	}
+	req.Header.Set("X-Dispatch-User", "alice")
+	req.Header.Set(displayTreesHeader, "1")
+	req.Header.Set("Accept-Encoding", "identity")
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET the streamed listing: %v", err)
+	}
+	defer response.Body.Close()
+	type bodyRead struct {
+		body []byte
+		err  error
+	}
+	drained := make(chan bodyRead, 1)
+	go func() {
+		body, err := io.ReadAll(response.Body)
+		drained <- bodyRead{body: body, err: err}
+	}()
+	testwait.Receive(t, "the text_trees lock before the final fetch", locked)
+	var body []byte
+	select {
+	case read := <-trace.reads:
+		t.Fatalf("the final reason read text_trees while its table stayed locked: deadline=%v bounded=%v pooled_connection_held=%v",
+			read.deadline, read.bounded, read.held)
+	case result := <-drained:
+		if result.err != nil {
+			t.Fatalf("read the body while text_trees stayed locked: %v", result.err)
+		}
+		body = result.body
+	case <-time.After(bound + time.Second):
+		t.Fatal("the listing did not complete while text_trees stayed locked")
+	}
+	testwait.Receive(t, "the stream handler to return with text_trees still locked", ended)
+	select {
+	case read := <-trace.reads:
+		t.Fatalf("the final reason queried text_trees: %+v", read)
+	default:
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("stream status=%d body=%s, want 200", response.StatusCode, body)
+	}
+	var issues []displaymodel.IssueSummary
+	if err := json.Unmarshal(body, &issues); err != nil {
+		t.Fatalf("decode the complete listing: %v\n%s", err, body)
+	}
+	gotKeys := make([]string, len(issues))
+	for index := range issues {
+		gotKeys[index] = issues[index].Key
+	}
+	if !slices.Equal(gotKeys, keys) {
+		t.Fatalf("issue order=%v, want %v", gotKeys, keys)
+	}
+	final := issues[len(issues)-1]
+	if final.Components.Mode != "none" || final.Components.Reason == nil || *final.Components.Reason != reason {
+		t.Fatalf("final components=%+v, want mode=none reason=%q", final.Components, reason)
+	}
+	if got := treeText(t, json.RawMessage(final.ComponentsReasonTree)); got != reason {
+		t.Errorf("final reason tree text=%q, want %q", got, reason)
+	}
+	if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired {
+		t.Errorf("completed stream acquired=%d while text_trees stayed locked, want %d", got, baseAcquired)
+	}
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 1 {
+		t.Fatalf("got %d access-log lines, want 1:\n%s", len(lines), logged.String())
+	}
+	line := lines[0]
+	for field, want := range map[string]string{"status": "200", "stream_fetches": "2"} {
+		if got, ok := horizontest.Field(line, field); !ok || got != want {
+			t.Errorf("line %q: %s=%q (%v), want %s", line, field, got, ok, want)
+		}
+	}
+	for _, field := range []string{"stream_hold_start_ms", "stream_hold_ms"} {
+		value, ok := horizontest.Field(line, field)
+		if milliseconds, err := strconv.ParseFloat(value, 64); !ok || err != nil || milliseconds < 0 {
+			t.Errorf("line %q: %s=%q (%v), want a nonnegative duration", line, field, value, ok)
+		}
+	}
+	for _, field := range []string{"aborted", "stream_end"} {
+		if _, ok := horizontest.Field(line, field); ok {
+			t.Errorf("successful stream carries %s: %s", field, line)
+		}
+	}
+	unlock()
+	requireStreamPoolClean(t, database, baseAcquired)
+	setIssueStreamBeforeFetch(served, nil)
+	setIssueStreamBuffered(served, true)
+	buffered := treesRequest(t, handler, target, true)
+	if buffered.Code != http.StatusOK || !bytes.Equal(body, buffered.Body.Bytes()) {
+		t.Fatalf("streamed body differs from buffered status=%d\nstreamed: %s\nbuffered: %s",
+			buffered.Code, body, buffered.Body.Bytes())
+	}
+	requireStreamPoolClean(t, database, baseAcquired)
+}
+
+type issueStreamCommitContextKey struct{}
+
+type issueStreamCommitTrace struct {
+	backend atomic.Uint32
+	ended   atomic.Bool
+	cancel  context.CancelFunc
+}
+
+func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.EqualFold(strings.TrimSpace(data.SQL), "commit") && conn.PgConn().PID() == trace.backend.Load() {
+		return context.WithValue(ctx, issueStreamCommitContextKey{}, true)
+	}
+	return ctx
+}
+
+func (trace *issueStreamCommitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(issueStreamCommitContextKey{}) == nil || data.Err != nil {
+		return
+	}
+	if trace.cancel != nil {
+		trace.cancel()
+	} else if ctx.Done() != nil {
+		<-ctx.Done()
+	}
+	trace.ended.Store(true)
+}
+
+// TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds verifies that cancellation between
+// the final commit and body write leaves a cut body and distinguishes its bound from a client close.
+//
+// Base verdict: fails at the base commit (the base has no cursor stream or block-size seam).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
+	for _, clientCloses := range []bool{false, true} {
+		name := "stream bound"
+		if clientCloses {
+			name = "client close"
+		}
+		t.Run(name, func(t *testing.T) {
+			trace := &issueStreamCommitTrace{}
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
+			if !setIssueStreamBlocks(served, 2, 2) {
+				t.Fatal("the server has no cursor stream or block-size seam")
+			}
+			seedSmallStreamIssues(t, database, "END", 3)
+			setIssueStreamBound(served, 2*time.Second)
+			setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
+				if fetch == 2 {
+					trace.backend.Store(tx.Conn().PgConn().PID())
+				}
+				return nil
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if clientCloses {
+				trace.cancel = cancel
+			}
+			logged := captureLog(t)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues?project=END", nil)
+			req.Header.Set("X-Dispatch-User", "alice")
+			line, panicked := serveWith(t, handler, logged, rec, req)
+			if !trace.ended.Load() {
+				t.Fatal("the stream did not reach its successful final commit")
+			}
+			if panicked != http.ErrAbortHandler {
+				t.Fatalf("panic=%v, want http.ErrAbortHandler", panicked)
+			}
+			requireCutListing(t, rec.Body.Bytes(), 3, 2)
+			if clientCloses {
+				if status, _ := horizontest.Field(line, "status"); status != "499" {
+					t.Errorf("line %q: status=%q, want 499", line, status)
+				}
+				for _, field := range []string{"aborted", "stream_end"} {
+					if _, ok := horizontest.Field(line, field); ok {
+						t.Errorf("client close carries %s: %s", field, line)
+					}
+				}
+			} else {
+				for field, want := range map[string]string{"status": "200", "aborted": "true", "stream_end": "timeout"} {
+					if got, ok := horizontest.Field(line, field); !ok || got != want {
+						t.Errorf("line %q: %s=%q (%v), want %s", line, field, got, ok, want)
+					}
+				}
+			}
+			requireStreamPoolClean(t, database, 0)
+		})
+	}
 }
 
 // TestAStreamAnswersTheSnapshotItStarted verifies that a streamed listing reads one consistent
