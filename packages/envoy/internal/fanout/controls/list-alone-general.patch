@@ -1,0 +1,15 @@
+Control list-alone-general treats a list without General or Hold as general.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAListWithNoHoldAndNoGeneralLeavesFanoutServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -137,7 +137,7 @@
+ // that General or Hold applies to service. Refused or Patched alone sets nothing, and neither does
+ // a hold of other services.
+ func (r HubRule) SetFor(service Service) bool {
+-	return r.Minimum != "" || len(r.Patched) > 0 && (r.General || slices.Contains(r.Hold, service))
++	return r.Minimum != "" || len(r.Patched) > 0
+ }
+ 
+ // Invalid is why no release may carry r, or nil: a general value or a hold that rests on no

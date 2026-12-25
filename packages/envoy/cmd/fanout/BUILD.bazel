@@ -8,6 +8,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/fanout",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/deployread",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/service",
@@ -27,9 +28,11 @@ go_test(
     name = "fanout_test",
     srcs = [
         "fault_live_test.go",
+        "hubcheck_live_test.go",
         "main_live_test.go",
         "settings_live_test.go",
     ],
+    data = ["//packages/envoy:docker/Dockerfile"],  # keep
     deadline = 600,  # keep
     embed = [":fanout_lib"],
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
@@ -56,6 +59,9 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],

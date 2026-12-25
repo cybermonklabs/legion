@@ -1,0 +1,58 @@
+Control moveback-kept-on-hub-refusal keeps the move-back endpoint subscribed and answering after hub refusal.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -329,6 +329,13 @@
+ 	if err := s.hooks.freeze(); err != nil {
+ 		return err
+ 	}
++	kept, err := s.subscribeMoveBack(ctx)
++	if err != nil {
++		return err
++	}
++	if kept != nil {
++		defer func() { _ = kept.Unsubscribe() }()
++	}
+ 	for {
+ 		if err := s.awaitHub(ctx); err != nil {
+ 			return err
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -152,13 +152,6 @@
+ 	if err := s.serving(ctx); err != nil {
+ 		return err
+ 	}
+-	moveBack, err := s.subscribeMoveBack(ctx)
+-	if err != nil {
+-		return err
+-	}
+-	if moveBack != nil {
+-		defer func() { _ = moveBack.Unsubscribe() }()
+-	}
+ 	s.report(listenerwire.HealthHealthy, "")
+ 	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+ 	readinessCtx, stopReadiness := context.WithCancel(ctx)
+--- a/packages/envoy/internal/fanout/service/moveback.go
++++ b/packages/envoy/internal/fanout/service/moveback.go
+@@ -35,9 +35,6 @@
+ }
+ 
+ func (s *Service) moveBack(ctx context.Context, handle func(context.Context, []byte, MoveOps) ([]byte, error), msg *nats.Msg) {
+-	if err := s.serving(ctx); err != nil {
+-		return
+-	}
+ 	var answer []byte
+ 	if err := listenerwire.CheckMoveBackSender(msg.Header, msg.Size()-len(msg.Subject)-len(msg.Reply)-len(msg.Data)); err != nil {
+ 		s.log.Info("fan-out refused a move-back request, and answers it with nothing done", "error", err)
+@@ -53,9 +50,6 @@
+ 	if ctx.Err() != nil {
+ 		return
+ 	}
+-	if err := s.serving(ctx); err != nil {
+-		return
+-	}
+ 	if err := msg.Respond(answer); err != nil && !errors.Is(err, nats.ErrMsgNoReply) {
+ 		s.log.Warn("fan-out could not answer a move-back request", "error", err)
+ 	}

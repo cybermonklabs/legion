@@ -54,7 +54,9 @@ func (s *Service) readiness(ctx context.Context, every time.Duration, clk clock.
 					if encodeErr != nil {
 						err = encodeErr
 					} else {
-						_, err = js.Publish(ctx, bus.LegionWakeTopic, encoded, jetstream.WithMsgID(envelope.DedupeKey))
+						if err = s.serving(ctx); err == nil {
+							_, err = js.Publish(ctx, bus.LegionWakeTopic, encoded, jetstream.WithMsgID(envelope.DedupeKey))
+						}
 					}
 				}
 			}

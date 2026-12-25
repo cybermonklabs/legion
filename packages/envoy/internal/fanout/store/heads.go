@@ -1040,6 +1040,9 @@ func (l *HeadLanding) sync(ctx context.Context) error {
 	if err := l.a.o.Err(); err != nil {
 		return err
 	}
+	if err := l.a.o.h.mayServe(ctx); err != nil {
+		return err
+	}
 	attempt, cancel := context.WithTimeout(ctx, l.a.o.h.js.Options().DefaultTimeout)
 	revision, err := l.a.h.client.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
 	cancel()

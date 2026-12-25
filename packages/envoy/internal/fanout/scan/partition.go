@@ -301,6 +301,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		RetirementResendEvery: cfg.RetirementResendEvery,
 		Clock:                 cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
 		Pinned: cfg.Pinned, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
+		Serving: cfg.Serving,
 	})
 	if err != nil {
 		p.Close()
@@ -829,6 +830,9 @@ func (p *Partition) awaitReconnection(ctx context.Context, err error) error {
 // carries no identity refuses the activation, naming the bucket. The owner's steps refuse to run
 // before it.
 func (p *Partition) Start(ctx context.Context) error {
+	if err := p.cfg.mayServe(ctx); err != nil {
+		return err
+	}
 	switch {
 	case p.started:
 		return errors.New("scan: the owner has started already")
@@ -1407,6 +1411,9 @@ func (p *Partition) Drain(ctx context.Context) error {
 	value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
 	if err != nil || value.Holder != p.cfg.Holder || value.Term != p.owner.Term() {
 		return nil
+	}
+	if err := p.cfg.mayServe(ctx); err != nil {
+		return err
 	}
 	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("scan: take partition %d's liveness out: %w", p.partition, err)

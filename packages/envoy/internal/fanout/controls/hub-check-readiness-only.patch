@@ -1,0 +1,24 @@
+Control hub-check-readiness-only reports a refusal on health but lets owners and writes run.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestARefusedHubWritesNoOwnerKeyAndHoldsNoPartition$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -95,7 +95,7 @@
+ 		default:
+ 		}
+ 	}
+-	if err != nil {
++	if false && err != nil {
+ 		s.mu.Lock()
+ 		cancel := s.cancelServing
+ 		s.mu.Unlock()
+@@ -103,7 +103,7 @@
+ 			cancel()
+ 		}
+ 	}
+-	return err
++	return nil
+ }
+ 
+ func (s *Service) hubError() error {

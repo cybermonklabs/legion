@@ -993,6 +993,9 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 	if err := o.Err(); err != nil {
 		return 0, err
 	}
+	if err := o.h.mayServe(ctx); err != nil {
+		return 0, err
+	}
 	header := nats.Header{
 		jetstream.ExpectedStreamHeader:                {stream},
 		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
@@ -1101,6 +1104,9 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
 	}
 	fence := fenceLocked()
 	for attempt := 1; ; attempt++ {
+		if err := o.h.mayServe(ctx); err != nil {
+			return Fence{}, false, 0, err
+		}
 		seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 		if !errors.Is(err, bus.ErrWrongLastSequence) {
 			return fence, true, seq, err

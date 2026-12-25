@@ -168,6 +168,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
 		AfterOwnerKey: cfg.AfterOwnerKey,
+		Serving:       cfg.Serving,
 	})
 	if err != nil {
 		return nil, err
@@ -195,6 +196,9 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		if err := r.undecided(ctx, "the takeover's read of its checkpoint and follows", err); err != nil {
 			return nil, err
 		}
+	}
+	if err := cfg.mayServe(ctx); err != nil {
+		return nil, err
 	}
 	if r.durable, err = js.Consumer(ctx, bus.Stream, Durable()); err != nil {
 		return nil, fmt.Errorf("router: open its durable %s: %w", Durable(), err)
@@ -671,6 +675,9 @@ func (r *Router) Drain(ctx context.Context) error {
 	value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
+	}
+	if err := r.cfg.mayServe(ctx); err != nil {
+		return err
 	}
 	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("router: take its liveness out: %w", err)

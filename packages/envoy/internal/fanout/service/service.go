@@ -21,6 +21,13 @@
 // nats.go keeps no raw block on a core subscription; it answers any other request empty, with
 // nothing done, since a CLIENTS client's answer aimed at the subject also reaches it as a request.
 // A handler that fails, and a request handled once the run has ended, get no answer.
+//
+// Every store mutation, owner acquisition, consumer open and request subscription asks the shared
+// hub gate through Config.Serving. The gate checks the storage connection and the current pinned
+// connection, including replacements, against the compiled rule. A refusal cancels serving and
+// closes owners without a checkpoint or liveness delete, and removes request subscriptions.
+// A publish already handed to nats.go before a reconnect can still land; the gate refuses the next
+// write rather than claiming to undo that publish.
 package service
 
 import (
@@ -46,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -58,6 +66,8 @@ type Options struct {
 	// Pinned is the replica's pinned connection (store.KeepPinnedClient), on which each owner
 	// confirms each registration (scan.Config.Pinned); required.
 	Pinned *store.PinnedClient
+	// HubGate makes the required hub check over each connection the replica holds.
+	HubGate bus.HubGateMaker
 	// Logger takes what the service reports; nil is slog.Default.
 	Logger *slog.Logger
 	// CopyTTL is each copy's and marker's Nats-TTL: store.CopyTTL, the spec's 72 hours.
@@ -104,6 +114,8 @@ func (o Options) check() error {
 		return fmt.Errorf("service: %s is empty", HolderSetting)
 	case o.Pinned == nil:
 		return errors.New("service: the options name no pinned connection")
+	case o.HubGate == nil:
+		return errors.New("service: Options.HubGate is required")
 	}
 	for _, t := range []struct {
 		name  string
@@ -224,6 +236,8 @@ type Service struct {
 	failRun        context.CancelCauseFunc
 	readinessEvery time.Duration
 	clock          clock.Clock
+	hub            hubCheck
+	cancelServing  context.CancelFunc
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -249,8 +263,20 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		readinessEvery: opts.ReadinessEvery, clock: cmp.Or[clock.Clock](opts.Clock, clock.Real()),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
+	s.hub.factory, s.hub.changed = opts.HubGate, make(chan struct{}, 1)
+	registry.NewGaugeSetFunc("envoy_fanout_hub_check", "Whether the connected hub permits fan-out to serve.", func() []metrics.GaugeSample {
+		s.hub.mu.Lock()
+		defer s.hub.mu.Unlock()
+		var value int64
+		if s.hub.read && s.hub.err == nil {
+			value = 1
+		}
+		return []metrics.GaugeSample{{Labels: [][2]string{{"rule", HubRuleLabel(natsversion.CurrentHubRule())}}, Value: value}}
+	})
+	cfg := opts.armConfig(logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)
+	cfg.Serving = s.serving
 	var err error
-	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
+	if s.arm, err = scan.New(conn, cfg); err != nil {
 		return nil, err
 	}
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
@@ -259,6 +285,17 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	go func() {
 		defer close(s.done)
 		defer cancel()
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		watched, watchDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			s.watchHub(watchCtx, watched)
+		}()
+		defer func() {
+			stopWatch()
+			<-watchDone
+		}()
+		<-watched
 		s.run(ctx)
 	}()
 	return s, nil
@@ -283,32 +320,37 @@ func (s *Service) run(ctx context.Context) {
 }
 
 func (s *Service) serve(ctx context.Context) error {
+	if err := s.awaitHub(ctx); err != nil {
+		return err
+	}
 	if err := s.awaitStores(ctx); err != nil {
 		return err
 	}
 	if err := s.hooks.freeze(); err != nil {
 		return err
 	}
-	moveBack, err := s.subscribeMoveBack(ctx)
-	if err != nil {
-		return err
+	for {
+		if err := s.awaitHub(ctx); err != nil {
+			return err
+		}
+		serving, stopServing := context.WithCancel(ctx)
+		s.mu.Lock()
+		s.cancelServing = stopServing
+		s.mu.Unlock()
+		err := s.serveOnce(serving)
+		interrupted := serving.Err() != nil
+		stopServing()
+		s.mu.Lock()
+		s.cancelServing = nil
+		s.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !interrupted {
+			return err
+		}
+		s.arm.Close()
 	}
-	if moveBack != nil {
-		defer func() { _ = moveBack.Unsubscribe() }()
-	}
-	s.report(listenerwire.HealthHealthy, "")
-	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
-	readinessCtx, stopReadiness := context.WithCancel(ctx)
-	readinessDone := make(chan struct{})
-	go func() {
-		defer close(readinessDone)
-		s.readiness(readinessCtx, s.readinessEvery, s.clock)
-	}()
-	defer func() {
-		stopReadiness()
-		<-readinessDone
-	}()
-	return s.arm.Run(ctx)
 }
 
 // storeRead is one store the service reads before it runs the arm: how Health names it, and its
@@ -411,9 +453,12 @@ func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
 	health, draining := s.health, s.draining
 	s.mu.Unlock()
+	hubErr := s.hubError()
 	switch {
 	case draining:
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the fan-out service is draining"}
+	case hubErr != nil:
+		return listenerwire.Health{Status: listenerwire.HealthStarting, Error: hubErr.Error()}
 	case health.Status != listenerwire.HealthHealthy:
 		return health
 	case s.conn.Status() != nats.CONNECTED:
@@ -471,6 +516,10 @@ func (s *Service) Drain(ctx context.Context) error {
 	case <-s.done:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if s.hubError() != nil {
+		s.arm.Close()
+		return nil
 	}
 	return s.arm.Drain(ctx)
 }

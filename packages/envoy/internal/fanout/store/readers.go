@@ -139,6 +139,9 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 	if err := o.Err(); err != nil {
 		return nil, err
 	}
+	if err := o.h.mayServe(ctx); err != nil {
+		return nil, err
+	}
 	stream := "KV_" + bucket
 	var status bus.StreamStatus
 	var consumer jetstream.Consumer
@@ -176,6 +179,9 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 
 // reset resets the durable to deliver from from on, its next delivery's consumer sequence 1.
 func (r *reader) reset(ctx context.Context, from uint64) error {
+	if err := r.owner.h.mayServe(ctx); err != nil {
+		return err
+	}
 	ctx, cancel := bounded(ctx, r.owner.h.js)
 	defer cancel()
 	if _, err := r.owner.h.js.ResetConsumerToSequence(ctx, r.stream, r.durable, from); err != nil {

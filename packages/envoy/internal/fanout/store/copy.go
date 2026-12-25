@@ -507,6 +507,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		return 0, err
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+	if err := w.owner.h.mayServe(ctx); err != nil {
+		return 0, err
+	}
 	published := w.owner.clock.Now()
 	ack, err := w.js.PublishMsg(ctx, pub)
 	if err != nil {
@@ -704,6 +707,9 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 		return mailboxTip{}, err
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
+	if err := w.owner.h.mayServe(ctx); err != nil {
+		return mailboxTip{}, err
+	}
 	published := w.owner.clock.Now()
 	ack, err := w.js.PublishMsg(ctx, pub)
 	var answered *jetstream.APIError

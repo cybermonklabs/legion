@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // project is the project partition 0's authority writer reads.
@@ -39,6 +40,7 @@ const project = "INFRA"
 // reaches it, with a stand-in of Cipher.
 type world struct {
 	rig        *fanouttest.Rig
+	t          *testing.T
 	partitions uint32
 	ops        fanouttest.Operators
 	heads      *fanouttest.Heads
@@ -70,7 +72,7 @@ func startWorldOf(t *testing.T, config fanouttest.RigConfig, partitions uint32, 
 	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
 	fanouttest.Stores(t, ops, options)
-	w := &world{rig: rig, partitions: partitions, ops: ops, heads: fanouttest.ContextHeads(t, ops), cipherURL: startCipher(t)}
+	w := &world{t: t, rig: rig, partitions: partitions, ops: ops, heads: fanouttest.ContextHeads(t, ops), cipherURL: startCipher(t)}
 	w.tokenFile = filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(w.tokenFile, []byte("a.projected.token"), 0o600); err != nil {
 		t.Fatalf("write the projected token's file: %v", err)
@@ -103,6 +105,9 @@ func startCipher(t *testing.T) string {
 // half second, a quarter-second contention, and each other time at the spec's constant.
 func (w *world) options(holder string) service.Options {
 	return service.Options{
+		HubGate: func(kind natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+			return bus.NewHubGateForTest(w.t, kind, natsversion.HubRule{}, connections...)
+		},
 		Settings: service.Values{
 			Holder:            holder,
 			Partitions:        w.partitions,

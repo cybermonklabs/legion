@@ -23,6 +23,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/deployread"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/service"
@@ -157,6 +158,7 @@ func options(values service.Values, pinned *store.PinnedClient, logger *slog.Log
 	return service.Options{
 		Settings:              values,
 		Pinned:                pinned,
+		HubGate:               bus.NewHubGate,
 		Logger:                logger,
 		CopyTTL:               store.CopyTTL,
 		CheckpointEvery:       store.CheckpointEvery,

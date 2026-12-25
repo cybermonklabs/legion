@@ -1,0 +1,23 @@
+Control hub-rule-label-any-hold labels a role-only hold as fan-out hold.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachHubRuleHasItsLabel$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"slices"
+ 	"sync"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -28,7 +27,7 @@
+ // HubRuleLabel is the label of the compiled rule's check of fan-out.
+ func HubRuleLabel(rule natsversion.HubRule) string {
+ 	switch {
+-	case slices.Contains(rule.Hold, natsversion.ServiceFanOut) || slices.Contains(rule.Hold, natsversion.ServiceCatchUp):
++	case len(rule.Hold) > 0:
+ 		return "hold"
+ 	case rule.Minimum != "":
+ 		return "minimum"

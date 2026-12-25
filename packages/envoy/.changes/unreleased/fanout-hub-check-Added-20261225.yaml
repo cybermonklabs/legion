@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Fan-out now enforces the shared hub gate on every connection it holds, including its storage
+  connection and each replacement pinned connection, before serving and before every store write,
+  owner acquisition, consumer open and request subscription. A refused hub reports starting on
+  health with readiness 503 and liveness 200, exports envoy_fanout_hub_check{rule} for the
+  compiled rule, closes owned partitions without drain writes, and drops request subscriptions
+  including the move-back endpoint until a reconnect reaches a passing server.
+time: 2026-12-25T21:30:00Z
+custom:
+  Issue: fanout-hub-check

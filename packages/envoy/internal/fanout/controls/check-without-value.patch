@@ -1,0 +1,15 @@
+Control check-without-value gives the service test a rule with no value.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPatchDeclarationOnAnUnpatchedHubGivesNotReadyAndServesNoWrite/pair-held$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hubcheck_live_test.go
++++ b/packages/envoy/internal/fanout/service/hubcheck_live_test.go
+@@ -34,7 +34,7 @@
+ func hubFactory(t *testing.T, rule natsversion.HubRule) bus.HubGateMaker {
+ 	t.Helper()
+ 	return func(kind natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+-		return bus.NewHubGateForTest(t, kind, rule, connections...)
++		return bus.NewHubGateForTest(t, kind, natsversion.HubRule{}, connections...)
+ 	}
+ }
+ 

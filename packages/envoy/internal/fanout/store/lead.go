@@ -703,6 +703,9 @@ func (a *AuthorityWriter) repair(ctx context.Context, s leadState) (bool, error)
 		if err := a.owner.Err(); err != nil {
 			return false, err
 		}
+		if err := a.owner.h.mayServe(ctx); err != nil {
+			return false, err
+		}
 		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: native.AuthorityPassSubject, Data: body}, "", s.r.Sequence)
 		var refusal *jetstream.APIError
 		switch {

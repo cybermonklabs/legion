@@ -1,0 +1,20 @@
+Control program-dials-outside-bus dials the storage socket outside bus.Dial.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheBuiltProgramUnderTheHoldReportsNotReadyAndWritesNothing/minimum$' ./cmd/fanout/
+
+--- a/packages/envoy/cmd/fanout/main.go
++++ b/packages/envoy/cmd/fanout/main.go
+@@ -100,7 +100,12 @@
+ 		logger.Error("fan-out connection failed", "setting", service.CredentialsFileSetting, "error", err)
+ 		return 1
+ 	}
+-	conn, err := store.DialStorage(name, values.NATSURLs, seed, logger)
++	opt, err := nats.NkeyOptionFromSeed(values.CredentialsFile)
++	var conn *nats.Conn
++	if err == nil {
++		_ = seed
++		conn, err = nats.Connect(values.NATSURLs[0], opt, nats.CustomInboxPrefix(store.InboxPrefix))
++	}
+ 	if err != nil {
+ 		_ = listener.Close()
+ 		logger.Error("fan-out connection failed", "setting", service.CredentialsFileSetting, "error", err)

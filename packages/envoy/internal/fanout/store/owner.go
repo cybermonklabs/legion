@@ -532,7 +532,10 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []batchEntry) error {
 	subject := stateSubject(OwnerKey(o.cfg.Partition))
 	for attempt := 1; ; attempt++ {
-		err := commitBatch(ctx, o.h.js, subject, o.revision, entries)
+		if err := o.h.mayServe(ctx); err != nil {
+			return err
+		}
+		err := commitBatch(ctx, o.h, subject, o.revision, entries)
 		if err == nil {
 			return nil
 		}
@@ -920,6 +923,9 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
 	if err != nil {
 		return err
 	}
+	if err := o.h.mayServe(ctx); err != nil {
+		return err
+	}
 	revision, err := o.h.state.Update(ctx, OwnerKey(o.cfg.Partition), value, o.revision)
 	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("the owner key moved past revision %d: %w: %w", o.revision, ErrSuperseded, err)
@@ -944,6 +950,9 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
 // renews nothing and answers its error. A stopped owner renews nothing and answers its stop.
 func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
 	if err := o.Err(); err != nil {
+		return revision, err
+	}
+	if err := o.h.mayServe(ctx); err != nil {
 		return revision, err
 	}
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
@@ -990,6 +999,9 @@ func (o *Owner) takeLiveness(ctx context.Context, value []byte) (uint64, error) 
 				return msg.Sequence, nil
 			}
 			last = msg.Sequence
+		}
+		if err := o.h.mayServe(ctx); err != nil {
+			return 0, err
 		}
 		stored, err := o.h.liveness.Update(ctx, key, value, last)
 		switch {

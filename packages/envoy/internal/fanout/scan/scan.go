@@ -215,6 +215,8 @@ type Config struct {
 	Partitions uint32
 	// Holder is the replica, by its pod name, which every record of its terms names.
 	Holder string
+	// Serving checks the connected hub before any owner is acquired or write is submitted.
+	Serving func(context.Context) error
 	// ContextCap is the deployment's context cap, which each copy's Envoy-Session-Contexts keeps
 	// (store.WriterConfig.ContextCap).
 	ContextCap int
@@ -392,6 +394,13 @@ func (cfg Config) withShared() Config {
 		cfg.ValidationClaims = &store.ValidationClaims{}
 	}
 	return cfg
+}
+
+func (cfg Config) mayServe(ctx context.Context) error {
+	if cfg.Serving == nil {
+		return nil
+	}
+	return cfg.Serving(ctx)
 }
 
 // Counts are what a replica's owners counted since it started.
@@ -588,6 +597,9 @@ func (a *Arm) Run(ctx context.Context) error {
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	if err := a.cfg.mayServe(ctx); err != nil {
+		return
+	}
 	a.release(ctx)
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
@@ -806,4 +818,23 @@ func (a *Arm) Drain(ctx context.Context) error {
 		a.mu.Unlock()
 	}
 	return errors.Join(errs...)
+}
+
+// Close ends ownership without committing checkpoints or deleting liveness keys, after Run returns.
+func (a *Arm) Close() {
+	a.mu.Lock()
+	owned := a.owned
+	a.owned = map[uint32]*Partition{}
+	a.mu.Unlock()
+	for _, p := range owned {
+		p.Close()
+	}
+	for _, p := range owned {
+		<-p.halted
+		p.release()
+		p.owner.Release()
+		a.mu.Lock()
+		a.ended.add(p.Counts())
+		a.mu.Unlock()
+	}
 }

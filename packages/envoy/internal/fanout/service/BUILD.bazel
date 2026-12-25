@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "fault_envoyfanoutfault.go",
         "hooks.go",
+        "hub.go",
         "moveback.go",
         "readiness.go",
         "service.go",
@@ -29,6 +30,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsurl",
+        "//packages/envoy/natsversion",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -39,8 +41,10 @@ go_library(
 go_test(
     name = "service_test",
     srcs = [
+        "hubcheck_live_test.go",
         "moveback_live_test.go",
         "ops_live_test.go",
+        "pinned_hubcheck_live_test.go",
         "resolver_live_test.go",
         "rig_live_test.go",
     ],
@@ -69,6 +73,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsversion",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

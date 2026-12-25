@@ -1,0 +1,27 @@
+Control periodic-pass-while-refused lets already-serving periodic writers keep running after refusal.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestARefusingFanoutWritesNothingToAnyStore$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -95,13 +95,19 @@
+ 		default:
+ 		}
+ 	}
+-	if err != nil {
++	if false && err != nil {
+ 		s.mu.Lock()
+ 		cancel := s.cancelServing
+ 		s.mu.Unlock()
+ 		if cancel != nil {
+ 			cancel()
+ 		}
++	}
++	s.mu.Lock()
++	healthy := s.health.Status == listenerwire.HealthHealthy
++	s.mu.Unlock()
++	if healthy {
++		return nil
+ 	}
+ 	return err
+ }

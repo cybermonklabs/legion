@@ -238,6 +238,7 @@ go_test(
         "error_recorder_live_test.go",
         "fatal_recorder_test.go",
         "image_cluster_live_test.go",
+        "inprocess_build_live_test.go",
         "main_test.go",
         "memory_linux_test.go",
         "proxy_announce_test.go",

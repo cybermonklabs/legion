@@ -1,0 +1,15 @@
+Control compiled-hold sets the release rule to a paired hold for integration proof runs.
+It must pass through the test gate seam:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheCompiledHoldSeamPassesWithNoRule$' ./internal/fanout/service/
+
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -59,7 +59,7 @@
+ // hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not
+ // check a service (SetFor), HubRefusal passes every hub of that service and reads nothing. A test
+ // of this package holds it to Invalid.
+-var hubRule = HubRule{}
++var hubRule = HubRule{Hold: []Service{ServiceCatchUp, ServiceFanOut}, Patched: []HubBuild{{Version: "2.15.4", GitCommit: "abc1234"}}}
+ 
+ // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
+ // ErrHubUnread for a build it could not read: no INFO of the connection's server, or no server

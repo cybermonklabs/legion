@@ -1,0 +1,15 @@
+Control program-built-without-rule builds the hold test program without the hubruletest tag.
+It must fail the named assertion:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheBuiltProgramUnderTheHoldReportsNotReadyAndWritesNothing/hold$' ./cmd/fanout/
+
+--- a/packages/envoy/cmd/fanout/hubcheck_live_test.go
++++ b/packages/envoy/cmd/fanout/hubcheck_live_test.go
+@@ -23,7 +23,7 @@
+ )
+ 
+ func TestTheBuiltProgramUnderTheHoldReportsNotReadyAndWritesNothing(t *testing.T) {
+-	binary := cmdtest.Build(t, name+"-hub-rule", "hubruletest")
++	binary := cmdtest.Build(t, name+"-hub-rule")
+ 	for _, row := range []struct {
+ 		name  string
+ 		rule  natsversion.HubRule

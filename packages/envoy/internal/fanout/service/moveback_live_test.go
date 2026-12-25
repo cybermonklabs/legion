@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -72,7 +73,13 @@ func TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing(t *testing.T)
 	w.awaitOwned(t, owner.Service, "replica-b to run both partitions")
 
 	var handled atomic.Int64
-	front := w.run(t, 0, w.options("replica-a"), nil)
+	frontOptions := w.options("replica-a")
+	frontOptions.HubGate = hubFactory(t, natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{patchedHub}})
+	front := w.run(t, 0, frontOptions, func(proxy *testnats.Proxy) {
+		proxy.AnnounceBuild(patchedHub.Version, patchedHub.GitCommit)
+		proxy.Cut()
+		proxy.Restore()
+	})
 	if err := front.RegisterMoveBack(func(ctx context.Context, req []byte, ops service.MoveOps) ([]byte, error) {
 		handled.Add(1)
 		done, err := ops.Retire(ctx, string(req))
@@ -209,6 +216,22 @@ func TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing(t *testing.T)
 		t.Fatalf("replica-a published %q, want the forward on %s", sent, scan.RetireSubject(holding))
 	}
 	requireRequests(t, w, sid, term, map[string]int{first.Ctx: 1, second.Ctx: 2})
+	front.proxy.AnnounceBuild("2.15.4", "unlisted")
+	front.proxy.Cut()
+	front.proxy.Restore()
+	testwait.Until(t, "replica-a to report the hub refusal", func() (listenerwire.Health, bool) {
+		health := front.Health()
+		return health, health.Status == listenerwire.HealthStarting && strings.Contains(health.Error, natsversion.ErrHubNotFixed.Error())
+	})
+	before = handled.Load()
+	notServing, stop := context.WithTimeout(testwait.Context(t), time.Second)
+	if msg, err := operator.RequestWithContext(notServing, listenerwire.MoveBackSubject, []byte(sid)); !errors.Is(err, natsgo.ErrNoResponders) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a hub-refused move-back endpoint answered %v, %v", msg, err)
+	}
+	stop()
+	if handled.Load() != before {
+		t.Fatal("a hub-refused move-back request reached the handler")
+	}
 
 	if err := front.Drain(testnats.Context(t)); err != nil {
 		t.Fatalf("drain replica-a: %v", err)

@@ -150,6 +150,9 @@ func (a *Arm) Run(ctx context.Context) error {
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	if err := a.cfg.mayServe(ctx); err != nil {
+		return
+	}
 	live, routed, ok := a.readLiveness(ctx, liveness)
 	if !ok {
 		return
