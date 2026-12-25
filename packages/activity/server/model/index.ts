@@ -797,6 +797,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
         return published;
       } catch (error) {
+        // A stop that interrupts the refresh is no failure: the next writer refreshes again.
+        if (signal.aborted) throw error;
         const code =
           error instanceof SQLiteError &&
           typeof error.code === "string" &&

@@ -64,6 +64,34 @@ test("a refresh names each stage it starts, in the order of the published list",
   expect(seen).toContain("reading stage marks");
 });
 
+test("a refresh that a stop interrupts records no failure, so the receipt shows none", async () => {
+  const model = openModel(":memory:");
+  const stop = new AbortController();
+  const reading = Promise.withResolvers<void>();
+  // The store read waits until the service stops, as a long read does during a restart.
+  const slow: Sources = {
+    ...source(),
+    async *memberships(_cut, signal) {
+      reading.resolve();
+      await new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      );
+    },
+  };
+  const selection: Selection = { scope: { kind: "all" }, window: { hours: 24 } };
+  try {
+    await model.refresh(source(), { from: 0, to: 100, observedAt: 200 }, stop.signal);
+    const interrupted = model.refresh(slow, { from: 100, to: 200, observedAt: 300 }, stop.signal);
+    await reading.promise;
+    stop.abort(new Error("The Activity service is stopping."));
+    await expect(interrupted).rejects.toThrow();
+    expect(model.current()?.refreshError).toBeNull();
+    expect(withSelection(model, selection, (read) => read.receipt).refreshError).toBeNull();
+  } finally {
+    model.close();
+  }
+});
+
 test("a progress callback that throws neither stops the refresh nor holds the model", async () => {
   const model = openModel(":memory:");
   const warn = spyOn(console, "warn").mockImplementation(() => undefined);
