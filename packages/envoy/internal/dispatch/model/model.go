@@ -1693,14 +1693,15 @@ type PassStandsSubject struct {
 // place. A `before_merge` check read at one commit a reader named gives PassStandsReasonFail and
 // PassStandsReasonNoResult too, for that commit alone.
 const (
-	PassStandsReasonPassAndFail = "pass_and_fail"
-	PassStandsReasonReadFailed  = "read_failed"
-	PassStandsReasonFail        = "fail"
-	PassStandsReasonNoResult    = "no_result"
-	PassStandsReasonNotPlaced   = "not_placed"
-	PassSubjectReasonFail       = "fail"
-	PassSubjectReasonNoResult   = "no_result"
-	PassSubjectReasonReadFailed = "read_failed"
+	PassStandsReasonPassAndFail      = "pass_and_fail"
+	PassStandsReasonReadFailed       = "read_failed"
+	PassStandsReasonFail             = "fail"
+	PassStandsReasonNoResult         = "no_result"
+	PassStandsReasonNotPlaced        = "not_placed"
+	PassStandsReasonSameRecordedTime = "same_recorded_time"
+	PassSubjectReasonFail            = "fail"
+	PassSubjectReasonNoResult        = "no_result"
+	PassSubjectReasonReadFailed      = "read_failed"
 )
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:

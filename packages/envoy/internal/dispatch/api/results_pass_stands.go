@@ -282,7 +282,7 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 		}
 		switch {
 		case len(stands.Results) > 1:
-			stands.Answer, stands.Reason = model.PassStandsUnknown, "same_recorded_time"
+			stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonSameRecordedTime
 		case placement == model.CommitUnknown:
 			stands.Answer, stands.Reason = model.PassStandsUnknown, "not_placed"
 		case result.Verdict == "fail":

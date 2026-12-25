@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +26,13 @@ type checkResultSupersessionInput struct {
 }
 
 func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if !s.requireResultV2(w, r, id) {
+		return
+	}
 	input := v2Body[checkResultSupersessionInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -37,7 +46,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	}
 	annotation := displaymodel.CheckResultSupersession{Supersedes: earlier.String(), Reason: reason, Actor: actor}
 	callerProject, _ := s.callerProject(r)
-	annotation, err = s.recordResultSupersession(r.Context(), r.PathValue("id"), annotation, callerProject, s.callerHoldsScope(r, model.ScopePerson))
+	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject, s.callerHoldsScope(r, model.ScopePerson))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -85,8 +94,14 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
-	if err := refuseRetractionOfUncoveredCheck(ctx, tx, callerProject, earlier.IssueKey); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
+	if callerProject != "" {
+		project, private, err := issueProject(ctx, tx, earlier.IssueKey)
+		if err != nil {
+			return displaymodel.CheckResultSupersession{}, err
+		}
+		if project == "" || !access.CredentialCovers(listedCredential(ctx, callerProject), project, private) {
+			return displaymodel.CheckResultSupersession{}, outsideProjectScopeError(callerProject)
+		}
 	}
 	if !sameMeasurementSubject(earlier, later) || !earlier.CreatedAt.Before(later.CreatedAt) {
 		return displaymodel.CheckResultSupersession{}, invalidSupersessionPair()
@@ -118,7 +133,7 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 }
 
 func invalidSupersessionPair() error {
-	return errorf(apicode.ResultSupersessionInput, "supersedes must name a strictly earlier measurement of the same check words and commit in the same repository")
+	return errorf(apicode.ResultSupersessionInput, "supersedes must name a strictly earlier measurement of the same check words, subject, program, and commit in the same repository")
 }
 
 func readCheckResult(ctx context.Context, q queryer, id string) (displaymodel.CheckResult, error) {
@@ -135,7 +150,8 @@ func readCheckResult(ctx context.Context, q queryer, id string) (displaymodel.Ch
 func sameMeasurementSubject(a, b displaymodel.CheckResult) bool {
 	return a.CheckArtifactID == b.CheckArtifactID && a.CheckBlockID == b.CheckBlockID &&
 		a.CheckVersion == b.CheckVersion && a.CheckSHA256 == b.CheckSHA256 && a.CommitSHA == b.CommitSHA &&
-		resultRepository(a.CommitRepo) == resultRepository(b.CommitRepo)
+		cmp.Or(a.CheckSubject, string(pmdoc.CheckSubjectCode)) == cmp.Or(b.CheckSubject, string(pmdoc.CheckSubjectCode)) &&
+		a.CheckProgram == b.CheckProgram && resultRepository(a.CommitRepo) == resultRepository(b.CommitRepo)
 }
 
 func resultRepository(repo *string) string {

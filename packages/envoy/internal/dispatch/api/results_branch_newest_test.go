@@ -113,6 +113,11 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		pass := recordResultAsSession(t, rig.rig.handler, rig.issue, "ses-recovery-run",
 			resultBody("c9", "pass", branchNewestC, map[string]any{"observed": "Gateway returned 429 with Retry-After."}))
 		before := settledResultsCut(t, rig.rig.database, rig.rig.served)
+		invalidID := dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/not-a-result/supersession",
+			map[string]any{"supersedes": fail.ID, "reason": "A valid explanation for a missing result."}, "alice")
+		if invalidID.Code != http.StatusNotFound {
+			t.Errorf("supersede a malformed result ID: status=%d body=%s, want 404", invalidID.Code, invalidID.Body.String())
+		}
 		const reason = "The gateway was fixed before the isolated replay."
 		path := "/api/v2/results/" + pass.ID + "/supersession"
 		annotate := func(session, earlier, why string) int {
@@ -132,6 +137,19 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if got := annotate("ses-recovery-run", other, reason); got != http.StatusBadRequest {
 			t.Fatalf("another check is accepted as a predecessor: status=%d, want 400", got)
 		}
+		_, err := rig.rig.database.Pool.Exec(t.Context(), `
+			update check_results set check_subject = 'production', check_program = 'gateway' where id = $1`, fail.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := annotate("ses-recovery-run", fail.ID, reason); got != http.StatusBadRequest {
+			t.Fatalf("a different measured subject is accepted as a predecessor: status=%d, want 400", got)
+		}
+		_, err = rig.rig.database.Pool.Exec(t.Context(), `
+			update check_results set check_subject = 'code', check_program = '' where id = $1`, fail.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for range 2 {
 			if got := annotate("ses-recovery-run", fail.ID, reason); got != http.StatusOK {
 				t.Fatalf("record or retry the supersession: status=%d, want 200", got)
@@ -141,7 +159,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 			t.Fatalf("replace the recorded reason: status=%d, want 409", got)
 		}
 		var events int
-		err := rig.rig.database.Pool.QueryRow(t.Context(), `
+		err = rig.rig.database.Pool.QueryRow(t.Context(), `
 			select count(*) from events where issue_key = $1 and type = 'result.superseded'
 				and payload->>'result_id' = $2 and payload->>'supersedes' = $3`,
 			rig.issue, pass.ID, fail.ID).Scan(&events)

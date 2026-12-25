@@ -122,6 +122,37 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	}
 }
 
+func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
+	t.Parallel()
+	reads := &heldResultStatements{
+		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
+	}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: reads})
+	issue := createInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
+	path := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
+
+	request := newDispatchRequest(t, http.MethodPost, path+"/results", resultBody("k1", "pass", headCommit, nil), "alice").
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	recording := startResultRequest(handler, request)
+	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
+
+	failed := recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	if failed.Code != http.StatusCreated {
+		t.Fatalf("record the failure before the waiting pass: %d %s", failed.Code, failed.Body.String())
+	}
+	reads.release <- struct{}{}
+	passed := testwait.Receive(t, "the passing result to record after the failure", recording)
+	if passed.Code != http.StatusCreated {
+		t.Fatalf("record the waiting pass: %d %s", passed.Code, passed.Body.String())
+	}
+	failure := decodeBody[recordedResult](t, failed).Result
+	recovery := decodeBody[recordedResult](t, passed).Result
+	if !recovery.CreatedAt.After(failure.CreatedAt) {
+		t.Fatalf("the pass was inserted after the failure, but its recorded time %s does not follow %s", recovery.CreatedAt, failure.CreatedAt)
+	}
+}
+
 func TestAPinnedResultCannotMoveToNewWordsDuringAWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("first attempt", func(t *testing.T) { checkPinAcrossResultWrite(t, false, false) })

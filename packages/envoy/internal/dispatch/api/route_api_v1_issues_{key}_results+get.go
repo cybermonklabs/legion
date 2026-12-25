@@ -28,8 +28,7 @@ var _ = declareRoute(routeDecl{
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
-		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +
-		"Results recorded in overlapping transactions can appear in either order. " +
+		"Results come newest first by created_at, then by id descending. Dispatch stamps new results when it inserts them under the check's owner lock. " +
 		"Each check carries compared_with, the commits and branches it compares with, in the order Dispatch asks about them. " +
 		"For before_merge, the available bases are stored open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +

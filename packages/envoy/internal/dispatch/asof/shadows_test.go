@@ -247,6 +247,17 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
 
+	const earlier = "00000000-0000-4000-8000-00000000a101"
+	const later = "00000000-0000-4000-8000-00000000a102"
+	w.exec(`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, created_at) values
+		($1, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'fail', $5, $6),
+		($2, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'pass', $5, $7)`,
+		earlier, later, spec, strings.Repeat("a", 40), w.encode(alice), made, made.Add(time.Minute))
+	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at)
+		values ($1, $2, 'the replay ran in a repaired environment', $3, $4)`,
+		earlier, later, w.encode(alice), made.Add(2*time.Minute))
+
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
 	ask := model.Ask{ID: askID, IssueKey: &key, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",

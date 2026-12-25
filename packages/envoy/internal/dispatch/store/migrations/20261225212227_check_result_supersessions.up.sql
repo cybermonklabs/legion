@@ -1,5 +1,6 @@
 -- A later check measurement can explain which earlier measurement it supersedes.
 -- Keep the annotation separate so both results and reads before the annotation stay intact.
+-- The previous server can keep writing and reading check_results during the rollout.
 create table check_result_supersessions (
     later_result_id uuid primary key references check_results (id) on delete cascade,
     earlier_result_id uuid not null references check_results (id) on delete cascade,

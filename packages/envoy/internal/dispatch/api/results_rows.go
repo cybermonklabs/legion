@@ -13,6 +13,7 @@ import (
 const checkResultSelect = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, check_results.created_at, event_seq, commit_repo,
+	check_subject, check_program,
 	coalesce(earlier_result_id::text, ''), coalesce(reason, ''), recorded_by,
 	coalesce(check_result_supersessions.created_at, check_results.created_at)
 	from check_results left join check_result_supersessions on later_result_id = id`
@@ -71,6 +72,7 @@ func scanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
 		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+		&result.CheckSubject, &result.CheckProgram,
 		&supersession.Supersedes, &supersession.Reason, &supersessionActor, &supersession.CreatedAt,
 	); err != nil {
 		return displaymodel.CheckResult{}, err

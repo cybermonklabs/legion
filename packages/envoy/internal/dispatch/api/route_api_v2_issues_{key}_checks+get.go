@@ -17,7 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
-			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
+			"newest first by recorded time. Dispatch stamps new results when it inserts them under the check's owner lock. " +
+			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
 			"for the check's issue on a branch the check applies to, with merged true " +
 			"on a merged pull request's final head: the open and merged " +

@@ -73,8 +73,13 @@ export interface CheckStanding {
 }
 
 export function checkStanding(check: CheckStateReads): CheckStanding {
-  if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
-    return liveStanding(check);
+  if (check.when === "after_merge" || check.when === "default_branch") {
+    const live = check.subject === "production" || check.subject === "graph";
+    const answer = check.pass_stands;
+    if (live && answer?.reason !== "no_result") return reportedStanding(check);
+    if (!live && (answer?.answer === "unknown" || answer?.results?.[0] !== undefined)) {
+      return reportedStanding(check);
+    }
   }
   const standing = newestFirst(standingResults(check));
   const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
@@ -86,14 +91,7 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   return { state, ...(stands === undefined ? {} : { stands }) };
 }
 
-function readsTheLiveDeploy(check: CheckStateReads): boolean {
-  return (
-    (check.subject === "production" || check.subject === "graph") &&
-    (check.when === "after_merge" || check.when === "default_branch")
-  );
-}
-
-function liveStanding(check: CheckStateReads): CheckStanding {
+function reportedStanding(check: CheckStateReads): CheckStanding {
   const answer = check.pass_stands;
   if (answer === undefined) return { state: "unreadable" };
   if (answer.answer === "unknown") return { state: "unmarked" };
