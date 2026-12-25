@@ -955,8 +955,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and coalesce((first_message.payload->>'firstMessage')::boolean, false)
 				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `
-				and not exists (select 1 from claims said_ready
-					where said_ready.token = ` + supervisedClaimSQL("first_message") + ` and said_ready.last_ready > first_message.created_at)))
+				and not coalesce((select said_ready.last_ready > first_message.created_at from claims said_ready
+					where said_ready.token = ` + supervisedClaimSQL("first_message") + `), false)))
 		and not (outbox.kind = any($5::text[]) and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = any($5::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
 		and not (outbox.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and exists (select 1 from outbox earlier
