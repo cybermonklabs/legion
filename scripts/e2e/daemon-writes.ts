@@ -323,6 +323,7 @@ export function judge(input: Input): Verdict {
 export const knownReadKinds = [
   "agent_message",
   "attestation_record",
+  "base_merge_read",
   "base_recheck",
   "base_settlement",
   "cap_prompt",

@@ -534,6 +534,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsProjectKey(issue) || value.Repo == "" || value.Branch == "" || len(value.Moved) == 0 {
 			return fmt.Errorf("a base recheck names a project, pushed base and affected pull requests")
 		}
+	case BaseMergeRead:
+		if !claim.IsProjectKey(issue) || value.Repo == "" || value.Branch == "" || len(value.Pulls) == 0 {
+			return fmt.Errorf("a base mergeability read names a project, base and pull requests")
+		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)

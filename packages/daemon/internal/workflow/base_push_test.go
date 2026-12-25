@@ -285,15 +285,23 @@ func drainBaseRechecks(t *testing.T, pool *pgxpool.Pool, engine *Engine) int {
 		if !ok {
 			t.Fatalf("base recheck job %d decoded as %T", job.ID, payload)
 		}
-		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		pulls, err := store.ReadOnly(ctx, pool, "discover the pull requests due a mergeability read", func(ctx context.Context, tx pgx.Tx) ([]record.BaseReadTarget, error) {
 			return engine.DiscoverBaseRechecks(ctx, tx, work)
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.store.FinishLeasedOutbox(ctx, tx, job.ID, job.LeaseToken)
 		}); err != nil {
 			t.Fatal(err)
+		}
+		var reads []BaseRead
+		for _, pr := range pulls {
+			reads = append(reads, BaseRead{PullRequestKey: PullRequestKey{Repo: pr.Repo, Number: pr.Number}, Once: pr.Once})
+		}
+		if len(reads) > 0 {
+			engine.cfg.ReadBaseMergeStates(work.Repo, work.Branch, reads)
 		}
 	}
 	return len(rows)

@@ -70,3 +70,23 @@ func (r *outbox) baseSettlement(ctx context.Context, row record.OutboxRow) error
 		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
 	})
 }
+
+func (r *outbox) baseRecheck(ctx context.Context, row record.OutboxRow, work record.BaseRecheck) error {
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pulls, err := r.engine.DiscoverBaseRechecks(ctx, tx, work)
+		if err != nil {
+			return err
+		}
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		if len(pulls) == 0 {
+			return nil
+		}
+		read, err := record.NewOutboxRow(row.Issue, record.BaseMergeRead{Repo: work.Repo, Branch: work.Branch, Pulls: pulls}, r.now())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, read)
+	})
+}

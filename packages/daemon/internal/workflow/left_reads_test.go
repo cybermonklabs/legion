@@ -156,7 +156,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
-	record.OutboxKindWorkerEvent, record.OutboxKindBaseRecheck,
+	record.OutboxKindWorkerEvent, record.OutboxKindBaseRecheck, record.OutboxKindBaseMergeRead,
 }
 
 func issueKeyedKinds() []record.OutboxKind {

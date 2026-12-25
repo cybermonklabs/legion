@@ -344,7 +344,7 @@ func drainBasePushOutbox(t *testing.T, w *workflowRuntime) {
 		t.Fatalf("list due outbox rows: %v", err)
 	}
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindForwardMergeRead {
+		if row.Kind == record.OutboxKindForwardMergeRead || row.Kind == record.OutboxKindBaseMergeRead {
 			continue
 		}
 		if err := runner.runRow(ctx, row); err != nil {

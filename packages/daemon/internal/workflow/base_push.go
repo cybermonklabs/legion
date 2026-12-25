@@ -68,31 +68,28 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush, 
 	return intake.Result{}, nil
 }
 
-func (e *Engine) DiscoverBaseRechecks(ctx context.Context, tx pgx.Tx, work record.BaseRecheck) error {
+func (e *Engine) DiscoverBaseRechecks(ctx context.Context, tx pgx.Tx, work record.BaseRecheck) ([]record.BaseReadTarget, error) {
 	slices.SortFunc(work.Moved, func(a, b record.MovedPullRequestBase) int {
 		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Branch, b.Branch), cmp.Compare(a.Number, b.Number))
 	})
-	var owed []BaseRead
+	var owed []record.BaseReadTarget
 	for _, row := range work.Moved {
 		pr, err := e.store.PullRequestByNumber(ctx, tx, row.Repo, row.Number)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if pr == nil || pr.Base != work.Branch {
 			continue
 		}
 		read, issue, err := e.mergeStateOwed(ctx, tx, pr, true)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if read {
-			owed = append(owed, BaseRead{PullRequestKey: keyOf(*pr), Once: classify.MergeStateReadOnce(*issue)})
+			owed = append(owed, record.BaseReadTarget{Repo: pr.Repo, Number: pr.Number, Fence: pr.MergeReadFence, Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}
-	if len(owed) > 0 {
-		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(work.Repo, work.Branch, owed) })
-	}
-	return nil
+	return owed, nil
 }
 
 type BaseRead struct {
