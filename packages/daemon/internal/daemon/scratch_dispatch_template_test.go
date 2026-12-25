@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const scratchDispatchTemplateEnv = "LEGION_TEST_SCRATCH_DISPATCH_TEMPLATE"
+
 var scratchTemplate scratchDispatchTemplate
 
 type scratchDispatchTemplate struct {
@@ -45,11 +47,7 @@ func prepareDaemonTemplateAlongside[T any](t *testing.T, start func() T) T {
 
 func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	t.Helper()
-	server := os.Getenv("LEGION_TEST_PG_DSN")
-	if server == "" {
-		testdb.PlainDatabase(t, "dispatch_scratch_test")
-	}
-	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	server, binary := scratchDispatchInputs(t)
 	template := scratchDispatchTemplateOf(t, server, binary, root)
 	name, err := testdb.RandomName("dispatch_scratch_test")
 	if err != nil {
@@ -86,16 +84,30 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	return binary, database
 }
 
+func scratchDispatchInputs(t *testing.T) (server, binary string) {
+	t.Helper()
+	server = os.Getenv("LEGION_TEST_PG_DSN")
+	if server == "" {
+		testdb.PlainDatabase(t, "dispatch_scratch_test")
+	}
+	return server, testbuild.EnvoyBinary(t, "./cmd/dispatch")
+}
+
 func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
-	scratchTemplate.once.Do(func() {
-		scratchTemplate.err = fmt.Errorf("the scratch Dispatch template of %s was not made: %s failed while it made it, and that test's output says why", binary, t.Name())
-		scratchTemplate.err = scratchTemplate.build(t, server, binary, root)
-	})
-	if scratchTemplate.err != nil {
-		t.Fatal(scratchTemplate.err)
+	name, err := scratchTemplate.ready(t, server, binary, root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return scratchTemplate.name
+	return name
+}
+
+func (s *scratchDispatchTemplate) ready(t *testing.T, server, binary, root string) (string, error) {
+	if prepared := os.Getenv(scratchDispatchTemplateEnv); prepared != "" {
+		return prepared, nil
+	}
+	s.once.Do(func() { s.err = s.build(t, server, binary, root) })
+	return s.name, s.err
 }
 
 func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root string) error {
@@ -125,10 +137,20 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		return fmt.Errorf("turn JIT off on the scratch Dispatch template %s: %w", name, err)
 	}
-	boot := newScratchDispatch(t, root, binary, database, t.TempDir())
-	t.Cleanup(func() { boot.stop() })
-	boot.start()
-	if !boot.stop() {
+	home, err := os.MkdirTemp("", "dispatch-scratch-template-")
+	if err != nil {
+		return fmt.Errorf("make the home of the scratch Dispatch template %s's boot: %w", name, err)
+	}
+	boot := newScratchDispatch(t, root, binary, database, home)
+	launched := boot.launch()
+	stopped := boot.stop()
+	if err := os.RemoveAll(home); err != nil {
+		t.Errorf("remove the home of the scratch Dispatch template %s's boot: %v", name, err)
+	}
+	if launched != nil {
+		return fmt.Errorf("boot the scratch Dispatch template %s: %w", name, launched)
+	}
+	if !stopped {
 		return fmt.Errorf("the boot of the scratch Dispatch template %s did not stop cleanly; %s's output says how", name, t.Name())
 	}
 	booted, err := pgx.Connect(ctx, database)
