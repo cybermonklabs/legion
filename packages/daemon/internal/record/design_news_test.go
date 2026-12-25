@@ -121,7 +121,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldDone, child: UntoldHeldBack}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
 		},
 		{
 			name: "a row owing the opening alone while the gate stands open is owed that opening",
@@ -152,7 +152,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldDone, child: UntoldHeldBack}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
 		},
 		{
 			name: "the second of two approvals owes both, once",

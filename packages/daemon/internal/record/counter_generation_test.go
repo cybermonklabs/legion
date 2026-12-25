@@ -18,6 +18,8 @@ const noRoundCountMigration = 20261217084908
 
 const generationBoundsMigration = 20261215102522
 
+const treeLingerRemovedMigration = 20261225101501
+
 func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 	t.Parallel()
 	ctx, records := context.Background(), NewStore()
@@ -50,7 +52,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{treeLingerRemovedMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)
