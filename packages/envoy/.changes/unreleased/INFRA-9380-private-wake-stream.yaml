@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The notification stream can retain private project wake reports. Callers cannot
+  publish those reports through the listener's API. The listener's existing wake
+  routing is unchanged.
+time: 2026-12-23T07:29:29Z
+custom:
+    Issue: INFRA-9380
