@@ -2,15 +2,17 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":parts.bzl", "bun_test_grid_parts", "bun_test_parts")
+load(":parts.bzl", "bun_test_parts")
 
 _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
 _HARD_BREAK_GRID_TESTS = [
-    "tests/hard-break-before-html-grid-first.test.ts",
-    "tests/hard-break-before-html-grid-tail.test.ts",
-    "tests/hard-break-before-html-grid-tail-2.test.ts",
-    "tests/hard-break-before-html-grid-tail-3.test.ts",
+    "tests/hard-break-before-html-grid-1.test.ts",
+    "tests/hard-break-before-html-grid-2.test.ts",
+    "tests/hard-break-before-html-grid-3.test.ts",
+    "tests/hard-break-before-html-grid-4.test.ts",
+    "tests/hard-break-before-html-grid-5.test.ts",
+    "tests/hard-break-before-html-grid-6.test.ts",
 ]
 
 _HARD_BREAK_GRID = "tests/hard-break-before-html-grid.ts"
@@ -183,19 +185,12 @@ bun_test(
     tags = ["resources:memory:1200"],
 )
 
-bun_test_grid_parts(
+bun_test_parts(
     name = "bun_test_hard_break_before_html_grid",
     size = "small",
     srcs = _HARD_BREAK_GRID_TESTS,
-    bounds = [
-        0,
-        4500,
-        12000,
-        16500,
-        19000,
-        21500,
-    ],
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    parts = [[path] for path in _HARD_BREAK_GRID_TESTS],
     tags = ["resources:memory:1200"],
 )
 
