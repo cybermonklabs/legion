@@ -437,7 +437,9 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 }
 
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
+	started := time.Now()
 	migrations, err := s.loadSet(load)
+	migrationChildPhase("load-set", "", started)
 	if err != nil {
 		return err
 	}
@@ -460,7 +462,9 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	run := s.locking.ForRun()
+	started := time.Now()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
+	migrationChildPhase("prepare-version-table", "", started)
 	if err != nil {
 		return err
 	}
@@ -478,13 +482,19 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
 			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
-		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
+		started = time.Now()
+		recorded, err = s.prepareVersionTableWith(ctx, run, migrations)
+		migrationChildPhase("prepare-version-table-after-baseline", plan.Baseline.Name, started)
+		if err != nil {
 			return err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
 	for _, migration := range plan.Steps {
-		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
+		started = time.Now()
+		err := s.applyMigrationWith(ctx, run, migrations, migration)
+		migrationChildPhase("apply-migration", migration.Name, started)
+		if err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
@@ -854,4 +864,10 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		}
 	}
 	return pgmigrate.Record(ctx, conn, versionTable, migration)
+}
+
+func migrationChildPhase(phase, migration string, started time.Time) {
+	ended := time.Now()
+	slog.Info("childphase", "phase", phase, "migration", migration, "start", started.UTC().Format(time.RFC3339Nano),
+		"end", ended.UTC().Format(time.RFC3339Nano), "elapsed_ns", ended.Sub(started).Nanoseconds())
 }

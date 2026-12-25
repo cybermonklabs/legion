@@ -201,6 +201,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	output := &childOutput{}
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = 10 * time.Second
+	execStarted := time.Now()
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
@@ -219,6 +220,15 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		}
 		ch.run.Output = output.String()
 		ch.run.Attempts, ch.run.Error = readChildLog(ch.run.Output)
+		for line := range strings.SplitSeq(ch.run.Output, "\n") {
+			var tagged struct {
+				Message string `json:"msg"`
+			}
+			if json.Unmarshal([]byte(line), &tagged) == nil && tagged.Message == "childphase" {
+				c.say("child phase %s (application %s, exec started %s, post-start %s, elapsed %s): %s",
+					label, application, execStarted.UTC().Format(time.RFC3339Nano), started.UTC().Format(time.RFC3339Nano), ch.run.Elapsed, line)
+			}
+		}
 		if ch.run.Exit != 0 && ch.run.Error == "" {
 			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
 		}

@@ -28,6 +28,7 @@ const (
 )
 
 func main() {
+	mainStarted := time.Now()
 	set := flag.String("set", "", "a directory whose migrations/ holds the set to apply")
 	var options store.MigrateOptions
 	flag.DurationVar(&options.IndexBuildTimeout, "index-build-timeout", 0, "the lock bound of a concurrent index build or drop; zero keeps production's")
@@ -35,6 +36,7 @@ func main() {
 	lockingTimeoutForTest := flag.Duration("test-lock-timeout", 0, "test-only lock timeout of the child store; zero keeps production's")
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	slog.Info("childphase", "phase", "main-entry", "at", mainStarted.UTC().Format(time.RFC3339Nano), "pid", os.Getpid())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	err := apply(ctx, *set, options, *lockingTimeoutForTest)
 	stop()
@@ -45,13 +47,30 @@ func main() {
 }
 
 func apply(ctx context.Context, set string, options store.MigrateOptions, lockingTimeoutForTest time.Duration) error {
+	applyStarted := time.Now()
+	defer childStage("apply-total", applyStarted)
+	started := time.Now()
 	database, err := store.Open(ctx, os.Getenv(databaseURLVariable))
+	childStage("store-open", started)
 	if err != nil {
 		return err
 	}
-	defer database.Pool.Close()
+	defer func() {
+		started := time.Now()
+		database.Pool.Close()
+		childStage("pool-close", started)
+	}()
 	if lockingTimeoutForTest != 0 {
 		database.SetLockingTimeoutForTest(lockingTimeoutForTest)
 	}
-	return database.MigrateSet(ctx, os.DirFS(set), options)
+	started = time.Now()
+	err = database.MigrateSet(ctx, os.DirFS(set), options)
+	childStage("migrate-set", started)
+	return err
+}
+
+func childStage(phase string, started time.Time) {
+	ended := time.Now()
+	slog.Info("childphase", "phase", phase, "start", started.UTC().Format(time.RFC3339Nano),
+		"end", ended.UTC().Format(time.RFC3339Nano), "elapsed_ns", ended.Sub(started).Nanoseconds(), "pid", os.Getpid())
 }
