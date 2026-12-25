@@ -194,9 +194,13 @@ interface ThreadRead {
 
 interface Server {
   asks: AskThreadPage;
+  asksHeld: Promise<void> | undefined;
   comments: CommentThreadPage;
   commentsHeld: Promise<void> | undefined;
-  commentsNext: CommentThreadPage | null;
+  commentsNext:
+    | CommentThreadPage
+    | null
+    | ((before: string) => CommentThreadPage | Promise<CommentThreadPage>);
   messages: MessageThreadPage;
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
@@ -210,6 +214,7 @@ function answerServer(start: Partial<Server>): Server {
   const server: Server = {
     agents: AGENTS_PAGE,
     asks: ASKS,
+    asksHeld: undefined,
     comments: COMMENTS,
     commentsHeld: undefined,
     commentsNext: COMMENTS_NEXT,
@@ -224,8 +229,13 @@ function answerServer(start: Partial<Server>): Server {
   answerThreads();
   answerRequests(
     http.get("/api/v1/issues/:key/comments", async ({ request }) => {
-      if (new URL(request.url).searchParams.has("before")) {
-        return server.commentsNext === null ? Response.error() : Response.json(server.commentsNext);
+      const before = new URL(request.url).searchParams.get("before");
+      if (before !== null) {
+        const next =
+          typeof server.commentsNext === "function"
+            ? await server.commentsNext(before)
+            : server.commentsNext;
+        return next === null ? Response.error() : Response.json(next);
       }
       await server.commentsHeld;
       return Response.json(server.comments);
@@ -237,7 +247,10 @@ function answerServer(start: Partial<Server>): Server {
       await server.messagesHeld;
       return Response.json(server.messages);
     }),
-    http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
+    http.get("/api/v1/issues/:key/asks", async () => {
+      await server.asksHeld;
+      return Response.json(server.asks);
+    }),
     http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
     http.get("/api/v1/me/replies", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
@@ -726,6 +739,266 @@ describe("live updates (R14)", () => {
       expect(new Set(rowIds())).toEqual(new Set(paged));
     } finally {
       watch?.stop();
+      drawn.done();
+    }
+  });
+});
+
+describe("refills (R14)", () => {
+  test("a next page that fails keeps Show the next 20 from asking for more until Retry reads it, and Retry draws the next 20 rows", async () => {
+    const client = signedInAsReader(
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+        },
+      })
+    );
+    const drawn = drawAt(threadsAt(), client);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      drawn.server.commentsNext = null;
+      await user.click(showNext());
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      expect(
+        showNext(),
+        "Show the next 20 takes a press while a page it needs failed"
+      ).toHaveAttribute("aria-busy", "true");
+      await user.click(showNext());
+      expect(rows().length, "the rows moved while the next page failed").toBe(20);
+      drawn.server.commentsNext = COMMENTS_NEXT;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(rows().length, "Retry drew no next rows").toBe(40));
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(rows().length, "a press made while the page failed was kept for later").toBe(40);
+    } finally {
+      drawn.done();
+    }
+  });
+
+  test("while the questions' pages are read again, a new thread above the rows still moves the last drawn row, a question, into the number left", async () => {
+    const drawn = drawAt(threadsAt());
+    const held = Promise.withResolvers<void>();
+    const root = {
+      ...(ASKED?.message as MessageThreadRow["message"]),
+      body: "A new thread while the questions are read.",
+      created_at: LATER,
+      deliveries: [],
+      id: NEW_THREAD,
+    };
+    const event = nextEvent(eventShape("message.created"), BOB, {
+      body: root.body,
+      id: root.id,
+      target: root.target,
+      thread_logins: [BOB.id],
+    });
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      const before = rowIds();
+      const leftBefore = left();
+      expect(
+        (ASKS.threads ?? []).some((row) => row.id === before.at(-1)),
+        "the last row drawn is not a question"
+      ).toBe(true);
+      drawn.server.asksHeld = held.promise;
+      act(() => {
+        void drawn.client.refetchQueries({ queryKey: ["asks"] });
+      });
+      drawn.server.messages = messagesWith({ last_activity_at: LATER, message: root, replies: [] });
+      drawn.server.events = [event, ...EVENTS];
+      deliver(drawn.client, event);
+      await waitFor(() =>
+        expect(rowIds()[0], "the new thread did not come first").toBe(NEW_THREAD)
+      );
+      expect(rowIds(), "a row the pages still hold was kept past the rows shown").toEqual([
+        NEW_THREAD,
+        ...before.slice(0, 19),
+      ]);
+      expect(left(), "the last row drawn is not in the number left").toBe(leftBefore + 1);
+    } finally {
+      held.resolve();
+      drawn.done();
+    }
+  });
+
+  test("rows drawn before a new thread pushes the last of them past the pages read stay drawn while All reads the next page with no press, then the new thread is drawn above them", async () => {
+    const drawn = drawAt(threadsAt());
+    const user = userEvent.setup();
+    const first = COMMENTS.threads ?? [];
+    const next = COMMENTS_NEXT.threads ?? [];
+    const root: CommentThreadRow = {
+      ...FILLER,
+      comment: {
+        ...FILLER.comment,
+        body: "A new thread pushes the pages down.",
+        created_at: LATER,
+        id: NEW_THREAD,
+      },
+      last_activity_at: LATER,
+      replies: [],
+    };
+    const cursor = (row: CommentThreadRow | undefined) =>
+      row === undefined ? null : `${row.last_activity_at},${row.comment.id}`;
+    const pageOne = commentsFirst(root);
+    const pageTwo: CommentThreadPage = {
+      ...COMMENTS_NEXT,
+      before: cursor(next.at(-2)),
+      remaining: 1,
+      threads: [...first.slice(-1), ...next.slice(0, -1)],
+    };
+    const pageThree: CommentThreadPage = {
+      ...COMMENTS_NEXT,
+      before: null,
+      remaining: 0,
+      threads: next.slice(-1),
+    };
+    const third = Promise.withResolvers<void>();
+    const asked: string[] = [];
+    const event = nextEvent(eventShape("comment.created"), BOB, {
+      answers: null,
+      body: root.comment.body,
+      id: NEW_THREAD,
+      reply_to: null,
+      thread_logins: [BOB.id],
+      thread_root_id: NEW_THREAD,
+    });
+    let watch: RowWatch | undefined;
+    try {
+      await pageAll(user);
+      await user.click(showNext());
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
+          "All still offers rows after its last page"
+        ).toBeNull()
+      );
+      const paged = rowIds();
+      expect(paged, "All does not draw the last thread of its second page").toContain(
+        next.at(-1)?.comment.id ?? ""
+      );
+      watch = watchRows();
+      drawn.server.comments = pageOne;
+      drawn.server.commentsNext = async (before) => {
+        asked.push(before);
+        if (before === pageOne.before) return pageTwo;
+        if (before === pageTwo.before) {
+          await third.promise;
+          return pageThree;
+        }
+        return COMMENTS_NEXT;
+      };
+      drawn.server.events = [event, ...EVENTS];
+      deliver(drawn.client, event);
+      await waitFor(() =>
+        expect(asked, "All read no page past the pages it had read").toContain(pageTwo.before ?? "")
+      );
+      expect(rowIds(), "the rows drawn moved while the next page was out").toEqual(paged);
+      await act(async () => third.resolve());
+      await waitFor(() =>
+        expect(rowIds(), "the new thread is not drawn above the rows").toEqual([
+          NEW_THREAD,
+          ...paged,
+        ])
+      );
+      expectEachStayed(watch.seen, paged);
+      expect(
+        screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
+        "a row moved into the number left"
+      ).toBeNull();
+    } finally {
+      watch?.stop();
+      third.resolve();
+      drawn.done();
+    }
+  });
+
+  test("a list the reader showed to its end, whose rows fill its pages exactly, reads the page a new thread pushes its last row onto with no press, and keeps every row drawn", async () => {
+    const threads = Array.from({ length: 41 }, (_unused, index): CommentThreadRow => {
+      const time = new Date(Date.parse("2026-11-20T12:00:00Z") - index * 60_000)
+        .toISOString()
+        .replace(/\.\d{3}Z$/, ".000000Z");
+      return {
+        ...FILLER,
+        comment: {
+          ...FILLER.comment,
+          anchor: null,
+          body: `Thread ${index}.`,
+          created_at: time,
+          id: `5e1f0001-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          reply_block: null,
+        },
+        last_activity_at: time,
+        replies: [],
+      };
+    });
+    const page = (rows: CommentThreadRow[], remaining: number): CommentThreadPage => {
+      const last = rows.at(-1);
+      return {
+        ...COMMENTS,
+        before:
+          remaining === 0 || last === undefined
+            ? null
+            : `${last.last_activity_at},${last.comment.id}`,
+        remaining,
+        threads: rows,
+      };
+    };
+    const shownOne = page(threads.slice(1, 21), 20);
+    const shownTwo = page(threads.slice(21, 41), 0);
+    const pushedOne = page(threads.slice(0, 20), 21);
+    const pushedTwo = page(threads.slice(20, 40), 1);
+    const pushedThree = page(threads.slice(40), 0);
+    const third = Promise.withResolvers<void>();
+    const asked: string[] = [];
+    const drawn = drawAt(threadsAt(), undefined, {
+      asks: { ...ASKS, before: null, remaining: 0, threads: [] },
+      comments: shownOne,
+      commentsNext: async (before) => {
+        asked.push(before);
+        if (before === pushedOne.before) return pushedTwo;
+        if (before === pushedTwo.before) {
+          await third.promise;
+          return pushedThree;
+        }
+        return shownTwo;
+      },
+      messages: { ...MESSAGES, before: null, remaining: 0, threads: [] },
+    });
+    const user = userEvent.setup();
+    const root = threads[0]?.comment;
+    if (root === undefined) throw new Error("no thread was made");
+    const event = nextEvent(eventShape("comment.created"), BOB, {
+      answers: null,
+      body: root.body,
+      id: root.id,
+      reply_to: null,
+      thread_logins: [BOB.id],
+      thread_root_id: root.id,
+    });
+    try {
+      await pageAll(user);
+      expect(
+        screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
+        "All offers rows past its two pages"
+      ).toBeNull();
+      const paged = rowIds();
+      drawn.server.comments = pushedOne;
+      drawn.server.events = [event, ...EVENTS];
+      deliver(drawn.client, event);
+      await waitFor(() =>
+        expect(asked, "All read no page past the two it had read").toContain(pushedTwo.before ?? "")
+      );
+      expect(rowIds(), "the rows drawn moved while the next page was out").toEqual(paged);
+      await act(async () => third.resolve());
+      await waitFor(() =>
+        expect(rowIds(), "the new thread is not drawn above every row").toEqual([root.id, ...paged])
+      );
+      expect(
+        screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
+        "the last row moved into the number left"
+      ).toBeNull();
+    } finally {
+      third.resolve();
       drawn.done();
     }
   });
