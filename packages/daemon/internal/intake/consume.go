@@ -131,7 +131,7 @@ type Consumers struct {
 
 	names       consumerNaming
 	projectWake atomic.Pointer[projectWake]
-	// Boot and the project wake loop set this only after finding no committed record.
+	// Boot and the project wake loop set this only after finding no wake trust record mounted.
 	waitingForWakeTrustMount bool
 
 	progress struct{ dispatch, github, wake *consumerProgress }
@@ -376,6 +376,9 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		}
 	}
 	created := existing.CachedInfo().Config
+	if spec.WakeTrustFile != "" && projectWakeFilterMoved(spec.Project, created, config) {
+		return recreateProjectWake(ctx, js, stream, pool, spec, remade, created, config)
+	}
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
 }
