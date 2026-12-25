@@ -167,6 +167,19 @@ bun_test(
 
 _SCHEMA_ADMISSION_V44_FIXTURE = glob(["e2e/fixtures/schema-admission/legion-envoy-v44.1.0/**"])
 
+_SCHEMA_ADMISSION_FIXTURES = _SCHEMA_ADMISSION_V44_FIXTURE + glob(["e2e/fixtures/schema-admission/legion-envoy-v37.0.0/**"])
+
+filegroup(
+    name = "schema_admission_parity_inputs",
+    testonly = True,
+    srcs = _SCHEMA_ADMISSION_FIXTURES + [
+        "e2e/fixtures/schema-admission/go-parity.ts",
+        "e2e/schema-admission.ts",
+        "web/src/features/doc/schema-creatable.ts",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 bun_test(
     name = "release_smoke_test",
     size = "small",
@@ -188,9 +201,10 @@ bun_test(
     size = "small",
     srcs = ["e2e/schema-admission.test.ts"],
     bun_args = ["e2e/schema-admission.test.ts"],
-    data = _SCHEMA_ADMISSION_V44_FIXTURE + glob(["e2e/fixtures/schema-admission/legion-envoy-v37.0.0/**"]) + [
+    data = _SCHEMA_ADMISSION_FIXTURES + [
         "e2e/schema-admission.ts",
         "web/src/features/doc/schema-creatable.ts",
+        "//packages/contracts:schemas/block-schema.schema.json",
         "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
@@ -394,7 +408,10 @@ bun_script_test(
         "e2e/tsconfig.json",
         "--noEmit",
     ],
-    data = _TYPECHECK_DATA + [":typecheck_declarations"],
+    data = _TYPECHECK_DATA + [
+        ":typecheck_declarations",
+        "//packages/contracts:schemas/block-schema.schema.json",
+    ],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
 )
@@ -580,7 +597,7 @@ filegroup(
             "e2e/test-results/**",
             "web/dist/**",
         ],
-    ) + _LANE_LABELS,
+    ) + _LANE_LABELS + ["//packages/contracts:schemas/block-schema.schema.json"],
 )
 
 filegroup(

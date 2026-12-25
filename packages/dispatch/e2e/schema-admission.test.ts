@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -73,18 +73,66 @@ test("admits the v37.0.0 page read-only beside v45.0.0", async () => {
   });
 });
 
-test("counts a third live process even when both expected commits are present", async () => {
-  const unstamped = { commit: "", schema_version: 16, schema_creatable: 16 };
-  const result = await schemaPairVerdict(async () => psqlRows(tag, v44, unstamped), pair);
-  expect(result).toMatchObject({ verdict: "read-only", live: [tag, v44, unstamped] });
+test.each([16, 22])(
+  "returns UNKNOWN for an unexpected live process at schema %i",
+  async (version) => {
+    const unexpected = { commit: "3".repeat(40), schema_version: version, schema_creatable: 16 };
+    const result = await schemaPairVerdict(async () => psqlRows(tag, v44, unexpected), pair);
+    expect(result).toMatchObject({ verdict: "UNKNOWN", live: [tag, v44, unexpected] });
+    expect(result.reason).toContain(unexpected.commit);
+  }
+);
+
+test("returns UNKNOWN when the manifest contains a malformed node", async () => {
+  const earlierDir = join(scratch, "malformed-node");
+  cpSync(v44Dir, earlierDir, { recursive: true });
+  const target = join(earlierDir, manifestPath);
+  const manifest = JSON.parse(readFileSync(target, "utf8"));
+  writeFileSync(target, JSON.stringify({ ...manifest, nodes: [null] }));
+  const result = await schemaPairVerdict(async () => psqlRows(tag, v44), { ...pair, earlierDir });
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain(target);
+  expect(result.reason).toContain("/nodes/0");
 });
 
-test("admits a page read-only if no live process can create what it creates", async () => {
+test("returns UNKNOWN when the earlier manifest's version disagrees with the live process", async () => {
+  const earlierDir = join(scratch, "wrong-version");
+  cpSync(v37Dir, earlierDir, { recursive: true });
+  const target = join(earlierDir, manifestPath);
+  const manifest = JSON.parse(readFileSync(target, "utf8"));
+  writeFileSync(target, JSON.stringify({ ...manifest, version: 22 }));
+  const result = await schemaPairVerdict(async () => psqlRows(tag, v37), { ...pair, earlierDir });
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain("manifest 22/16");
+  expect(result.reason).toContain("live 16/16");
+  expect(result.reason).toContain(v37.commit);
+});
+
+test("returns UNKNOWN when the earlier manifest's creatable version disagrees with the live process", async () => {
+  const result = await schemaPairVerdict(
+    async () => psqlRows(tag, { ...v44, schema_creatable: 16 }),
+    pair
+  );
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain("manifest 22/18");
+  expect(result.reason).toContain("live 22/16");
+  expect(result.reason).toContain(v44.commit);
+});
+
+test("does not trust a compatible registry row with no commit", async () => {
+  const unstamped = { ...v44, commit: "" };
+  const result = await schemaPairVerdict(async () => psqlRows(tag, v44, unstamped), pair);
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain("no commit");
+});
+
+test("returns UNKNOWN instead of trusting an inconsistent pair that looks read-only", async () => {
   const result = await schemaPairVerdict(
     async () => psqlRows({ ...tag, schema_creatable: 16 }, { ...v44, schema_creatable: 16 }),
     pair
   );
-  expect(result.verdict).toBe("read-only");
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.reason).toContain("live 22/16");
 });
 
 test("returns UNKNOWN with the manifest path, even when the page has no marker", async () => {

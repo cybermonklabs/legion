@@ -175,6 +175,12 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# keep
+exports_files(
+    ["schemas/block-schema.schema.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
