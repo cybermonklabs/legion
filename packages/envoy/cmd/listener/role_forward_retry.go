@@ -123,6 +123,8 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
+var r307CopyHeld = make(chan struct{}, 1)
+
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
 	if !frameStoredLate(frame, stored.Time) {
 		return false, nil
@@ -141,6 +143,15 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	var err error
 	if faults.lateCopyPublish != nil {
 		err = faults.lateCopyPublish(role, seq)
+	}
+	if role == "epoch-frame-moved" && faults.lateMarkRead != nil {
+		select {
+		case r307CopyHeld <- struct{}{}:
+			fmt.Printf("r307 forcing: held the copy of role %s for 3s after its window was armed\n", role)
+			time.Sleep(3 * time.Second)
+			fmt.Printf("r307 forcing: released the copy of role %s\n", role)
+		default:
+		}
 	}
 	if err == nil {
 		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
