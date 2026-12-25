@@ -26,12 +26,6 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-      - alert: envoy_marks_copy_unhandled_hour
-        expr: max(envoy_marks_copy_unhandled_age_seconds) > 3600 or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
-        for: 0s
-        annotations:
-          owner: marks
-          summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
       - alert: envoy_marks_restored_untouched
         expr: sum(envoy_marks_restored_untouched) > 0 or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
         for: 60m
