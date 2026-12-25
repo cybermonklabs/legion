@@ -692,7 +692,7 @@ async function serveCodex(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
     if (request.params.name === "dispatch") {
-      const answer = await runDispatchTool(dispatchTool, request.params.arguments, thread, signal)
+      const answer = await runDispatchTool(toolContext, request.params.arguments, thread, signal)
       return {
         content: [{ text: answer.text, type: "text" as const }],
         ...(answer.isError ? { isError: true } : {}),
@@ -712,7 +712,7 @@ async function serveCodex(): Promise<void> {
     return mcpResult(await legacy.call(name, args))
   })
 
-  const dispatchTool: DispatchToolContext = {
+  const toolContext: DispatchToolContext = {
     build,
     codexPid,
     configFile,
