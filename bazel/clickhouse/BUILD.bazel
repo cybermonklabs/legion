@@ -38,6 +38,15 @@ sh_binary(
 )
 
 sh_binary(
+    name = "run_timeline_clickhouse",
+    srcs = ["run-timeline-clickhouse.sh"],
+    data = [":run_clickhouse"],
+    env = {
+        "TIMELINE_CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_clickhouse)",
+    },
+)
+
+sh_binary(
     name = "run_keeper",
     srcs = ["run-keeper.sh"],
 )
@@ -141,7 +150,7 @@ clickhouse_state(
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
-        exe = ":run_clickhouse",
+        exe = ":run_timeline_clickhouse" if name == "server_volume_timeline" else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
             ":" + name,
@@ -175,6 +184,7 @@ clickhouse_state(
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts"),
         ("replica_1", "858993459", "clickhouse-1", ""),
         ("replica_2", "858993459", "clickhouse-2", ""),
+        ("server_volume_timeline", "1717986918", "", ":state_migrated"),
     ]
 ]
 
