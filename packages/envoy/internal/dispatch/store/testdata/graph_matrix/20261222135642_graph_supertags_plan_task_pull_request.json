@@ -1,0 +1,6 @@
+{
+  "basis": "INSERT and UPDATE of graph_nodes and INSERT into graph_tuples add and reposition plan-task attributes and raise the block schema. The foreign keys of the node table may check referencing tables; the attribute and attribute_of backlink triggers add a backlink_pending row.",
+  "mode": "transactional",
+  "allowed": ["ask_followers", "asks", "block_refs", "comments", "document_blocks"],
+  "required": ["backlink_pending", "graph_nodes", "graph_tuples"]
+}
