@@ -4,9 +4,10 @@
  * the background worker runs on process A alone while the open pages and their live sockets are
  * pinned to process B and writes are pinned to process A.
  *
- * Every row carries `@corpus`, imports `test` from `./corpus-test` (no database reset), skips
- * unless `DISPATCH_E2E_CORPUS=1`, and carries a distinct group title so `--grep '<group title>'`
- * selects exactly one group.
+ * No CI target holds this file: it runs by hand (`e2e/README.md`, "The backlink count's corpus
+ * specs"). Every row carries `@corpus`, imports `test` from `./corpus-test` (no database reset),
+ * skips unless `DISPATCH_E2E_CORPUS=1`, and carries a distinct group title so
+ * `--grep '<group title>'` selects exactly one group.
  *
  * @stack real two Dispatch processes over one Postgres: the background worker's counts, their
  * notices relayed between the processes and a listener's recovery after its connection breaks

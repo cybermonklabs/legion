@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { sqlScriptAt } from "./psql";
 
 /** One reading as one line, `... settled=t` or `... settled=f`. psql's `\gset` and `\if` keep a
@@ -43,7 +45,7 @@ export interface KeptSettleDeps {
 const realDeps: KeptSettleDeps = {
   read: (url) => sqlScriptAt(url, keptSettleScript),
   now: () => Date.now(),
-  sleep: (ms) => Bun.sleep(ms),
+  sleep,
   log: (line) => console.error(line),
 };
 
