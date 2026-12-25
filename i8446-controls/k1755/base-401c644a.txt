@@ -1,0 +1,110 @@
+go: downloading golang.org/x/net v0.63.0
+go: downloading golang.org/x/crypto v0.59.0
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.17
+go: downloading cloud.google.com/go/compute v1.24.0
+go: downloading github.com/anthropics/anthropic-sdk-go v1.84.0
+go: downloading github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
+go: downloading github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
+go: downloading github.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.2
+go: downloading github.com/openai/openai-go/v3 v3.96.0
+go: downloading github.com/tidwall/sjson v1.2.5
+go: downloading github.com/tidwall/gjson v1.20.0
+go: downloading github.com/standard-webhooks/standard-webhooks/libraries v0.0.1
+go: downloading github.com/coder/websocket v1.8.15
+go: downloading github.com/tidwall/match v1.2.0
+go: downloading github.com/tidwall/pretty v1.2.2
+storetest: Open's template dispatch_shared_v1_06ef547f250548ba_9ea1a022ffe3 on 127.0.0.1:5433 made in 58.729s
+=== RUN   TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient
+=== PAUSE TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient
+=== CONT  TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient
+=== RUN   TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/control:_the_session_holds_the_role
+=== PAUSE TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/control:_the_session_holds_the_role
+=== RUN   TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session
+=== PAUSE TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session
+=== RUN   TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/the_role_was_taken_over_after_the_session_registered_the_lane
+=== PAUSE TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/the_role_was_taken_over_after_the_session_registered_the_lane
+=== CONT  TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/control:_the_session_holds_the_role
+=== CONT  TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/the_role_was_taken_over_after_the_session_registered_the_lane
+=== CONT  TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session
+2026/12/25 10:38:57 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 10:38:57 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=34 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=34 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=4 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 10:38:57 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=44 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO restored role claims restored=0 delete_markers=0
+2026/12/25 10:38:57 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=17 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=19 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO interest registry cache warm-up bucket=envoy_interests elapsed_ms=19 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=26 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO session registry cache warm-up bucket=envoy_sessions elapsed_ms=25 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=9 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:57 INFO known session store cache warm-up bucket=envoy_known_sessions elapsed_ms=80 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:38:58 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 10:38:58 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 10:38:58 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 10:38:58 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 10:38:58 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 10:38:58 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 10:38:58 INFO envoy nats disconnected name=envoy
+2026/12/25 10:38:58 INFO envoy nats connection closed name=envoy
+FORCED 1755-restart-mark
+2026/12/25 10:38:58 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 10:38:58 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 10:38:58 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 10:38:58 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 10:38:58 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 10:38:58 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 10:38:58 INFO envoy nats disconnected name=envoy
+2026/12/25 10:38:58 INFO envoy nats connection closed name=envoy
+2026/12/25 10:39:57 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=8 entries=0 delete_markers=0 outcome=completed
+2026/12/25 10:39:58 ERROR role claims watcher was not repaired bucket=envoy_roles reason="no repair within 1m0s" error="role claims watcher stopped"
+2026/12/25 10:39:58 ERROR session registry watcher was not repaired bucket=envoy_sessions reason="no repair within 1m0s" error="session registry watcher stopped"
+2026/12/25 10:39:58 ERROR interest registry watcher was not repaired bucket=envoy_interests reason="no repair within 1m0s" error="interest registry watcher stopped"
+2026/12/25 10:39:58 ERROR session registry watcher was not repaired bucket=envoy_sessions reason="no repair within 1m0s" error="session registry watcher stopped"
+2026/12/25 10:39:58 ERROR role claims watcher was not repaired bucket=envoy_roles reason="no repair within 1m0s" error="role claims watcher stopped"
+2026/12/25 10:39:58 ERROR interest registry watcher was not repaired bucket=envoy_interests reason="no repair within 1m0s" error="interest registry watcher stopped"
+2026/12/25 10:40:57 INFO role claims cache warm-up bucket=envoy_roles elapsed_ms=50 entries=0 delete_markers=0 outcome=completed
+    agent_subject_wake_test.go:835: the test's give-up passed with a clock held to the give-up still held: heldToTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; none is armed on it now
+    agent_subject_wake_test.go:835: the test's give-up passed with a clock held to the give-up still held: heldToTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; none is armed on it now
+    agent_subject_wake_test.go:835: the test's give-up passed with a clock held to the give-up still held: heldToTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; none is armed on it now
+testwait: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session: gave up waiting for 2 callers to hold or wait for the consumer lock of ses_lost_lane_never_claimed 30s before the test binary's deadline; last read: 1
+    recipients_lost_lane_test.go:226: testwait: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session: gave up waiting for 2 callers to hold or wait for the consumer lock of ses_lost_lane_never_claimed 30s before the test binary's deadline; last read: 1
+testwait: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session: gave up waiting for the session relays to stop 30s before the test binary's deadline
+    session_relay_test.go:157: testwait: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session: gave up waiting for the session relays to stop 30s before the test binary's deadline
+2026/12/25 10:41:26 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 10:41:26 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 10:41:26 INFO envoy nats connection closed name=envoy-session-consumers
+    main_test.go:4087: listener log:
+        {"time":"2026-12-25T10:38:57.568586224Z","level":"INFO","msg":"session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound","machine_id":"test","ts":"2026-12-25T10:38:57.568571284Z","inactive_threshold":"2h21m0s"}
+        {"time":"2026-12-25T10:38:57.843066793Z","level":"INFO","msg":"session relays follow the durable binding","machine_id":"test","ts":"2026-12-25T10:38:57.843058013Z","relaying":true}
+        {"time":"2026-12-25T10:38:57.858079973Z","level":"INFO","msg":"listener subscribe","machine_id":"test","ts":"2026-12-25T10:38:57.858074793Z","session_id":"ses_lost_lane_never_claimed","topics":[],"port":0,"self_subscribed":true,"dir":"","plugin":"","plugin_version":""}
+        {"time":"2026-12-25T10:41:26.669870073Z","level":"WARN","msg":"session relay loop still running at shutdown","machine_id":"test","ts":"2026-12-25T10:41:26.669859563Z"}
+        {"time":"2026-12-25T10:41:26.670148183Z","level":"WARN","msg":"session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait","machine_id":"test","ts":"2026-12-25T10:41:26.670142843Z","session_id":"ses_lost_lane_never_claimed","relay_machine_id":"test-machine","reason":"listener_stopping","returned":0,"error":"bus: the inbox subscription of the pull of consumer \"s-ses_lost_lane_never_claimed\" could not be drained, so the messages nats.go held unread are lost: nats: connection closed"}
+2026/12/25 10:41:26 INFO envoy nats disconnected name=envoy-session-consumers
+2026/12/25 10:41:26 INFO envoy nats connection closed name=envoy-session-consumers
+2026/12/25 10:41:26 WARN interest registry watcher stopped error="interest registry watcher stopped"
+2026/12/25 10:41:26 WARN role claims watcher stopped error="role claims watcher stopped"
+2026/12/25 10:41:26 INFO envoy nats recovery cancelled name=envoy-session-consumers
+2026/12/25 10:41:26 WARN session registry watcher stopped error="session registry watcher stopped"
+2026/12/25 10:41:26 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 10:41:26 INFO envoy nats disconnected name=envoy
+2026/12/25 10:41:26 INFO envoy nats connection closed name=envoy
+--- FAIL: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient (0.00s)
+    --- PASS: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/control:_the_session_holds_the_role (1.68s)
+    --- PASS: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/the_role_was_taken_over_after_the_session_registered_the_lane (2.09s)
+    --- FAIL: TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient/an_earlier_build's_row_holds_the_lane_and_no_claim_names_the_session (150.08s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_06ef547f250548ba_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/cmd/listener	209.526s
+FAIL
