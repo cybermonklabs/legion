@@ -24,7 +24,6 @@ type unheardEnding struct {
 	asTold    func(record.Notice) record.Notice
 	answer    func(r *unheardRig)
 	run       func(r *unheardRig, row record.OutboxRow, told record.Notice)
-	told      int
 	diskToo   bool
 	architect string
 	why       string
@@ -83,15 +82,32 @@ func unheardEndings() []unheardEnding {
 			claims: rootWorking, answer: rootRefusing(notify.ErrMessageRefused{Status: 413, Message: "nats: maximum payload exceeded"}),
 			why: "the listener refused the message itself"},
 		{name: "L4i the finished-tree check at a re-hold", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
-			claims: rootWorking, told: 1, diskToo: true, architect: "LEGION-1", why: "the architect stopped with its finished tree",
+			claims: rootWorking, diskToo: true, architect: "LEGION-1", why: "the architect stopped with its finished tree",
 			run: func(r *unheardRig, row record.OutboxRow, told record.Notice) {
+				if told.Kind == record.RefreshHeldNotice {
+					r.listener.refuse(architectTopic(r.t, "LEGION-1"), errUnheardStoreRefused)
+				}
 				r.drain(1)
 				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)})
+				if told.Kind == record.RefreshHeldNotice {
+					r.wantNoUnheard()
+					if r.unheardMarked(record.OutboxKey(row.ID)) {
+						r.t.Fatal("the failed initial publish left a fallback mark before its report")
+					}
+				}
 				for _, event := range []string{"evt-failed", "evt-failed-again"} {
 					report := laneReport{event, "delivery_failed", architectTopic(r.t, "LEGION-1"), noticeSummary(told.Kind, row.Issue), told,
 						record.OutboxKey(row.ID), "ses_architect_legion-1"}
 					if err := r.runner.rehold(r.ctx, report.envelope(r.t)); err != nil {
 						r.t.Fatalf("rehold the notice on report %s: %v", event, err)
+					}
+					if told.Kind == record.RefreshHeldNotice {
+						if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+							r.t.Fatalf("async re-hold queued message rows %v and alert rows %v, want one each before another attempt", messages, alerts)
+						}
+						if !r.unheardMarked(record.OutboxKey(row.ID)) {
+							r.t.Fatal("async re-hold left no fallback mark under the original telling key")
+						}
 					}
 				}
 				r.drain(2)
@@ -156,8 +172,8 @@ func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndeli
 				for _, issue := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
 					owner += len(r.listener.taken(architectTopic(t, issue), record.RefreshHeldNotice))
 				}
-				if owner != tc.told {
-					t.Errorf("architects were told %d times, want %d", owner, tc.told)
+				if owner != 0 {
+					t.Errorf("architects were told %d times, want 0", owner)
 				}
 				r.wantNoControllerCopy()
 
@@ -419,12 +435,19 @@ func TestAHeldRefreshAttemptThatLostItsLeaseCannotWriteFallbackOrFinishTheNewLea
 			told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
 			row := r.queue("LEGION-2", told)
 			stale := r.leaseTelling(row)
+			barrier := &unheardRouteBarrier{Store: r.records, row: row.ID, entered: make(chan struct{}), release: make(chan struct{})}
+			defer barrier.unblock()
+			staleRunner := r.newRunner(barrier)
+			executed := make(chan error, 1)
+			go func() { executed <- staleRunner.execute(r.ctx, stale) }()
+			testwait.Receive(t, "the old attempt to read its still-owned route", barrier.entered)
 			r.clock = r.clock.Add(outboxLease + time.Second)
 			current := r.leaseTelling(row)
 			if stale.LeaseToken == current.LeaseToken {
 				t.Fatal("the new attempt did not replace the old lease")
 			}
-			_ = r.runner.execute(r.ctx, stale)
+			barrier.unblock()
+			_ = testwait.Receive(t, "the old attempt after another run took its lease", executed)
 			r.wantNoUnheard()
 			if r.unheardMarked(record.OutboxKey(row.ID)) {
 				t.Errorf("telling row %d wrote a fallback mark after losing its lease", row.ID)
@@ -509,6 +532,275 @@ func TestATerminalReceiptTimeoutEndsTheLeasedCopyRatherThanItsOriginal(t *testin
 	if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
 		t.Fatalf("terminal copy queued message rows %v and alert rows %v, want one each", messages, alerts)
 	}
+}
+
+func TestATerminalHeldRefreshSettlesEveryCopyAndFencesLaterReports(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"unaccepted", "accepted-row-retained-before-upgrade", "accepted-row-finished"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{workerEvents: true})
+			r.withClaims(rootWorking(r))
+			told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+			told.Resends = len(noticeReholdDelays) - 1
+			original := r.leaseTelling(r.queue("LEGION-2", told))
+			root := architectTopic(t, "LEGION-1")
+			r.listener.refuse(root, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_architect_legion-1"})
+			if err := r.runner.execute(r.ctx, original); err != nil {
+				t.Fatalf("the original's HTTP timeout to queue C: %v", err)
+			}
+			ids := r.tellings()
+			if len(ids) != 2 {
+				t.Fatalf("telling rows = %v, want original O and timeout copy C", ids)
+			}
+			copyC := record.OutboxRow{ID: ids[1]}
+			earlier := told
+			earlier.Resends = 0
+			if err := r.runner.rehold(r.ctx, r.report(original, earlier, "evt-earlier-attempt")); err != nil {
+				t.Fatalf("the delayed earlier attempt to queue distinct D: %v", err)
+			}
+			if ids := r.tellings(); len(ids) != 3 {
+				t.Fatalf("telling rows = %v, want O, C and distinct delayed-report copy D", ids)
+			}
+			r.makeTellingsDue()
+			copyC = r.leaseTelling(copyC)
+			if outcome == "unaccepted" {
+				if err := r.runner.finish(r.ctx, original); err != nil {
+					t.Fatalf("finish O after its timeout created C: %v", err)
+				}
+			}
+			if outcome != "unaccepted" {
+				r.listener.refuse(root, nil)
+				if err := r.runner.execute(r.ctx, original); err != nil {
+					t.Fatalf("accept the still-owned original: %v", err)
+				}
+				if outcome == "accepted-row-finished" {
+					if err := r.runner.finish(r.ctx, original); err != nil {
+						t.Fatalf("finish the accepted original: %v", err)
+					}
+				} else {
+					r.forgetFamilyAcceptance()
+				}
+			}
+			r.listener.refuse(root, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_architect_legion-1"})
+			if err := r.runner.execute(r.ctx, copyC); err != nil {
+				t.Fatalf("settle terminal copy C: %v", err)
+			}
+			if outcome != "unaccepted" {
+				terminal := told
+				terminal.Resends = len(noticeReholdDelays)
+				if err := r.runner.rehold(r.ctx, r.report(original, terminal, "evt-terminal-after-acceptance")); err != nil {
+					t.Fatalf("terminal report after the original acceptance: %v", err)
+				}
+			}
+			if outcome == "unaccepted" {
+				if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+					t.Fatalf("terminal family queued message rows %v and alert rows %v, want one each", messages, alerts)
+				}
+			} else {
+				r.wantNoUnheard()
+			}
+			r.runner = r.newRunner(r.records)
+			r.listener.refuse(root, nil)
+			if err := r.runner.execute(r.ctx, original); err == nil && outcome == "accepted-row-finished" {
+				t.Fatal("the deleted original unexpectedly retained its old lease")
+			}
+			earlier.Resends = 1
+			for _, event := range []string{"evt-unused-report-mark", "evt-repeated-report"} {
+				if err := r.runner.rehold(r.ctx, r.report(original, earlier, event)); err != nil {
+					t.Fatalf("late report %s after family settlement: %v", event, err)
+				}
+				if ids := r.tellings(); len(ids) != 0 {
+					t.Fatalf("late report %s recreated telling rows %v after settlement", event, ids)
+				}
+			}
+			r.drain(3)
+			if ids := r.tellings(); len(ids) != 0 {
+				t.Errorf("telling rows = %v after settlement and replay, want no surviving or recreated copy", ids)
+			}
+			want := 0
+			if outcome != "unaccepted" {
+				want = 1
+				r.wantNoUnheard()
+			}
+			if taken := r.listener.taken(root, record.RefreshHeldNotice); len(taken) != want {
+				t.Errorf("owner took %v, want %d accepted telling and no post-settlement delivery", taken, want)
+			}
+			receipts := 0
+			r.listener.mu.Lock()
+			for _, published := range r.listener.delivered {
+				worker, ok := published.payload.(record.WorkerEvent)
+				if !ok || published.topic != notify.WorkerTopic(r.runner.project) {
+					continue
+				}
+				for _, event := range worker.Events {
+					if event.Kind == "notice" && event.Notice == "refresh-held" && event.Issue == original.Issue {
+						receipts++
+					}
+				}
+			}
+			r.listener.mu.Unlock()
+			if receipts != want {
+				t.Errorf("published worker notice receipts = %d, want %d", receipts, want)
+			}
+		})
+	}
+}
+
+func TestAnAsyncTerminalHeldRefreshReportSettlesAQueuedOrOwnedOriginal(t *testing.T) {
+	t.Parallel()
+	for _, queued := range []bool{true, false} {
+		name := "owned-by-another-attempt"
+		if queued {
+			name = "queued-with-no-lease"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnheardRig(t, unheardOptions{workerEvents: true})
+			r.withClaims(rootWorking(r))
+			told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+			told.Resends = len(noticeReholdDelays)
+			original := r.losePublishAnswer(told, queued)
+			reporter := r.newRunner(r.records)
+			if err := reporter.rehold(r.ctx, r.report(original, told, "evt-terminal-lost-answer")); err != nil {
+				t.Fatalf("the async terminal report of O: %v", err)
+			}
+			if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+				t.Fatalf("async terminal fallback queued message rows %v and alert rows %v, want one each", messages, alerts)
+			}
+			r.listener.refuse(architectTopic(t, "LEGION-1"), nil)
+			r.runner = r.newRunner(r.records)
+			if !queued {
+				if err := r.runner.execute(r.ctx, original); err != nil {
+					t.Fatalf("the live owning attempt to observe terminal settlement: %v", err)
+				}
+			}
+			if err := reporter.rehold(r.ctx, r.report(original, told, "evt-terminal-replayed")); err != nil {
+				t.Fatalf("replay the terminal report: %v", err)
+			}
+			r.drain(3)
+			if taken := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(taken) != 0 {
+				t.Errorf("owner took %v after async terminal fallback, want none", taken)
+			}
+			if ids := r.tellings(); len(ids) != 0 {
+				t.Errorf("telling rows = %v after the original observed terminal settlement, want none", ids)
+			}
+		})
+	}
+}
+
+func TestAnAsyncTerminalHeldRefreshReportCannotOutrunThePublishReceipt(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{workerEvents: true})
+	r.withClaims(rootWorking(r))
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	told.Resends = len(noticeReholdDelays)
+	original := r.losePublishAnswer(told, false)
+	r.listener.refuse(architectTopic(t, "LEGION-1"), nil)
+	barrier := &unheardPublishBarrier{unheardListener: r.listener, entered: make(chan struct{}), release: make(chan struct{})}
+	defer barrier.unblock()
+	r.runner.notices = barrier
+	observer := &unheardFenceObserver{Store: r.records}
+	r.runner.records = observer
+	published := make(chan error, 1)
+	go func() { published <- r.runner.execute(r.ctx, original) }()
+	testwait.Receive(t, "the original's actual publish", barrier.entered)
+	reporter := r.newRunner(r.records)
+	reported := make(chan error, 1)
+	go func() { reported <- reporter.rehold(r.ctx, r.report(original, told, "evt-during-publish")) }()
+	testwait.Eventually(t, "the terminal report to wait on the actual publish's database fence", func() bool {
+		select {
+		case err := <-reported:
+			t.Fatalf("the terminal report completed while the actual publish was in flight: %v", err)
+		default:
+		}
+		return r.databaseBlockedBy(observer.holder.Load())
+	})
+	barrier.unblock()
+	if err := testwait.Receive(t, "the successful publish and its receipt", published); err != nil {
+		t.Fatalf("publish under the telling fence: %v", err)
+	}
+	if err := testwait.Receive(t, "the terminal report after acceptance", reported); err != nil {
+		t.Fatalf("the terminal report after acceptance: %v", err)
+	}
+	r.wantNoUnheard()
+	if receipts := eventsOfKind(workerLane(t, r.pool), "notice"); len(receipts) != 1 || receipts[0].Notice != "refresh-held" {
+		t.Errorf("worker receipts = %+v, want the actual publish recorded once", receipts)
+	}
+	r.clock = r.clock.Add(outboxLease + time.Second)
+	r.runner = r.newRunner(r.records)
+	r.drain(2)
+	r.wantNoUnheard()
+	if taken := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(taken) != 1 {
+		t.Errorf("owner took %v, want only the acceptance that won the fence", taken)
+	}
+}
+
+func TestATerminalHeldRefreshFenceStopsAnAlreadyOwnedPublish(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{workerEvents: true})
+	r.withClaims(rootWorking(r))
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	told.Resends = len(noticeReholdDelays)
+	original := r.losePublishAnswer(told, false)
+	barrier := &unheardFallbackBarrier{Store: r.records, entered: make(chan struct{}), release: make(chan struct{})}
+	defer barrier.unblock()
+	reporter := r.newRunner(barrier)
+	reported := make(chan error, 1)
+	go func() { reported <- reporter.rehold(r.ctx, r.report(original, told, "evt-before-publish")) }()
+	testwait.Receive(t, "the terminal fallback's transaction", barrier.entered)
+	r.listener.refuse(architectTopic(t, "LEGION-1"), nil)
+	published := make(chan error, 1)
+	go func() { published <- r.runner.execute(r.ctx, original) }()
+	testwait.Eventually(t, "the already-owned publish to wait for terminal settlement", func() bool {
+		select {
+		case err := <-published:
+			t.Fatalf("the owning attempt completed before terminal settlement released its fence: %v", err)
+		default:
+		}
+		return r.databaseBlockedBy(barrier.holder.Load())
+	})
+	barrier.unblock()
+	if err := testwait.Receive(t, "the terminal fallback", reported); err != nil {
+		t.Fatalf("terminal fallback: %v", err)
+	}
+	if err := testwait.Receive(t, "the owning attempt after terminal settlement", published); err != nil {
+		t.Fatalf("the owning attempt after terminal settlement: %v", err)
+	}
+	if taken := r.listener.taken(architectTopic(t, "LEGION-1"), record.RefreshHeldNotice); len(taken) != 0 {
+		t.Errorf("owner took %v after terminal fallback won the fence, want none", taken)
+	}
+	if ids := r.tellings(); len(ids) != 0 {
+		t.Errorf("telling rows = %v, want the live owner to finish its own row", ids)
+	}
+	if messages, alerts := r.messages(), r.alerts(); len(messages) != 1 || len(alerts) != 1 {
+		t.Errorf("terminal fallback queued message rows %v and alert rows %v, want one each", messages, alerts)
+	}
+}
+
+func TestAStaleReceiptTimeoutCannotRecreateAnAcceptedHeldRefresh(t *testing.T) {
+	t.Parallel()
+	r := newUnheardRig(t, unheardOptions{workerEvents: true})
+	r.withClaims(rootWorking(r))
+	told := unheardTelling(claim.RoleImplementer, "LEGION-2", phase.Implementing, "outbox:41")
+	original := r.queue("LEGION-2", told)
+	stale := r.leaseTelling(original)
+	r.clock = r.clock.Add(outboxLease + time.Second)
+	accepted := r.acceptWithLostFinish(original, told)
+	if err := r.runner.finish(r.ctx, accepted); err != nil {
+		t.Fatalf("finish the successor's accepted row: %v", err)
+	}
+	earlier, _ := told.Published(original.ID)
+	err := r.runner.reholdNotice(r.ctx, reportedNotice{issue: original.Issue, notice: earlier, row: original.ID,
+		createdAt: original.CreatedAt, architect: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), own: &tellingRow{row: stale}},
+		notify.ReasonReceiptTimeout, "ses_architect_legion-1")
+	if err == nil {
+		t.Error("the stale timeout retained authority to create a copy")
+	}
+	if ids := r.tellings(); len(ids) != 0 {
+		t.Errorf("telling rows = %v after the stale direct timeout, want no recreated copy", ids)
+	}
+	r.wantNoUnheard()
 }
 
 func TestAHeldRefreshWithAnOwedReceiptFinishesWithoutFallbackWhenItsOwnerIsSuspended(t *testing.T) {

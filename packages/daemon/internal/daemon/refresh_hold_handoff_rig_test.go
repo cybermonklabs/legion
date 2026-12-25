@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -664,4 +665,113 @@ func (f *unheardWriteFault) spend() bool {
 	}
 	f.fails--
 	return true
+}
+
+func (r *unheardRig) report(row record.OutboxRow, notice record.Notice, event string) []byte {
+	r.t.Helper()
+	published, _ := notice.Published(row.ID)
+	return (laneReport{event, "receipt_timeout", architectTopic(r.t, "LEGION-1"), noticeSummary(notice.Kind, row.Issue),
+		published, notice.PublishKey(row), "ses_architect_legion-1"}).envelope(r.t)
+}
+
+func (r *unheardRig) losePublishAnswer(notice record.Notice, queued bool) record.OutboxRow {
+	r.t.Helper()
+	row := r.leaseTelling(r.queue("LEGION-2", notice))
+	r.listener.refuse(architectTopic(r.t, "LEGION-1"), errors.New("the HTTP answer was lost"))
+	if err := r.runner.execute(r.ctx, row); err == nil {
+		r.t.Fatal("the lost HTTP answer did not leave a retryable notice")
+	}
+	if queued {
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, r.clock, "the HTTP answer was lost", nil)
+		}); err != nil {
+			r.t.Fatalf("leave the source queued after its lost answer: %v", err)
+		}
+	}
+	return row
+}
+
+func (r *unheardRig) makeTellingsDue() {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.ctx, "update outbox set next_at = $1 where kind = 'notice' and payload->>'kind' = 'refresh-held'", r.clock); err != nil {
+		r.t.Fatalf("make the telling copies due: %v", err)
+	}
+}
+
+func (r *unheardRig) forgetFamilyAcceptance() {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.ctx, "delete from processed_events where source = 'refresh-held-accepted'"); err != nil {
+		r.t.Fatalf("retain only the acceptance that the pre-upgrade row records: %v", err)
+	}
+}
+
+func (r *unheardRig) databaseBlockedBy(blocker int32) bool {
+	r.t.Helper()
+	if blocker == 0 {
+		return false
+	}
+	var blocked bool
+	if err := r.pool.QueryRow(r.ctx, `select exists(select 1 from pg_stat_activity
+		where datname = current_database() and $1 = any(pg_blocking_pids(pid)))`, blocker).Scan(&blocked); err != nil {
+		r.t.Fatalf("read whether backend %d holds the telling's database barrier: %v", blocker, err)
+	}
+	return blocked
+}
+
+type unheardFenceObserver struct {
+	record.Store
+	holder atomic.Int32
+}
+
+func (o *unheardFenceObserver) Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
+	if source == "refresh-held-terminal" {
+		o.holder.Store(int32(tx.Conn().PgConn().PID()))
+	}
+	return o.Store.Processed(ctx, tx, source, eventID)
+}
+
+type unheardPublishBarrier struct {
+	*unheardListener
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *unheardPublishBarrier) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	close(b.entered)
+	select {
+	case <-b.release:
+		return b.unheardListener.Publish(ctx, topic, message, payload, key)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (b *unheardPublishBarrier) unblock() {
+	b.once.Do(func() { close(b.release) })
+}
+
+type unheardFallbackBarrier struct {
+	record.Store
+	holder  atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *unheardFallbackBarrier) Enqueue(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if row.Kind == record.OutboxKindDispatchMessage {
+		b.holder.Store(int32(tx.Conn().PgConn().PID()))
+		close(b.entered)
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return b.Store.Enqueue(ctx, tx, row)
+}
+
+func (b *unheardFallbackBarrier) unblock() {
+	b.once.Do(func() { close(b.release) })
 }

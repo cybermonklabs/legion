@@ -71,6 +71,64 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			}},
 		)
 	}
+	for _, testCase := range []struct {
+		name  string
+		kinds []string
+		hold  RefreshHold
+	}{
+		{name: "unreported", hold: HoldUnreported},
+		{name: "background", kinds: []string{"async-job"}, hold: HoldBackground},
+		{name: "settled"},
+	} {
+		rows = append(rows, row{"restored-hello/" + testCase.name, func(t *testing.T) {
+			r := newHoldRig(t, StateIdle)
+			r.advance(time.Second)
+			r.must(StreamTurnStart{Claim: r.token})
+			r.queueTask()
+			var reported ActivityReport
+			if testCase.hold != HoldUnreported {
+				r.reportActivity(testCase.kinds...)
+				reported = ActivityReport{At: r.clock.Now(), Kinds: testCase.kinds}
+			}
+			r.deps = r.m.deps
+			r.restart()
+			if !r.m.askFirst {
+				t.Fatal("the restored claim has no turn to ask its reconnected shim about")
+			}
+			queueAhead(r.harness, 1)
+			r.mark()
+			r.pass("boot")
+			r.wantTurnHeld("boot")
+			r.mark()
+			generation := r.generation()
+			r.conn.SetStreaming(false)
+
+			r.must(StreamHello{Claim: r.token, Generation: generation})
+			r.wantState(StateIdle)
+
+			if testCase.hold != HoldNone {
+				r.wantHeld(testCase.hold, "boot", reported, nil)
+				if got := r.generation(); got != generation {
+					t.Errorf("the held hello advanced generation to %d, want %d", got, generation)
+				}
+				r.wantCalls("Resume", 0)
+				r.gate.wantAsks(t, "the restored hello whose turn ended over held work", refreshAsks{asked: 1, granted: 1, released: 1})
+				return
+			}
+			r.wantStarts(r.token, r.started)
+			r.wantRelaunchedAtItsWake(WakePluginRefresh)
+			r.wantCalls("Resume", 1)
+			if c := r.claim(); c.Generation != generation+1 || c.PluginRelaunchFor != refreshContract {
+				t.Errorf("the settled hello left generation %d marked for contract %d, want %d marked for %d",
+					c.Generation, c.PluginRelaunchFor, generation+1, refreshContract)
+			}
+			r.wantBudgets(r.budgets)
+			if lines := r.logs.lines("relaunching it onto the current plugin", "trigger=boot"); len(lines) != 1 {
+				t.Errorf("the restored hello logged %v, want one relaunch through the original boot entry", lines)
+			}
+			r.gate.wantAsks(t, "the restored hello whose settled turn released its refresh", refreshAsks{asked: 2, granted: 2, released: 2})
+		}})
+	}
 	rows = append(rows,
 		row{"sweep/repeated", func(t *testing.T) {
 			r := newHoldRig(t, StateIdle)

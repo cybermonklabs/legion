@@ -460,6 +460,19 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	}
 	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, telling, err := refreshTellingOf(row)
+		if err != nil {
+			return err
+		}
+		if telling != "" {
+			settled, err := r.settleRefreshFamily(ctx, tx, row.Issue, telling, &tellingRow{row: row, retain: true}, false)
+			if errors.Is(err, record.ErrOutboxLeaseLost) {
+				return nil
+			}
+			if err != nil || settled {
+				return err
+			}
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -1971,7 +1984,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if r.supervisor == nil {
 		return errors.New("notice executor has no claim supervisor")
 	}
-	if payload.Kind == record.RefreshHeldNotice && row.FirstPublish != nil {
+	if payload.Kind == record.RefreshHeldNotice {
 		if taken, err := r.finishTakenTelling(ctx, row); err != nil || taken {
 			return err
 		}
@@ -2168,8 +2181,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, publishKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect),
-		noticeSummary(payload.Kind, row.Issue), notice, publishKey)
+	var recipient string
+	var published error
+	if payload.Kind == record.RefreshHeldNotice {
+		var settled bool
+		recipient, settled, published = r.publishRefreshTelling(ctx, row, notify.RoleTopicPrefix+string(architect),
+			noticeSummary(payload.Kind, row.Issue), notice, publishKey)
+		if settled {
+			return published
+		}
+	} else {
+		recipient, published = r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect),
+			noticeSummary(payload.Kind, row.Issue), notice, publishKey)
+	}
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err

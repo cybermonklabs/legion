@@ -161,10 +161,9 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	}
 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if own != nil {
-			if taken, err := r.settleTelling(ctx, tx, *own); err != nil || taken {
-				return err
-			}
+		settled, err := r.settleRefreshFamily(ctx, tx, issue, key, own, own == nil || !own.retain)
+		if err != nil || settled {
+			return err
 		}
 		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
 		if err != nil {
@@ -203,42 +202,143 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 	return nil
 }
 
-func (r *outbox) settleTelling(ctx context.Context, tx pgx.Tx, own tellingRow) (bool, error) {
-	taken, err := record.RoleNoticeAccepted(ctx, tx, own.row)
-	if errors.Is(err, record.ErrOutboxLeaseLost) {
-		return false, wait.Routine(wait.Errorf("the refresh-held telling is another run's: %w", err))
+const acceptedTellingSource = "refresh-held-accepted"
+const terminalTellingSource = "refresh-held-terminal"
+
+func refreshTellingOf(row record.OutboxRow) (record.Notice, string, error) {
+	if row.Kind != record.OutboxKindNotice {
+		return record.Notice{}, "", nil
 	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return record.Notice{}, "", err
+	}
+	notice, ok := payload.(record.Notice)
+	if !ok || notice.Kind != record.RefreshHeldNotice {
+		return record.Notice{}, "", nil
+	}
+	_, key := notice.Published(row.ID)
+	return notice, key, nil
+}
+
+func (r *outbox) settleRefreshFamily(ctx context.Context, tx pgx.Tx, issue, key string, own *tellingRow, terminal bool) (bool, error) {
+	source, _, ok := record.ParseOutboxKey(key)
+	if !ok {
+		return false, fmt.Errorf("the refresh-held telling has invalid key %q", key)
+	}
+	if err := record.LockRefreshTelling(ctx, tx, key); err != nil {
+		return false, err
+	}
+	rows, err := record.RefreshTellingRows(ctx, tx, issue, source)
 	if err != nil {
 		return false, err
 	}
-	if _, owed := r.owedNotice(own.row); owed {
-		taken = true
+	if own != nil {
+		if _, err := record.RoleNoticeAccepted(ctx, tx, own.row); err != nil {
+			if errors.Is(err, record.ErrOutboxLeaseLost) {
+				return false, wait.Routine(wait.Errorf("the refresh-held telling is another run's: %w", err))
+			}
+			return false, err
+		}
 	}
-	if err := r.recordOwedNotice(ctx, tx, own.row); err != nil {
+	accepted, err := r.records.Processed(ctx, tx, acceptedTellingSource, key)
+	if err != nil {
 		return false, err
 	}
-	if !taken && own.retain {
+	for _, member := range rows {
+		row := member.Row
+		_, owed := r.owedNotice(row)
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return false, err
+		}
+		accepted = accepted || member.Accepted || owed
+	}
+	if accepted {
+		if _, err := r.records.MarkProcessed(ctx, tx, acceptedTellingSource, key); err != nil {
+			return false, err
+		}
+	}
+	ended, err := r.records.Processed(ctx, tx, terminalTellingSource, key)
+	if err != nil {
+		return false, err
+	}
+	if !accepted && !ended && !terminal {
 		return false, nil
 	}
-	if taken {
+	if terminal && !accepted && !ended {
+		if _, err := r.records.MarkProcessed(ctx, tx, terminalTellingSource, key); err != nil {
+			return false, err
+		}
+	}
+	if accepted && own != nil {
 		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox refresh-held telling finished without publishing: its architect took it on an earlier attempt",
+			r.log.Info("outbox refresh-held telling settled under its recorded acceptance",
 				"row", own.row.ID, "issue", own.row.Issue)
 		})
 	}
-	return taken, r.records.FinishLeasedOutbox(ctx, tx, own.row.ID, own.row.LeaseToken)
+	if own != nil {
+		if err := r.records.FinishLeasedOutbox(ctx, tx, own.row.ID, own.row.LeaseToken); err != nil {
+			return false, err
+		}
+	}
+	if err := record.RetireRefreshTelling(ctx, tx, issue, source, r.now().UTC()); err != nil {
+		return false, err
+	}
+	return accepted || ended, nil
 }
 
 func (r *outbox) finishTakenTelling(ctx context.Context, row record.OutboxRow) (bool, error) {
-	var taken bool
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		taken, err = r.settleTelling(ctx, tx, tellingRow{row: row, retain: true})
+	_, key, err := refreshTellingOf(row)
+	if err != nil {
+		return false, err
+	}
+	var settled bool
+	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		settled, err = r.settleRefreshFamily(ctx, tx, row.Issue, key, &tellingRow{row: row, retain: true}, false)
 		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("read whether the architect of %s took its %s notice: %w", row.Issue, record.RefreshHeldNotice, err)
 	}
-	return taken, nil
+	return settled, nil
+}
+
+func (r *outbox) publishRefreshTelling(ctx context.Context, row record.OutboxRow, topic, message string, payload any, key string) (string, bool, error) {
+	if err := r.heldBack(ctx, topic, key); err != nil {
+		return "", false, err
+	}
+	message, payload, key, err := r.firstPublish(ctx, row, message, payload, key)
+	if err != nil {
+		return "", true, err
+	}
+	if before, sent := r.sentBefore(ctx, row); sent {
+		return before.holder, false, nil
+	}
+	_, telling, err := refreshTellingOf(row)
+	if err != nil {
+		return "", true, err
+	}
+	var holder string
+	var published error
+	var settled bool
+	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		settled, err = r.settleRefreshFamily(ctx, tx, row.Issue, telling, &tellingRow{row: row, retain: true}, false)
+		if err != nil || settled {
+			return err
+		}
+		holder, published = r.notices.Publish(ctx, topic, message, payload, key)
+		if published == nil {
+			r.recordRoleNotice(ctx, row, topic, message, holder, false, payload, key, nil)
+			_, err = r.records.MarkProcessed(ctx, tx, acceptedTellingSource, telling)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return "", true, err
+	}
+	return holder, settled, published
 }
 
 func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {

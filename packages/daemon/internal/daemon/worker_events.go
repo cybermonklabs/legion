@@ -87,6 +87,9 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 	if header.OwnerStep != nil {
 		notice.ownerStep, notice.ownerRole, notice.task = header.OwnerStep, header.Role, header.Reason
 	}
+	if kind == string(record.RefreshHeldNotice) {
+		r.oweNotice(row.ID, notice)
+	}
 	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
 		r.oweNotice(row.ID, notice)
 		r.log.Warn("outbox role notice not recorded on the worker lane yet: the row's finish, retry or end records it", "row", row.ID,
@@ -95,9 +98,23 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 }
 
 func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
+	_, telling, err := refreshTellingOf(row)
+	if err != nil {
+		return err
+	}
+	if telling != "" {
+		if err := record.LockRefreshTelling(ctx, tx, telling); err != nil {
+			return err
+		}
+	}
 	fresh, err := record.AcceptRoleNotice(ctx, tx, row)
 	if err != nil || !fresh {
 		return err
+	}
+	if telling != "" {
+		if _, err := r.records.MarkProcessed(ctx, tx, acceptedTellingSource, telling); err != nil {
+			return err
+		}
 	}
 	if err := r.queueWorkerEvent(ctx, tx, notice.event); err != nil {
 		return err

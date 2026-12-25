@@ -157,6 +157,50 @@ func RoleNoticeAccepted(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, er
 	return accepted, nil
 }
 
+// LockRefreshTelling serializes every outcome and copy of a refresh-held telling.
+func LockRefreshTelling(ctx context.Context, tx pgx.Tx, key string) error {
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		values ('refresh-held-fence', $1) on conflict (source, event_id) do nothing`, key); err != nil {
+		return fmt.Errorf("keep the refresh-held telling fence %s: %w", key, err)
+	}
+	var held string
+	if err := tx.QueryRow(ctx, `select event_id from processed_events
+		where source = 'refresh-held-fence' and event_id = $1 for update`, key).Scan(&held); err != nil {
+		return fmt.Errorf("lock the refresh-held telling %s: %w", key, err)
+	}
+	return nil
+}
+
+// RefreshTellingRow holds a locked family member and its persisted acceptance receipt.
+type RefreshTellingRow struct {
+	Row      OutboxRow
+	Accepted bool
+}
+
+// RefreshTellingRows locks the existing family in row order after its telling fence.
+func RefreshTellingRows(ctx context.Context, tx pgx.Tx, issue string, source int64) ([]RefreshTellingRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(first_publish ? 'notice_recorded', false) from outbox
+		where kind = 'notice' and issue = $1 and payload->>'kind' = 'refresh-held'
+			and (id = $2 or (payload->>'resend_of')::bigint = $2)
+		order by id for no key update`, issue, source)
+	if err != nil {
+		return nil, fmt.Errorf("lock the refresh-held telling rows of %s: %w", issue, err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RefreshTellingRow, error) {
+		var accepted bool
+		out, err := scanOutbox(row, &accepted)
+		return RefreshTellingRow{Row: out, Accepted: accepted}, err
+	})
+}
+
+// RetireRefreshTelling deletes only unleased or expired family rows.
+func RetireRefreshTelling(ctx context.Context, tx pgx.Tx, issue string, source int64, at time.Time) error {
+	_, err := tx.Exec(ctx, `delete from outbox where kind = 'notice' and issue = $1
+		and payload->>'kind' = 'refresh-held' and (id = $2 or (payload->>'resend_of')::bigint = $2)
+		and (lease_token = '' or lease_until is null or lease_until <= $3)`, issue, source, at)
+	return err
+}
+
 func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err

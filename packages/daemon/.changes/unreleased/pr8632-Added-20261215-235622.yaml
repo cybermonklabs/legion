@@ -15,10 +15,10 @@ body: |-
     project key, and a daemon without the workflow writes each telling once in its log. The store
     gains `stale_refresh_holds` (migration `20261223114501_stale_refresh_holds`, whose header holds
     its way back).
-    A recorded acceptance prevents the delivery attempt from writing a false fallback after a
-    daemon restart or a failed outbox finish. A terminal fallback ends the source row in the same
-    transaction as its message and alert; an unaccepted notice waiting on a suspended owner keeps
-    its copy for resume.
+    A recorded acceptance prevents a false fallback after a daemon restart, a failed outbox finish
+    or a delayed delivery report. Terminal fallback settles the telling across its source and
+    copies, so a sibling copy or repeated report cannot deliver it afterward. An unaccepted notice
+    waiting on a suspended owner keeps its copy for resume.
 time: 2026-12-15T23:56:22Z
 custom:
     Issue: pr8632

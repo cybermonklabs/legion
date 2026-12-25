@@ -360,6 +360,12 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	row.CreatedAt = reported.createdAt
 	superseded := false
 	markPublish := func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if notice.Kind == record.RefreshHeldNotice {
+			settled, err := r.settleRefreshFamily(ctx, tx, issue, key, reported.own, false)
+			if err != nil || settled {
+				return false, err
+			}
+		}
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {

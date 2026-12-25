@@ -126,6 +126,7 @@ func TestRecordedRoleNoticeAcceptanceStaysUnderItsLeaseUntilSettlement(t *testin
 	if taken {
 		t.Fatal("an unsent notice was recorded accepted")
 	}
+	accepting := make(chan int32, 1)
 	accepted := make(chan error, 1)
 	go func() {
 		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -134,6 +135,7 @@ func TestRecordedRoleNoticeAcceptanceStaysUnderItsLeaseUntilSettlement(t *testin
 			return
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		accepting <- int32(tx.Conn().PgConn().PID())
 		fresh, err := AcceptRoleNotice(ctx, tx, row)
 		if err == nil && !fresh {
 			err = errors.New("the first acceptance was not recorded")
@@ -143,10 +145,12 @@ func TestRecordedRoleNoticeAcceptanceStaysUnderItsLeaseUntilSettlement(t *testin
 		}
 		accepted <- err
 	}()
+	acceptancePID := testwait.Receive(t, "the acceptance backend", accepting)
 	testwait.Eventually(t, "the receipt to wait for the fallback decision's row lock", func() bool {
 		var waits bool
 		err := st.Pool().QueryRow(ctx, `select exists(select 1 from pg_stat_activity
-			where datname = current_database() and $1 = any(pg_blocking_pids(pid)))`, int32(decision.Conn().PgConn().PID())).Scan(&waits)
+			where datname = current_database() and pid = $2 and $1 = any(pg_blocking_pids(pid)))`,
+			int32(decision.Conn().PgConn().PID()), acceptancePID).Scan(&waits)
 		return err == nil && waits
 	})
 	must(t, decision.Commit(ctx))
