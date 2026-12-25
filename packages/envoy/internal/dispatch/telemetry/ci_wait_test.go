@@ -32,12 +32,39 @@ func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
 func TestIssueCIWaitIntervals(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
-	runStoreCases(t, store,
-		storeCase{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},
-		storeCase{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
-		storeCase{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
-		storeCase{"TestIssueCIWaitTracksQueuedStatus", issueCIWaitTracksQueuedStatus},
-	)
+	f := newTimelineFixture(t)
+	for _, number := range []int{93, 94, 95, 99, 100, 101} {
+		f.issue(fmt.Sprintf("TL-%d", number), "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
+	}
+	for _, pull := range []struct {
+		issue, number   int
+		repo, head, ref string
+	}{
+		{93, 93, "acme/widgets", "ffffffffffffffffffffffffffffffffffffffff", "work"},
+		{94, 94, "acme/workflows", "9999999999999999999999999999999999999999", "work"},
+		{95, 95, "acme/attempts", "8888888888888888888888888888888888888888", "work"},
+		{99, 99, "a/target", "4444444444444444444444444444444444444444", "work"},
+		{100, 100, "a/target", "3333333333333333333333333333333333333333", "work"},
+		{101, 101, "a/target", "2222222222222222222222222222222222222222", "work"},
+		{101, 102, "a/target", "1111111111111111111111111111111111111111", "skipped"},
+	} {
+		issue := fmt.Sprintf("TL-%d", pull.issue)
+		f.dispatch(issue, "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": pull.repo, "number": pull.number, "to": issue})
+		f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
+			"action": "opened", "number": pull.number,
+			"pull_request": map[string]any{"number": pull.number, "state": "open", "head": map[string]any{"sha": pull.head, "ref": pull.ref}},
+			"repository":   map[string]any{"full_name": pull.repo}, "sender": map[string]any{"login": "octo"},
+		})
+	}
+	f.send(store)
+	for _, test := range []storeCase{
+		{"TestIssueCIWaitTracksQueuedStatus", issueCIWaitTracksQueuedStatus},
+		{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},
+		{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
+		{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
+	} {
+		t.Run(test.name, func(t *testing.T) { test.run(t, store) })
+	}
 }
 
 func TestIssueCIWaitReceipts(t *testing.T) {
@@ -284,135 +311,91 @@ func issueCIWaitsKeepMissingQueueTimeUnknown(t *testing.T, store *telemetrytest.
 // Open observations have no closed duration. In particular, a queued
 // delivery's populated start time must not turn waiting into execution.
 func issueCIWaitTracksQueuedStatus(t *testing.T, store *telemetrytest.Store) {
-	ran := false
-	for _, kind := range []string{"job", "run"} {
-		t.Run(kind, func(t *testing.T) {
-			if ran {
-				resetEventRows(t, store)
-			}
-			ran = true
-			f := newTimelineFixture(t)
-			f.issue("TL-93", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-			f.dispatch("TL-93", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 93, "to": "TL-93"})
-			f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-				"action": "opened", "number": 93,
-				"pull_request": map[string]any{"number": 93, "state": "open", "head": map[string]any{"sha": "ffffffffffffffffffffffffffffffffffffffff", "ref": "work"}},
-				"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
-			})
-			f.send(store)
-			admin := store.Client(telemetrytest.Admin)
-			if kind == "job" {
-				const parent = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'in_progress',2,'in_progress',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3),now64(3)`
-				if err := admin.Exec(t.Context(), parent); err != nil {
-					t.Fatal(err)
-				}
-			}
-			insert := func(action, status string, rank int) {
-				t.Helper()
-				var sql string
-				if kind == "job" {
-					sql = fmt.Sprintf(`INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,created_at,started_at,received_at,written_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%d,'%s',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)`, action, rank, status)
-				} else {
-					sql = fmt.Sprintf(`INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'%s',%d,'%s',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3),now64(3)`, action, rank, status)
-				}
-				if err := admin.Exec(t.Context(), sql); err != nil {
-					t.Fatal(err)
-				}
-			}
-			queuedAction, runningRank := "queued", 3
-			if kind == "run" {
-				queuedAction, runningRank = "requested", 2
-			}
-			insert(queuedAction, "queued", 1)
-			const jobOpen = "SELECT observed_queue_seconds, observed_run_seconds, open_count, still_running_count, end_missing_count, unknown_open_count, isNotNull(open_since) FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-			const runOpen = "SELECT observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, run_only_count, open_count, still_running_count, end_missing_count, unknown_open_count, isNotNull(open_since), queue_missing_count, run_missing_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-			query, want := jobOpen, "0\t0\t1\t1\t0\t0\t1"
-			if kind == "run" {
-				query, want = runOpen, "0\t0\t0\t1\t1\t1\t0\t0\t1\t0\t0\t0"
-			}
-			if got := timelineRows(t, store, query); got != want {
-				t.Fatalf("%s queued: got %q, want %q", kind, got, want)
-			}
-			anchor := store.Query(t, telemetrytest.Admin, "SELECT toUnixTimestamp(now())")
-			testwait.Until(t, "the ClickHouse clock to advance two seconds", func() (string, bool) {
-				got := store.Query(t, telemetrytest.Admin, "SELECT toUInt8(toUnixTimestamp(now()) >= "+anchor+" + 2)")
-				return got, got == "1"
-			})
-			if got := timelineRows(t, store, query); got != want {
-				t.Errorf("%s open total moved with the clock: got %q, want %q", kind, got, want)
-			}
-			insert("in_progress", "in_progress", runningRank)
-			if got := timelineRows(t, store, query); got != want {
-				t.Errorf("%s in progress: got %q, want %q", kind, got, want)
-			}
-			if kind == "job" {
-				const completed = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'completed',4,'completed',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 60 SECOND,now64(3),now64(3),now64(3)`
-				if err := admin.Exec(t.Context(), completed); err != nil {
-					t.Fatal(err)
-				}
-				const closed = "SELECT observed_queue_seconds, observed_run_seconds, open_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-				if got := timelineRows(t, store, closed); got != "60\t60\t0" {
-					t.Errorf("completed job: got %q, want 60 seconds queue, 60 run, and no open job", got)
-				}
-			} else {
-				const rawOpen = "SELECT isNull(observed_elapsed_seconds) FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-93')"
-				if got := timelineRows(t, store, rawOpen); got != "1" {
-					t.Errorf("open workflow elapsed = %q, want NULL", got)
-				}
-				const completed = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'completed',3,'completed',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 60 SECOND,now64(3),now64(3)`
-				if err := admin.Exec(t.Context(), completed); err != nil {
-					t.Fatal(err)
-				}
-				const rawClosed = "SELECT observed_elapsed_seconds FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-93')"
-				if got := timelineRows(t, store, rawClosed); got != "60" {
-					t.Errorf("completed workflow elapsed = %q, want 60", got)
-				}
-				const closed = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), observed_unsplit_seconds, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-				if got := timelineRows(t, store, closed); got != "1\t1\t60\t0" {
-					t.Errorf("completed jobless workflow: got %q, want an unsplit 60 seconds", got)
-				}
-				const skipped = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,conclusion,created_at,started_at,completed_at,received_at,written_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',100,1,992,'completed',4,'completed','skipped',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)`
-				if err := admin.Exec(t.Context(), skipped); err != nil {
-					t.Fatal(err)
-				}
-				const mixed = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), queue_missing_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
-				if got := timelineRows(t, store, mixed); got != "1\t1\t1\t1" {
-					t.Errorf("skipped job with a jobless workflow = %q, want unknown queue/run and one missing interval each", got)
-				}
-			}
-		})
-	}
-	t.Run("distinct jobs and attempts", func(t *testing.T) {
-		if ran {
-			resetEventRows(t, store)
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), fmt.Sprintf(statement, args...)); err != nil {
+			t.Fatal(err)
 		}
-		f := newTimelineFixture(t)
-		f.issue("TL-93", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-		f.dispatch("TL-93", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 93, "to": "TL-93"})
-		f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-			"action": "opened", "number": 93,
-			"pull_request": map[string]any{"number": 93, "state": "open", "head": map[string]any{"sha": "ffffffffffffffffffffffffffffffffffffffff", "ref": "work"}},
-			"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
-		})
-		f.send(store)
+	}
+	at := "toDateTime64('" + store.Query(t, telemetrytest.Admin, "SELECT toString(now('UTC'))") + "', 3, 'UTC')"
+	const parent = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'in_progress',2,'in_progress',%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,%[1]s,now64(3),now64(3)`
+	const job = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
+WITH %s AS anchor
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL 60 SECOND,%s,now64(3),now64(3)`
+	const run = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
+WITH %s AS anchor
+SELECT 'acme/workflows','9999999999999999999999999999999999999999',99,1,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL 120 SECOND,%s,now64(3),now64(3)`
+	const open = `SELECT issue_key, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, run_only_count,
+    open_count, still_running_count, end_missing_count, unknown_open_count, dateDiff('second', open_since, %s),
+    queue_missing_count, run_missing_count, unsplit_missing_count
+FROM events.issue_ci_summary_of(issues = [('TL', 'TL-93'), ('TL', 'TL-94')])
+WHERE repo = '' ORDER BY issue_key`
+	openQuery := fmt.Sprintf(open, at)
+	checkOpen := func(phase, want string) {
+		t.Helper()
+		if got := timelineRows(t, store, openQuery); got != want {
+			t.Errorf("%s totals = %q, want %q", phase, got, want)
+		}
+	}
+	const openWorkflow = "TL-94\t0\t0\t0\t1\t1\t1\t0\t0\t120\t0\t0\t0"
+	const queued = "TL-93\t0\t0\t0\t0\t1\t1\t0\t0\t120\t0\t0\t0\n" + openWorkflow
+	const running = "TL-93\t0\t0\t0\t0\t1\t1\t0\t0\t60\t0\t0\t0\n" + openWorkflow
+	exec(parent, at)
+	exec(job, at, "queued", 1, "queued", "NULL")
+	exec(run, at, "requested", 1, "queued", "anchor")
+	checkOpen("queued", queued)
+	anchor := store.Query(t, telemetrytest.Admin, "SELECT toUnixTimestamp(now())")
+	testwait.Until(t, "the ClickHouse clock to advance two seconds", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT toUInt8(toUnixTimestamp(now()) >= "+anchor+" + 2)")
+		return got, got == "1"
+	})
+	checkOpen("still queued after the clock advanced", queued)
+
+	exec(job, at, "in_progress", 3, "in_progress", "NULL")
+	exec(run, at, "in_progress", 2, "in_progress", "anchor")
+	checkOpen("in progress", running)
+	const raw = "SELECT status, observed_elapsed_seconds FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-94')"
+	if got := timelineRows(t, store, raw); got != "in_progress\t\\N" {
+		t.Errorf("open workflow = %q, want in_progress with no elapsed time", got)
+	}
+
+	exec(job, at, "completed", 4, "completed", "anchor")
+	exec(run, at, "completed", 3, "completed", "anchor-INTERVAL 60 SECOND")
+	const jobClosed = "SELECT observed_queue_seconds, observed_run_seconds, open_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
+	if got := timelineRows(t, store, jobClosed); got != "60\t60\t0" {
+		t.Errorf("completed job: got %q, want 60 seconds queue, 60 run, and no open job", got)
+	}
+	if got := timelineRows(t, store, raw); got != "completed\t60" {
+		t.Errorf("completed workflow = %q, want completed with 60 seconds elapsed", got)
+	}
+	const runClosed = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), observed_unsplit_seconds, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-94')"
+	if got := timelineRows(t, store, runClosed); got != "1\t1\t60\t0" {
+		t.Errorf("completed jobless workflow: got %q, want an unsplit 60 seconds", got)
+	}
+
+	const skipped = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,conclusion,created_at,started_at,completed_at,received_at,written_at)
+SELECT 'acme/workflows','9999999999999999999999999999999999999999',100,1,992,'completed',4,'completed','skipped',%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,now64(3),now64(3)`
+	exec(skipped, at)
+	const mixed = "SELECT isNull(observed_queue_seconds), isNull(observed_run_seconds), queue_missing_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-94')"
+	if got := timelineRows(t, store, mixed); got != "1\t1\t1\t1" {
+		t.Errorf("skipped job with a jobless workflow = %q, want unknown queue/run and one missing interval each", got)
+	}
+
+	t.Run("distinct jobs and attempts", func(t *testing.T) {
 		const runs = `INSERT INTO events.ci_runs_by_head (repository,head_sha,run_id,run_attempt,action_rank,status,created_at,run_started_at,updated_at,received_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',run_id,attempt,2,'in_progress',
+SELECT 'acme/attempts','8888888888888888888888888888888888888888',run_id,attempt,2,'in_progress',
     now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)
 FROM values('run_id UInt64, attempt UInt32',(123,1),(99,1),(99,2))`
 		const job = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,created_at,started_at,received_at)
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,123,1,3,'in_progress',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3)`
+SELECT 'acme/attempts','8888888888888888888888888888888888888888',99,123,1,3,'in_progress',now64(3)-INTERVAL 120 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3)`
 		for _, statement := range []string{runs, job} {
-			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			if err := admin.Exec(t.Context(), statement); err != nil {
 				t.Fatal(err)
 			}
 		}
-		const query = "SELECT job_count, run_only_count, open_count, still_running_count, queue_missing_count, run_missing_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
+		const query = "SELECT job_count, run_only_count, open_count, still_running_count, queue_missing_count, run_missing_count, unsplit_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-95')"
 		// Job 99 and both attempts of run 99 are three open observations.
 		if got, want := timelineRows(t, store, query), "1\t2\t3\t3\t0\t0\t0"; got != want {
 			t.Errorf("distinct open observations = %q, want %q", got, want)
@@ -717,15 +700,6 @@ func issueCIWaitPublicTotalHidesPrivateJobs(t *testing.T, store *telemetrytest.S
 // At tied boundaries, running time wins over unsplit time, which wins over
 // queueing. Zero-length jobs add no time.
 func issueCIWaitUnsplitOverlap(t *testing.T, store *telemetrytest.Store) {
-	f := newTimelineFixture(t)
-	f.issue("TL-99", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-	f.dispatch("TL-99", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 99, "to": "TL-99"})
-	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-		"action": "opened", "number": 99,
-		"pull_request": map[string]any{"number": 99, "state": "open", "head": map[string]any{"sha": "4444444444444444444444444444444444444444", "ref": "work"}},
-		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
-	})
-	f.send(store)
 	const jobs = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at) VALUES
 ('a/target','4444444444444444444444444444444444444444',1,1,1,4,'completed','success','one','2026-12-10 09:00:00','2026-12-10 09:00:10','2026-12-10 09:00:20','2026-12-10 09:00:20'),
 ('a/target','4444444444444444444444444444444444444444',2,2,1,4,'completed','success','two','2026-12-10 09:00:05','2026-12-10 09:00:15','2026-12-10 09:00:25','2026-12-10 09:00:25'),
@@ -747,15 +721,6 @@ func issueCIWaitUnsplitOverlap(t *testing.T, store *telemetrytest.Store) {
 // An open job's parent is its own attempt on the same head. A finished parent
 // or a six-hour-old job is flagged separately from a still-running parent.
 func issueCIWaitClassifiesOpenParentAttempt(t *testing.T, store *telemetrytest.Store) {
-	f := newTimelineFixture(t)
-	f.issue("TL-100", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-	f.dispatch("TL-100", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 100, "to": "TL-100"})
-	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-		"action": "opened", "number": 100,
-		"pull_request": map[string]any{"number": 100, "state": "open", "head": map[string]any{"sha": "3333333333333333333333333333333333333333", "ref": "work"}},
-		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
-	})
-	f.send(store)
 	const jobs = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,created_at,started_at,completed_at,received_at)
 SELECT 'a/target','3333333333333333333333333333333333333333',job_id,run_id,attempt,3,'in_progress',
     now64(3)-toIntervalSecond(age+60),now64(3)-toIntervalSecond(age),NULL,now64(3)
@@ -791,21 +756,6 @@ FROM values('delivery String, run_id UInt64, age UInt32',('current',107,10),('pr
 // totals fail. A job that ran with a different conclusion and an end before
 // its start is invalid, not a zero-duration run.
 func issueCIWaitClassifiesNonRunningAndInvalid(t *testing.T, store *telemetrytest.Store) {
-	f := newTimelineFixture(t)
-	f.issue("TL-101", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
-	f.dispatch("TL-101", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 101, "to": "TL-101"})
-	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-		"action": "opened", "number": 101,
-		"pull_request": map[string]any{"number": 101, "state": "open", "head": map[string]any{"sha": "2222222222222222222222222222222222222222", "ref": "work"}},
-		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
-	})
-	f.dispatch("TL-101", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 102, "to": "TL-101"})
-	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
-		"action": "opened", "number": 102,
-		"pull_request": map[string]any{"number": 102, "state": "open", "head": map[string]any{"sha": "1111111111111111111111111111111111111111", "ref": "skipped"}},
-		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
-	})
-	f.send(store)
 	const jobs = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,runner_name,created_at,started_at,completed_at,received_at) VALUES
 ('a/target','2222222222222222222222222222222222222222',1,1,1,4,'completed','skipped','skipped','','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:00','2026-12-10 09:00:20'),
 ('a/target','2222222222222222222222222222222222222222',2,2,1,4,'completed','cancelled','cancelled in the queue','','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:20','2026-12-10 09:00:20'),
@@ -821,28 +771,20 @@ func issueCIWaitClassifiesNonRunningAndInvalid(t *testing.T, store *telemetrytes
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), jobs); err != nil {
 		t.Fatal(err)
 	}
-	const details = "SELECT job_id, did_not_run, invalid_run, is_open FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-101') WHERE number = 101 ORDER BY job_id"
-	const wantDetails = "1\t1\t0\t0\n2\t1\t0\t0\n3\t0\t0\t0\n4\t0\t1\t0\n5\t0\t0\t1\n6\t1\t0\t0\n8\t1\t0\t0\n9\t1\t0\t0\n10\t0\t0\t1\n11\t1\t0\t0"
+	const details = "SELECT job_id, did_not_run, invalid_run, is_open, observed_queue_seconds, observed_run_seconds FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-101') WHERE number = 101 ORDER BY job_id"
+	const wantDetails = "1\t1\t0\t0\t\\N\t0\n2\t1\t0\t0\t20\t0\n3\t0\t0\t0\t5\t5\n4\t0\t1\t0\t15\t\\N\n5\t0\t0\t1\t\\N\t\\N\n6\t1\t0\t0\t\\N\t0\n8\t1\t0\t0\t\\N\t0\n9\t1\t0\t0\t\\N\t0\n10\t0\t0\t1\t\\N\t\\N\n11\t1\t0\t0\t30\t0"
 	if got := timelineRows(t, store, details); got != wantDetails {
-		t.Errorf("job outcomes = %q, want %q", got, wantDetails)
-	}
-	const times = "SELECT job_id, observed_queue_seconds, observed_run_seconds FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-101') WHERE number = 101 ORDER BY job_id"
-	const wantTimes = "1\t\\N\t0\n2\t20\t0\n3\t5\t5\n4\t15\t\\N\n5\t\\N\t\\N\n6\t\\N\t0\n8\t\\N\t0\n9\t\\N\t0\n10\t\\N\t\\N\n11\t30\t0"
-	if got := timelineRows(t, store, times); got != wantTimes {
-		t.Errorf("per-job queue and run times = %q, want %q", got, wantTimes)
+		t.Errorf("job outcomes and intervals = %q, want %q", got, wantDetails)
 	}
 	const totals = "SELECT observed_queue_seconds, observed_run_seconds, did_not_run_count, invalid_run_count, open_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-101')"
 	if got, want := timelineRows(t, store, totals), "25\t5\t7\t1\t2\t0"; got != want {
 		t.Errorf("job outcome totals = %q, want %q", got, want)
 	}
-	const skippedOnly = "SELECT observed_queue_seconds, observed_run_seconds, did_not_run_count, run_missing_count FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-101') WHERE number = 102"
-	if got, want := timelineRows(t, store, skippedOnly), "0\t0\t1\t0"; got != want {
+	const skippedOnly = "SELECT observed_queue_seconds, observed_run_seconds, did_not_run_count, queue_missing_count, run_missing_count FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-101') WHERE number = 102"
+	if got, want := timelineRows(t, store, skippedOnly), "0\t0\t1\t0\t0"; got != want {
 		t.Errorf("only skipped jobs = %q, want %q", got, want)
 	}
 	const missing = "SELECT isNull(observed_queue_seconds), queue_missing_count, run_missing_count FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-101') WHERE number = 102"
-	if got := timelineRows(t, store, missing); got != "0\t0\t0" {
-		t.Errorf("skipped-only queue = %q, want zero queue and no missing intervals", got)
-	}
 	const incomplete = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,runner_name,created_at,started_at,completed_at,received_at) VALUES
 ('a/target','1111111111111111111111111111111111111111',12,12,1,4,'completed','failure','no creation','',NULL,NULL,'2026-12-10 09:00:10','2026-12-10 09:00:20'),
 ('a/target','1111111111111111111111111111111111111111',13,13,1,4,'completed','cancelled','no end','','2026-12-10 09:00:00',NULL,NULL,'2026-12-10 09:00:20'),
