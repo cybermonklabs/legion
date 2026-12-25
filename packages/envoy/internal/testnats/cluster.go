@@ -74,8 +74,12 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
+	launchBegan := time.Now()
 	cluster := l.startCluster(t, "", n, "")
+	launched := time.Since(launchBegan)
+	readyBegan := time.Now()
 	cluster.awaitInitial(t)
+	t.Logf("r303 cluster start: launch %s, ready %s", launched, time.Since(readyBegan))
 	return cluster
 }
 

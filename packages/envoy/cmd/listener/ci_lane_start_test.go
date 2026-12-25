@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -356,18 +357,31 @@ func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			began := time.Now()
 			hub := startCILaneHub(t)
-			changeThenLose := after(func(subject string) (*natsgo.Msg, error) {
+			hubTook := time.Since(began)
+			var createTook, changeTook time.Duration
+			changeThenLose := func(subject string, send func() (*natsgo.Msg, error)) (*natsgo.Msg, error) {
+				at := time.Now()
+				if _, err := send(); err != nil {
+					return nil, err
+				}
+				createTook = time.Since(at)
+				at = time.Now()
 				if err := row.change(hub); err != nil {
 					return nil, err
 				}
+				changeTook = time.Since(at)
 				return lostAnswer(subject)
-			})
-			conn := &scriptedHub{Requester: hub.conn, script: map[string][]answerFunc{row.create: {changeThenLose}}, sent: map[string]int{}}
+			}
+			timed := &r303TimedRequester{Requester: hub.conn, began: began}
+			conn := &scriptedHub{Requester: timed, script: map[string][]answerFunc{row.create: {changeThenLose}}, sent: map[string]int{}}
 			var output bytes.Buffer
+			ensureBegan := time.Now()
 			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
+			ensureTook := time.Since(ensureBegan)
 			conn.requireCreatesAccepted(t)
 			info, err := hub.js.ConsumerInfo(ciLaneStreamName, clickHouseDurable, testnats.MaxWait(t))
 			if err != nil || info.Config.AckWait != otherAckWait {
@@ -377,6 +391,37 @@ func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t 
 			if !strings.Contains(output.String(), ciAckWaitDiffers) {
 				t.Errorf("the start logged no %q:\n%s", ciAckWaitDiffers, output.String())
 			}
+			t.Logf("r303 timing: hub %s, ensure %s (scripted create %s, change %s), total %s\nrequests:\n%s\nensure output:\n%s",
+				hubTook, ensureTook, createTook, changeTook, time.Since(began), timed.lines(), output.String())
 		})
 	}
+}
+
+type r303TimedRequester struct {
+	reconcile.Requester
+	began time.Time
+	mu    sync.Mutex
+	log   []string
+}
+
+func (r *r303TimedRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	at := time.Now()
+	msg, err := r.Requester.RequestWithContext(ctx, subject, data)
+	answer := ""
+	if msg != nil {
+		answer = string(msg.Data)
+		if len(answer) > 160 {
+			answer = answer[:160]
+		}
+	}
+	r.mu.Lock()
+	r.log = append(r.log, fmt.Sprintf("  at %s took %s %s err=%v answer=%s", at.Sub(r.began), time.Since(at), subject, err, answer))
+	r.mu.Unlock()
+	return msg, err
+}
+
+func (r *r303TimedRequester) lines() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.log, "\n")
 }
