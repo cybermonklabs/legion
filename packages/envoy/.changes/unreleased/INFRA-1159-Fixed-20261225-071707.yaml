@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch retires the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed` in the background after it starts serving. Each drop waits until its covering index is valid, ready and live.
+body: Dispatch retires the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed` in the background after it starts serving. Each drop waits until its covering index matches the migration's definition and is valid, ready and live.
 time: 2026-12-25T07:17:07Z
 custom:
   Issue: INFRA-1159

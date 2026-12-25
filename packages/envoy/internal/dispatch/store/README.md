@@ -171,7 +171,7 @@ If a transaction holds `document_blocks`, the attempt rolls back without queuing
 The recorded SQL and schema stay unchanged.
 
 With `DISPATCH_MIGRATE_STEP=off`, the Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
-If a covering index is not yet valid, ready and live, retirement leaves its narrow index in place.
+Retirement keeps a narrow index until its covering index matches the expected definition and is valid, ready and live.
 A thread read can use an available index or scan `user_threads` while the covering build is pending.
 The tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
@@ -629,7 +629,7 @@ A name alone identifies no leftover, and a valid index is never dropped.
 The retired index itself is dropped by its name: the release retires that name, so whatever index of the table holds it is what the release no longer reads.
 Each drop is picked from a read of the catalog made just before it, the retired index first and then its leftovers, so a leftover a rebuild finished meanwhile is left alone and one left meanwhile is dropped in the same attempt; a name that stands again after its drop is left for the next attempt.
 The store makes its last catalog check on the drop's own session, just before sending the drop.
-It defers the drop and tries again a minute later if an index build of the table is in progress (`pg_stat_progress_create_index`) or if a named replacement is not valid, ready and live on the same table.
+It defers the drop and tries again a minute later if an index build of the table is in progress (`pg_stat_progress_create_index`) or if a named replacement does not match its definition or is not valid, ready and live on the same table.
 If the index is no longer owed a drop, the store skips it and reads the catalog again.
 A build may own an index the catalog reads as not valid, and a `DROP INDEX CONCURRENTLY` takes a snapshot before it queues for the table's lock, which the build holds for its whole run, while the build waits for every older snapshot: a drop queued behind a build would end the build with "deadlock detected".
 A build that starts in the one round trip between that check and the drop, or waits for the table's lock behind another session (which the progress view lists only once it holds it), can still meet that; its owner then sees a failed build.
@@ -639,7 +639,7 @@ The removal writes these lines:
 - `dispatch: dropping a retired index concurrently` and `dispatch: dropped a retired index`, with the index and how long its drop took.
 
 - `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later`, at WARN.
-  The error gives the reason: a lock wait timed out, an index build is in progress, an index stands again after its drop, or the named replacement is absent or not valid, ready and live.
+  The error gives the reason: a lock wait timed out, an index build is in progress, an index stands again after its drop, or the named replacement is absent, unusable or has a different definition.
   A lock wait that times out also reports its holders.
 
 - `dispatch: the retirement of the retired indexes failed; trying again later`, at ERROR, with the error, for any other failure of an attempt.
@@ -707,34 +707,56 @@ The Mark all read and filtered restore plan tests require the covering indexes.
 
 Deploy the retiring release in this order:
 
-1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
+1. On the primary, confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
+   Check that `pg_get_indexdef` matches the indexes in the [unread](migrations/20261221100612_user_threads_unread_covering.up.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.up.sql) migrations.
    Use the process-exit evidence above to confirm that every process whose build lacks `c964b742` has stopped.
    `legion-envoy` 40.53.0 is the first release that includes that commit.
    No controller template or rollback target may name one of those builds.
 
 2. Roll out the retiring release and let the store drop the narrow indexes.
 
-3. Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
+3. On the primary, check that both narrow indexes are absent and both covering indexes still have the expected definitions and are valid, ready and live.
+
+A physical streaming replica replays the primary's write-ahead log in order.
+It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
-Drop any index that stands under either narrow name.
-A failed rebuild or a cut-short retirement drop can leave an invalid index that blocks a rebuild or that `IF NOT EXISTS` skips.
-Run each statement on its own outside a transaction, such as one `psql -c` per statement.
+Read the catalog on the primary to find the next action for each narrow index:
 
 ```sql
-drop index concurrently if exists public.user_threads_unread;
-drop index concurrently if exists public.user_threads_dismissed;
+with narrow(name, expected_definition) as (
+  values
+    ('public.user_threads_unread',
+     'CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread'),
+    ('public.user_threads_dismissed',
+     'CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)')
+), catalog as (
+  select name, expected_definition, to_regclass(name) as index_name,
+    i.indrelid::regclass as indexed_table, i.indisvalid, i.indisready, i.indislive,
+    pg_get_indexdef(i.indexrelid) as definition
+  from narrow left join pg_index i on i.indexrelid = to_regclass(name)
+)
+select name, indexed_table, indisvalid, indisready, indislive, definition, case
+  when index_name is null then 'build'
+  when indexed_table is distinct from 'public.user_threads'::regclass then 'stop'
+  when indisvalid and indisready and indislive and definition = expected_definition then 'keep'
+  else 'drop'
+end as action
+from catalog;
 ```
 
-Confirm that this query returns `true` before rebuilding:
+Leave indexes marked `keep` in place. A correct narrow index may be the only usable index of its pair.
+Stop if either row says `stop`: that name belongs to an object other than an index on `public.user_threads`.
+Drop only an index marked `drop`: it is not valid, ready and live, or its definition does not match the migration.
+Run each drop as a separate statement outside a transaction, and read the catalog again afterward.
 
 ```sql
-select to_regclass('public.user_threads_unread') is null
-   and to_regclass('public.user_threads_dismissed') is null;
+drop index concurrently public.user_threads_unread;
+drop index concurrently public.user_threads_dismissed;
 ```
 
-Rebuild both indexes:
+Run only the builds marked `build`, one statement at a time outside a transaction:
 
 ```sql
 create index concurrently user_threads_unread on public.user_threads
@@ -743,7 +765,7 @@ create index concurrently user_threads_dismissed on public.user_threads
   (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
 ```
 
-Start the earlier build, or drop a covering index, only after `pg_index` shows both narrow indexes valid, ready and live.
+Run the catalog query again. Start the earlier build or drop a covering index only when both rows say `keep`.
 An earlier build can use the covering indexes, so leave them in place unless the rollback requires removing them.
 Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
 These rollback scripts keep the migration versions recorded, so startup does not rebuild a covering index that they dropped.

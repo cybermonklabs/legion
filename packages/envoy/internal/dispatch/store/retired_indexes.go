@@ -15,10 +15,11 @@ import (
 )
 
 type retiredIndex struct {
-	schema, table, name string
-	replacement         string
-	definition          string
-	build               string
+	schema, table, name   string
+	replacement           string
+	replacementDefinition string
+	definition            string
+	build                 string
 }
 
 var retiredIndexes = []retiredIndex{{
@@ -28,19 +29,21 @@ var retiredIndexes = []retiredIndex{{
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
 }, {
-	schema:      "public",
-	table:       "user_threads",
-	name:        "user_threads_unread",
-	replacement: "user_threads_unread_covering",
-	definition:  "CREATE INDEX %I ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread",
-	build:       "(login, replied_at desc, thread_id desc) where unread",
+	schema:                "public",
+	table:                 "user_threads",
+	name:                  "user_threads_unread",
+	replacement:           "user_threads_unread_covering",
+	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread",
+	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread",
+	build:                 "(login, replied_at desc, thread_id desc) where unread",
 }, {
-	schema:      "public",
-	table:       "user_threads",
-	name:        "user_threads_dismissed",
-	replacement: "user_threads_dismissed_covering",
-	definition:  "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
-	build:       "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
+	schema:                "public",
+	table:                 "user_threads",
+	name:                  "user_threads_dismissed",
+	replacement:           "user_threads_dismissed_covering",
+	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)",
+	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
+	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
 }}
 
 func (r retiredIndex) qualified(name string) string {
@@ -162,17 +165,17 @@ type retirementHooks struct {
 type retirementDrop struct{ name, what string }
 
 type retirementState struct {
-	stands, readable    bool
-	replacementReadable bool
-	leftovers           []string
-	builds              []string
+	stands, readable  bool
+	replacementUsable bool
+	leftovers         []string
+	builds            []string
 }
 
 func (state retirementState) checkReplacement(index retiredIndex) error {
-	if state.replacementReadable {
+	if state.replacementUsable {
 		return nil
 	}
-	return fmt.Errorf("%w: %s waits for its replacement %s to be valid, ready and live",
+	return fmt.Errorf("%w: %s waits for its replacement %s to match its definition and be valid, ready and live",
 		ErrIndexRetirementDeferred, index.qualified(index.name), index.qualified(index.replacement))
 }
 
@@ -216,12 +219,13 @@ const readRetirementStateSQL = `select
 		  and (p.relid is null or p.relid = to_regclass($1))), '{}'),
 	$4::text = '' or exists (
 		select from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = to_regclass($1) and c.relname = $4 and ` + searchIndexReadable + `)`
+		where i.indrelid = to_regclass($1) and c.relname = $4 and ` + searchIndexReadable + `
+		  and pg_get_indexdef(i.indexrelid) = format($5, c.relname))`
 
 func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex) (retirementState, error) {
 	var state retirementState
-	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition, index.replacement).
-		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds, &state.replacementReadable); err != nil {
+	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition, index.replacement, index.replacementDefinition).
+		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds, &state.replacementUsable); err != nil {
 		return retirementState{}, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
 	}
 	return state, nil
