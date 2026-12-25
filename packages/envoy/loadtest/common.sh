@@ -842,6 +842,87 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
+# shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
+SEED_CORPORA=(dispatch-seed)
+
+dispatch_seed_tree() {
+  local tree
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
+  [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
+  [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  printf '%s\n' "$tree"
+}
+
+run_dispatch_seed() {
+  local tree=$1 url=$2 log=$3
+  local -a env=()
+  case $tree in "$ROOT"/dispatch-src/*) env=(GOWORK=off GOTOOLCHAIN=local) ;; esac
+  (set -o pipefail; cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate 2>&1 | tee "$log" >&2)
+}
+
+seed_writes() {
+  local corpus=$1 polls=$2 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
+    tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step stop-dispatch
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (3 h 24 min in a 12-CPU Job; docs/site/src/content/docs/dispatch/server/large-test-database.md estimates 80 minutes); log $ROOT/logs/dispatch-seed-corpus.log"
+    run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
+      die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
+  fi
+  seed_step seed
+  seed_step seed-refs
+  if [ "$polls" = true ]; then
+    seed_step seed-polls
+  fi
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
+  seed_step seed-finish
+  seed_step stop-dispatch
+}
+
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
+}
+
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
+}
 
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
