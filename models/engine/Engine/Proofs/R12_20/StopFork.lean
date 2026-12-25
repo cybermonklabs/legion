@@ -73,7 +73,7 @@ private theorem stopKeepsModeRows (w : World) (i : Nat) (row : Issue)
   · subst i
     have same := Option.some.inj (root.symm.trans found)
     subst row
-    exact ⟨_, by simp [World.stopFamily, put, authority], rfl, rfl⟩
+    exact ⟨parentRow.withStop authority (.architect 0), by simp [World.stopFamily, put, authority], rfl, rfl⟩
   · by_cases child : w.stopDescendant 0 i = true
     · by_cases closed : row.row.status = .done
       · exact ⟨row, by simp [World.stopFamily, put, authority, first, child, found, closed], rfl, rfl⟩
