@@ -617,7 +617,7 @@ test("the project List, the Board and the Agents page open the rows their parame
 
   const carded = async (address: string): Promise<string[]> => {
     await page.goto(address);
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
     return page
       .locator("[data-board-card]")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
@@ -1248,7 +1248,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
 
   const board = page.getByRole("button", { exact: true, name: "Board" });
   await board.click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
   const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
