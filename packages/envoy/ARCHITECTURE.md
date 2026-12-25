@@ -84,7 +84,10 @@ The three share one module, which pins their dependency versions, and one image;
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.
   The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
   An event whose form an earlier pass or holder recorded goes by a single publish, never in a batch: it may be in flight, and on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet.
-  Each topic send goes under the `Nats-Msg-Id` form recorded on its row at its first topic send, so a resend by any process or build is a repeat the stream drops.
+  Each topic send goes under the `Nats-Msg-Id` form recorded on its row at its first topic send, so a resend by any process or build that reads the row is a repeat the stream drops.
+  A row appended after every process of an earlier build has deregistered or been pruned from the registry of processes takes a private id, a SHA-256 of a random value stored on the row and the subject; every other row keeps the id the bus derives, which a build that reads no form sends under too.
+  A take-over of the publisher hold from an earlier build restores the derived form on every unpublished row before it sends.
+  The one resend that is no repeat is a rollback's: an earlier build sends again, under the derived form, a row a newer build sent under the private id and had not marked published, which arises only where the earlier build's process had no registry row when the newer build recorded the row's form.
 
 - The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
   One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
@@ -93,7 +96,8 @@ The three share one module, which pins their dependency versions, and one image;
   The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
   nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
   It knows a refusal by the subject the server's error names, never by the connection's last error, which a publish denial also sets.
-  It confirms on a probe of the whole inbox, which a grant admits only where it admits every reply subscription the outbox's sends take, so a grant narrower than the inbox fails at the probe and not at a later batch.
+  It confirms on a probe of the whole inbox, which a grant with no subscribe deny overlapping the inbox admits only where it admits every reply subscription the outbox's sends take, so such a grant narrower than the inbox fails at the probe and not at a later batch.
+  nats-server 2.15.4 refuses a subscription for a subscribe deny only where the deny covers all of it, so a deny of part of the inbox passes the probe and can still refuse a reply subscription or drop the stream's answers: Dispatch's own grant (`natsgrant.Dispatch`) holds no subscribe deny, and a grant made by hand must hold none that overlaps the inbox (`infra/docs/aws-dispatch.md`).
   A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again, so once the grant admits the inbox again the type ends the connection and connects again.
 
 - Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.

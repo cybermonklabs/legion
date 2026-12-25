@@ -53,9 +53,18 @@ body: |-
   replaces a task that reads the outcome. A NATS server that grants Dispatch by hand must give it
   the one subscribe entry `_INBOX_envoy.dispatch.<machine id>.>`: under a grant split into
   `<inbox>.*` and `<inbox>.*.>` of the outbox's inbox, nats-server 2.15.4 refuses the reply path's
-  subscription to the whole inbox, and Dispatch stays not ready. Deploy the `gcp:Dispatch` version
-  that renders `ENVOY_MACHINE_ID` with or before the Dispatch image that reads it: new pods of an
-  image that arrives first refuse startup, and the earlier release keeps serving.
+  subscription to the whole inbox, and Dispatch stays not ready. The grant must also hold no
+  subscribe deny overlapping `<inbox>.>`: nats-server 2.15.4 refuses a subscription for a deny only
+  where the deny covers all of it, so a deny of part of the inbox lets `<inbox>.>` through, and
+  Dispatch serves while that deny can still refuse a reply subscription or drop the stream's
+  answers to its sends. Deploy the `gcp:Dispatch` or `aws:Dispatch` version that renders
+  `ENVOY_MACHINE_ID` with or before the Dispatch image that reads it: new pods or tasks of an image
+  that arrives first refuse startup. The earlier release keeps serving only where the deployment
+  starts the new release before it stops the earlier one: `gcp:Dispatch` above one replica without
+  `replaceUnderHold`, and `aws:Dispatch` behind a `listener`. A `gcp:Dispatch` at one replica, its
+  default, or with `replaceUnderHold: true` is recreated, and an `aws:Dispatch` on a tailnet stops
+  its earlier task first, so either is down until the component's version that renders
+  `ENVOY_MACHINE_ID` is deployed.
 
   An answer that reaches a send of the outbox after the outbox's pass stopped no longer settles
   that send: the send settles lost and goes again in the next scan under the same message id, with

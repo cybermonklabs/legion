@@ -71,6 +71,10 @@ hub's version, refuses `<inbox>.>` under it: it checks a subscription against th
 a filter, and neither entry covers all of `<inbox>.>`. nats-server 2.10 reads the subscription's
 `>` as a literal token, which `<inbox>.*` covers, so the same grant passes there. On 2.15.4 that
 refusal names a grant of the wrong shape, not a missing row: write the one `.>` entry.
+The grant's `subscribe.deny` must hold no entry that overlaps `<inbox>.>`: nats-server 2.15.4
+refuses a subscription for a deny only where the deny covers all of it, so a deny of part of the
+inbox lets `<inbox>.>` through, and Dispatch serves while that deny can still refuse a reply
+subscription or drop the stream's answers to its sends.
 
 Behind a `listener`, the target group checks `/healthz`, and the service keeps ECS's rolling
 defaults (a maximum of 200% and a minimum of 100% healthy), so the earlier task serves until a new
