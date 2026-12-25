@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -173,8 +174,9 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
 	}
 	for _, tc := range []struct {
-		name, kind, status string
-		parks              func(rig *waitRig)
+		name, kind, status   string
+		session, standsAfter string
+		parks                func(rig *waitRig)
 	}{
 		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
 		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
@@ -187,6 +189,10 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
 		{name: "a result opened it after a not-run close, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: reopenedByAResult},
 		{name: "look 1's wake and its bound came due, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: wakeAndBoundCameDue},
+		{name: "its last look ended, then an in_progress of a session that claims no tree", kind: "issue.updated", status: "in_progress", session: "ses-outside",
+			parks: lastLookEnded},
+		{name: "its last look ended, then a todo of a session that claims no tree", kind: "issue.updated", status: "todo", session: "ses-outside",
+			standsAfter: PhaseStatus(phase.Verifying), parks: lastLookEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -199,9 +205,11 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 				return len(rig.lookStarts(waitChild)) + rig.rows(waitChild, "check_wake") + rig.rows(waitChild, "check_bound")
 			}
 			before := armed()
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V"})
-			if left := rig.issue(waitChild); left.Status != tc.status || record.VerificationParked(left) {
-				t.Fatalf("%s after %s stands at %s with status %s, want the person's status %s standing, out of its park", waitChild, tc.name, left.Phase, left.Status, tc.status)
+			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
+				ActorSession: tc.session})
+			stands := cmp.Or(tc.standsAfter, tc.status)
+			if left := rig.issue(waitChild); left.Status != stands || record.VerificationParked(left) {
+				t.Fatalf("%s after %s stands at %s with status %s, want status %s, out of its park", waitChild, tc.name, left.Phase, left.Status, stands)
 			}
 			if got := rig.check(waitChild); got.Open() && !got.LookOpen && armed() == before {
 				t.Fatalf("the check of %s once it left its park without a resume = %+v: open with no look, and nothing queued that looks at it or closes it",
