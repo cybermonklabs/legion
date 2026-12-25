@@ -126,6 +126,7 @@ type session struct {
 	server   *apalacheServer
 	clock    *clock
 	lane     *lane
+	declared *Declared
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -154,6 +155,13 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	if checks.lean {
 		defer func() { s.leanEnv = nil }()
 	}
+	declared, err := s.declaredFor(m)
+	if err != nil {
+		s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(err.Error())), Backend: leanBazelBackend})
+		return
+	}
+	s.declared = declared
+	defer func() { s.declared = nil }()
 	expired := ""
 	if ctx.Err() == nil {
 		if backend, err := s.prepareModelTools(ctx, m, checks, toolsErr); err != nil {
@@ -373,7 +381,13 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 func (s *session) leanChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, tasks faultTasks) (string, error) {
 	m := model.Model
 	var exe, tree string
-	if checks.lean {
+	if s.declared != nil {
+		if slices.Contains(model.Stages, "build") || checks.axioms {
+			if err := s.stage("build and axioms", func() error { return s.declaredLean(ctx, model, checks.axioms, tasks) }); err != nil {
+				return "", err
+			}
+		}
+	} else if checks.lean {
 		name := "build"
 		if checks.axioms {
 			name = "build and axioms"
@@ -411,9 +425,27 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
 	m, stages := model.Model, model.Stages
 	ran := map[[2]string]bool{}
+	faulted := map[string]bool{}
 	for _, row := range s.results.Rows[start:] {
 		if row.Fault == "" {
 			ran[[2]string{row.Property, row.Stage}] = true
+		} else {
+			faulted[row.Fault] = true
+		}
+	}
+	if m.Kind == "lean" {
+		for _, f := range m.Faults {
+			i := slices.IndexFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates })
+			if i < 0 || faulted[f.Name] {
+				continue
+			}
+			stage := "go-tests"
+			if m.Properties[i].Theorem != "" {
+				stage = "axioms"
+			}
+			if slices.Contains(stages, stage) {
+				s.record(report.Row{Model: m.ID, Property: f.Violates, Fault: f.Name, Stage: stage, Verdict: noResult(cmp.Or(expired, "planted fault did not produce a result")), Backend: report.Pipeline})
+			}
 		}
 	}
 	for _, p := range m.Properties {
@@ -443,6 +475,9 @@ func (s *session) prepareModelTools(ctx context.Context, m manifest.Model, check
 		return "", nil
 	}
 	s.leanEnv = maps.Clone(s.env)
+	if s.declared != nil {
+		return leanBazelBackend, nil
+	}
 	return "lake", s.PrepareLean(ctx, s.leanEnv, filepath.Join(s.Root, m.Dir))
 }
 

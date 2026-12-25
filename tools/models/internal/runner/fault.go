@@ -241,6 +241,9 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 }
 
 func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Fault, test manifest.GoTest, exe, warm string, depth manifest.Depth, row report.Row) []report.Row {
+	if s.declared != nil {
+		return s.declaredGoFault(ctx, m, f, test, depth, row)
+	}
 	row.Fault, row.Elapsed, row.Go = f.Name, nil, nil
 	if detail := limitDetail(ctx, ""); detail != "" {
 		row.Seed = ""
