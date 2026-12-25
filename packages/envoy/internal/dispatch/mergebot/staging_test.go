@@ -223,14 +223,14 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest
+	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool
-	runs          *stagingPushRuns
+	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
+	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {

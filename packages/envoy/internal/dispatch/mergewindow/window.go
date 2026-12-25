@@ -37,9 +37,9 @@ type Snapshot struct {
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
-	QueueUnread                  string
+	QueueUnread                  string // "", or "the merge queue of <repo>"
 	QueueCap                     int
-	Unread                       string
+	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	Published                    []string

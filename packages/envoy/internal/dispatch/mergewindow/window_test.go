@@ -1940,10 +1940,10 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		unread []string
 		causes map[string]string
 		change func(*mergewindow.PullRequest)
-		fact   string
-		shown  string
-		hidden string
-		judged []int
+		fact   string // the fact both titles and both lines name
+		shown  string // the answer both lines show after it, "" for none
+		hidden string // text of an answer no line shows
+		judged []int  // the pull requests with a verdict
 	}{
 		{"its reviews", nil, map[string]string{mergewindow.UnreadReviews: reviews}, unreadReview,
 			"GitHub's review decision for #2", reviews, "", []int{1, 2}},
