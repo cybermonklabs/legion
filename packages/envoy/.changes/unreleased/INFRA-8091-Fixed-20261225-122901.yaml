@@ -9,7 +9,9 @@ body: |-
   running 2 seconds past the end of the deadline's budget prints every goroutine's stack and runs
   on until it ends or the TERM stops it: the runner arms testwait's watchdog through the new
   `LEGION_STACKS_AT`, and go test's alarm stays where it was, since every testwait wait counts its
-  bound back from it.
+  bound back from it. Discovery diagnostics use the same complete-line serializer as active
+  cases, without holding its lock during discovery, and case verdicts wait for every output
+  writer to finish; a failed writer names its case and nonzero exit.
 time: 2026-12-25T12:29:01Z
 custom:
     Issue: INFRA-8091

@@ -30,49 +30,61 @@ if (( shards > 1 )); then
 fi
 log_lock=$(mktemp "$TEST_TMPDIR/forced-order-log.XXXXXX.lock")
 
+log_line() {
+  local prefix=$1 line=$2 status=0
+  "$output" -lock "$log_lock" -prefix "$prefix" -line "$line" || status=$?
+  if (( status != 0 )); then
+    printf '%sFAIL forced-order-output (exited %s while writing a log line)\n' "$prefix" "$status" >&2
+    return 1
+  fi
+}
+
 list_tests() (
-  cd "$root/$module/$1" || exit
-  env -u LEGION_DEADLINE_END LEGION_STACKS_AT="$deadline_end" \
-    "$2" -test.list '^TestForcedOrder' | awk '/^TestForcedOrder[[:alnum:]_]*$/'
+  local path=$1 binary=$2 pipeline=(0 0)
+  cd "$root/$module/$path" || exit
+  {
+    env -u LEGION_DEADLINE_END LEGION_STACKS_AT="$deadline_end" \
+      "$binary" -test.list '^TestForcedOrder' 2>&1 1>&3 |
+      while IFS= read -r line || [[ -n $line ]]; do
+        "$output" -lock "$log_lock" -prefix "$import_prefix/$path discovery: " -line "$line" || exit "$?"
+      done || pipeline=("${PIPESTATUS[@]}")
+  } 3>&1 1>&2
+  if (( pipeline[0] != 0 )); then
+    log_line "" "FAIL $import_prefix/$path (discovery exited ${pipeline[0]})" >&2 || exit 1
+  fi
+  if (( pipeline[1] != 0 )); then
+    log_line "$import_prefix/$path discovery: " \
+      "FAIL $import_prefix/$path (forced-order-output exited ${pipeline[1]} while writing discovery diagnostics)" >&2 || exit 1
+  fi
+  (( pipeline[0] == 0 && pipeline[1] == 0 ))
 )
 
 run_case() {
-  local path=$1 binary=$2 name=$3 prefix=$4 events status_file status=1 pipeline=(0 0)
+  local path=$1 binary=$2 name=$3 prefix=$4 events verdict status=1 pipeline=(0 0 0)
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
-  status_file=$(mktemp "$TEST_TMPDIR/$name.XXXXXX.status")
   (
-    local test_status=(0 0) verdict
-    (
-      cd "$root/$module/$path" || exit
-      exec env -u LEGION_DEADLINE_END LEGION_STACKS_AT="$deadline_end" \
-        "$test2json" -t -p "$import_prefix/$path" "$binary" \
-        -test.paniconexit0 -test.v=test2json -test.count=1 \
-        -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
-    ) | tee "$events" || test_status=("${PIPESTATUS[@]}")
-    if (( test_status[1] != 0 )); then
-      verdict="FAIL $import_prefix/$path ($name's events did not all reach the log: tee exited ${test_status[1]})"
-    elif (( test_status[0] != 0 )); then
-      status=${test_status[0]}
-      verdict="FAIL $import_prefix/$path (test process exited $status)"
-    elif ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
-      any(.[]; .Test == $name and
-        (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
-    ' "$events" >/dev/null; then
-      verdict="FAIL $import_prefix/$path ($name did not pass)"
-    else
-      status=0
-      verdict="ok $import_prefix/$path"
-    fi
-    printf '%s\n' "$status" >"$status_file"
-    jq -nc --arg verdict "$verdict" '{ForcedOrderVerdict: $verdict}'
-  ) | "$output" -lock "$log_lock" -prefix "$prefix" || pipeline=("${PIPESTATUS[@]}")
-  read -r status <"$status_file" || status=1
-  rm -f -- "$status_file"
-  if (( pipeline[0] != 0 && pipeline[1] == 0 )); then
-    "$output" -lock "$log_lock" -prefix "$prefix" \
-      -line "FAIL $import_prefix/$path ($name's verdict could not be encoded by jq)" || return 1
+    cd "$root/$module/$path" || exit
+    exec env -u LEGION_DEADLINE_END LEGION_STACKS_AT="$deadline_end" \
+      "$test2json" -t -p "$import_prefix/$path" "$binary" \
+      -test.paniconexit0 -test.v=test2json -test.count=1 \
+      -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
+  ) | tee "$events" | "$output" -lock "$log_lock" -prefix "$prefix" || pipeline=("${PIPESTATUS[@]}")
+  if (( pipeline[2] != 0 )); then
+    verdict="FAIL $import_prefix/$path ($name's output did not all reach the log: forced-order-output exited ${pipeline[2]})"
+  elif (( pipeline[1] != 0 )); then
+    verdict="FAIL $import_prefix/$path ($name's events did not all reach the log: tee exited ${pipeline[1]})"
+  elif (( pipeline[0] != 0 )); then
+    verdict="FAIL $import_prefix/$path (test process exited ${pipeline[0]})"
+  elif ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
+    any(.[]; .Test == $name and
+      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
+  ' "$events" >/dev/null; then
+    verdict="FAIL $import_prefix/$path ($name did not pass)"
+  else
+    status=0
+    verdict="ok $import_prefix/$path"
   fi
-  (( pipeline[0] == 0 && pipeline[1] == 0 )) || return 1
+  log_line "$prefix" "$verdict" || return 1
   return "$status"
 }
 
@@ -81,10 +93,14 @@ seen=0 ran=0 failed=0 matrix_found=0
 for package; do
   path=${package#./}
   binary=$binaries/${path##*/}.test
-  listing=$(list_tests "$path" "$binary")
+  if ! listing=$(list_tests "$path" "$binary" | awk '/^TestForcedOrder[[:alnum:]_]*$/'); then
+    failed=1
+    break
+  fi
   if [[ -z $listing ]]; then
-    echo "FAIL $import_prefix/$path (no TestForcedOrder test listed)" >&2
-    exit 1
+    log_line "" "FAIL $import_prefix/$path (no TestForcedOrder test listed)" >&2 || true
+    failed=1
+    break
   fi
   while IFS= read -r name; do
     if [[ -n $matrix ]]; then
@@ -108,7 +124,7 @@ for pid in "${pids[@]}"; do
   wait "$pid" || failed=1
 done
 if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
-  echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
+  log_line "" "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2 || true
   exit 1
 fi
 exit "$failed"

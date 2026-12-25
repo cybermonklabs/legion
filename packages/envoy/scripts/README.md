@@ -1144,8 +1144,12 @@ Each target has a deadline of 60 s, its Bazel timeout, so `bazel/sh/deadline.sh`
 `forced-order-run.sh` gives each test binary `LEGION_STACKS_AT`, the end of that deadline's budget (`LEGION_DEADLINE_END`, 5 s before its TERM), so `testwait`'s watchdog prints every goroutine's stack 2 s past it, after a line that starts `testwait: the test binary still runs`, while the test runs on until it ends or the TERM stops it.
 The binary keeps go test's alarm at `GO_TEST_TIMEOUT` (10 minutes by default) and does not see `LEGION_DEADLINE_END`; `docs/testing/bazel-test-deadlines.md` explains why the stacks and deadline bounds use separate variables.
 It prints each test's output as test2json writes it, so a run the deadline cuts shows what its tests wrote up to the cut; where a shard runs its tests side by side, each of a test's lines, its `ok` or `FAIL` line among them, starts with the test's name and a colon.
-Because `test2json` splits lines longer than 1,024 bytes across multiple `Output` events, each case's `Output` stream and its verdict go through `packages/envoy/scripts/forced-order-output`, which joins fragments into complete lines, flushes any trailing partial line at EOF, and serializes each line with `flock` on a shared lock file so concurrent cases cannot interleave mid-line.
-A test whose events `tee` or `forced-order-output` could not write in full fails, naming the writer's exit.
+Because `test2json` splits lines longer than 1,024 bytes across multiple `Output` events, each case's `Output` stream goes through `packages/envoy/scripts/forced-order-output`, which joins fragments in one reusable line buffer, flushes any trailing partial line at EOF, and serializes each line with `flock` on a shared lock file so concurrent cases cannot interleave mid-line.
+The runner waits for `test2json`, `tee` and the output writer before publishing the case verdict through the same writer's `-line` mode; a nonzero exit fails the case, naming the failed process and its status, with no separate status file or synthetic verdict event.
+Discovery keeps its test-name stdout separate from stderr and its exit status.
+Each complete discovery diagnostic line, including a trailing partial line at EOF, uses the same serializer and lock, with the package's name and `discovery:` as its prefix.
+No discovery process holds the lock while it runs or waits for a line, so earlier packages' active cases can continue writing.
+Failed discovery or a failed discovery writer schedules no case from that package.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.

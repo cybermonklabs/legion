@@ -12,8 +12,7 @@ import (
 )
 
 type event struct {
-	Output             string
-	ForcedOrderVerdict string
+	Output string
 }
 
 type lineWriter struct {
@@ -35,16 +34,22 @@ func flock(file *os.File, operation int) error {
 func (w *lineWriter) write(line string) error {
 	w.buffer = append(w.buffer[:0], w.prefix...)
 	w.buffer = append(w.buffer, line...)
+	return w.flush()
+}
+
+func (w *lineWriter) flush() error {
 	w.buffer = append(w.buffer, '\n')
 	if err := flock(w.lock, syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock log: %w", err)
 	}
 	n, err := w.output.Write(w.buffer)
+	written := len(w.buffer)
+	w.buffer = w.buffer[:0]
 	unlockErr := flock(w.lock, syscall.LOCK_UN)
 	if err != nil {
 		return fmt.Errorf("write log: %w", err)
 	}
-	if n != len(w.buffer) {
+	if n != written {
 		return io.ErrShortWrite
 	}
 	if unlockErr != nil {
@@ -56,14 +61,11 @@ func (w *lineWriter) write(line string) error {
 func render(input io.Reader, output io.Writer, lock *os.File, prefix string) error {
 	decoder := json.NewDecoder(input)
 	writer := lineWriter{output: output, lock: lock, prefix: prefix}
-	var pending strings.Builder
 	flush := func() error {
-		if pending.Len() == 0 {
+		if len(writer.buffer) == 0 {
 			return nil
 		}
-		err := writer.write(pending.String())
-		pending.Reset()
-		return err
+		return writer.flush()
 	}
 	for {
 		var ev event
@@ -71,36 +73,21 @@ func render(input io.Reader, output io.Writer, lock *os.File, prefix string) err
 			if errors.Is(err, io.EOF) {
 				return flush()
 			}
-			_ = flush()
-			return fmt.Errorf("decode test2json event: %w", err)
+			return errors.Join(fmt.Errorf("decode test2json event: %w", err), flush())
 		}
 		text := ev.Output
-		for {
+		for text != "" {
 			line, rest, complete := strings.Cut(text, "\n")
-			if !complete {
-				pending.WriteString(text)
-				break
+			if len(writer.buffer) == 0 {
+				writer.buffer = append(writer.buffer, writer.prefix...)
 			}
-			if pending.Len() == 0 {
-				if err := writer.write(line); err != nil {
+			writer.buffer = append(writer.buffer, line...)
+			if complete {
+				if err := writer.flush(); err != nil {
 					return err
 				}
-			} else {
-				pending.WriteString(line)
-				if err := writer.write(pending.String()); err != nil {
-					return err
-				}
-				pending.Reset()
 			}
 			text = rest
-		}
-		if ev.ForcedOrderVerdict != "" {
-			if err := flush(); err != nil {
-				return err
-			}
-			if err := writer.write(ev.ForcedOrderVerdict); err != nil {
-				return err
-			}
 		}
 	}
 }
@@ -110,6 +97,12 @@ func main() {
 	prefix := flag.String("prefix", "", "Prefix for each complete log line")
 	line := flag.String("line", "", "Write this serialized line instead of reading test2json")
 	flag.Parse()
+	writeLine := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "line" {
+			writeLine = true
+		}
+	})
 	if *lockPath == "" || flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "usage: forced-order-output -lock <file> [-prefix <case>] [-line <text>]")
 		os.Exit(2)
@@ -121,7 +114,7 @@ func main() {
 	}
 	defer lock.Close()
 	writer := lineWriter{output: os.Stdout, lock: lock, prefix: *prefix}
-	if *line != "" {
+	if writeLine {
 		err = writer.write(*line)
 	} else {
 		err = render(os.Stdin, os.Stdout, lock, *prefix)
@@ -129,8 +122,8 @@ func main() {
 	if err != nil {
 		message := fmt.Sprintf("FAIL forced-order-output (%v)", err)
 		if writeErr := writer.write(message); writeErr != nil {
-			fmt.Fprintln(os.Stderr, message)
-			fmt.Fprintln(os.Stderr, "forced-order-output:", writeErr)
+			fmt.Fprintf(os.Stderr, "%s%s\n", *prefix, message)
+			fmt.Fprintf(os.Stderr, "%sforced-order-output: %v\n", *prefix, writeErr)
 		}
 		os.Exit(1)
 	}

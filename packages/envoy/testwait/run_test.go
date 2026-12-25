@@ -169,6 +169,15 @@ func TestWatchdogEndIsLegionStacksAtWhichMovesNoBound(t *testing.T) {
 			if tc.wantVariable == stacksAtVariable && strings.Contains(header, deadlineEndVariable) {
 				t.Fatalf("watchdog header %q names %s when it was not the arming variable", header, deadlineEndVariable)
 			}
+			if tc.wantVariable == stacksAtVariable && strings.Contains(header, "outside go test's alarm") {
+				t.Fatalf("watchdog-only header %q incorrectly excludes a running m.Run", header)
+			}
+			if tc.wantVariable == deadlineEndVariable && !strings.Contains(header, "outside go test's alarm") {
+				t.Fatalf("outer-deadline header %q lost the setup/teardown explanation", header)
+			}
+			if !strings.Contains(string(output), "\ngoroutine ") {
+				t.Fatalf("watchdog printed no goroutine stack: %s", output)
+			}
 		})
 	}
 }

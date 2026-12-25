@@ -40,12 +40,12 @@ func TestRenderFramesOutputLines(t *testing.T) {
 			want: "case: " + long + "\n",
 		},
 		{
-			name: "flushes unterminated output before the verdict",
+			name: "ignores verdict fields in the event stream",
 			events: []map[string]any{
 				{"Output": "partial"},
 				{"ForcedOrderVerdict": "ok example.com/pkg"},
 			},
-			want: "case: partial\ncase: ok example.com/pkg\n",
+			want: "case: partial\n",
 		},
 		{
 			name:   "flushes unterminated output at EOF",
@@ -106,8 +106,14 @@ func TestRenderReportsOutputFailure(t *testing.T) {
 	}
 	defer lock.Close()
 	want := fmt.Errorf("output closed")
-	if err := render(strings.NewReader("{\"Output\":\"line\\n\"}\n"), failedOutput{want}, lock, "case: "); !errors.Is(err, want) {
-		t.Fatalf("render() error = %v; want %v", err, want)
+	for _, input := range []string{
+		"{\"Output\":\"line\\n\"}\n",
+		"{\"Output\":\"partial\"}\n",
+		"{\"Output\":\"partial\"}\n{\"Output\":",
+	} {
+		if err := render(strings.NewReader(input), failedOutput{want}, lock, "case: "); !errors.Is(err, want) {
+			t.Fatalf("render(%q) error = %v; want %v", input, err, want)
+		}
 	}
 }
 
@@ -170,7 +176,7 @@ func TestRenderKeepsConcurrentLongLinesWholeOnOnePipe(t *testing.T) {
 					return
 				}
 			}
-			if err := enc.Encode(map[string]any{"ForcedOrderVerdict": fmt.Sprintf("ok worker-%d", id)}); err != nil {
+			if err := enc.Encode(map[string]any{"Output": fmt.Sprintf("ok worker-%d\n", id)}); err != nil {
 				errs <- err
 				return
 			}

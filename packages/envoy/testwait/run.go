@@ -42,13 +42,14 @@ func printStacksPastTheBudget() {
 		}
 		stacks = make([]byte, 2*len(stacks))
 	}
+	variable := deadlineEndVariable
+	context := ", outside go test's alarm, which covers m.Run alone: a TestMain's setup or teardown has not ended"
 	if _, set := os.LookupEnv(stacksAtVariable); set {
-		_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s). Every goroutine's stack:\n\n%s\n",
-			watchdogDelay, stacksAtVariable, stacks)
-		return
+		variable = stacksAtVariable
+		context = ""
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s), outside go test's alarm, which covers m.Run alone: a TestMain's setup or teardown has not ended. Every goroutine's stack:\n\n%s\n",
-		watchdogDelay, deadlineEndVariable, stacks)
+	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s)%s. Every goroutine's stack:\n\n%s\n",
+		watchdogDelay, variable, context, stacks)
 }
 
 func OuterDeadline() (time.Time, bool) {
