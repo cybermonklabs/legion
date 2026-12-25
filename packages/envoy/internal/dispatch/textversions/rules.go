@@ -396,22 +396,13 @@ type decided struct {
 	Versions []version
 	Cut      int
 	Bytes    int64
-	// Entries is the entries of the keyword index the versions write, as keywordEntries and the
-	// lexemes of the primary document versions' vectors (specEntriesOf) count them
-	// (decider.entries, decider.exactSpecs): the count batchEntries bounds.
-	Entries int64
+	Entries  int64
 }
 
-// batchBound is what one batch's decision may count (decideVersions, decideReread): the bytes,
-// which batchBytes states, and the entries of the keyword index, which batchEntries states.
 type batchBound struct {
 	bytes, entries int64
 }
 
-// admit adds to d the bytes and the entries the index-th event of the batch counts and answers
-// true, or adds nothing and answers false where they would take either total past its bound: the
-// first event is in the batch whatever it counts, and the first after it that would pass either
-// bound ends the batch.
 func (d *decided) admit(bound batchBound, index int, bytes, entries int64) bool {
 	if index > 0 && (d.Bytes+bytes > bound.bytes || d.Entries+entries > bound.entries) {
 		return false

@@ -184,9 +184,6 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	}
 	assertSpeedCorpus(t, database)
 	fillPriorityMembers(t, database)
-	// The corpus's server records alice and bob in people once it is built (seedPeople), after
-	// this settle, and each counted request's resolve reads its caller's row there: recorded here,
-	// both are rows the settle holds still.
 	seedPeople(t, database, "alice", "bob")
 	settleSpeedCorpus(t, database)
 
@@ -273,10 +270,6 @@ func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Logf("the tables the counts read settled after %d vacuums", vacuums)
 }
 
-// speedCountedRelations reads each of the tables $1 names and its toast table: the table, the
-// relation's name as a statement writes it, whether it is the toast table, whether autovacuum is
-// off for it, its pages and those pg_class records all-visible, and the rows pg_stat_all_tables
-// records dead in it.
 const speedCountedRelations = `
 	select counted.tablename, c.oid::regclass::text, c.relkind = 't',
 		coalesce(c.reloptions @> array['autovacuum_enabled=false'], false),
@@ -287,13 +280,6 @@ const speedCountedRelations = `
 	left join pg_stat_all_tables s on s.relid = c.oid
 	order by counted.tablename, c.oid`
 
-// unsettledSpeedRelations answers each of the counted tables (speedCountedTables) that is not
-// settled, it or its toast table, for a vacuum to name (a vacuum of a table vacuums its toast
-// table too, which the test's role may not name), with what was read of each: the rows an
-// index-only scan of a table read from the heap (speedHeapFetches), the pages of a toast table
-// pg_class does not record all-visible, and the rows pg_stat_all_tables records dead. It stops the
-// test on a relation whose autovacuum is on, or a table no index-only scan reads, which no wait
-// mends.
 func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, string) {
 	t.Helper()
 	type relationState struct {
@@ -340,17 +326,6 @@ func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, str
 	return unsettled, strings.Join(readings, "; ")
 }
 
-// settleKeywordTable waits until every page of the keyword table that holds a row is all-visible,
-// vacuuming it again each time it is not. The cut's later-version check (TextVersions' not exists)
-// reads search_text_versions_item_start index-only only while the planner finds the table's pages
-// all-visible (relallvisible): with none, the primary key's probe costs the same, and it reads the
-// heap row of every later version, 133 blocks more on this test's corpus, which takes the cut past
-// cutReadsBound (TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent). A vacuum
-// marks a page all-visible only once the commit of each row's transaction, and of every
-// transaction in that one's group of 32 in the commit log, is flushed, which on the test servers
-// (synchronous_commit=off) is up to three of the WAL writer's rounds after the commit, and only
-// past every older snapshot another session of the database holds (settleSpeedCorpus says more):
-// so the one vacuum after the fill can mark none.
 func settleKeywordTable(t *testing.T, database *store.Store) {
 	t.Helper()
 	vacuums := 0
@@ -371,11 +346,6 @@ func settleKeywordTable(t *testing.T, database *store.Store) {
 	t.Logf("an index-only count of search_text_versions read 0 heap fetches after %d more vacuums", vacuums)
 }
 
-// speedHeapFetches counts every row of relation through an index and answers the scan it read
-// them by and that scan's heap fetches: the rows it read from the heap because the visibility map
-// did not mark their page all-visible. With sequential and bitmap scans barred, the planner reads
-// the count by an index-only scan of any btree index of the relation, each of which holds every
-// row, so a count with no heap fetch is one whose every page that holds a row is all-visible.
 func speedHeapFetches(t *testing.T, database *store.Store, relation string) (string, float64) {
 	t.Helper()
 	ctx := context.Background()

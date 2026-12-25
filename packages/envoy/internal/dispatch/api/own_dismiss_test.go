@@ -487,10 +487,6 @@ func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T)
 		root := decodeMentionedComment(t, postMentionedComment(t, f.handler, f.issue, map[string]any{
 			"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 		}))
-		// A session answers a delivery it was handed. The reply route takes only a reply to an
-		// attempt that names s1, which the comment's creation pins only when its listener lookup
-		// answers inside mentionLookupTimeout of wall clock, and the mention's sender pins after
-		// the response otherwise, so the reply waits for the sender to settle the attempt.
 		settledCommentDeliveries(t, f.database, root.ID)
 		path := "/api/v1/comments/" + root.ID + "/reply"
 		if version == "v2" {

@@ -416,11 +416,6 @@ func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			// settle: past any run (pastTheRun), so the settlement that creating the document
-			// arms never fires within the run. corruptDocument's eviction ends it while its
-			// timer is armed but not once it has started, and one that has started loads the
-			// corrupted tree and stamps the block id that a tree only the renderer refuses
-			// lacks. That document renders, so the upload below would replace it, not repair it.
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
@@ -443,12 +438,6 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			// settle: past any run (pastTheRun), so the settlement that creating the document
-			// arms never fires within the run. corruptDocument's eviction ends it while its
-			// timer is armed but not once it has started, and one that has started loads the
-			// corrupted tree and stamps the block id that a tree only the renderer refuses
-			// lacks. That document renders and has a token, so the upload below would be
-			// refused as naming a token the document has moved past, not one it never had.
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)

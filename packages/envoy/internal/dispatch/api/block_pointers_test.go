@@ -482,8 +482,6 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 }
 
 func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
-	// The service's clock stands still but where settleIssueDocumentsOn moves it, so no wall-clock
-	// budget of the service decides the settlement below.
 	settles := clocktest.New(time.Now())
 	documents, handler, database := browserDocumentServiceOn(t, settles)
 	issue, _ := pointerSpec(t, handler)

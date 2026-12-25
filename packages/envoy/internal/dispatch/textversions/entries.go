@@ -8,11 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// entries is what the version an event starts counts against batchEntries, as batchEntries
-// states. An issue's spec counts from the entries the batch read beside its bytes
-// (readSpecVersions, readIssueRows), since its markdown stays in the database until the insert
-// reads it; a lexeme of the key or the title that the spec holds too counts twice, where the
-// issue's vector holds it once.
 func (d *decider) entries(v version, starts bool) int64 {
 	switch {
 	case !starts:
@@ -27,22 +22,6 @@ func (d *decider) entries(v version, starts bool) int64 {
 	return entries
 }
 
-// keywordEntries counts the entries a row of the keyword table whose vector is made of texts
-// writes into the table's GIN index (search_text_versions_search), one for each distinct lexeme:
-// the count batchEntries bounds, made in Go before the insert, since the work of the insert grows
-// with it and not with the bytes. It counts at least the lexemes the english configuration gives
-// each text through search_text (search_vector), so a batch it bounds does no more index work
-// than the bound states.
-//
-// It reads each text with a copy of Postgres's default parser (tsParser) and counts each token
-// the english configuration indexes once, by its dictionary and its text with its ASCII letters
-// lowercased (foldKey), but a word of the english stop list, which the configuration drops
-// (englishStopWords). Each such token gives at most one lexeme, and two tokens of one key give
-// the same one, so the count is at least the lexemes; a word the english stemmer merges with
-// another only counts more. Where the copy cannot tell what the server reads, it counts
-// crudeEntriesPerRune for each rune instead (countSpan). seen holds the keys counted:
-// keywordEntries clears it first, so a caller keeps one, and the count allocates nothing once the
-// set and the parser's stack (tsCounters) have grown.
 func keywordEntries(seen map[uint64]struct{}, texts ...string) int64 {
 	clear(seen)
 	c := tsCounters.Get().(*tsCounter)
@@ -56,8 +35,6 @@ func keywordEntries(seen map[uint64]struct{}, texts ...string) int64 {
 	return int64(len(seen)) + crude
 }
 
-// tsCounter is what a count reads its texts with: the set its keys go to, and the stack and the
-// steps of its parser (tsSpan.tokens), which a count leaves in tsCounters for the next.
 type tsCounter struct {
 	seen  map[uint64]struct{}
 	stack []tsPosition
@@ -66,10 +43,6 @@ type tsCounter struct {
 
 var tsCounters = sync.Pool{New: func() any { return new(tsCounter) }}
 
-// countText adds to seen the keys of the tokens of text and answers what it counts of them apart
-// from seen. No token the configuration indexes holds a break (isBreak) or a space search_text
-// puts in (searchTextBreaks): only a tag, which it does not index, reads on through one. So it
-// reads each span between two breaks alone (countSpan), with the break before it.
 func (c *tsCounter) countText(text string) int64 {
 	var (
 		inserted searchTextBreaks
@@ -101,19 +74,13 @@ func (c *tsCounter) countText(text string) int64 {
 	return crude
 }
 
-// noBreak is the break before a span at the text's start and after one at its end.
 const noBreak = -1
 
-// searchTextBreaks finds where search_text puts a space (0056): after each sixteenth segment of a
-// run of segments, a segment being letters, digits, points and hyphens with an underscore after
-// them. The regular expression matches from the first segment of a run on, and again where its
-// last match ended, so the count of segments since the run's first or the last space settles it.
 type searchTextBreaks struct {
 	segments  int
 	inSegment bool
 }
 
-// after reads the next character of the text and answers whether search_text puts a space after it.
 func (b *searchTextBreaks) after(c byte) bool {
 	switch {
 	case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-':
@@ -131,16 +98,6 @@ func (b *searchTextBreaks) after(c byte) bool {
 	return false
 }
 
-// countSpan adds to seen the keys of the tokens the server can read in text[start:end], a span
-// between two breaks, of which before is the one before it and after the one after it (noBreak
-// at the text's start and end), and answers what it counts apart from seen. Most spans of prose
-// and of numbers are plain (plainRun), which the parser need not read.
-//
-// A rune above ASCII is a letter where the database's LC_CTYPE is C (tsC) and what glibc's tables
-// make it where it is en_US.utf8 (tsGlibc), so a span that holds one is read under both. Go's
-// tables are glibc's for the runes of settledRunes alone: a span that holds another counts
-// crudeEntriesPerRune for each of its runes under en_US.utf8, as one that is no UTF-8 does under
-// both.
 func (c *tsCounter) countSpan(text string, start, end, before, after int) int64 {
 	if run, ok := plainRun(text[start:end]); ok {
 		c.addPlainRun(run)
@@ -172,12 +129,6 @@ func (c *tsCounter) countSpan(text string, start, end, before, after int) int64 
 	return crude
 }
 
-// plainRun is the run of ASCII letters and digits of span, where span is that run with only
-// plain punctuation (isPlainPunct) before it and only plain punctuation and points after it, no
-// point followed by another. The parser reads no other token in such a span: the punctuation
-// starts none and goes on with none, and a point after a letter or a digit starts neither a
-// path, a host nor a number but where a letter, a digit, an underscore, a point or a '/' follows
-// it.
 func plainRun(span string) (string, bool) {
 	start := 0
 	for start < len(span) && isPlainPunct(span[start]) {
@@ -198,15 +149,10 @@ func plainRun(span string) (string, bool) {
 	return span[start:end], true
 }
 
-// isPlainPunct is whether c is punctuation that starts no token and that no token reads after a
-// letter or a digit, but in a URL's path or a tag.
 func isPlainPunct(c byte) bool {
 	return strings.IndexByte("!#$%'()*,;=?[]", c) >= 0
 }
 
-// addPlainRun adds the keys of the tokens the parser reads in a plain run (plainRun): the run as
-// one word or number, but where it opens with a number in exponent form followed by a letter
-// (exponentEnd), that number and then the rest, a word.
 func (c *tsCounter) addPlainRun(run string) {
 	if split := exponentEnd(run); split > 0 {
 		c.seen[foldKey(simpleSeed, run[:split])] = struct{}{}
@@ -223,8 +169,6 @@ func (c *tsCounter) addPlainRun(run string) {
 	}
 }
 
-// exponentEnd is where a number in exponent form, digits, an e and digits, that a run of letters
-// and digits opens with ends, where a letter follows it, and 0 for any other run.
 func exponentEnd(run string) int {
 	e := digitsEnd(run, 0)
 	if e == 0 || e == len(run) || run[e] != 'e' && run[e] != 'E' {
@@ -244,22 +188,12 @@ func digitsEnd(s string, from int) int {
 	return from
 }
 
-// crudeEntriesPerRune is what a rune of a part of a text the count cannot read as the server does
-// counts: at most two tokens the configuration indexes start at one place, a URL and its host, or
-// a hyphenated word and its first part, and each gives one lexeme.
 const crudeEntriesPerRune = 2
 
 func crudeEntries(s string) int64 {
 	return crudeEntriesPerRune * int64(utf8.RuneCountInString(s))
 }
 
-// settledRunes is the runes above ASCII whose class in Go's tables (glibcClass) is the one a
-// server's glibc since Unicode 6.0 and PostgreSQL 18's own tables give them: blocks Unicode has
-// added no letter and no space to since then. Go's tables are of a later Unicode than a server's
-// can be, and make a letter of a rune the server does not know, which it reads as a break (the
-// newer letters of TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape). The blocks are those a
-// Dispatch text uses most: Latin and its marks, Greek and Cyrillic letters, punctuation, symbols
-// and emoji, CJK letters and their punctuation, and the selectors and tags emoji join.
 var settledRunes = &unicode.RangeTable{
 	R16: []unicode.Range16{
 		{Lo: 0x00a0, Hi: 0x036f, Stride: 1},
@@ -287,8 +221,6 @@ var settledRunes = &unicode.RangeTable{
 	},
 }
 
-// tsSpan is a span countSpan reads: text[start:end], the breaks before and after it, and the
-// count it is read for.
 type tsSpan struct {
 	counter       *tsCounter
 	text          string
@@ -296,12 +228,6 @@ type tsSpan struct {
 	before, after int
 }
 
-// read adds the keys of the tokens the server reads in the span where the database's LC_CTYPE is
-// w and answers what it counts apart from them. The parser starts the span's first token at its
-// first character at the text's start or after a tag, which ends at a '>'; after any other break
-// it is reading a blank, which ends at a letter, a digit or one of - + & / (tsInSpace), and the
-// span's first token starts there. A tag's end and a blank differ at a '.' or a '~' alone, which
-// starts a path from tsBase and goes on with a blank, so after a '>' the span is read both ways.
 func (s *tsSpan) read(w tsWorld) int64 {
 	var crude int64
 	if s.before == noBreak || s.before == '>' && (s.text[s.start] == '.' || s.text[s.start] == '~') {
@@ -328,12 +254,6 @@ func (s *tsSpan) read(w tsWorld) int64 {
 	return crude
 }
 
-// tokens adds the keys of the tokens the parser reads from tsBase at from to the span's end and
-// answers what it counts apart from them: nothing, or where the parser has taken
-// tsStepsPerByte steps for each byte from from and tsStepsBase more, crudeEntries of the rest of
-// the span from the token it was reading. The parser reads some text again from each of many
-// places, `a-1-b-2-…` from each letter to the end, so its time grows with the square of such a
-// span, where the bound keeps the count's linear in the text.
 func (s *tsSpan) tokens(w tsWorld, from int) int64 {
 	limit := s.end
 	if s.after != noBreak {
@@ -369,51 +289,31 @@ func (s *tsSpan) tokens(w tsWorld, from int) int64 {
 	return crude
 }
 
-// tsStepsPerByte and tsStepsBase bound the steps the parser takes over a span (tsSpan.tokens):
-// far above what prose, code, paths, URLs and runs of up to sixteen underscore-joined segments,
-// all search_text leaves, take.
 const (
 	tsStepsPerByte = 32
 	tsStepsBase    = 256
 )
 
-// tsParser is Postgres's default text-search parser, its TParser and TParserGet
-// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/tsearch/wparser_def.c),
-// over a span: text up to end, then the break after where limit is end+1, which the parser reads
-// as the character it is, and the text's end at limit. It leaves out the states and the actions
-// of tags, which start at a '<', a break, and of the flag a <script> or <style> tag sets, which
-// makes it read the rest as blanks: neither can start in a span, and the tokens it reads without
-// them are those it reads with them or more.
 type tsParser struct {
-	text       string
-	end, limit int
-	after      byte
-	world      tsWorld
-	// stack is the positions of the parser (TParserPosition), the one it reads at last and the
-	// ones before it that a pop goes back to.
-	stack    []tsPosition
-	wanthost bool
-	steps    *int
-	maxSteps int
-	// start, length and token are the token get read last: its place, its bytes and its type.
+	text          string
+	end, limit    int
+	after         byte
+	world         tsWorld
+	stack         []tsPosition
+	wanthost      bool
+	steps         *int
+	maxSteps      int
 	start, length int
 	token         tsToken
-	// class is the classes of the character the position at the top of the stack is at.
-	class tsClass
+	class         tsClass
 }
 
-// tsPosition is a position of the parser (TParserPosition): where it is, the bytes of the token
-// so far, the bytes of the character at pos, its state, and the action of the state to read next,
-// one past the one it pushed this position at, or 0 to read the state's actions from the first.
 type tsPosition struct {
 	pos, length, charLen int
 	state                tsState
 	resume               int
 }
 
-// get reads the next token, as TParserGet does, and answers whether it read one. It starts from
-// the position at the top of the stack alone: the positions an earlier token pushed below it are
-// never popped again, since every pop and clear of a token follows a push of the same token.
 func (p *tsParser) get() bool {
 	top := p.stack[len(p.stack)-1]
 	if top.pos >= p.limit {
@@ -487,9 +387,6 @@ func (p *tsParser) get() bool {
 	return action != nil && action.flags&tsBingo != 0
 }
 
-// charAt is the bytes of the character at pos, its classes and its key in tsFirst: none at limit,
-// the text's end, whose key is utf8.RuneSelf; the break after the span at end; and else the
-// text's, whose key is -1 above ASCII.
 func (p *tsParser) charAt(pos int) (int, tsClass, int) {
 	switch {
 	case pos >= p.limit:
@@ -503,10 +400,6 @@ func (p *tsParser) charAt(pos int) (int, tsClass, int) {
 	return size, tsClassOf(r, p.world), -1
 }
 
-// tsFirst is, for each state and each character below ASCII, and at utf8.RuneSelf the text's end,
-// the first of the state's actions whose test the character passes or whose test reads more than
-// the character (testStopHost and those after it): get starts there, past the actions before it,
-// which the character fails.
 var tsFirst = func() (first [tsNull][utf8.RuneSelf + 1]uint8) {
 	for state, actions := range tsActions {
 		for key := range utf8.RuneSelf + 1 {
@@ -532,7 +425,6 @@ var tsFirst = func() (first [tsNull][utf8.RuneSelf + 1]uint8) {
 	return first
 }()
 
-// is is whether the character at the top position passes the action's test (its isclass).
 func (p *tsParser) is(a *tsAction) bool {
 	current := &p.stack[len(p.stack)-1]
 	switch a.test {
@@ -563,8 +455,6 @@ func (p *tsParser) byteAt(pos int) byte {
 	return p.text[pos]
 }
 
-// host is p_ishost: whether a host starts at current, which a parser of its own, from tsBase and
-// wanting a host, reads as its first token; current goes past it where it does.
 func (p *tsParser) host(current *tsPosition) bool {
 	sub := tsParser{
 		text: p.text, end: p.end, limit: p.limit, after: p.after, world: p.world,
@@ -580,10 +470,6 @@ func (p *tsParser) host(current *tsPosition) bool {
 	return true
 }
 
-// urlPath is p_isURLPath: whether a URL's path goes on from current, the character after the '/'
-// that follows a host, which the parser of its own that p_isURLPath starts in TPS_InURLPathFirst
-// reads as a token of the URL's characters (isURLChar) if the first is one; current goes past
-// them where it does.
 func (p *tsParser) urlPath(current *tsPosition) bool {
 	pos := current.pos
 	for pos < p.limit && isURLChar(p.byteAt(pos)) {
@@ -599,18 +485,13 @@ func (p *tsParser) urlPath(current *tsPosition) bool {
 	return true
 }
 
-// tsWorld is the LC_CTYPE of the database, which sets the classes of a rune above ASCII.
 type tsWorld uint8
 
 const (
-	// tsC is a database whose LC_CTYPE is C, which takes every rune above ASCII for a letter.
 	tsC tsWorld = iota
-	// tsGlibc is a database whose LC_CTYPE is en_US.utf8 under glibc, the test server's and
-	// production's.
 	tsGlibc
 )
 
-// tsClass is the classes of a character the parser's tests read (p_isalpha and the others).
 type tsClass uint8
 
 const (
@@ -623,7 +504,6 @@ const (
 	clURL
 )
 
-// asciiClasses is the classes of each ASCII character, alike under each LC_CTYPE.
 var asciiClasses = func() (classes [utf8.RuneSelf]tsClass) {
 	for c := range classes {
 		b := byte(c)
@@ -645,7 +525,6 @@ var asciiClasses = func() (classes [utf8.RuneSelf]tsClass) {
 	return classes
 }()
 
-// tsClassOf is the classes of r under w.
 func tsClassOf(r rune, w tsWorld) tsClass {
 	switch {
 	case r < utf8.RuneSelf:
@@ -656,11 +535,6 @@ func tsClassOf(r rune, w tsWorld) tsClass {
 	return glibcClass(r)
 }
 
-// glibcClass is the class glibc gives r, a rune above ASCII, where LC_CTYPE is en_US.utf8, and
-// that Postgres's own tables add (p_isspecial): alphabetic for a letter, a digit or another rune
-// of Unicode's Alphabetic property; a space for a space that is no no-break space; and, for a
-// mark or a format character, a mark of no width, which the parser reads inside a word but never
-// starts one at. glibc's digit class holds the ASCII digits alone.
 func glibcClass(r rune) tsClass {
 	switch {
 	case unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.In(r, unicode.Nl, unicode.Other_Alphabetic):
@@ -673,19 +547,14 @@ func glibcClass(r rune) tsClass {
 	return 0
 }
 
-// isURLChar is whether c can be in a URL's path: an ASCII character that is printable and no
-// space, but those RFC 3986 rules out (p_isurlchar).
 func isURLChar(c byte) bool {
 	return 0x21 <= c && c <= 0x7e && strings.IndexByte("\"<>\\^`{|}", c) < 0
 }
 
-// isBreak is whether c is a byte of a character the parser reads in no token but a tag or a
-// blank: an ASCII character that is no letter, no digit and none a URL's path holds.
 func isBreak(c byte) bool {
 	return c < utf8.RuneSelf && !isURLChar(c)
 }
 
-// tsState is a state of the parser (TParserState), named as Postgres names it.
 type tsState uint8
 
 const (
@@ -752,7 +621,6 @@ const (
 	tsNull
 )
 
-// tsToken is a type of token (ts_token_type('default')), named by its alias.
 type tsToken uint8
 
 const (
@@ -781,8 +649,6 @@ const (
 	tokEntity
 )
 
-// tsDictionary is the dictionary the english configuration reads a type of token through
-// (pg_ts_config_map), or none for a type it does not index.
 type tsDictionary uint8
 
 const (
@@ -801,9 +667,6 @@ func (t tsToken) dictionary() tsDictionary {
 	return tsSimple
 }
 
-// tsAction is an action of a state (TParserStateActionItem): the test the character must pass,
-// with the character or the classes it tests for, the flags, the state to go to, the type of the
-// token a bingo reads and the special handler.
 type tsAction struct {
 	test    tsTest
 	c       byte
@@ -875,7 +738,6 @@ func (a tsAction) with(special tsSpecial) tsAction {
 
 const clAlnum = clAlpha | clDigit
 
-// tsActions is the actions of each state, in the order Postgres tries them (actionTPS_*).
 var tsActions = [tsNull][]tsAction{
 	tsBase: {
 		onEOF(tsNext, tsNull, 0),
@@ -1311,19 +1173,11 @@ var tsActions = [tsNull][]tsAction{
 	},
 }
 
-// englishStemSeed and simpleSeed key a token the english_stem and the simple dictionary read
-// (foldKey). They are drawn for each process, so no writer can choose two words whose keys are
-// one, which would count two lexemes once.
 var (
 	englishStemSeed = maphash.MakeSeed()
 	simpleSeed      = maphash.MakeSeed()
 )
 
-// foldKey is the key of s, its ASCII letters lowercased, under seed, so two spellings of a word
-// that differ only in the case of ASCII letters count once. The parser lowercases a lexeme's
-// letters above ASCII too where its database's LC_CTYPE is en_US.utf8, but not where it is C, so
-// two spellings that differ in the case of such a letter count twice: at least the lexemes of
-// either.
 func foldKey(seed maphash.Seed, s string) uint64 {
 	upper := 0
 	for upper < len(s) && (s[upper] < 'A' || 'Z' < s[upper]) {
@@ -1345,12 +1199,6 @@ func foldKey(seed maphash.Seed, s string) uint64 {
 	return h.Sum64()
 }
 
-// englishStopWords is the key (foldKey) of each word of englishStopList. The english
-// configuration reads each word of letters, and each letter part of a hyphenated word, through
-// the english_stem dictionary, which drops a word of its stop list before it stems, so no vector
-// holds one and keywordEntries counts none. Counted, they were a fifth of the count of the
-// comments of production's text (the sample batchEntries names): the bound on entries would
-// have stood that much above the index work it bounds.
 var englishStopWords = func() map[uint64]bool {
 	words := strings.Fields(englishStopList)
 	keys := make(map[uint64]bool, len(words))
@@ -1360,10 +1208,6 @@ var englishStopWords = func() map[uint64]bool {
 	return keys
 }()
 
-// englishStopList is the stop list of Postgres's english_stem dictionary, its
-// share/tsearch_data/english.stop, as PostgreSQL 18 ships it (Snowball's English list).
-// TestEveryStopWordTheEntryCountLeavesOutGivesNoLexeme holds each word to the server's english
-// configuration: a word the server indexes would be counted below its lexemes.
 const englishStopList = `i me my myself we our ours ourselves you your yours yourself yourselves he him his himself
 she her hers herself it its itself they them their theirs themselves what which who whom this that
 these those am is are was were be been being have has had having do does did doing a an the and

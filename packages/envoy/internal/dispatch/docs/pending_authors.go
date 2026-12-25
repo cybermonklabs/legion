@@ -407,10 +407,6 @@ func markSettlementPending(ctx context.Context, tx pgx.Tx, rooms []string, lastA
 	return plan.send(ctx, tx)
 }
 
-// queueSettlementPending adds settlementPendingStatement of rooms to plan and records what it
-// leaves in each row on the ledger that queues tx's writes (Ledger.queuedOwedRows): the one helper
-// every writer that queues the statement goes through, so none can queue it without the record. A
-// statement tx runs at once leaves it in the table, and nothing is recorded.
 func queueSettlementPending(ctx context.Context, tx pgx.Tx, plan *appendPlan, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
 	statement, err := settlementPendingStatement(rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson)
 	if err != nil {

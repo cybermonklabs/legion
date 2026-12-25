@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// serverLexemes is the length of the vector the fill's insert makes of a post's text on database
-// (search_vector over search_text, insertVersionsQuery).
 func serverLexemes(t *testing.T, database *store.Store, text string) int64 {
 	t.Helper()
 	var lexemes int64
@@ -58,9 +56,6 @@ func TestTheEntryCountIsAtLeastTheLexemesOfStopWordsBesideJoiners(t *testing.T) 
 	}
 }
 
-// productionShapedTexts are texts shaped as Dispatch's own posts and documents hold them: a
-// spec's verification section with paths, commands, URLs and dispatch references; a checklist; a
-// quote that names files; a table; a code block; and an ask block with its answer after it.
 var productionShapedTexts = []struct{ shape, text string }{
 	{"a verification section", "## Verification\n\nThe reviewer reads `packages/envoy/internal/dispatch/textversions/rules.go:935` and/or the fill's log. " +
 		"Run `./scripts/dev-postgres.sh`, then `go test ./internal/dispatch/textversions/ -run '^TestA$'`.\n\n" +
@@ -93,11 +88,6 @@ func TestTheEntryCountIsAtLeastTheLexemesOfProductionShapedTexts(t *testing.T) {
 	}
 }
 
-// earlierFormSpec is a spec whose ask blocks sit inside runs of underscore-joined words, beside a
-// host, a path and an e-mail address. The vector artifact_versions_search made of it before
-// migration 20261121060636, which removed the ask blocks after search_text and so joined the run
-// on each side of a block, holds fewer lexemes than the one the fill's insert makes of it now
-// (issue_search_vector over search_document_text).
 var earlierFormSpec = "# Rotate the keys\n\n" + productionShapedTexts[0].text + "\n\n" +
 	"mail" + strings.Repeat("_a", 14) + ":::ask{q}:::" + strings.Repeat("b_", 3) + "user@example.com\n\n" +
 	strings.Repeat("w_", 15) + ":::ask{}:::" + strings.Repeat("v_", 15) + "host.example.com/one/two/three/four\n\n" +
@@ -249,6 +239,4 @@ func TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits(t *testing.T) {
 	}
 }
 
-// parsedSpecIssues is how many creates TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits decides:
-// a batch that parsed every spec its events name would parse that many, not 1.
 const parsedSpecIssues = 32

@@ -43,12 +43,7 @@ type speedWork struct {
 	walks    int
 	answered float64
 	rows     float64
-	// buffers is countSpeedStatement's shared buffer accesses of the plan's scan nodes, each
-	// node's own with its children's taken out (scanBuffers): the counted tables' pages the
-	// statement read, and not the other nodes' own, which are catalog lookups such as a Sort's of
-	// its operators and collations when it starts, and which a reset of the backend's catalog
-	// caches between two reads moves. countDismissedScale's is the whole plan's, its top node's.
-	buffers float64
+	buffers  float64
 }
 
 func (w speedWork) String() string {

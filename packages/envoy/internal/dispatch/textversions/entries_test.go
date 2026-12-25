@@ -101,11 +101,7 @@ func TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape(t *testing.T) {
 		{"URL paths that hold characters only a URL holds", urlPaths.String()},
 		{"paths right after a tag", "<!---->./a <!---->./b <!---->~/c /a /b /c"},
 		{"a run the parser reads again from each place", rereads.String()},
-		// Go's tables know this letter, of Unicode 17, and the test server's glibc does not, so the
-		// server reads it as a break between two words.
 		{"letters newer than the server's tables", "x\u088fy x\u088fz"},
-		// A key a writer can compute lets the writer pick two words of one key, which count once:
-		// these two words, of letters, have one 64-bit FNV-1a hash of their runes.
 		{"two words of one 64-bit FNV-1a hash", "众墻怀 伔啃𨓗"},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
@@ -162,9 +158,6 @@ func TestTheEntryCountIsAtLeastTheLexemesOfLettersAboveASCIIInEitherLocale(t *te
 	if counted < lexemes {
 		t.Errorf("keywordEntries counts %d entries in %q, below the %d lexemes of its vector in the test server's locale", counted, text, lexemes)
 	}
-	// The C database holds no migration, so no search_vector. Over this text, which fits in one
-	// vector and holds no underscore for search_text to break at, search_vector('', search_text(text))
-	// is to_tsvector('english', text).
 	if err := cTypeDatabase(t).QueryRow(t.Context(), `select length(to_tsvector('english', $1))`, text).Scan(&lexemes); err != nil {
 		t.Fatalf("read the C database's lexemes of the text: %v", err)
 	}
@@ -206,12 +199,8 @@ func TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts(t *testing.T) {
 	}
 }
 
-// generatedTextCount is how many texts TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts makes.
 const generatedTextCount = 20_000
 
-// generatedText is a text of one to 24 pieces, each drawn from a kind of generatedPieces drawn at
-// random, and now and then a run of underscore-joined segments long enough that search_text breaks
-// it (0056).
 func generatedText(random *rand.Rand) string {
 	var b strings.Builder
 	for range 1 + random.IntN(24) {
@@ -224,14 +213,6 @@ func generatedText(random *rand.Rand) string {
 	return b.String()
 }
 
-// generatedPieces is the kinds of pieces generatedText joins, a kind listed twice drawn twice as
-// often: words and numbers; the characters that join words into hosts, paths and URLs, alone and
-// in the runs that lead a path; hosts and URLs' heads; runes above ASCII, of Latin with its
-// precomposed and combining marks, of CJK, of emoji with their joiners, selectors and skin tones,
-// of other scripts and their marks, and of other classes, and the spaces Unicode adds; words,
-// hosts, paths, URLs and e-mail addresses that mix those runes with ASCII; and the characters no
-// token holds, a tag among them. A text's database reads a rune above ASCII by its own locale and
-// glibc, so the test holds the count to the server and the locale it runs against.
 var generatedPieces = func() [][]string {
 	words := []string{"wx1", "usr", "bin", "the", "a", "of", "x", "Com", "b2", "q0z", "1e5", "2E7", "12", "3", "0", "e", "abc",
 		"s", "0x1f", "well", "known", "1.5", "1.2.3", "-5", "+5", "-1.1", "1e+5", "3e4x"}
@@ -265,9 +246,6 @@ func BenchmarkKeywordEntries(b *testing.B) {
 	}
 }
 
-// densestText is size bytes, or a word fewer, of every word of digits and lowercase letters with
-// a digit in it, shortest first, a space between two, but those that open with a number in
-// exponent form, which Postgres reads as two lexemes: the words of insertentries' densestBody.
 func densestText(size int) string {
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
 	var b strings.Builder
@@ -296,9 +274,6 @@ func densestText(size int) string {
 	}
 }
 
-// cTypeDatabase is a connection to an empty database of the test's own, of the encoding UTF8 and
-// the locale C, dropped when the test ends. It is made from template0, the one template whose copy
-// may take a locale other than the server's.
 func cTypeDatabase(t *testing.T) *pgx.Conn {
 	t.Helper()
 	ctx := t.Context()
@@ -405,9 +380,6 @@ func TestAFillClosesABatchAtItsEntries(t *testing.T) {
 	}
 }
 
-// fillTestEntries is the bound on entries of TestAFillClosesABatchAtItsEntries's fill: above
-// each issue version's entries, about 300, so each issue's batch holds a comment's too, and below
-// two issues' or an issue's and three comments'.
 const fillTestEntries = 400
 
 // TestTheReReadCountsTheEntriesOfTheRowsItRedoes writes two issue messages, each with a body an
@@ -481,18 +453,11 @@ func TestTheReReadCountsTheEntriesOfTheRowsItRedoes(t *testing.T) {
 	}
 }
 
-// rereadTestWords is the words of each message body of TestTheReReadCountsTheEntriesOfTheRowsItRedoes,
-// 10 bytes each with their space (distinctWords): over contracts.DispatchEventBodyMax, so the
-// message's event cuts its body; and rereadTestEntries the bound of its fill of this build,
-// between one redone body's entries and two's.
 const (
 	rereadTestWords   = 3500
 	rereadTestEntries = 5000
 )
 
-// distinctWords is n words no two alike, prefix and four digits each, a space between: Postgres
-// reads each as a word of letters and digits (numword), which it neither stems nor drops, so its
-// vector holds n lexemes, and keywordEntries counts n.
 func distinctWords(prefix string, n int) string {
 	var b strings.Builder
 	for index := range n {
@@ -504,7 +469,6 @@ func distinctWords(prefix string, n int) string {
 	return b.String()
 }
 
-// batchOf is the batch of batches that holds event id, the zero line where none does.
 func batchOf(batches []logLine, id int64) logLine {
 	for _, b := range batches {
 		if b.First <= id && id <= b.Cursor {
@@ -514,8 +478,6 @@ func batchOf(batches []logLine, id int64) logLine {
 	return logLine{}
 }
 
-// batchLexemes is the lexemes the rows of the events first to last hold, which their insert wrote
-// into the keyword index (search_text_versions_search).
 func batchLexemes(t *testing.T, database *store.Store, first, last int64) int64 {
 	t.Helper()
 	var lexemes int64

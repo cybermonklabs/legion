@@ -357,8 +357,6 @@ func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 	awaitCalls(t, calls, 1)
 	awaitRosterWaits(t, served, calls, readers)
 	release()
-	// Every wait gives up at the same moment, so the first read with no answer by then fails the
-	// test with this text.
 	what := fmt.Sprintf("the %d reads to answer once the listener answered its one call", readers)
 	results := make([]routeRoster, readers)
 	for index, answer := range answers {

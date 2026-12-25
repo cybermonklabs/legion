@@ -762,8 +762,6 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 			ends = append(ends, event)
 		}
 	}
-	// A cancel of the request ends the statement with 57014 too, "due to user request": only a
-	// statement_timeout's message names the statement timeout.
 	var timeout *pgconn.PgError
 	if len(ends) != 1 || !errors.As(ends[0].err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
 		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)

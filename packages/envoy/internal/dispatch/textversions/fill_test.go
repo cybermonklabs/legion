@@ -858,12 +858,6 @@ func batchLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	return messageLines(t, logs, batchMessage)
 }
 
-// messageLines is the lines of logs whose message is message, in order. Each must hold a JSON
-// number at events, first_event and cursor and at each of keys, and one that does not fails t,
-// naming its line, the keys it lacks and the line itself: logLineOf reads a number a line lacks
-// as 0, and fillWithinTheBound skips a batch of fewer than 2 events, so a batch line that
-// dropped or renamed its count would pass the bound with no batch checked, and one that lacked
-// its entries would pass every bound on entries.
 func messageLines(t *testing.T, logs *logtest.Buffer, message string, keys ...string) []logLine {
 	t.Helper()
 	written := logs.String()
