@@ -176,7 +176,7 @@ func (m *projectMove) checkAsks(t *testing.T, rd *moveRelease) {
 				continue
 			}
 			text := asks[len(asks)-1].Text
-			for _, want := range []string{round, "legion/" + issue.key, "ready_for_update", "is lost with the pod", rd.release.BoundAt.UTC().Format(time.RFC3339)} {
+			for _, want := range []string{round, "new recovery branch", "ready_for_update", "is lost with the pod", rd.release.BoundAt.UTC().Format(time.RFC3339)} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the ask to %s's %s, %q, does not say %q", issue.name, role, text, want)
 				}

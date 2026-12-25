@@ -1102,9 +1102,9 @@ const (
 	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
 		"Work that these roles did not push is on that volume. " +
 		"The next pod of this issue mounts the volume."
-	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
-		"to see the work that it pushed."
+	podUpdateDiskLost      = "The pod's disk went with the pod. Work that these roles did not push is lost."
+	podUpdateRecoveryFetch = "Fetch any recovery ref separately from the repository recorded with it on the Dispatch task."
+	podUpdateAtOrigin      = "To find pushed work, fetch each task's assigned branch at origin. " + podUpdateRecoveryFetch
 )
 
 func implementerLostWith(reasons, disk, pushed string) string {
@@ -1132,15 +1132,12 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"Every role works in that new workspace. " +
 		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
 		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
+		"Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
 }
 
 func pushedMovedTo(to string) string {
-	return "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
-		"In the new pod, origin is the repository `" + to + "`. " +
-		"To see that work, each role must read the issue branch of the repository `" +
-		podUpdateRepo + "`."
+	return "In the new pod, origin is the repository `" + to + "`. " +
+		"To find pushed work, fetch each task's assigned branch from the repository `" + podUpdateRepo + "`. " + podUpdateRecoveryFetch
 }
 
 func (r *podUpdateRig) tickBackIn(pod string) {

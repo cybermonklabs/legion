@@ -23,7 +23,8 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
    - Give both auditors the goal, requirements, head, base, commit range you reviewed and guides from the base. On repeats, include the diff since each last checked its scope, its verdict and open findings. Read both reports. If an audit produces no report, retry it or do it yourself.
    - Reject circular tests and tests that pin prose. Reject redundant runs of the same test on the same tree and inputs. Keep approved fast checks on the pull request and merge group. Use the build or test tool's standard cache.
 4. **Delete false prose yourself.** Keep lines that state unmet requirements. Remove other lines the change makes false.
-   - Keep behavior-neutral fixes unpushed while a blocker remains. List deletions in the review. Push only independently proven neutral edits. Do not push when classic protection is on or the base requires another party to approve the last push. Leave the fix in a thread if GitHub refuses the push.
+   - Keep behavior-neutral fixes off the reviewed branch while a blocker remains. List deletions in the review. Push only independently proven neutral edits to the reviewed branch. Do not push there under classic protection or when the base requires another party to approve the last push. Leave the fix in a thread if GitHub refuses the push.
+   - If cleanup would not start at the recorded head, leave the assigned copy and reviewed branch unchanged. Use the pod's recovery procedure to save your own edits if needed.
 5. **Check evidence at this head.** Read required CI each round. Follow “Merge checks” in “In an issue's pod” and continue the review while they hold a merge.
    A failed required CI job blocks approval. For a failure outside the repository, retry only failed and cancelled jobs once as the pod instructions allow.
    If a required CI job is queued or running, declare a wait that names the job and head.
@@ -32,7 +33,7 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
    - Use qualifying tester or reviewer evidence at this head. Otherwise carry a qualifying pass from the tester or from your own runs only if no change since the pass can affect it, including edits to the check. Cite the original pass and control. Run each check that still lacks qualifying evidence with its control. Follow this procedure at a cleanup head too. Do not borrow an implementer's pass.
    - Tell the architect which requirement lacks a check or which check definition needs correction. Continue with the other checks. A `ci_check` that names `ci-ok` or a test job gives no result. Do not substitute a whole suite for a misworded check.
    - Report duplicate handoff writes without blocking approval for duplication alone. Record deviations from plan tasks in those tasks' Dispatch threads. Hold approval until the architect records a decision on the deviation. Send the architect role one Envoy message for the round if comments need its decision or action. Include only links to those comments.
-6. **Decide this head.** In a round you decide, give each head its verdict without waiting for another pull request. Finish permitted neutral cleanup before approval. When you return work, send your findings and the tester's together to the implementer. Follow “Three rounds, then a step back” in “In an issue's pod”.
+6. **Decide this head.** In a round you decide, give each head its verdict without waiting for another pull request. Finish permitted neutral cleanup on the reviewed branch before approval. When you return work, send your findings and the tester's together to the implementer. Follow “Three rounds, then a step back” in “In an issue's pod”.
 
 ## Working with Legion
 

@@ -747,7 +747,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			retired: time.Hour},
 		{name: "a read that found work, then a read that failed over an hour ago",
 			declines: []read{found(3 * time.Hour), failed(2 * time.Hour)},
-			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"one hour after that read"}},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn", "save your own work on a new recovery branch"}, never: []string{"one hour after that read"}},
 		{name: "a read that failed inside the hour, no kept volume", declines: []read{failed(10 * time.Minute)},
 			says: []string{"The last read of its workspace failed.", "one hour after that read"}},
 		{name: "a read that failed inside the hour, a kept volume", declines: []read{failed(10 * time.Minute)},
@@ -758,7 +758,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			never: []string{"found work that no branch or tag on origin holds", "confirms that the workspace"}},
 		{name: "a read that found work, then a read that found no path of the same pod",
 			declines: []read{found(3 * time.Hour), noReader(2 * time.Hour)},
-			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"confirms that the workspace"}},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn", "save your own work on a new recovery branch"}, never: []string{"confirms that the workspace"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

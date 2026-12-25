@@ -520,16 +520,17 @@ export function legionToolDescription(host: {
     "A refused completion moves nothing. Follow its remedy. Complete again only when that remedy calls for completion. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
-    "The merger pushes the merge of the base it made. " +
-    "Push every commit you want kept to your task's branch " +
-    "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
+    "First push deliverable work to your assigned branch if safe and permitted. If you are the merger, include your merge of the base. " +
+    "If you cannot safely use the assigned branch, follow the pod's recovery procedure. Save only your own work on a new branch outside `legion/`. " +
+    "Record the repository, full branch ref and exact commit on the Dispatch task. A recovery push does not deliver work, advance a review or complete a handoff. " +
+    "Let each subagent and background job you started finish, or stop it. Save your own work as above and have each subagent save its own work " +
     "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
-    "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
+    "finds work that origin does not hold, it keeps the pod and says so. Save your work as above. A round over a drift that breaks the " +
     "pod replaces the pod anyway. The round ends at the moment the message " +
     "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
     "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
-    "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
+    "job finishes after you answer, follow the same steps. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
     (host.after ?? "") +
     `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`

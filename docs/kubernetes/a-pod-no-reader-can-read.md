@@ -65,7 +65,7 @@ They point to [Carrying unpushed work out of an issue's pod](carrying-unpushed-w
 The controller's copy says that `confirm_pod_release` records or returns the confirmation with a warning when a recorded pause stop covers the pod and the workflow or a retro keeps it live.
 A stop still owed by a machine does not trigger that warning, but no idle release, update round or launch uses a confirmation in either case.
 The copy keeps the daily step and asks for a confirmation for the left-pod close only once neither the workflow nor a retro needs the pod.
-Where such a pod's decline also keeps work, both copies have a role push that work, as for any pod whose decline keeps work, and neither asks a person.
+Where such a pod's decline also keeps work, both copies have a role save its own work as described below, and neither asks a person.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
 So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
 On a daily read, the controller asks the person only where it has opened no ask about the pod yet.
@@ -73,7 +73,7 @@ Each copy tells its reader never to delete the pod or its Sandbox.
 The architect's copy also tells the architect never to confirm the release.
 The controller's copy names this section for the full rules.
 The architect's copy names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where the notice names work, and in the text of the ask.
-The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
+The daemon sends no role a message for such a pod, since no reader can show what a role would have to save.
 The architect's copy waits while that architect is absent.
 Where the architect's copy ends with no delivery, the `outcome` of its record begins `not delivered: ` and names one of these causes:
 
@@ -113,9 +113,12 @@ The pod's observation records that read as its newest.
 
 The known-work step comes first: where the notice names work that an earlier read found, ask nobody for a confirmation.
 Do not infer that no work is known from `podHold.reason`.
-Have a role of the issue in the pod, other than the reviewer, push that work to `legion/<KEY>`.
-Start one first, as below, where none runs.
-Wait for a later read to find that work gone before asking a person.
+Have each role of the issue in the pod save the work it wrote.
+The role pushes deliverable work to its assigned branch when safe and permitted.
+Otherwise it saves its own work in a separate copy on a new recovery branch and records the repository, full branch ref and exact commit on the Dispatch task.
+It fetches that ref as an origin tracking ref in the copy the daemon reads if the copy has the same origin.
+To obtain the next read, start a role other than the reviewer as described below if none runs.
+Wait until any work still present in the original copy is resolved and a later read is clean before asking a person.
 This also applies where the architect's copy was not delivered and a shim refused.
 To carry the work out by hand instead, follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 
@@ -173,7 +176,7 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 - The decline on record found work or records an ordinary failed read.
 
 - The no-reader decline keeps work that an earlier read of the same pod found.
-  A role must push that work, and a read must find it gone.
+  A role must save that work as described above, and a read must find it gone.
 
 A confirmation of a pod covered by a recorded pause stop succeeds with a warning while the workflow or a retro keeps it live.
 Authorization and the other refusal checks still apply.

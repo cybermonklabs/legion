@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    A delegated worker can save its own work on a new recovery branch without changing the caller's delivery branch. The pod update tool description distinguishes recovery pushes from delivery pushes.
+time: 2026-12-22T00:12:13Z
+custom:
+    Issue: INFRA-3570

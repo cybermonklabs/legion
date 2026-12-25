@@ -3374,22 +3374,20 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 		round, roundOpenedFor(reasons), roleStates(lost), disk, pushedWorkMessage(moved))
 }
 
+const recoveryRefSource = "Fetch any recovery ref separately from the repository recorded with it on the Dispatch task."
+
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
-		return "Each role must read its issue branch at origin to see the work that it pushed."
+		return "To find pushed work, fetch each task's assigned branch at origin. " + recoveryRefSource
 	case moved.unread():
-		return fmt.Sprintf("Work that each role pushed before the pod went "+
-			"is on the issue branch of the repository `%[1]s`. "+
-			"The daemon could not read the repository that this issue's record holds now. "+
+		return fmt.Sprintf("The daemon could not read the repository that this issue's record holds now. "+
 			"It does not know which repository is origin in the new pod. "+
-			"To see that work, each role must read the issue branch of the repository `%[1]s`.",
+			"To find pushed work, fetch each task's assigned branch from the repository `%s`. "+recoveryRefSource,
 			moved.from)
 	}
-	return fmt.Sprintf("Work that each role pushed before the pod went "+
-		"is on the issue branch of the repository `%[1]s`. "+
-		"In the new pod, origin is the repository `%[2]s`. "+
-		"To see that work, each role must read the issue branch of the repository `%[1]s`.",
+	return fmt.Sprintf("In the new pod, origin is the repository `%[2]s`. "+
+		"To find pushed work, fetch each task's assigned branch from the repository `%[1]s`. "+recoveryRefSource,
 		moved.from, moved.to)
 }
 
@@ -3401,6 +3399,7 @@ func podOrigin(moved repositoryMove) string {
 }
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
+	const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
 	if moved != (repositoryMove{}) {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
@@ -3409,8 +3408,7 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 					"The next pod of this issue mounts the volume. "+
 					"If that pod makes a workspace of a different repository, "+
 					"read that work at `%[2]s` in that pod. "+
-					"Put that work on the issue branch in the new workspace. "+
-					"Then push the issue branch.",
+					saveOldWork,
 					moved.from, old, unpushed)
 			}
 			return fmt.Sprintf("This issue moved from the repository `%[1]s` "+
@@ -3422,8 +3420,7 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 				"Every role works in that new workspace. "+
 				"No role works in the workspace of `%[1]s` again. "+
 				"To keep that work, read it at `%[3]s` in the next pod. "+
-				"Put that work on the issue branch in the new workspace. "+
-				"Then push the issue branch.",
+				saveOldWork,
 				moved.from, moved.to, old, unpushed)
 		}
 	}

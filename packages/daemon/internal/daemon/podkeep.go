@@ -351,7 +351,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, err
 	}
 	if live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(pod, reasons, read.work)}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
@@ -380,7 +380,8 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 	} else {
 		found = "The read found work that no branch or tag on origin holds. " +
 			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
-		remedy = "Push the work from the pod's disk before you request another round with replace_pod. That round replaces the pod only if the read finds nothing that origin lacks."
+		remedy = "Before you request another round with replace_pod, have each role save its own work from the pod's disk. Tell each role: " + saveOwnWorkspaceWork + " " +
+			noReaderCarryWork + " That round replaces the pod only if the read finds nothing that origin lacks."
 	}
 	return fmt.Sprintf("A project's pause held pod %s of %s. The launch of %s waits for this pod's update round. The round tried to read every head of the pod's disk. %s The round kept the pod and its disk, and ended. The daemon pushes and saves nothing. %s",
 		pod, issue, strings.Join(namesOf(waiting), ", "), found, remedy)
@@ -457,14 +458,14 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 	return turned
 }
 
-func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
+func podKeptMessage(pod, reasons string, work runtime.WorkspaceWork) string {
 	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round. "+
 		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
 	found := append([]string{opening}, workFound(work)...)
 	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
-		fmt.Sprintf("The daemon does not push for you. Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
+		"The daemon does not push for you. "+saveOwnWorkspaceWork+" "+
 			"After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
-			"You are told this once.", issue))
+			"You are told this once.")
 	return strings.Join(found, " ")
 }
 
@@ -481,8 +482,8 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"The project's controller can also ask for a round. "+
 			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
-			"You are told this once for this pod.", issue, issue, issue))
+		fmt.Sprintf("Have a role of %s in this pod save the work. If none runs, start one, for example with `legion claims resume` or `legion claims retry`. Tell that role: %s "+
+			"You are told this once for this pod.", issue, saveOwnWorkspaceWork))
 }
 
 func keptEnded(stays, reasons string) string {
@@ -556,7 +557,7 @@ func launchTakenMessage(taken runtime.TakenPod) string {
 		took,
 		readFound(taken.Work, taken.Err, origin),
 		"Work that is not on a branch " + origin + " is lost.",
-		"To find pushed work, read the issue branch " + origin + ".",
+		"To find pushed work, fetch each task's assigned branch " + origin + ". " + recoveryRefSource,
 		"You are told this once for this replacement.",
 	}, " ")
 }

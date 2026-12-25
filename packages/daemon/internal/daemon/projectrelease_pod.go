@@ -264,7 +264,7 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 		return false, nil
 	}
 	round := projectReleaseRound(run.id)
-	text := supervise.ReleaseTask(round, pod.sandbox.Issue, run.bound)
+	text := supervise.ReleaseTask(round, run.bound)
 	rows := make([]record.OutboxPayload, len(running))
 	for i, c := range running {
 		named, err := record.SuperviseClaimNamed(r.project, pod.sandbox.Issue, c.Role, c.Token)

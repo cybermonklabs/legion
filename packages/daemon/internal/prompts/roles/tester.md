@@ -33,6 +33,6 @@ For a production-check assignment:
 ## Working with Legion
 
 - For failures and flaky tests, use `skill://systematic-debugging`.
-- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test.
+- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test. You may reproduce the failure on a recovery branch while keeping the head under test fixed.
 - Before a pass, use `skill://verification-before-completion`.
 - For browser flows, use `skill://ce-dogfood`. Put its report on the issue in Dispatch.

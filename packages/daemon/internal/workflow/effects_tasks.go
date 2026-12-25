@@ -146,6 +146,7 @@ var savedBranchInputs = regexp.MustCompile(
 		"(?: For task [^\\s`]+, read its input commit with `git ls-remote --exit-code origin [^`\\r\\n]+`\\.)*" +
 		"(?:" + regexp.QuoteMeta(keepFirstInput) + ")?" +
 		"(?:" + regexp.QuoteMeta(mergeBranchInputs) +
+		"|" + regexp.QuoteMeta(legacyMergeBranchInputs) +
 		"| Ask the architect for the missing input commits for tasks [^\\r\\n]+? before you prepare this branch\\." +
 		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?")
 
