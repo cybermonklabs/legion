@@ -99,6 +99,7 @@ func TestBuildTargetReportsDistinguishPartialAndCompleteShards(t *testing.T) {
 	const second = `<testsuite name="second"><testcase classname="pkg.Suite" name="second"/></testsuite>`
 	firstCase := map[string]any{"name": "pkg.Suite.first", "status": "PASSED"}
 	secondCase := map[string]any{"name": "pkg.Suite.second", "status": "PASSED"}
+	skipped := []any{firstCase, map[string]any{"name": "pkg.Suite.second", "status": "SKIPPED"}}
 	for _, row := range []struct {
 		name        string
 		secondXML   string
@@ -109,6 +110,14 @@ func TestBuildTargetReportsDistinguishPartialAndCompleteShards(t *testing.T) {
 		{"one_file", "", "", true, []any{}},
 		{"two_files", second, "PASSED", false, []any{firstCase, secondCase}},
 		{"valid_empty_shard", `<testsuite name="empty" tests="0"/>`, "PASSED", false, []any{firstCase}},
+		{"suppressed_case", `<testsuite><testcase classname="pkg.Suite" name="second" status="notrun" result="suppressed"/></testsuite>`, "PASSED", false, skipped},
+		{"duplicate_status", `<testsuite><testcase classname="pkg.Suite" name="second" status="notrun" status="run"/></testsuite>`, "", true, []any{}},
+		{"duplicate_result", `<testsuite><testcase classname="pkg.Suite" name="second" result="suppressed" result="completed"/></testsuite>`, "", true, []any{}},
+		{"qualified_status", `<testsuite><testcase classname="pkg.Suite" name="second" status="notrun" xmlns:x="urn:fixture" x:status="run"/></testsuite>`, "PASSED", false, skipped},
+		{"qualified_result", `<testsuite><testcase classname="pkg.Suite" name="second" result="suppressed" xmlns:x="urn:fixture" x:result="completed"/></testsuite>`, "PASSED", false, skipped},
+		{"qualified_status_only", `<testsuite xmlns:x="urn:fixture"><testcase classname="pkg.Suite" name="second" x:status="notrun"/></testsuite>`, "PASSED", false, skipped},
+		{"qualified_result_only", `<testsuite xmlns:x="urn:fixture"><testcase classname="pkg.Suite" name="second" x:result="suppressed"/></testsuite>`, "PASSED", false, skipped},
+		{"skipped_result_only", `<testsuite><testcase classname="pkg.Suite" name="second" result="skipped"/></testsuite>`, "PASSED", false, skipped},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			xmls := map[string]string{"testlogs/a/a_test/shard_1_of_2/test.xml": first}

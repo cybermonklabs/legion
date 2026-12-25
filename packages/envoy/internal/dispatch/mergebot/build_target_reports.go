@@ -1,17 +1,15 @@
 package mergebot
 
 import (
-	"bytes"
 	"encoding/json"
-	"encoding/xml"
-	"errors"
 	"fmt"
-	"io"
 	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/junit"
 )
 
 // BuildReportMember is the pull request head in the tested staging.
@@ -190,60 +188,19 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 }
 
 func buildJUnitCases(body []byte) ([]BuildTestCase, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	cases := []BuildTestCase{}
-	var parents []string
-	root := false
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) && root && len(parents) == 0 {
-			return cases, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("unreadable JUnit test.xml: %w", err)
-		}
-		switch tok := token.(type) {
-		case xml.StartElement:
-			if len(parents) == 0 {
-				if root || (tok.Name.Local != "testsuites" && tok.Name.Local != "testsuite") {
-					return nil, errors.New("test.xml must contain one JUnit suite or suite list")
-				}
-				root = true
-			}
-			if tok.Name.Local != "testcase" || parents[len(parents)-1] != "testsuite" {
-				parents = append(parents, tok.Name.Local)
-				continue
-			}
-			var c struct {
-				Name    string    `xml:"name,attr"`
-				Class   string    `xml:"classname,attr"`
-				Failure *struct{} `xml:"failure"`
-				Error   *struct{} `xml:"error"`
-				Skipped *struct{} `xml:"skipped"`
-			}
-			if err := decoder.DecodeElement(&c, &tok); err != nil || c.Name == "" {
-				return nil, errors.New("test.xml contains an unreadable JUnit testcase")
-			}
-			name := c.Name
-			if c.Class != "" {
-				name = c.Class + "." + name
-			}
-			status := "PASSED"
-			switch {
-			case c.Failure != nil || c.Error != nil:
-				status = "FAILED"
-			case c.Skipped != nil:
-				status = "SKIPPED"
-			}
-			cases = append(cases, BuildTestCase{Name: name, Status: status})
-		case xml.EndElement:
-			parents = parents[:len(parents)-1]
-		case xml.CharData:
-			if len(parents) == 0 && len(bytes.TrimSpace(tok)) > 0 {
-				return nil, errors.New("test.xml contains text outside the JUnit suite")
-			}
-		}
+	read, err := junit.Parse(body)
+	if err != nil {
+		return nil, err
 	}
+	cases := make([]BuildTestCase, 0, len(read))
+	for _, c := range read {
+		name := c.Name
+		if c.Class != "" {
+			name = c.Class + "." + name
+		}
+		cases = append(cases, BuildTestCase{Name: name, Status: c.Status})
+	}
+	return cases, nil
 }
 
 func buildTargetBatch(s Staging, push int, plan []buildTarget, reports []BuildTargetReport) *BuildTargetReportBatch {
