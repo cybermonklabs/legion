@@ -483,6 +483,7 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/worker-notice-sources
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
@@ -493,6 +494,7 @@ jobs:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .
+          build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
           file: packages/daemon/docker/worker.Dockerfile
           platforms: linux/amd64
           provenance: false
