@@ -299,9 +299,12 @@ class LoadedLedgerTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
-    def test_load_writes_each_turn_to_its_journal_line_after_its_passages(self):
+    def test_load_checks_every_file_and_writes_turns_before_passages(self):
         ledger = module(self)
         seen = []
+        refuse_turns = []
+        passages_query = 'INSERT INTO transcripts.passages FORMAT JSONEachRow'
+        turns_query = 'INSERT INTO transcripts.passage_turns FORMAT JSONEachRow'
 
         class Writer(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -309,9 +312,9 @@ class LoadedLedgerTest(unittest.TestCase):
 
             def do_POST(self):
                 payload = self.rfile.read(int(self.headers['Content-Length']))
-                seen.append((parse_qs(urlsplit(self.path).query)['query'][0], self.headers.get('Content-Encoding'),
-                             payload))
-                self.send_response(200)
+                query = parse_qs(urlsplit(self.path).query)['query'][0]
+                seen.append((query, self.headers.get('Content-Encoding'), payload))
+                self.send_response(403 if refuse_turns and query == turns_query else 200)
                 self.end_headers()
 
         def load(*options):
@@ -319,6 +322,18 @@ class LoadedLedgerTest(unittest.TestCase):
                 status = instruction_analysis.main(['ledger', 'load', *options, '--endpoint', endpoint,
                                                     '--token-file', str(token_file)])
             return status, out.getvalue(), err.getvalue()
+
+        def write_build(directory, rows, passages=None):
+            directory.mkdir()
+            path = directory / 'turns.jsonl'
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            files = {'turns.jsonl': ledger.artifact_digest(path)}
+            if passages:
+                (directory / 'passages.jsonl.gz').write_bytes(passages.read_bytes())
+                files['passages.jsonl'] = dict(ledger.artifact_digest(directory / 'passages.jsonl.gz'),
+                                               compression='gzip')
+            (directory / 'receipt.json').write_text(json.dumps({'files': files}))
+            return path
 
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
             worker = Thread(target=server.serve_forever)
@@ -332,47 +347,64 @@ class LoadedLedgerTest(unittest.TestCase):
                 token_file.write_text('fixture-job-token\n')
                 ledger.build_ledger(planted(), root / 'build', start='2026-01-01', end='2026-01-02', compress=True)
                 passages, turns = root / 'build' / 'passages.jsonl.gz', root / 'build' / 'turns.jsonl.gz'
-                status, out, _ = load('--passages', str(passages), '--turns', str(turns))
-                self.assertEqual(status, 0)
-                self.assertEqual([query for query, _, _ in seen],
-                                 ['INSERT INTO transcripts.passages FORMAT JSONEachRow',
-                                  'INSERT INTO transcripts.passage_turns FORMAT JSONEachRow'])
-                self.assertEqual(seen[1][1], 'gzip')
-                sent = [json.loads(line) for line in gzip.decompress(seen[1][2]).splitlines()]
                 with gzip.open(turns, 'rt') as stream:
                     built = [json.loads(line) for line in stream]
+                with gzip.open(passages, 'rt') as stream:
+                    build_time = json.loads(stream.readline())['written_at']
+
+                # A combined load sends nothing until both files pass, then the turns first.
+                bad = root / 'bad'
+                bad_turns = write_build(bad, built)
+                bad_turns.write_text(bad_turns.read_text() + '\n{}')
+                status, _, err = load('--passages', str(passages), '--turns', str(bad_turns))
+                self.assertEqual((status, seen), (1, []))
+                self.assertIn('does not match its completion receipt: turns.jsonl', err)
+                refuse_turns.append(True)
+                status, _, err = load('--passages', str(passages), '--turns', str(turns))
+                self.assertEqual((status, [query for query, _, _ in seen]), (1, [turns_query]))
+                self.assertEqual(err, 'ledger: Passage writer refused the insert (HTTP 403)\n')
+                refuse_turns.clear()
+                seen.clear()
+                status, out, _ = load('--passages', str(passages), '--turns', str(turns))
+                self.assertEqual(status, 0)
+                self.assertEqual([query for query, _, _ in seen], [turns_query, passages_query])
+                self.assertEqual(seen[0][1], 'gzip')
+                sent = [json.loads(line) for line in gzip.decompress(seen[0][2]).splitlines()]
                 self.assertEqual(json.loads(out), {'inserted_bytes': passages.stat().st_size,
                                                    'inserted_turn_rows': len(built),
-                                                   'inserted_turn_bytes': len(seen[1][2])})
+                                                   'inserted_turn_bytes': len(seen[0][2])})
                 self.assertEqual([list(row) for row in sent], [list(ledger.TURN_COLUMNS)] * len(built))
                 sample = 'reads'
                 self.assertEqual({row['turn']: row['raw_line'] for row in sent if row['session_id'] == sample},
                                  {row['turn']: row['raw_line'] for row in built if row['session_id'] == sample})
-                self.assertEqual({row['source'] for row in sent}, {'local-journal'})
+                self.assertEqual({(row['source'], row['written_at']) for row in sent}, {('local-journal', build_time)})
 
                 # A planted turn-number shift: two numbers for one line, or one number for two lines.
-                shifted = root / 'shifted'
-                shifted.mkdir()
                 for case, edit in (('repeated number', lambda rows: rows[1].update(turn=rows[0]['turn'])),
                                    ('number ahead of its line', lambda rows: rows[1].update(raw_line=rows[0]['raw_line'])),
-                                   ('no write time', lambda rows: rows[0].pop('written_at'))):
+                                   ('unknown source', lambda rows: rows[0].update(source='fixture-journal'))):
                     with self.subTest(case=case):
                         rows = [dict(row) for row in built]
                         edit(rows)
-                        path = shifted / 'turns.jsonl'
-                        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-                        (shifted / 'receipt.json').write_text(json.dumps(
-                            {'files': {'turns.jsonl': ledger.artifact_digest(path)}}))
                         before = len(seen)
-                        status, _, err = load('--turns', str(path))
+                        status, _, err = load('--turns', str(write_build(root / case.replace(' ', '-'), rows)))
                         self.assertEqual((status, len(seen)), (1, before))
                         self.assertIn('ledger: ', err)
-                        path.unlink()
-                path = shifted / 'turns.jsonl'
-                path.write_text(''.join(json.dumps(row) + '\n' for row in built))
-                status, _, err = load('--turns', str(path))
-                self.assertEqual(status, 1)
-                self.assertIn('does not match its completion receipt: turns.jsonl', err)
+
+                # An older build wrote no write time on its turns, and some by the store's count.
+                old = [{key: value for key, value in row.items() if key != 'written_at'} for row in built]
+                for row in old:
+                    if row['session_id'] == 'never-reads':
+                        row['source'] = 'transcript-store'
+                status, _, err = load('--turns', str(write_build(root / 'old-alone', old)))
+                self.assertEqual(err, "ledger: Turn rows without a write time need their build's passages.jsonl\n")
+                seen.clear()
+                status, out, _ = load('--turns', str(write_build(root / 'old', old, passages)))
+                self.assertEqual(status, 0)
+                sent = [json.loads(line) for line in gzip.decompress(seen[0][2]).splitlines()]
+                self.assertEqual({row['written_at'] for row in sent}, {build_time})
+                self.assertEqual({row['source'] for row in sent}, {'local-journal', 'transcript-store'})
+                self.assertEqual(json.loads(out)['inserted_turn_rows'], len(built))
                 status, _, err = load()
                 self.assertEqual((status, err), (1, 'ledger: ledger load needs --passages, --turns or both\n'))
             finally:

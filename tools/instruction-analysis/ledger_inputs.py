@@ -28,6 +28,11 @@ _MAX_JOURNAL_LINE = 4 * 1024 * 1024
 _JOURNAL_READ_BLOCK = 64 * 1024
 # Parts that psql holds at once while it reads a Legion journal through a cursor.
 _LEGION_FETCH_PARTS = 16
+# How much of a record the parse cannot take whole is read to tell its kind.
+_RECORD_HEAD = 64 * 1024
+_HEAD_TYPE = re.compile(rb'\A\{\s*"type"\s*:\s*"([^"\\]+)"')
+_HEAD_ROLE = re.compile(rb'"message"\s*:\s*\{\s*"role"\s*:\s*"([^"\\]+)"')
+_HEAD_TIMESTAMP = re.compile(rb'"timestamp"\s*:\s*"([^"\\]+)"')
 _REGISTRY_FIELDS = ("host, session_id, path AS raw_file, toString(started_at, 'UTC') AS started_at, "
                     "role, cwd, parent_session")
 _STORE_LIMITS = ' SETTINGS max_execution_time = 60'
@@ -559,42 +564,82 @@ def _journal_lines(stream):
     """Every physical line of the journal, with no total byte or line cap.
 
     Memory holds one record: a record over the per-line limit is read past in blocks and
-    yielded as None, so its line number still counts.
+    yielded as None with its first bytes, so its line number still counts and its kind
+    can still be read.
     """
     for line, data in enumerate(iter(lambda: stream.readline(_MAX_JOURNAL_LINE + 1), b''), 1):
         if len(data) <= _MAX_JOURNAL_LINE:
-            yield line, data
+            yield line, data, None
         else:
+            head = data[:_RECORD_HEAD]
             while data and not data.endswith(b'\n'):
                 data = stream.readline(_JOURNAL_READ_BLOCK)
-            yield line, None
+            yield line, None, head
+
+
+def _cut_record(head):
+    """Read a record the parse cannot take whole: (is a provider call, its timestamp or None).
+
+    The journal writes each entry's type, then its timestamp, then its message's role, before
+    any content. A blank line is no call. A head that shows neither gives (None, None): the
+    record could be a call, so a later turn's number would be a guess.
+    """
+    if not head.strip():
+        return False, None
+    entry = _HEAD_TYPE.match(head)
+    if not entry:
+        return None, None
+    if entry[1] != b'message':
+        return False, None
+    role = _HEAD_ROLE.search(head)
+    if not role:
+        return None, None
+    if role[1] != b'assistant':
+        return False, None
+    stamp = _HEAD_TIMESTAMP.search(head, 0, role.start())
+    try:
+        ts = stamp[1].decode() if stamp else None
+        instant(ts) if ts else None
+    except (UnicodeDecodeError, ValueError):
+        ts = None
+    return True, ts
 
 
 def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts):
     events, ids, parents, overrides = [], {}, {}, {}
     calls = defaultdict(list)
     observed_skills = {}
-    errors, skipped = Counter(), set()
+    errors, skipped, unknown = Counter(), set(), set()
     last_line, header_line, header_seen = 0, 1, False
 
-    def skip(line, reason):
+    def skip(line, reason, call=False, ts=None):
+        """Make the line a history gap. A provider call still counts as a turn, store row or not.
+
+        A call of None is a record that might be a provider call: no later turn can be numbered.
+        """
         if not header_seen:
             raise SourceError(f'raw journal {reason}')
         errors[reason] += 1
         skipped.add(line)
         events.append(_event('history_gap', line, None))
-        if line in turn_times:
-            events.append(_event('turn', line, turn_times[line], experiment_unresolved=True))
+        if line in turn_times or call:
+            events.append(_event('turn', line, turn_times.get(line, ts), experiment_unresolved=True))
+        elif call is None:
+            unknown.add(line)
 
-    for line, data in _journal_lines(stream):
+    def assistant_call(entry):
+        message = entry.get('message') if entry.get('type') == 'message' else None
+        return isinstance(message, dict) and message.get('role') == 'assistant' and _raw_provider_call(message)
+
+    for line, data, head in _journal_lines(stream):
         last_line = line
         if data is None:
-            skip(line, 'contains a record over the per-line safety limit')
+            skip(line, 'contains a record over the per-line safety limit', *_cut_record(head))
             continue
         try:
             entry = json.loads(data)
         except (ValueError, RecursionError):
-            skip(line, 'contains invalid JSON Lines')
+            skip(line, 'contains invalid JSON Lines', *_cut_record(data[:_RECORD_HEAD]))
             continue
         if not isinstance(entry, dict) or not _digest(entry.get('type')):
             skip(line, 'contains an invalid entry')
@@ -612,12 +657,12 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts):
             continue
         ts = entry.get('timestamp')
         if ts is not None and not isinstance(ts, str):
-            skip(line, 'contains an invalid timestamp')
+            skip(line, 'contains an invalid timestamp', assistant_call(entry))
             continue
         try:
             in_history = ts is None or instant(ts) < end
         except ValueError:
-            skip(line, 'contains an invalid timestamp')
+            skip(line, 'contains an invalid timestamp', assistant_call(entry))
             continue
         if typ == 'session':
             continue
@@ -733,6 +778,8 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts):
     raw_turns = {e['line'] for e in events if e['kind'] == 'turn'}
     if not turn_times.keys() <= raw_turns:
         raise SourceError('raw journal does not preserve the stored turn positions')
+    if unknown and max(raw_turns, default=0) > min(unknown):
+        raise SourceError('raw journal has a record of unknown kind before a turn, so the turn numbers are unknown')
     reason = '; '.join(f'{message} ({count})' for message, count in sorted(errors.items()))
     return events, not errors, reason
 
@@ -856,18 +903,12 @@ def _legion(key, source, parse):
                       f'FROM public.omp_session_files_parts WHERE path = ({chosen}) ORDER BY start_offset'),
                '-c', 'COMMIT']
     env = {**os.environ, 'PGSERVICE': source.services[host]}
-
-    def parts():
-        yield from stream_rows(command, 'Legion Postgres', env=env)
-
-    rows = parts()
+    rows = stream_rows(command, 'Legion Postgres', env=env)
     try:
         with io.BufferedReader(_LegionJournal(rows), _JOURNAL_READ_BLOCK) as stream:
-            result = parse(stream)
-            if stream.read(1):
-                raise SourceError('raw journal was not read to its end')
-            return result
+            return parse(stream)
     finally:
+        # A parse that stops early must not leave psql running.
         rows.close()
 
 
