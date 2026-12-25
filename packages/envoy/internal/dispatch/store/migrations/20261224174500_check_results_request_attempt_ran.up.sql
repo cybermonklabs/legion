@@ -19,3 +19,11 @@ alter table check_results
         check ((request_id = '') = (attempt_id = '')) not valid,
     add constraint check_results_ran_check
         check (ran is distinct from false or verdict = 'fail') not valid;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (attempt_id, ran, request_id) on check_results to dispatch_reader;
+  end if;
+end
+$$;

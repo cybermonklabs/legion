@@ -8,7 +8,8 @@ body: |-
   and `result.recorded` carry each where it is set, and `server.started` lists
   `result.recorded:request_id`, `result.recorded:attempt_id` and `result.recorded:ran` in
   `emits_fields`. A result that names none of them is stored and published as before. Migration
-  `20261224174500_check_results_request_attempt_ran` adds the three columns of `check_results`.
+  `20261224174500_check_results_request_attempt_ran` adds the three columns of `check_results`
+  and, where the role `dispatch_reader` exists, grants it SELECT on them.
 time: 2026-12-24T18:00:00Z
 custom:
   Issue: INFRA-979
