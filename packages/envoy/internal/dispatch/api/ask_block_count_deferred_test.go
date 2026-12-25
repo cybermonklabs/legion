@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const deferredCitationBound = 8
@@ -45,8 +46,18 @@ func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A long document", deferredCitationDocument())
-	waitForOpenQuestions(t, handler, issue.Key, 1)
-	ask := blockAskID(t, handler, issue.Key, "q1")
+	ask := testwait.Until(t, "the question block q1 to settle into an ask (the ask last listed)", func() (string, bool) {
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list the issue's asks: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		for _, opened := range decodeBody[[]model.Ask](t, listed) {
+			if opened.BlockID != nil && *opened.BlockID == "q1" {
+				return opened.ID, true
+			}
+		}
+		return "", false
+	})
 	asks := []string{ask}
 	target := "/api/v1/issues/" + issue.Key + "/asks?state=all&document=" + issue.PrimaryArtifactID + "&include_issue_open=1"
 	read := func() []int {
