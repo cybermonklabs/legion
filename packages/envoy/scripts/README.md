@@ -2106,7 +2106,12 @@ test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs i
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
+worktree or branch. The archive is read from an empty bare repository that borrows the checkout's
+objects, and its promisor remote where the checkout is a partial clone. `git archive` runs there with
+`GIT_ATTR_NOSYSTEM=1` and `GIT_NO_REPLACE_OBJECTS=1`, and with `core.attributesFile=/dev/null`,
+`core.autocrlf=false` and `core.eol=lf` on its command line, which outrank every configuration, so no
+filter, attribute, replace ref, graft or line-ending setting of the checkout, the system or the caller
+changes a file of `<commit>`. It then runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
