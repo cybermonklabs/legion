@@ -1,0 +1,129 @@
+package intake
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/streamfloor"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor stores a pull request event the
+// GitHub consumer leaves waiting and three messages no consumer reads, with the read floor two
+// messages from the end. The Dispatch consumer, which holds nothing, must read as idle; the GitHub
+// consumer must read as not caught up because its waiting message lies below the floor, and its
+// lag must name the oldest waiting message as below the floor, with no time, rather than a time no
+// read found. None of those reads may read the stream by subject from below the floor, which the
+// control shows the wire records.
+func TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	github := githubConsumerName(spec.Project)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(migratedPool(t)), spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	waiting := publishStored(t, js, stream, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
+	for range 3 {
+		publish(t, js, "notifications.team.floor-filler", pullRequestOpenedEnvelope(t, 2))
+	}
+	awaitWaiting(t, stream, github, 1)
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := info.State
+	if state.Msgs != 4 || state.LastSeq != 4 {
+		t.Fatalf("UNKNOWN: the stream holds %d messages through %d, want 4 through 4: the case's premise", state.Msgs, state.LastSeq)
+	}
+	consumers.spec.ReadFloor = streamfloor.Bounds{Window: time.Hour, Bytes: 2*state.Bytes/state.Msgs + 1}
+	const floor = 3
+	wire := watchReadsBySubject(t, js.Conn())
+
+	t.Run("control: a read by subject is seen on the wire", func(t *testing.T) {
+		if _, err := stream.GetMsg(ctx, 1, jetstream.WithGetMsgSubject("notifications.github.>")); err != nil {
+			t.Fatalf("read the GitHub event by subject from 1: %v", err)
+		}
+		if sent := wire.since(t, js.Conn()); !slices.Equal(sent, []uint64{1}) {
+			t.Fatalf("the wire shows reads by subject from %v, want the control's from 1", sent)
+		}
+	})
+
+	if position, err := consumers.DispatchPosition(ctx); err != nil || !position.Idle {
+		t.Errorf("the Dispatch consumer, which holds nothing, reads %+v (%v), want idle", position, err)
+	}
+	if caught, err := consumers.GitHubCaughtUp(ctx, int64(state.LastSeq)); err != nil || caught.CaughtUp || !caught.BelowFloor || caught.Waiting != 1 {
+		t.Errorf("the GitHub consumer with its waiting message at 1 below the floor %d reads %+v (%v), want not caught up, below the floor, 1 waiting", floor, caught, err)
+	}
+	lag := lagNamed(t, consumers.Lag(ctx), github)
+	if lag.Waiting != 1 || !lag.OldestAt.IsZero() || !strings.Contains(lag.Unavailable, "below the read floor 3") {
+		t.Errorf("the GitHub consumer's lag is %+v, want 1 waiting, no oldest time and the oldest named as below the read floor 3; the waiting message was stored at %s", lag, waiting)
+	}
+	var below []uint64
+	for _, start := range wire.since(t, js.Conn()) {
+		if start < floor {
+			below = append(below, start)
+		}
+	}
+	if len(below) != 0 {
+		t.Fatalf("the consumers read the stream by subject from %v, below the floor %d", below, floor)
+	}
+}
+
+// readsBySubject records the stored-message reads of the notification stream that name a subject,
+// as the server receives them.
+type readsBySubject struct {
+	msgs chan *nats.Msg
+	mark string
+}
+
+func watchReadsBySubject(t *testing.T, conn *nats.Conn) *readsBySubject {
+	t.Helper()
+	w := &readsBySubject{msgs: make(chan *nats.Msg, 1<<12), mark: nats.NewInbox()}
+	for _, subject := range []string{"$JS.API.STREAM.MSG.GET." + notificationStream, "$JS.API.DIRECT.GET." + notificationStream, w.mark} {
+		subscription, err := conn.ChanSubscribe(subject, w.msgs)
+		if err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// since is the starts of the reads by subject the server received since the last call, of those
+// conn sent before it.
+func (w *readsBySubject) since(t *testing.T, conn *nats.Conn) []uint64 {
+	t.Helper()
+	if err := conn.Publish(w.mark, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	var starts []uint64
+	for {
+		msg := testwait.Receive(t, "the mark published after the reads", w.msgs)
+		if msg.Subject == w.mark {
+			return starts
+		}
+		var read struct {
+			Seq  uint64 `json:"seq"`
+			Next string `json:"next_by_subj"`
+		}
+		if json.Unmarshal(msg.Data, &read) == nil && read.Next != "" {
+			starts = append(starts, read.Seq)
+		}
+	}
+}
