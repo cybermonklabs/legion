@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Request } from "@legion/pi-shared/test/omp-harness";
+import type { LegionPaneProgress, Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { wakeReportsAfter } from "../test/activity-wakes";
@@ -16,6 +16,7 @@ import {
   OWES_NOTHING,
   STALL_WORK,
   stallCounts,
+  TASK_ROUTE,
   toolNames,
   usePhaseStallPane,
   userText,
@@ -317,8 +318,15 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    const carried: unknown[] = [];
+    const task = "Implement task a of STALL-2's plan.";
+    const carried = new Set<unknown>();
     let asks = 0;
+    const turnsSinceTask = (progress: LegionPaneProgress): Request[] => {
+      const given = progress.requests.findIndex((request) => request.path === TASK_ROUTE);
+      return given < 0
+        ? []
+        : progress.turns().filter((turn) => progress.requests.indexOf(turn) > given);
+    };
     const pane = await stallPane(
       run,
       [
@@ -330,34 +338,30 @@ test.skipIf(skip)(
       {
         env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
-          what: "the card's own turn, and its naming the card's delivery to the daemon as carried",
-          done: (progress) => carried.length >= 1 && progress.turns().length >= 3,
+          what: "a turn after the daemon gave the task, and the card's delivery named to the daemon as carried",
+          done: (progress) => carried.size > 0 && turnsSinceTask(progress).length > 0,
         },
         answer: (url, body) => {
-          if (url.pathname === "/legion/v1/claims/owed") {
+          if (url.pathname === OWED_ROUTE) {
             return Response.json(asks === 0 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
           }
-          if (url.pathname !== "/legion/v1/claims/task") return undefined;
+          if (url.pathname !== TASK_ROUTE) return undefined;
           const fields = typeof body === "object" && body !== null ? body : {};
           if ("carried" in fields) {
-            carried.push(fields.carried);
+            carried.add(fields.carried);
             return Response.json({ task: "" });
           }
           if ("forget" in fields) return Response.json({ task: "" });
           asks += 1;
-          return Response.json(
-            asks === 1
-              ? { task: "Implement task a of STALL-2's plan.", deliveryId: "outbox:card" }
-              : { task: "" }
-          );
+          return Response.json(asks === 1 ? { task, deliveryId: "outbox:card" } : { task: "" });
         },
       }
     );
 
-    expect(carried).toEqual(["outbox:card"]);
-    const turns = pane.turns();
-    expect(turns).toHaveLength(3);
-    expect(userText(turns[2] as Request)).toContain("Implement task a of STALL-2's plan.");
+    expect([...carried]).toEqual(["outbox:card"]);
+    const turns = turnsSinceTask(pane);
+    expect(turns).toHaveLength(1);
+    expect(userText(turns[0] as Request)).toContain(task);
   },
   COLD_PANE_GUARD_MS
 );

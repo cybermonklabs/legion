@@ -1,4 +1,3 @@
-import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
   copyFile,
@@ -30,9 +29,7 @@ export function nativesCache(binary: string): Promise<string> {
     const root = nativesCacheRoot();
     const built = builtCacheRoot();
     cache =
-      built === undefined
-        ? recordedNativesCache(root, binary)
-        : takeBuiltCache(built, root, binary);
+      built === undefined ? fillNativesCache(root, binary) : takeBuiltCache(built, root, binary);
     caches.set(binary, cache);
   }
   return cache;
@@ -50,25 +47,10 @@ function nativesCacheRoot(): string {
   return path.join(home, ".cache", "legion", "test-omp-natives");
 }
 
-async function recordedNativesCache(root: string, binary: string): Promise<string> {
-  const file = await resolveBinary(binary);
-  const record = path.join(root, `${await binaryIdentity(file)}.digest`);
-  const recorded = await readRecord(record);
-  if (recorded !== undefined && (await exists(path.join(root, recorded)))) {
-    return path.join(root, recorded);
-  }
-  const cache = await fillNativesCache(root, binary);
-  await writeRecord(record, path.basename(cache));
-  return cache;
-}
-
 export async function fillNativesCache(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
-  await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
-  const lockFile = `${cache}.lock`;
-  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
-  const release = await holdLock(lockFile);
+  const release = await lockCache(root, digest);
   try {
     if (await exists(cache)) return cache;
     for (const name of await readdir(root)) {
@@ -133,39 +115,16 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
   }
 }
 
-async function binaryIdentity(file: string): Promise<string> {
-  const { dev, ino, size, mtimeNs, ctimeNs } = await stat(file, { bigint: true });
-  return createHash("sha256")
-    .update([file, dev, ino, size, mtimeNs, ctimeNs].join("\0"))
-    .digest("hex")
-    .slice(0, 32);
-}
-
 const DIGEST = /^[0-9a-f]{32}$/;
-
-async function readRecord(record: string): Promise<string | undefined> {
-  let text: string;
-  try {
-    text = await readFile(record, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  if (!DIGEST.test(text))
-    throw new Error(`${record} holds no natives digest: ${JSON.stringify(text)}`);
-  return text;
-}
-
-async function writeRecord(record: string, digest: string): Promise<void> {
-  const staging = `${record}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(staging, digest, { mode: 0o600 });
-  await rename(staging, record);
-}
 
 function builtCacheRoot(): string | undefined {
   const { LEGION_TEST_OMP_CACHE: built, TEST_SRCDIR: runfiles } = process.env;
   if (!built) return undefined;
-  if (path.isAbsolute(built)) return built;
+  if (path.isAbsolute(built)) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the absolute path ${JSON.stringify(built)}, not a runfiles path, which it is read as`
+    );
+  }
   if (!runfiles) {
     throw new Error(
       `LEGION_TEST_OMP_CACHE is the runfiles path ${JSON.stringify(built)}, and TEST_SRCDIR, which it is read under, is unset`
@@ -174,7 +133,15 @@ function builtCacheRoot(): string | undefined {
   return path.join(runfiles, built);
 }
 
-async function builtDigest(built: string, file: string): Promise<string> {
+export async function writeBuiltSize(cache: string, binary: string): Promise<void> {
+  await writeFile(`${cache}.size`, await binarySize(binary));
+}
+
+async function binarySize(binary: string): Promise<string> {
+  return String((await stat(await resolveBinary(binary))).size);
+}
+
+async function builtDigest(built: string, binary: string): Promise<string> {
   const digests = (await readdir(built)).filter((name) => DIGEST.test(name));
   const [digest] = digests;
   if (digest === undefined || digests.length > 1) {
@@ -182,32 +149,40 @@ async function builtDigest(built: string, file: string): Promise<string> {
       `LEGION_TEST_OMP_CACHE ${built} holds ${digests.length} natives caches, not one`
     );
   }
-  const builtFrom = (await readFile(path.join(built, `${digest}.size`), "utf8")).trim();
-  const size = String((await stat(file)).size);
+  const builtFrom = await readFile(path.join(built, `${digest}.size`), "utf8");
+  const size = await binarySize(binary);
   if (builtFrom !== size) {
     throw new Error(
-      `LEGION_TEST_OMP_CACHE ${built} was built from a binary of ${builtFrom} bytes, not ${file} (${size} bytes)`
+      `LEGION_TEST_OMP_CACHE ${built} was built from a binary of ${builtFrom} bytes, not ${binary} (${size} bytes)`
     );
   }
   return digest;
 }
 
 async function takeBuiltCache(built: string, root: string, binary: string): Promise<string> {
-  const digest = await builtDigest(built, await resolveBinary(binary));
-  await mkdir(root, { recursive: true, mode: 0o700 });
+  const digest = await builtDigest(built, binary);
   const cache = path.join(root, digest);
-  const lockFile = `${cache}.lock`;
-  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
-  const release = await holdLock(lockFile);
+  const release = await lockCache(root, digest);
   try {
     if (!(await exists(cache))) {
-      await copyFile(path.join(built, `${digest}.parse-cache.db`), `${cache}.parse-cache.db`);
+      const kept = `${cache}.parse-cache.db`;
+      // `exists` follows a link, so one whose build output is gone gets here, with the read-only copy taken beside it.
+      await rm(cache, { force: true });
+      await rm(kept, { force: true });
+      await copyFile(path.join(built, `${digest}.parse-cache.db`), kept);
       await symlink(path.join(built, digest), cache);
     }
     return cache;
   } finally {
     await release();
   }
+}
+
+async function lockCache(root: string, digest: string): Promise<() => Promise<void>> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const lockFile = path.join(root, `${digest}.lock`);
+  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
+  return holdLock(lockFile);
 }
 
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
@@ -248,7 +223,7 @@ async function readBinary(
 
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
 
-export async function resolveBinary(binary: string): Promise<string> {
+async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);
   if (path.basename(resolved) !== "omp") return resolved;
   const wrapper = await stat(resolved);
