@@ -35,6 +35,7 @@ go_library(
         "settle.go",
         "status_change.go",
         "statuses.go",
+        "stream_floor.go",
         "wait.go",
         "watched_workflows.go",
     ],

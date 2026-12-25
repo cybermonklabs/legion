@@ -146,6 +146,8 @@ type Consumers struct {
 	mu    sync.Mutex
 	repos []ghrepo.Repository
 	links *linkIndex
+
+	floors streamfloor.Cache
 }
 
 type consumerNaming interface {
@@ -516,7 +518,17 @@ func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCa
 	}
 	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	floor, err := c.readFloor(read)
+	if err != nil {
+		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the read floor for the GitHub consumer's first message after its ack floor: %w", err)
+	}
+	// The first message after the ack floor may lie at or before through, and no read may reach
+	// it, so the answer is not caught up: the start read's wait ends at its bound, or once the
+	// consumer's ack floor passes the read floor.
+	if !floor.Admits(info.AckFloor.Stream + 1) {
+		return GitHubCatchUp{Waiting: waiting, BelowFloor: true}, nil
+	}
+	first, err := c.firstStoredFrom(read, info, floor, info.AckFloor.Stream+1)
 	if err != nil {
 		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the GitHub consumer's first message after its ack floor: %w", err)
 	}
@@ -535,7 +547,13 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
+	floor, err := c.readFloor(read)
+	var stored *jetstream.RawStreamMsg
+	if err == nil {
+		// A message the server stored and has not counted yet is its newest, above any floor read
+		// within streamfloor.Reuse, so a delivered sequence below the floor starts the read there.
+		stored, err = c.firstStoredFrom(read, info, floor, max(info.Delivered.Stream+1, floor.Seq))
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
@@ -635,15 +653,27 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	return lag
 }
 
+// oldestWaiting names the read floor when the first message after the ack floor lies below it:
+// no read may reach that message, which may lie below the floor or above it, so no time is
+// given rather than one no read found.
 func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerInfo) (time.Time, error) {
-	oldest, err := c.firstStoredAfter(ctx, info, info.AckFloor.Stream)
+	floor, err := c.readFloor(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	start := info.AckFloor.Stream + 1
+	if !floor.Admits(start) {
+		return time.Time{}, fmt.Errorf("the first message after the ack floor %d lies at or above %d, below the read floor %d stored at %s, where no read may reach it",
+			info.AckFloor.Stream, start, floor.Seq, floor.At.UTC().Format(time.RFC3339))
+	}
+	oldest, err := c.firstStoredFrom(ctx, info, floor, start)
 	if err != nil || oldest == nil {
 		return time.Time{}, err
 	}
 	return oldest.Time, nil
 }
 
-func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+func (c *Consumers) firstStoredFrom(ctx context.Context, info *jetstream.ConsumerInfo, floor streamfloor.Floor, start uint64) (*jetstream.RawStreamMsg, error) {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
@@ -658,7 +688,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	group.SetLimit(consumerOldestReads)
 	for _, filter := range filters {
 		group.Go(func() error {
-			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
+			message, err := readAbove(reading, stream, floor, filter, start)
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 				return nil
 			}
@@ -672,7 +702,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 			case first == nil || message.Sequence < first.Sequence:
 				first = message
 			}
-			if first != nil && first.Sequence == after+1 {
+			if first != nil && first.Sequence == start {
 				return errFirstStoredFound
 			}
 			return nil
@@ -680,7 +710,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	}
 	_ = group.Wait()
 	switch {
-	case first != nil && first.Sequence == after+1:
+	case first != nil && first.Sequence == start:
 		return first, nil
 	case failed != nil:
 		return nil, failed

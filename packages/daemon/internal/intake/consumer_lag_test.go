@@ -244,14 +244,23 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		fmt.Sprintf("every consumer's read armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
 		[]time.Time{oldest, oldest, oldest, whole, whole, whole},
 		func() []ConsumerLag { return consumers.Lag(ctx) })
-	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
 	want := []ConsumerLag{
-		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
-		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
-		{Name: WakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true},
+		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true},
+		{Name: WakeConsumerName(spec.Project), Waiting: 1, Stalled: true},
+	}
+	var refusals []string
+	for i := range lags {
+		refusals = append(refusals, lags[i].Unavailable)
+		lags[i].Unavailable = ""
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)
+	}
+	for i, refusal := range refusals {
+		if !strings.HasPrefix(refusal, "read the oldest waiting message: ") || !strings.HasSuffix(refusal, context.DeadlineExceeded.Error()) {
+			t.Errorf("%s's lag names %q, want the oldest waiting message's read cut at its deadline", want[i].Name, refusal)
+		}
 	}
 }
 
