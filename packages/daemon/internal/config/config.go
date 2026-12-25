@@ -183,6 +183,7 @@ var warnedKeys = map[string]string{
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 }
 
 var migrationKeys = map[string]string{
@@ -192,7 +193,6 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
-	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
 }
 
 const gatesMergeMessage = "gates.merge is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
