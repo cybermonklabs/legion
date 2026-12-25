@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"flag"
 	"fmt"
@@ -19,10 +20,10 @@ func main() {
 }
 
 type options struct {
-	callers, requests, leftOut, tests, jsapi bool
-	baseTags                                 []string
-	exceptions                               string
-	patterns                                 []string
+	callers, requests, leftOut, tests, jsapi, programs bool
+	baseTags                                           []string
+	exceptions, overlay                                string
+	patterns                                           []string
 }
 
 type diagnosticWriter struct {
@@ -53,11 +54,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&o.leftOut, "left-out", false, "also type-check the non-test files of the packages left out, and print their lines after LEFTOUT")
 	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package under each build of them, and print their lines after TEST")
 	flags.BoolVar(&o.jsapi, "jsapi", false, "print only the JetStream API sites of the packages the module's programs build, and the API error line helper calls that name none")
+	flags.BoolVar(&o.programs, "programs", false, "run -jsapi over the module in each of "+strings.Join(programModules, " and ")+" of the repository, print only their MISSING, STRAY and UNKNOWN lines, each after its module's directory, and exit non-zero on any")
 	flags.StringVar(&o.exceptions, "exceptions", "", "with -jsapi: read the exceptions from this file in place of jsapi-exceptions.txt")
+	flags.StringVar(&o.overlay, "overlay", "", "with -jsapi or -programs: hand go list this overlay file, and type-check each file it replaces from its replacement")
 	baseTags := flags.String("base-tags", "", "with -tests: the module's base tags, comma-separated, which its CI joins to every go test")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>")
-		_, _ = fmt.Fprintln(stderr, "       census -jsapi [-exceptions <file>] <absolute module root> [package patterns]")
+		_, _ = fmt.Fprintln(stderr, "       census -jsapi [-exceptions <file>] [-overlay <file>] <absolute module root> [package patterns]")
+		_, _ = fmt.Fprintln(stderr, "       census -programs [-overlay <file>] <absolute repository root>")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -68,13 +72,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	lists := 0
-	for _, list := range []bool{o.callers, o.requests, o.jsapi} {
+	for _, list := range []bool{o.callers, o.requests, o.jsapi, o.programs} {
 		if list {
 			lists++
 		}
 	}
 	if lists > 1 || lists == 1 && (o.leftOut || o.tests) {
-		_, _ = fmt.Fprintln(stderr, "census: -callers, -requests and -jsapi each print a list of their own, and take no other flag")
+		_, _ = fmt.Fprintln(stderr, "census: -callers, -requests, -jsapi and -programs each print a list of their own, and take no other flag")
 		flags.Usage()
 		return 2
 	}
@@ -82,6 +86,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "census: -exceptions gives the exceptions of -jsapi, and takes -jsapi")
 		flags.Usage()
 		return 2
+	}
+	if o.overlay != "" && !o.jsapi && !o.programs {
+		_, _ = fmt.Fprintln(stderr, "census: -overlay gives the files of -jsapi, and takes -jsapi or -programs")
+		flags.Usage()
+		return 2
+	}
+	if o.overlay != "" {
+		overlay, err := filepath.Abs(o.overlay)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "census: %v\n", err)
+			return 2
+		}
+		o.overlay = overlay
 	}
 	for _, tag := range strings.Split(*baseTags, ",") {
 		if tag = strings.TrimSpace(tag); tag != "" {
@@ -100,7 +117,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	c := &census{root: filepath.Clean(root), fset: token.NewFileSet(), seen: map[string]bool{}}
+	root = filepath.Clean(root)
+	var code int
+	if o.programs {
+		code = o.eachProgram(root, stdout, stderr)
+	} else {
+		code = o.census(root, stdout, stderr)
+	}
+	if diagnostics.err != nil {
+		return 2
+	}
+	return code
+}
+
+func (o options) census(root string, stdout, stderr io.Writer) int {
+	c := &census{root: root, fset: token.NewFileSet(), seen: map[string]bool{}, overlayFile: o.overlay}
 	out := bufio.NewWriter(stdout)
 	rss := watchRSS()
 	code := c.report(o, out, stderr)
@@ -112,7 +143,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "census: %v\n", err)
 		return 2
 	}
-	if diagnostics.err != nil {
+	return code
+}
+
+func (o options) eachProgram(root string, stdout, stderr io.Writer) int {
+	o.programs, o.jsapi = false, true
+	out := bufio.NewWriter(stdout)
+	code := 0
+	for _, dir := range programModules {
+		var lines bytes.Buffer
+		code = max(code, o.census(filepath.Join(root, dir), &lines, stderr))
+		for line := range strings.Lines(lines.String()) {
+			if kind, _, _ := strings.Cut(line, " "); kind == "MISSING" || kind == "STRAY" || kind == "UNKNOWN:" {
+				_, _ = fmt.Fprintf(out, "%s: %s", dir, line)
+			}
+		}
+	}
+	if err := out.Flush(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "census: %v\n", err)
 		return 2
 	}
 	return code
@@ -129,6 +177,8 @@ type census struct {
 	dependencies bool
 	variants     map[string][]*listedPackage
 	legacy       map[string]bool
+	overlayFile  string
+	replaced     map[string]string
 	unknown      []string
 	seen         map[string]bool
 }

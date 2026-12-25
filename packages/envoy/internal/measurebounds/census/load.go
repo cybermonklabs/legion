@@ -230,7 +230,15 @@ func (c *census) check(fset *token.FileSet, p *listedPackage, path string, names
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(p.Dir, name)
 		}
-		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		var src any
+		if replacement, ok := c.replaced[name]; ok {
+			content, err := os.ReadFile(replacement)
+			if err != nil {
+				return nil, err
+			}
+			src = content
+		}
+		file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}

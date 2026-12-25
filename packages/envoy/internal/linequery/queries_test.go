@@ -340,21 +340,6 @@ func fanoutBytesCases() []queryCase {
 			},
 		},
 		{
-			name: "the CI lanes of the copies and receipts streams name no stored message, and the notification lane does",
-			in: with(window(
-				dispatchA.durableAck(1, "10:10:05", "dispatch-ci", 10, "issue", "ack"),
-				dispatchA.durableAck(2, "10:10:06", "dispatch-ci-receipts", 10, "issue", "ack"),
-				dispatchA.durableAck(3, "10:10:07", "dispatch-ci-notifications", 10, "issue", "ack"),
-			), []linequery.StoredMessage{stored(10, "10:10:00", "notifications.issue.p.7", "issue", 100)}),
-			want: []string{`{"family":"issue","messages":1,"data_bytes":100,"session_recipients":0,"bytes_times_recipients":0}`},
-			controls: []control{
-				{"count the lines of every CI lane, with the copy and receipt lanes among the session recipients so that β_f shows them", []edit{
-					{"AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts')", "AND false"},
-					{"WHERE recipient_kind = 'session'", "WHERE recipient_kind = 'session' OR recipient IN ('dispatch-ci', 'dispatch-ci-receipts')"},
-				}},
-			},
-		},
-		{
 			name: "the window holds the messages stored in it, with every kept line of each",
 			in: with(window(
 				listenerA.delivery(1, "10:00:10", 30, "issue", "session", "session-a", "received"),

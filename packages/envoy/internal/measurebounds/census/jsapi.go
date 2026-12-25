@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,8 @@ var programs = map[string][]string{
 	"github.com/sjawhar/envoy":         {"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"},
 	"github.com/sjawhar/legion/daemon": {"./cmd/legion", "./cmd/legiond"},
 }
+
+var programModules = []string{"packages/envoy", "packages/daemon"}
 
 var jsapiSeeds = []seed{
 	{natsModule, "js", "apiRequestWithContext"},
@@ -257,14 +260,48 @@ func (c *census) loadPrograms() {
 		return
 	}
 	c.dependencies = true
-	c.list(append([]string{"list", "-e", "-deps", "-export", "-json=" + listFields}, commands...), nil)
+	if c.overlayFile != "" && !c.readOverlay() {
+		return
+	}
+	c.list(slices.Concat([]string{"list", "-e", "-deps", "-export", "-json=" + listFields}, c.overlayFlags(), commands), nil)
+}
+
+func (c *census) readOverlay() bool {
+	content, err := os.ReadFile(c.overlayFile)
+	if err != nil {
+		c.unknownf("%v", err)
+		return false
+	}
+	var overlay struct{ Replace map[string]string }
+	if err := json.Unmarshal(content, &overlay); err != nil {
+		c.unknownf("%s: %v", c.overlayFile, err)
+		return false
+	}
+	c.replaced = map[string]string{}
+	for file, replacement := range overlay.Replace {
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(c.root, file)
+		}
+		if replacement != "" && !filepath.IsAbs(replacement) {
+			replacement = filepath.Join(c.root, replacement)
+		}
+		c.replaced[filepath.Clean(file)] = replacement
+	}
+	return true
+}
+
+func (c *census) overlayFlags() []string {
+	if c.overlayFile == "" {
+		return nil
+	}
+	return []string{"-overlay=" + c.overlayFile}
 }
 
 func (c *census) matching(patterns []string) map[string]bool {
 	if len(patterns) == 0 {
 		return nil
 	}
-	args := append([]string{"list", "-e", "-json=ImportPath,Error"}, patterns...)
+	args := slices.Concat([]string{"list", "-e", "-json=ImportPath,Error"}, c.overlayFlags(), patterns)
 	command := exec.Command("go", args...)
 	command.Dir = c.root
 	var stderr bytes.Buffer

@@ -1,6 +1,4 @@
-//go:build headadds
-
-package headadds
+package main
 
 import (
 	"bytes"
@@ -14,11 +12,25 @@ import (
 	"time"
 )
 
+func checkoutRoot(t *testing.T) string {
+	t.Helper()
+	root, err := git("", "rev-parse", "--show-toplevel")
+	if err != nil {
+		t.Fatalf("find the root of the checkout that holds the working directory: %v", err)
+	}
+	return root
+}
+
 func baseCommit(t *testing.T, root string) string {
 	t.Helper()
 	rev := os.Getenv("LEGION_BASE_SHA")
 	if rev == "" {
-		t.Fatal("LEGION_BASE_SHA is unset: set it to the commit the head is compared with, the merge base of HEAD and the pull request's base branch (git merge-base HEAD origin/<base branch>)")
+		base, err := git(root, "merge-base", "HEAD", "origin/main")
+		if err != nil {
+			t.Fatalf("LEGION_BASE_SHA is unset, and the merge base of HEAD and origin/main could not be read: %v", err)
+		}
+		t.Log("LEGION_BASE_SHA is unset, so the base is the merge base of HEAD and origin/main")
+		return base
 	}
 	full, err := git(root, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {

@@ -1,6 +1,4 @@
-//go:build headadds
-
-package headadds
+package main
 
 import (
 	"crypto"
