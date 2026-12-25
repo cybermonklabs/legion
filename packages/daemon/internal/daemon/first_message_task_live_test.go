@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -57,7 +57,7 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 	t.Helper()
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]string{"repo": repo.name}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
-	roles := plan.BuiltinRoles()
+	roles := stepplan.BuiltinRoles()
 	tasks := make([]dispatch.WorkflowTask, 0, 3)
 	for _, role := range []string{"implementer", "tester", "reviewer"} {
 		task := dispatch.WorkflowTask{ID: role, Role: role, Type: string(roles[role].Type), Agent: role, Needs: []string{}, Merges: new(false)}
@@ -75,6 +75,11 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 	}); err != nil || len(selected.Tasks) != len(tasks) {
 		t.Fatalf("select the implementation and its two checks for %s: plan %+v, error %v", issue, selected, err)
 	}
+	admitFirstMessageIssue(t, r, issue, repo)
+}
+
+func admitFirstMessageIssue(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
+	t.Helper()
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutStanding(ctx, tx, record.Issue{
 			Key: issue, Repo: repo.name, DefaultBranch: repo.branch, GitHubRepo: repo.name, Tree: issue, Project: r.cfg.Project,

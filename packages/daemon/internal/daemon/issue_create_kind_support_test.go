@@ -489,6 +489,7 @@ func (f *issueCreateDispatchFront) between(from, until time.Time) []issueCreateR
 type issueCreateStep struct {
 	id, command string
 	legion      map[string]any
+	timeout     int
 }
 
 type issueCreateStepResult struct {
@@ -614,6 +615,9 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	args := step.legion
 	if args == nil {
 		args = map[string]any{"i": "Running the issue-create probe", "command": step.command + `; echo "EXIT=$?"`}
+		if step.timeout > 0 {
+			args["timeout"] = step.timeout
+		}
 	}
 	streamAnthropicBlocks(w, model, "tool_use", anthropicToolUse(step.id, call, args))
 	s.note(kind, token, step.id)

@@ -1,0 +1,693 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+const (
+	ownWorktreeKindScript = "scripts/e2e/own-worktree-kind.sh"
+	// Every Git process in a pod's roles container reads the system configuration, so its
+	// trace2.eventTarget traces the launcher's, role-init's and each agent's Git alike, whatever
+	// environment a process hands its children. A directory target gives each process a file.
+	ownWorktreeTraceDir = "/own-worktree-trace"
+	ownWorktreeMarks    = ".own-worktree"
+	// The worker image's own system settings (packages/daemon/docker/worker.Dockerfile), which the
+	// mounted file replaces and so repeats.
+	ownWorktreeGitConfig = "[core]\n\tpackedGitWindowSize = 32m\n\tpackedGitLimit = 256m\n\tdeltaBaseCacheLimit = 64m\n" +
+		"[pack]\n\twindowMemory = 64m\n[trace2]\n\teventTarget = " + ownWorktreeTraceDir + "\n"
+	ownWorktreeStart = 20 * time.Minute
+)
+
+// ownWorktreeArm is the positive arm, or one deliberate-failure control of v-own-worktree, each
+// planted as a setting of the fixture.
+type ownWorktreeArm struct {
+	testerCopy, waitForImplementer, resetFile, ignoreCopy, ignorePod, sandboxStatus bool
+}
+
+var ownWorktreeArms = map[string]ownWorktreeArm{
+	"force-tester-copy":    {testerCopy: true},
+	"wait-for-implementer": {waitForImplementer: true},
+	"reset-file":           {resetFile: true},
+	"ignore-copy":          {ignoreCopy: true},
+	"ignore-pod":           {ignorePod: true},
+	"sandbox-status":       {sandboxStatus: true},
+	"placed":               {},
+}
+
+// Each task that runs at the same time as another holds a pod slot of its own; c takes s's slot
+// once s has reported, and j never starts in the case.
+var ownWorktreeSlots = map[string]string{
+	"s": "planner", "a": "implementer", "t": "tester", "r": "reviewer", "b": "merger", "c": "planner", "d": "architect", "j": "implementer",
+}
+
+type ownWorktreeProcess struct {
+	Pod        string `json:"pod"`
+	Cwd        string `json:"cwd"`
+	Alive      bool   `json:"alive"`
+	Attempt    string `json:"attempt,omitempty"`
+	Launch     uint64 `json:"launch,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	PodName    string `json:"pod_name"`
+	Workspace  string `json:"workspace"`
+	Session    string `json:"session"`
+	Generation uint64 `json:"generation"`
+}
+
+type ownWorktreeState struct {
+	Head   string `json:"head"`
+	Branch string `json:"branch"`
+	File   string `json:"file"`
+}
+
+type ownWorktreeWhere struct {
+	cwd, workspace, host, podUID, head string
+	at                                 time.Time
+}
+
+type ownWorktreeRun struct {
+	t                                 *testing.T
+	r                                 *rig
+	arm                               ownWorktreeArm
+	issue, evidence                   string
+	kubeconfig, kubecontext, ns       string
+	client                            *kubernetes.Clientset
+	tasks                             *dispatch.HTTPClient
+	standin                           *issueCreateStandin
+	repo                              firstMessageRepository
+	issueCopy, issuePod, issuePodName string
+	revision                          string
+}
+
+//nolint:paralleltest // each arm gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
+func TestOwnWorktreeInKindLive(t *testing.T) {
+	env := map[string]string{}
+	for _, name := range []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT",
+		"OWN_WORKTREE_KIND_EVIDENCE_DIR", "OWN_WORKTREE_KIND_ARMS"} {
+		if env[name] = os.Getenv(name); env[name] == "" {
+			t.Fatalf("%s is unset; %s sets it", name, ownWorktreeKindScript)
+		}
+	}
+	for _, name := range strings.Fields(env["OWN_WORKTREE_KIND_ARMS"]) {
+		arm, known := ownWorktreeArms[name]
+		if !known {
+			t.Fatalf("OWN_WORKTREE_KIND_ARMS names %q, which is no arm of %s", name, ownWorktreeKindScript)
+		}
+		//nolint:paralleltest // as above: one rig at a time.
+		t.Run(name, func(t *testing.T) { runOwnWorktreeArm(t, env, name, arm) })
+	}
+}
+
+func runOwnWorktreeArm(t *testing.T, env map[string]string, name string, arm ownWorktreeArm) {
+	host, image := env["LEGION_E2E_STREAM_HOST"], env["LEGION_E2E_IMAGE"]
+	kubeconfig, kubecontext := env["LEGION_E2E_KUBECONFIG"], env["LEGION_E2E_KUBE_CONTEXT"]
+	evidence := filepath.Join(env["OWN_WORKTREE_KIND_EVIDENCE_DIR"], name)
+	if err := os.MkdirAll(evidence, 0o700); err != nil {
+		t.Fatalf("make the %s arm's evidence directory: %v", name, err)
+	}
+	t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
+	r := startFirstMessageRig(t, ownWorktreeKindScript, "Own working copy proof", nil)
+	repo := firstMessagePodRepository
+	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": repo.name}, nil)
+	issue := firstMessageIssue(t, r, "Own working copy proof", false)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+
+	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	podConfig, err := config.LoadForValidation(configPath, nil)
+	if err != nil {
+		t.Fatalf("load kind configuration: %v", err)
+	}
+	r.cfg.Runtime = podConfig.Runtime
+	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
+	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
+	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base))
+	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
+	storeURL, err := url.Parse(r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("parse the test store URL: %v", err)
+	}
+	sessionDSN, err := testdb.DatabaseURL(r.cfg.PostgresDSN, strings.TrimPrefix(storeURL.Path, "/"))
+	if err != nil {
+		t.Fatalf("derive the plain session database URL: %v", err)
+	}
+	rc, err := kubeClient(*r.cfg.Runtime.Kubernetes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t, testwait.Span(90*time.Minute))
+	secret, err := liveProvidersSecret(r.cfg, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret.Data[r.cfg.Runtime.Kubernetes.SessionStore.DSNSecretKey()] = []byte(podURLForward(t, host, sessionDSN))
+	if _, err := client.CoreV1().Secrets(secret.Namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create session secret: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
+	})
+	standin := serveIssueCreateStandin(t, host, filepath.Join(evidence, "model-requests.jsonl"))
+	configureKindPodModel(t, r, client, standin.url, "own-worktree")
+	mountOwnWorktreeTrace(t, r, client)
+	leakAPI := serveLiveLeakCheck(t)
+
+	p := &ownWorktreeRun{t: t, r: r, arm: arm, issue: issue, evidence: evidence, kubeconfig: kubeconfig, kubecontext: kubecontext,
+		ns: r.cfg.Runtime.Kubernetes.Namespace, client: client, tasks: taskClient, standin: standin, repo: repo}
+	p.selectPlan(1, false)
+	admitFirstMessageIssue(t, r, issue, repo)
+	p.scriptTasks()
+	serveFirstMessageGitHub(t, r, issue, repo)
+
+	o := r.overrides()
+	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
+		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
+		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
+			func(opts *sandbox.Options) {
+				opts.Agent = nil
+				opts.Store = st
+				opts.ProjectReleaseHolds = held
+				opts.StreamURL = external
+			})
+		if err == nil {
+			r.built.mu.Lock()
+			r.built.conns, r.built.address = listener, address
+			r.built.mu.Unlock()
+		}
+		return rt, err
+	}
+	t.Cleanup(func() {
+		sweepIssueCreateArm(t, issueCreateInputs{kubeconfig: kubeconfig, kubecontext: kubecontext}, p.ns, evidence)
+	})
+	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
+	p.run(filepath.Join(env["OWN_WORKTREE_KIND_EVIDENCE_DIR"], name+".json"))
+}
+
+// mountOwnWorktreeTrace gives each pod of the run the system Git configuration that turns on Git
+// Trace2, and the world-writable directory the trace goes to.
+func mountOwnWorktreeTrace(t *testing.T, r *rig, client *kubernetes.Clientset) {
+	t.Helper()
+	name, ns := "own-worktree-git-"+r.project, r.cfg.Runtime.Kubernetes.Namespace
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: map[string]string{"gitconfig": ownWorktreeGitConfig}}
+	if _, err := client.CoreV1().ConfigMaps(ns).Create(testwait.Context(t), cm, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	pod := &r.cfg.Runtime.Kubernetes.Pod
+	pod.Volumes = append(pod.Volumes,
+		corev1.Volume{Name: "own-worktree-git", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}},
+		corev1.Volume{Name: "own-worktree-trace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	pod.VolumeMounts = append(pod.VolumeMounts,
+		corev1.VolumeMount{Name: "own-worktree-git", MountPath: "/etc/gitconfig", SubPath: "gitconfig", ReadOnly: true},
+		corev1.VolumeMount{Name: "own-worktree-trace", MountPath: ownWorktreeTraceDir})
+}
+
+// ownWorktreePlan is v-own-worktree's plan. #13801 binds a worktree or pod task with no input
+// to no revision, so b, d and the checks take s's reported commit as their input revision.
+func (p *ownWorktreeRun) ownWorktreePlan(bInIssue bool) []dispatch.WorkflowTask {
+	roles := stepplan.BuiltinRoles()
+	task := func(id, role, workspace string, needs ...string) dispatch.WorkflowTask {
+		w := dispatch.WorkflowTask{ID: id, Role: role, Type: string(roles[role].Type), Agent: ownWorktreeSlots[id], Needs: append([]string{}, needs...), Merges: new(false)}
+		if role != "implementer" || id == "b" || id == "d" {
+			w.Attests = slices.Clone(needs)
+		}
+		if workspace != "" {
+			w.Workspace = &workspace
+		}
+		return w
+	}
+	t, b, d := "issue", "worktree", "pod"
+	if p.arm.testerCopy {
+		t = "worktree"
+	}
+	if p.arm.ignoreCopy || bInIssue {
+		b = "issue"
+	}
+	if p.arm.ignorePod {
+		d = "issue"
+	}
+	joiner := dispatch.WorkflowTask{ID: "j", Role: "joiner", Type: "joining", Agent: ownWorktreeSlots["j"],
+		Needs: []string{"a", "t", "r", "b", "c", "d"}, Workspace: new("issue"), Merges: new(true)}
+	return []dispatch.WorkflowTask{
+		task("s", "implementer", ""), task("a", "implementer", ""),
+		task("t", "tester", t, "s"), task("r", "reviewer", "issue", "s"),
+		task("b", "implementer", b, "s"), task("c", "reviewer", "issue", "b"), task("d", "implementer", d, "s"),
+		joiner,
+	}
+}
+
+func (p *ownWorktreeRun) selectPlan(generation uint64, bInIssue bool) {
+	p.t.Helper()
+	tasks := p.ownWorktreePlan(bInIssue)
+	selected, err := p.tasks.PutTaskPlan(p.t.Context(), p.issue, workflow.PlanID(p.issue, generation), dispatch.TaskPlanWrite{
+		Generation: generation, Source: "default", Group: "owner", Tasks: tasks,
+	})
+	if err != nil || len(selected.Tasks) != len(tasks) {
+		p.t.Fatalf("select generation %d of %s's plan: plan %+v, error %v", generation, p.issue, selected, err)
+	}
+}
+
+func (p *ownWorktreeRun) token(id string) claim.Token {
+	p.t.Helper()
+	token, err := claim.AgentToken(p.r.project, p.issue, claim.Agent(ownWorktreeSlots[id]))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return token
+}
+
+func ownWorktreeWhereStep(id string) issueCreateStep {
+	return issueCreateStep{id: id, command: `printf 'WHERE\t%s\t%s\t%s\t%s\t%s\n' "$(pwd -P)" "${LEGION_WORKSPACE:-}" "$(cat /proc/sys/kernel/hostname)" "${POD_UID:-}" "$(GIT_TRACE2_EVENT=0 git rev-parse HEAD 2>/dev/null)"`}
+}
+
+// scriptTasks gives each task's session its commands. a edits a tracked file, writes ticks in its
+// own turn until the driver ends them, then starts a background writer and ends its turn.
+func (p *ownWorktreeRun) scriptTasks() {
+	marks := `"$LEGION_WORKSPACE/` + ownWorktreeMarks + `"`
+	for _, id := range []string{"s", "t", "r", "b", "d"} {
+		p.standin.script(p.token(id), id, "", []issueCreateStep{ownWorktreeWhereStep("where-1")})
+	}
+	p.standin.script(p.token("a"), "a", "", []issueCreateStep{
+		ownWorktreeWhereStep("where-1"),
+		{id: "edit", command: `m=` + marks + ` && mkdir -p "$m" && f=$(git -C "$LEGION_WORKSPACE" ls-files | head -n 1) && test -n "$f" && ` +
+			`printf 'edited by a\n' >>"$LEGION_WORKSPACE/$f" && printf '%s' "$f" >"$m/a-edited-path" && echo "EDITED $f"`},
+		{id: "fg", timeout: 3600, command: `m=` + marks + ` && timeout 3000 sh -c 'until [ -f "$1/fg-stop" ]; do date +%s%N >>"$1/a-fg"; sleep 1; done' fg "$m"; echo FG-ENDED`},
+		{id: "bg", command: `m=` + marks + ` && nohup sh -c 'until [ -f "$1/bg-stop" ]; do date +%s%N >>"$1/a-bg"; sleep 1; done' bg "$m" >/dev/null 2>&1 & echo BG-STARTED`},
+	})
+}
+
+func (p *ownWorktreeRun) result(id, step string) (issueCreateStepResult, bool) {
+	result, ok := p.standin.results(p.token(id))[step]
+	return result, ok && !result.Answered.IsZero()
+}
+
+func (p *ownWorktreeRun) where(id, step string) ownWorktreeWhere {
+	p.t.Helper()
+	var result issueCreateStepResult
+	p.r.await("task "+id+"'s session to run "+step, ownWorktreeStart, func() bool {
+		if failure, failed := p.standin.results(p.token(id))["failure"]; failed {
+			p.t.Fatalf("task %s's stand-in session: %s", id, failure.Output)
+		}
+		var ok bool
+		result, ok = p.result(id, step)
+		return ok
+	})
+	for _, line := range strings.Split(result.Output, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) == 6 && fields[0] == "WHERE" {
+			return ownWorktreeWhere{cwd: fields[1], workspace: fields[2], host: fields[3], podUID: fields[4], head: fields[5], at: result.Answered}
+		}
+	}
+	p.t.Fatalf("task %s's %s printed no WHERE line: %q", id, step, result.Output)
+	return ownWorktreeWhere{}
+}
+
+func (p *ownWorktreeRun) pod(w ownWorktreeWhere) *corev1.Pod {
+	p.t.Helper()
+	pods, err := p.client.CoreV1().Pods(p.ns).List(testwait.Context(p.t), metav1.ListOptions{LabelSelector: "legion.dev/issue=" + p.issue})
+	if err != nil {
+		p.t.Fatalf("list %s's pods: %v", p.issue, err)
+	}
+	for i := range pods.Items {
+		if pod := &pods.Items[i]; string(pod.UID) == w.podUID || w.podUID == "" && pod.Name == w.host {
+			return pod
+		}
+	}
+	p.t.Fatalf("no pod of %s has uid %q or name %q", p.issue, w.podUID, w.host)
+	return nil
+}
+
+func (p *ownWorktreeRun) claimOf(id string) (uint64, string, bool) {
+	c, found := firstMessageRecordedClaim(p.t, p.r, p.token(id))
+	return c.Generation, c.Session, found && c.Locator != nil && c.ProcessEndedAt().IsZero()
+}
+
+func (p *ownWorktreeRun) snapshot() dispatch.WorkflowSnapshot {
+	p.t.Helper()
+	snapshot, err := p.tasks.WorkflowSnapshot(testwait.Context(p.t), p.issue)
+	if err != nil {
+		p.t.Fatalf("read %s's task workflow: %v", p.issue, err)
+	}
+	return snapshot
+}
+
+func (p *ownWorktreeRun) currentAttempt(id string, snapshot dispatch.WorkflowSnapshot) (dispatch.WorkflowAttempt, bool) {
+	for _, a := range snapshot.Attempts {
+		if a.Task == id && a.Current {
+			return a, true
+		}
+	}
+	return dispatch.WorkflowAttempt{}, false
+}
+
+// observe reads the process that ran task id's step: its own working directory and pod, as the
+// agent's shell printed them, and the attempt and launch Dispatch holds for its session.
+func (p *ownWorktreeRun) observe(id, step string) ownWorktreeProcess {
+	p.t.Helper()
+	w := p.where(id, step)
+	pod := p.pod(w)
+	var row ownWorktreeProcess
+	p.r.await("Dispatch to hold task "+id+"'s launch for its session", 3*time.Minute, func() bool {
+		generation, session, alive := p.claimOf(id)
+		a, current := p.currentAttempt(id, p.snapshot())
+		if !current || len(a.Launches) == 0 || session == "" {
+			return false
+		}
+		launch := a.Launches[len(a.Launches)-1]
+		if launch.Session != session {
+			return false
+		}
+		row = ownWorktreeProcess{Pod: string(pod.UID), PodName: pod.Name, Cwd: w.cwd, Workspace: w.workspace, Alive: alive,
+			Attempt: a.ID, Launch: launch.Number, StartedAt: w.at.UTC().Format(time.RFC3339Nano), Session: session, Generation: generation}
+		return true
+	})
+	p.r.note("task %s (%s): pod %s (%s), directory %s, LEGION_WORKSPACE %s, attempt %s launch %d", id, step, row.PodName, row.Pod, row.Cwd, row.Workspace, row.Attempt, row.Launch)
+	return row
+}
+
+func (p *ownWorktreeRun) alive(id string, row ownWorktreeProcess) ownWorktreeProcess {
+	generation, session, alive := p.claimOf(id)
+	row.Alive = alive && generation == row.Generation && session == row.Session
+	return row
+}
+
+func (p *ownWorktreeRun) exec(podName, script string, args ...string) (string, error) {
+	argv := append([]string{"--kubeconfig", p.kubeconfig, "--context", p.kubecontext, "-n", p.ns, "exec", podName, "-c", runtime.IssuePodContainer,
+		"--", "sh", "-c", script, "own-worktree"}, args...)
+	ctx, cancel := context.WithTimeout(testwait.Context(p.t), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "kubectl", argv...).Output()
+	if exit, ok := err.(*exec.ExitError); ok {
+		err = fmt.Errorf("%v: %s", err, exit.Stderr)
+	}
+	return string(out), err
+}
+
+func (p *ownWorktreeRun) must(podName, script string, args ...string) string {
+	p.t.Helper()
+	out, err := p.exec(podName, script, args...)
+	if err != nil {
+		p.t.Fatalf("exec in %s: %v", podName, err)
+	}
+	return out
+}
+
+func (p *ownWorktreeRun) ticks(name string) int {
+	p.t.Helper()
+	out := p.must(p.issuePodName, `if [ -f "$1" ]; then wc -l <"$1"; else echo 0; fi`, path.Join(p.issueCopy, ownWorktreeMarks, name))
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		p.t.Fatalf("read %s's ticks: %q", name, out)
+	}
+	return n
+}
+
+func (p *ownWorktreeRun) growing(name string) {
+	p.t.Helper()
+	p.r.await("a's "+name+" writer to write", 10*time.Minute, func() bool {
+		first := p.ticks(name)
+		time.Sleep(3 * time.Second)
+		return first > 0 && p.ticks(name) > first
+	})
+}
+
+func (p *ownWorktreeRun) mark(name string) {
+	p.t.Helper()
+	p.must(p.issuePodName, `: >"$1"`, path.Join(p.issueCopy, ownWorktreeMarks, name))
+}
+
+// state reads the issue copy's HEAD, branch and the edited file with Git's trace turned off, so the
+// driver's own reads are no command of the trace.
+func (p *ownWorktreeRun) state() ownWorktreeState {
+	p.t.Helper()
+	out := p.must(p.issuePodName, `set -eu
+cd "$1"
+export GIT_TRACE2_EVENT=0
+f=$(cat .own-worktree/a-edited-path)
+/usr/bin/git rev-parse HEAD
+/usr/bin/git symbolic-ref -q HEAD || echo detached
+if [ -f "$f" ]; then sha256sum <"$f" | cut -d' ' -f1; else echo; fi`, p.issueCopy)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 3 {
+		p.t.Fatalf("invalid working-copy state %q", out)
+	}
+	return ownWorktreeState{Head: lines[0], Branch: lines[1], File: lines[2]}
+}
+
+// kill ends task id's process the way a pane's process ends: role-init of its slot and generation
+// takes SIGTERM, and the daemon relaunches the same attempt.
+func (p *ownWorktreeRun) kill(id string, row ownWorktreeProcess) {
+	p.t.Helper()
+	out := p.must(row.PodName, `ps -eo pid=,args=`)
+	slot, generation := ownWorktreeSlots[id], strconv.FormatUint(row.Generation, 10)
+	for _, line := range strings.Split(out, "\n") {
+		words := strings.Fields(line)
+		if len(words) < 5 || words[2] != "launcher" || words[3] != "role-init" {
+			continue
+		}
+		at := slices.Index(words, "--role")
+		gen := slices.Index(words, "--generation")
+		if at > 0 && gen > 0 && at+1 < len(words) && gen+1 < len(words) && words[at+1] == slot && words[gen+1] == generation {
+			p.must(row.PodName, `kill -TERM "$1"`, words[0])
+			p.r.note("ended task %s's process: role-init %s of slot %s, generation %s", id, words[0], slot, generation)
+			return
+		}
+	}
+	p.t.Fatalf("no role-init of slot %s at generation %s in %s:\n%s", slot, generation, row.PodName, out)
+}
+
+func (p *ownWorktreeRun) relaunched(id string, was ownWorktreeProcess, step string) ownWorktreeProcess {
+	p.t.Helper()
+	p.r.await("task "+id+"'s relaunch", ownWorktreeStart, func() bool {
+		generation, _, alive := p.claimOf(id)
+		return alive && generation > was.Generation
+	})
+	row := p.observe(id, step)
+	if row.Attempt != was.Attempt {
+		p.r.note("task %s's relaunch is attempt %s, not %s", id, row.Attempt, was.Attempt)
+	}
+	return row
+}
+
+type ownWorktreePeriod struct {
+	TicksBefore int                 `json:"ticks_before"`
+	TicksJoined int                 `json:"ticks_joined"`
+	TicksAfter  int                 `json:"ticks_after"`
+	Before      ownWorktreeState    `json:"before"`
+	After       ownWorktreeState    `json:"after"`
+	A           *ownWorktreeProcess `json:"a,omitempty"`
+	T           ownWorktreeProcess  `json:"t"`
+	R           *ownWorktreeProcess `json:"r,omitempty"`
+}
+
+type ownWorktreeAttach struct {
+	Task string `json:"task"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+func ownWorktreeNow() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// attach relaunches each named task while a's writer named ticks writes, and records the window.
+func (p *ownWorktreeRun) attach(ticks string, step string, rows map[string]*ownWorktreeProcess, ids ...string) (ownWorktreePeriod, []ownWorktreeAttach) {
+	p.t.Helper()
+	var period ownWorktreePeriod
+	if p.arm.waitForImplementer && ticks == "a-fg" {
+		p.mark("fg-stop")
+		p.r.await("a's foreground writer to stop", 5*time.Minute, func() bool { _, ok := p.result("a", "fg"); return ok })
+	}
+	period.Before = p.state()
+	period.TicksBefore = p.ticks(ticks)
+	from := ownWorktreeNow()
+	for _, id := range ids {
+		p.kill(id, *rows[id])
+		p.standin.script(p.token(id), id, "", []issueCreateStep{ownWorktreeWhereStep(step)})
+	}
+	if ticks == "a-fg" && p.arm.resetFile {
+		p.must(p.issuePodName, `cd "$1" && GIT_TRACE2_EVENT=0 /usr/bin/git checkout -- "$(cat .own-worktree/a-edited-path)"`, p.issueCopy)
+		p.r.note("control: reset the edited file during the attach")
+	}
+	if ticks == "a-fg" && p.arm.sandboxStatus {
+		p.must(p.issuePodName, `cd "$1" && /usr/bin/git status --porcelain >/dev/null`, p.issueCopy)
+		p.r.note("control: ran git status in the issue pod during the attach")
+	}
+	for _, id := range ids {
+		row := p.relaunched(id, *rows[id], step)
+		rows[id] = &row
+	}
+	period.TicksJoined = p.ticks(ticks)
+	time.Sleep(20 * time.Second)
+	period.TicksAfter = p.ticks(ticks)
+	period.After = p.state()
+	to := ownWorktreeNow()
+	period.T = p.alive("t", *rows["t"])
+	if r, ok := rows["r"]; ok && slices.Contains(ids, "r") {
+		row := p.alive("r", *r)
+		period.R = &row
+	}
+	attaches := make([]ownWorktreeAttach, 0, len(ids))
+	for _, id := range ids {
+		attaches = append(attaches, ownWorktreeAttach{Task: id, From: from, To: to})
+	}
+	return period, attaches
+}
+
+func (p *ownWorktreeRun) report(id string, facts report.Facts) {
+	p.t.Helper()
+	var attempt dispatch.WorkflowAttempt
+	var saved store.SavedTaskLaunch
+	p.r.await("the daemon to save task "+id+"'s confirmed launch", ownWorktreeStart, func() bool {
+		a, current := p.currentAttempt(id, p.snapshot())
+		if !current || len(a.Launches) == 0 || a.Launches[len(a.Launches)-1].Session == "" {
+			return false
+		}
+		launch := a.Launches[len(a.Launches)-1]
+		local, found, err := p.r.st.LatestTaskLaunch(testwait.Context(p.t), p.issue, a.TaskKey, a.ID)
+		if err != nil {
+			p.t.Fatalf("read task %s's saved launch: %v", id, err)
+		}
+		attempt, saved = a, local
+		return found && local.Launch == launch.Number && local.Session == launch.Session && local.BindingID != ""
+	})
+	receipt, err := p.tasks.SubmitRunReport(p.t.Context(), p.issue, attempt.ID, report.Submission{
+		Launch: saved.Launch, BindingID: saved.BindingID, Session: saved.Session, Facts: facts})
+	if err != nil || !receipt.ForLaunch(p.issue, attempt.ID, saved.Launch, saved.Session) {
+		p.t.Fatalf("record task %s's report: %+v, error %v", id, receipt, err)
+	}
+	p.r.note("task %s reported for attempt %s launch %d: %s", id, attempt.ID, saved.Launch, facts.Summary)
+}
+
+func (p *ownWorktreeRun) run(out string) {
+	t, r := p.t, p.r
+	s := p.where("s", "where-1")
+	if s.head == "" {
+		t.Fatalf("task s's session printed no HEAD of %s", s.workspace)
+	}
+	p.revision = s.head
+	p.report("s", report.Facts{Summary: "The revision the placed tasks start at.", Commit: p.revision,
+		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
+
+	a := p.observe("a", "where-1")
+	p.issueCopy, p.issuePod, p.issuePodName = a.Workspace, a.Pod, a.PodName
+	if p.issueCopy == "" {
+		t.Fatal("task a's process names no LEGION_WORKSPACE")
+	}
+	rows := map[string]*ownWorktreeProcess{"a": &a}
+	for _, id := range []string{"t", "r", "b", "d"} {
+		row := p.observe(id, "where-1")
+		rows[id] = &row
+	}
+	tasks := map[string]ownWorktreeProcess{"a": a, "t": *rows["t"], "r": *rows["r"], "b": *rows["b"], "d": *rows["d"]}
+	first := *rows["b"]
+
+	p.growing("a-fg")
+	foreground, attaches := p.attach("a-fg", "where-2", rows, "t", "r")
+	aRow := p.alive("a", a)
+	foreground.A = &aRow
+
+	p.mark("fg-stop")
+	r.await("a's background writer to start", 5*time.Minute, func() bool { _, ok := p.result("a", "bg"); return ok })
+	p.growing("a-bg")
+	background, more := p.attach("a-bg", "where-3", rows, "t")
+	attaches = append(attaches, more...)
+
+	p.selectPlan(2, true)
+	r.await("Dispatch to select generation 2 of the plan", 3*time.Minute, func() bool {
+		current := p.snapshot().Plan
+		return current != nil && current.ID == workflow.PlanID(p.issue, 2)
+	})
+	selected := ownWorktreeNow()
+	p.kill("b", first)
+	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-2")})
+	again := p.relaunched("b", first, "where-2")
+
+	p.standin.script(p.token("b"), "b", "", []issueCreateStep{ownWorktreeWhereStep("where-3")})
+	p.report("b", report.Facts{Summary: "b's first attempt is done.", Verdict: "pass", Commit: p.revision,
+		Body: fmt.Sprintf(`{"head":%q}`, p.revision)})
+	p.report("c", report.Facts{Summary: "b's first attempt fails on purpose.", Verdict: "fail", FailedTasks: []string{"b"},
+		Body: "The case fails b's first attempt so that b gets its next attempt."})
+	var next ownWorktreeProcess
+	r.await("b's next attempt to launch", ownWorktreeStart, func() bool {
+		attempt, current := p.currentAttempt("b", p.snapshot())
+		return current && attempt.ID != first.Attempt && len(attempt.Launches) > 0 && attempt.Launches[len(attempt.Launches)-1].Session != ""
+	})
+	if generation, _, _ := p.claimOf("b"); generation > again.Generation {
+		next = p.observe("b", "where-3")
+	} else {
+		// Dispatch gave the next attempt to the process that is still in b's own copy.
+		attempt, _ := p.currentAttempt("b", p.snapshot())
+		next = p.alive("b", again)
+		next.Attempt, next.Launch, next.StartedAt = attempt.ID, attempt.Launches[len(attempt.Launches)-1].Number, ownWorktreeNow()
+		r.note("b's next attempt %s went to the live process of attempt %s, generation %d, in %s", attempt.ID, again.Attempt, again.Generation, again.Cwd)
+	}
+	p.mark("bg-stop")
+
+	copies := p.must(p.issuePodName, `find "$(dirname "$1")" -mindepth 1 -maxdepth 1 -type d -name "$(basename "$1").*" -print`, p.issueCopy)
+	trace := p.must(p.issuePodName, `find "$1" -type f -exec cat {} +`, ownWorktreeTraceDir)
+	pods, err := p.client.CoreV1().Pods(p.ns).List(testwait.Context(t), metav1.ListOptions{LabelSelector: "legion.dev/issue=" + p.issue})
+	if err != nil {
+		t.Fatalf("list %s's pods: %v", p.issue, err)
+	}
+	podUIDs := []string{}
+	for _, pod := range pods.Items {
+		if pod.DeletionTimestamp == nil && pod.Status.Phase == corev1.PodRunning {
+			podUIDs = append(podUIDs, string(pod.UID))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(p.evidence, "git-trace2.jsonl"), []byte(trace), 0o644); err != nil {
+		t.Fatalf("keep the trace: %v", err)
+	}
+	observations := map[string]any{
+		"runtime": "kubernetes", "issue_copy": p.issueCopy, "copies": strings.Fields(copies), "pods": podUIDs, "revision": p.revision,
+		"tasks": tasks, "foreground": foreground, "background": background, "git": trace, "attaches": attaches,
+		"plan_change": map[string]any{"first": first, "selected_at": selected, "relaunch": again, "next": next},
+	}
+	wire, err := json.MarshalIndent(observations, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, append(wire, '\n'), 0o644); err != nil {
+		t.Fatalf("write the observations: %v", err)
+	}
+	r.note("observations in %s", out)
+}
