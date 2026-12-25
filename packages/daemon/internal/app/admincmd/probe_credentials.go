@@ -35,7 +35,7 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 			return 1
 		}
 		fmt.Fprintf(stdout, "probe-credentials: Dispatch credential=broker session=%q\n", report.DispatchSession)
-		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=%s session=%q\n", report.ListenerCredential, report.ListenerSession)
+		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=broker session=%q\n", report.ListenerSession)
 		return 0
 	})
 	return cmd

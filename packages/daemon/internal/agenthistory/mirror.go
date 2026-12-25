@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -107,33 +106,6 @@ type lane struct {
 
 func NewMirror(cfg MirrorConfig) *Mirror {
 	return &Mirror{cfg: cfg, wake: make(chan struct{}, 1), writer: registrywrite.New(cfg.BaseURL, cfg.Token, cfg.Transport, cfg.Log)}
-}
-
-// ProbeCredential writes a record under issue zero, which Dispatch never assigns, so it cannot supersede a real agent.
-func ProbeCredential(ctx context.Context, baseURL, token, project string, transport http.RoundTripper, log *slog.Logger) error {
-	const role claim.Role = "probe-credentials"
-	issue := strings.ToUpper(project) + "-0"
-	roleToken, err := claim.AgentToken(project, issue, claim.RoleAgentName(role))
-	if err != nil {
-		return fmt.Errorf("Envoy listener agent registry: %w", err)
-	}
-	entry, why := entryOf(store.AgentConversation{
-		Session: "legion-credential-probe-" + project, Project: project, Issue: issue, Role: role,
-		Token: roleToken, Harness: runtime.BackendOmp, StartedAt: time.Now(),
-	})
-	if why != "" {
-		return fmt.Errorf("Envoy listener agent registry: %s", why)
-	}
-	switch registrywrite.New(baseURL, token, transport, log).Entry(ctx, entry) {
-	case registrywrite.Sent:
-		return nil
-	case registrywrite.NotFound:
-		return fmt.Errorf("Envoy listener agent registry route not found")
-	case registrywrite.CredentialRefused:
-		return fmt.Errorf("Envoy listener agent registry refused the credential")
-	default:
-		return fmt.Errorf("Envoy listener agent registry write failed")
-	}
 }
 
 func (m *Mirror) Put(row store.AgentConversation) {

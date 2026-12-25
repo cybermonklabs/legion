@@ -64,6 +64,7 @@ go_test(
         "merge_history_report_candidates_test.go",
         "merge_history_report_test.go",
         "probe_boot_test.go",
+        "probe_credentials_test.go",
         "sibling_test.go",
     ],
     args = [

@@ -67,6 +67,7 @@ The daemon is one pipeline, and each stage has one home:
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
+  `legion probe-credentials` omits the contract declaration so a candidate cannot update the running daemon's lease.
   Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
   The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
 

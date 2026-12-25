@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -32,8 +31,8 @@ import (
 )
 
 type listenerRequest struct {
-	method, path, body string
-	header             http.Header
+	method, path string
+	header       http.Header
 }
 
 type credentialListener struct {
@@ -42,18 +41,13 @@ type credentialListener struct {
 	requests []listenerRequest
 }
 
-func newCredentialListener(t *testing.T, refusedPath ...string) *credentialListener {
+func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
 		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, body: string(body), header: r.Header.Clone()})
+		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
 		l.mu.Unlock()
-		if slices.Contains(refusedPath, r.URL.Path) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
@@ -300,122 +294,44 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 	}
 }
 
-func TestProbeCredentialsChecksTheDaemonCredentials(t *testing.T) {
+func TestProbeCredentialsRejectsTheBearerSelectedAtBoot(t *testing.T) {
 	t.Parallel()
-	const rolePath = "/v1/roles/legion-example-controller"
-	const entryPath = "/v1/legion/agents/sessions/legion-credential-probe-example"
 	const bearer = "shared-listener-bearer"
-	for _, tc := range []struct {
-		name, listenerRefusal, wantError string
-		bearer, dispatchRefuses          bool
-	}{
-		{name: "broker"},
-		{name: "shared bearer", bearer: true},
-		{name: "Dispatch refuses", dispatchRefuses: true, wantError: "Dispatch"},
-		{name: "listener refuses", listenerRefusal: rolePath, wantError: "Envoy listener"},
-		{name: "registry refuses", listenerRefusal: entryPath, wantError: "Envoy listener agent registry"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			broker := newCredentialBroker(t, mintsTheDaemonsToken)
-			listener := newCredentialListener(t, tc.listenerRefusal)
-			dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
-			dispatchURL := dispatchServer.URL
-			if tc.dispatchRefuses {
-				refusal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					http.Error(w, "forbidden", http.StatusForbidden)
-				}))
-				t.Cleanup(refusal.Close)
-				dispatchURL = refusal.URL
-			}
-
-			yaml := strings.Replace(exchangeIdentityFile, "dispatch_token_file: ./dispatch-token", "dispatch_token_broker: true", 1)
-			wantKind := "broker"
-			if tc.bearer {
-				yaml += "envoy_token_file: " + writeSecret(t, "envoy-token", bearer) + "\n"
-				wantKind = "bearer"
-			}
-			cfg, err := config.LoadForValidation(writeSecret(t, "legion.yaml", yaml), getenvOf(nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg.EnvoyURL, cfg.DispatchURL = listener.URL, dispatchURL
-			getenv := getenvOf(podIdentity(t, broker.url))
-			var logged testlog.Buffer
-			log := slog.New(slog.NewTextHandler(&logged, nil))
-			report, err := ProbeCredentials(t.Context(), cfg, getenv, "", log)
-			for _, secret := range []string{daemonSubjectToken, daemonBrokerToken, bearer} {
-				if strings.Contains(logged.String()+fmt.Sprint(err), secret) {
-					t.Fatal("probe disclosed a token in its diagnostics")
-				}
-			}
-			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("probe error = %v, want a refusal naming %s", err, tc.wantError)
-				}
-				t.Log(err)
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if report.DispatchSession != "legion-daemon:EXAMPLE" || report.ListenerSession != "ses-controller" || report.ListenerCredential != wantKind {
-				t.Fatalf("credential report = %+v, want Dispatch and listener response sessions and listener credential %s", report, wantKind)
-			}
-			t.Logf("Dispatch credential=broker session=%q; Envoy listener credential=%s session=%q", report.DispatchSession, report.ListenerCredential, report.ListenerSession)
-			requests := dispatchServer.received()
-			if len(requests) != 2 || requests[0].method != http.MethodGet || requests[0].target != "/api/v1/whoami" ||
-				requests[1].method != http.MethodGet || requests[1].target != "/api/v1/projects/EXAMPLE/legion/daemon" {
-				t.Fatalf("Dispatch requests = %+v, want whoami and project read only", requests)
-			}
-			for _, r := range requests {
-				if r.header.Get("Authorization") != "DPoP "+daemonBrokerToken || r.header.Get("Legion-Daemon-Contract") != "" {
-					t.Fatalf("Dispatch %s did not use the broker credential without declaring a contract", r.target)
-				}
-			}
-			if trades := broker.trades.Load(); trades != 1 {
-				t.Fatalf("broker trades = %d, want one", trades)
-			}
-			requested := listener.received()
-			if len(requested) != 2 || requested[0].method != http.MethodGet || requested[0].path != rolePath ||
-				requested[1].method != http.MethodPut || requested[1].path != entryPath {
-				t.Fatalf("listener requests = %+v, want the role read and the probe record write only", requested)
-			}
-			var entry struct {
-				SessionID string `json:"session_id"`
-				Project   string `json:"legion_project"`
-				Issue     string `json:"issue"`
-				RoleToken string `json:"role_token"`
-			}
-			if err := json.Unmarshal([]byte(requested[1].body), &entry); err != nil || entry.SessionID != "legion-credential-probe-example" ||
-				entry.Project != "example" || entry.Issue != "EXAMPLE-0" || entry.RoleToken != "legion-example-example-0-probe-credentials" {
-				t.Fatalf("agent registry received %s, want the probe's own record: %v", requested[1].body, err)
-			}
-			if tc.bearer {
-				for _, r := range requested {
-					if r.header.Get("Authorization") != "Bearer "+bearer || r.header.Get("DPoP") != "" {
-						t.Fatalf("listener %s did not use the configured shared bearer", r.path)
-					}
-				}
-				secrets, err := readLaunchSecrets(cfg, environLookup(nil))
-				if err != nil {
-					t.Fatal(err)
-				}
-				start, err := settleCredentials(t.Context(), cfg, secrets["ENVOY_TOKEN"], "", contractDeclarationEvery, getenv, log)
-				if err != nil {
-					t.Fatal(err)
-				}
-				callListener(t, cfg, start.listener)
-				for _, r := range listener.received()[len(requested):] {
-					if r.header.Get("Authorization") != "Bearer "+bearer || r.header.Get("DPoP") != "" {
-						t.Fatalf("daemon start's listener credential on %s was not the configured shared bearer", r.path)
-					}
-				}
-				return
-			}
-			for _, r := range requested {
-				requireDPoP(t, listener.URL, r, daemonBrokerToken)
-			}
-		})
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	listener := newCredentialListener(t)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	yaml := strings.Replace(exchangeIdentityFile, "dispatch_token_file: ./dispatch-token", "dispatch_token_broker: true", 1)
+	yaml += "envoy_token_file: " + writeSecret(t, "envoy-token", bearer) + "\n"
+	cfg, err := config.LoadForValidation(writeSecret(t, "legion.yaml", yaml), getenvOf(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.EnvoyURL, cfg.DispatchURL = listener.URL, dispatchServer.URL
+	getenv := getenvOf(podIdentity(t, broker.url))
+	secrets, err := readLaunchSecrets(cfg, environLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := settleCredentials(t.Context(), cfg, secrets["ENVOY_TOKEN"], "", contractDeclarationEvery, getenv, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callListener(t, cfg, start.listener)
+	requests := listener.received()
+	if len(requests) == 0 {
+		t.Fatal("startup's listener credential was never used")
+	}
+	for _, r := range requests {
+		if r.header.Get("Authorization") != "Bearer "+bearer || r.header.Get("DPoP") != "" {
+			t.Fatalf("startup did not present the configured shared bearer to %s", r.path)
+		}
+	}
+	if _, err := ProbeCredentials(t.Context(), cfg, getenv, "", quietLogger()); err == nil ||
+		!strings.HasPrefix(err.Error(), "Envoy listener: ") || !strings.Contains(err.Error(), "envoy_token_file") {
+		t.Errorf("probe = %v, want an Envoy listener refusal naming envoy_token_file", err)
+	}
+	if after := len(listener.received()); after != len(requests) {
+		t.Errorf("listener received %d additional requests from the refused probe", after-len(requests))
 	}
 }
 

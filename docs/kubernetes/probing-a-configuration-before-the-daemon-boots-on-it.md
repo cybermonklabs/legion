@@ -59,8 +59,9 @@ a change that removes or renames one the pod still names passes here and fails a
 
 Run `legion probe-credentials --config <legion.yaml>` in an isolated candidate pod with the replacement daemon's image, configuration, ServiceAccount, environment and mounts.
 Keep the incumbent daemon running.
-The command trades the daemon's credential, calls Dispatch's `whoami` and project read, looks up the project's controller at the Envoy listener, and writes one probe-only agent registry record for issue zero.
-It does not start a daemon, renew its token, declare a Dispatch contract, or start a worker.
+The command trades the daemon's pod identity for a broker token, calls Dispatch's `whoami` and project read, and reads the project's controller role from the Envoy listener.
+It does not start a daemon or worker, renew its token, declare a Dispatch contract, take a claim or lease, or write to the listener's registry.
+All credential checks share one 30-second limit; a full daemon start can keep retrying after the probe would stop.
 
 A successful run prints two lines:
 
@@ -69,10 +70,14 @@ probe-credentials: Dispatch credential=broker session="legion-daemon:EXAMPLE"
 probe-credentials: Envoy listener credential=broker session="controller-session"
 ```
 
-The listener line reports the controller session returned by the lookup, or `session=""` if the role has no holder.
-A refusal names the service on stderr and exits 1.
-With `envoy_token_file` set, a successful probe reports `credential=bearer` on the listener line.
-Before removing the bearer, require `credential=broker` on both lines and confirm that both services authenticated the candidate's calls with its own Cipher credential.
+`credential=broker` names what the probe sent.
+Dispatch's answer names the daemon session it authenticated, and the listener's authenticated role lookup shows that it accepted that credential for the read.
+The listener line gives the controller session from that lookup, or `session=""` if there is no holder.
+If the listener reports a fault after its credential check (HTTP 500), the probe accepts the credential as startup does, prints `session=""`, and reports the lookup fault on stderr rather than treating the empty session as proof that the role is unheld.
+A credential refusal names the service on stderr and exits 1; a Dispatch HTTP 401 or 403 stops the probe at once.
+The probe also exits 1 if `envoy_token_file` selects the shared Envoy bearer, or if `dispatch_token_broker` is not enabled.
+Before removing the bearer, check both services' request records for the candidate's authentication with its own Cipher credential.
+The listener can answer the role lookup without verifying the presented token if its authentication is disabled, so the two stdout lines alone do not prove that deployment is checking the token.
 
 ## Reuse the probe verdict during a rollout
 
