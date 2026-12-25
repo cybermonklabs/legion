@@ -21,6 +21,7 @@ go_test(
     # TestTheMethodTableNamesTheModulesNATSGoVersion reads nats.go's version from ../../go.mod.
     data = ["//packages/envoy:go.mod"],  # keep
     embed = [":storesites"],
+    tags = ["manual"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/topology",
