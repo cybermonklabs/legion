@@ -206,11 +206,14 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_term_stats": {
 		Table: copyRuleCache,
-		Why:   "per-project term counts of the project's stored text; GET /api/v1/projects/{key}/related rebuilds a project's rows when it finds no search_term_totals row (ensureSearchTermStats, api/related_terms.go)",
+		Why: "per-project term counts of the project's stored text, which the server's term statistics refresh keeps " +
+			"(api.RunSearchTermStatsRefresh, a pass each api.SearchTermStatsInterval under its lease): a pass counts whole each " +
+			"project with no search_term_totals row and steps the others from search_term_queue, so its first pass on the copy " +
+			"counts every project over the multiplied tables",
 	},
 	"search_term_totals": {
 		Table: copyRuleCache,
-		Why:   "per-project item totals beside search_term_stats, rebuilt by the same related check",
+		Why:   "per-project item totals beside search_term_stats, which the same refresh writes as it counts a project whole",
 	},
 
 	"search_text_versions": {
@@ -617,9 +620,28 @@ var copyRules = map[string]copyTableRule{
 			"written again by search_items_bm25_terms_insert as the server's search-items fill writes each " +
 			"item's row; a read of an item with no counts scores it from its text",
 	},
+	"search_word_counts": {
+		Table: copyRuleOmit,
+		Why: "each project's words, each with the number of the project's rows of search_items whose stored vector holds it " +
+			"(migration 20261219040000), which the term picker of the related check and the near-copy gate reads " +
+			"(api/related_terms.go); a word of a private project is private text. Statement triggers on search_items keep it, and " +
+			"the copy empties search_items with a truncate, which fires no delete trigger, so counts it kept would count each " +
+			"row again as the server's search-items fill (store.FillSearchItems) writes the copy's items, replicas included. " +
+			"Emptied with search_word_projects, every project is off the walk's list, and the triggers count each row the fill " +
+			"writes, so the counts hold exactly the copy's search_items at the multiple; until that pass is done " +
+			"(search_items_fill, which the copy resets) the picker counts a project's rows live",
+	},
+	"search_word_projects": {
+		Table: copyRuleOmit,
+		Why: "per project, its rows of search_items that hold a word, whether the walk (store.FillSearchWordCounts) still owes " +
+			"it a count from its cursor, a key of search_items, and how often and at which word a statement found its counts " +
+			"wrong (migration 20261219040000); that word is private text of a private project. Emptied with search_word_counts, " +
+			"for the reason given there: a project with no row is off the list with no item, so the triggers count it from the " +
+			"first row the server's fill writes, where a kept row would add the copy's items to production's count",
+	},
 	"search_term_queue": {
 		Table: copyRuleOmit,
-		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the related check's rebuild counts every item and deletes the project's queue rows",
+		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the term statistics refresh's whole count of a project counts every item and deletes the project's queue rows",
 	},
 	"podview_metric_cache": {
 		Table: copyRuleOmit,
@@ -1965,7 +1987,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:      []string{"id", "source_artifact_id", "source_ask_id"},
 		IDCols:        []string{"source_block_id", "actor_id"},
 		TextCols:      []string{"terms"},
-		MetaTextCols:  []string{"source_kind", "actor_kind", "outcome", "search", "reason"},
+		MetaTextCols:  []string{"source_kind", "actor_kind", "outcome", "search", "reason", "cross_project_drop_reason"},
 		PKCols:        []string{"id"},
 	},
 	"write_suggestions": {
@@ -2399,6 +2421,107 @@ var copyRules = map[string]copyTableRule{
 			"maintenance sweep drains (store.RepairMeaningVectorOwners); the copy keeps none: its truncate after the multiply (truncateNonKeptTables) " +
 			"drops production's owners and those the replicas' inserts queued, and each replica's meaning_vectors rows come from the embeddings " +
 			"triggers as the copy writes them (meaning_vectors_fill), so the sweep owes the copy no repair until the run's writes queue one",
+	},
+	"meaning_vectors_repeat_queue": {
+		Table: copyRuleOmit,
+		Why: "a queue of the document and comment owners whose windows a write may have made or unmade a repeat of (migration " +
+			"20261223070001), which the triggers on meaning_vectors and embeddings fill in the writer's transaction and the " +
+			"repeat pass drains (store.MarkMeaningVectorRepeats); the copy's own inserts of every replica's windows queue each " +
+			"replica's owner here, so kept, the run's repeat pass would start owing every replica owner of the multiple and read " +
+			"the whole queue at each batch. The copy keeps none: its truncate after the multiply (truncateNonKeptTables) drops " +
+			"production's queued owners and those the replicas' inserts queued, as it drops meaning_vectors_owner_repairs. So each " +
+			"replica's window keeps the text_repeat its insert gives it, false, and a replica of a repeated window stays in its " +
+			"partition's bit graph until a write of its owner queues it, except in a partition the copy's server builds its first " +
+			"graph on, whose every window it marks first (store.BuildMeaningVectorIndexes)",
+	},
+	"meaning_vectors_hidden_copies": {
+		Table: copyRuleOmit,
+		Why: "the copies of one owner that one transaction removed from a partition's graph and no finished rebuild has covered " +
+			"(migration 20261222230010), by the partition's name and the removal's xid8, which sum toward a rebuild want " +
+			"(meaning_vectors_count_removal): production's removals, under transaction IDs of production's instance, of entries " +
+			"the graphs the restore builds again from the dump's rows do not hold. Kept, a row above every clean horizon of the " +
+			"copy would never be deleted and would count toward each later removal's sum, so a removal on the copy far below " +
+			"store.MeaningVectorRebuildCopies would want a rebuild of the graph at the multiple; emptied, the copy counts its own " +
+			"removals alone",
+	},
+	"meaning_vectors_shrink_seen": {
+		Table: copyRuleOmit,
+		Why: "an observation of production's statements that removed 10 or more windows of an owner still of its partition " +
+			"(migration 20261222230010), by partition, owner, net windows and xid8, which no read of the server reads: a person " +
+			"reads it to decide the rebuild want's second caller (store.MeaningVectorShrinkObservedCopies), and the maintenance " +
+			"pass deletes its rows after 30 days (store.SweepMeaningVectorShrinkSeen). The copy keeps none, so its rows are the " +
+			"run's own observations",
+	},
+	"meaning_vectors_stale_sweep": {
+		Table: copyRuleGlobal,
+		Why: "the stale-copy sweep's one progress row (migration 20261222230009), which only that migration inserts and each " +
+			"maintenance pass reads first (store.SweepStaleMeaningVectorCopies), so every pass fails where it is gone; kept as " +
+			"the clone holds it. A sweep production finished stays finished, and one it left part way resumes at its cursor, an " +
+			"owner's kind and id, over the multiplied partitions, deleting the stale copies the clone holds and none of the " +
+			"replicas', whose copies the embeddings triggers write as the copy writes them",
+	},
+	"meaning_vectors_residency": {
+		Table: copyRuleOmit,
+		Why: "unlogged: each graph a prewarm pass read into shared buffers (migrations 20261221080933, 20261223070100), by the " +
+			"OIDs and file nodes of production's partitions and graphs and the epoch of production's server start, which a " +
+			"search reads to walk a graph (store.ReadMeaningReach); a restored instance's buffers hold none of it, and its " +
+			"objects have other OIDs. The copy keeps none, so its server reads each graph cold until its own prewarm records " +
+			"it, as after a restart",
+	},
+	"meaning_vectors_residency_epochs": {
+		Table: copyRuleOmit,
+		Why: "unlogged: the one epoch of the server's current start, by production's pg_postmaster_start_time (migration " +
+			"20261221080933); the copy keeps none, so the copy's first prewarm pass makes its own " +
+			"(store.MeaningVectorResidencyEpoch) and no residency row of production's counts",
+	},
+	"index_upkeep": {
+		Table: copyRuleOmit,
+		Why: "the index upkeep's record of each HNSW graph of a table it keeps (migration 20261222230000): its OID and file " +
+			"node, size and population, its table's n_tup_upd and n_tup_del at its last rebuild or first sight, an undecided " +
+			"rebuild's backend and instance start, and the xid8 horizon of its last rebuild, each of production's instance. The " +
+			"copy's graphs are other objects: the restore builds each again from the dump's rows, under another OID and file " +
+			"node, the replicas' inserts grow it, and the restored instance counts its tables' updates and deletes from 0. Kept, " +
+			"a partition's counters below its baseline would make each partition's graph due at once (indexupkeep.Due, " +
+			"counters_reset), a rebuild at the multiple that production does not owe; emptied, the upkeep's first pass records " +
+			"each graph at the copy's size, population and counters, and none is due at once, since index_upkeep_tables keeps " +
+			"the server's ownership of each table's option. Its names name a private project's partition by the key the copy " +
+			"renames",
+	},
+	"index_upkeep_tables": {
+		Table:    copyRuleGlobal,
+		TextCols: []string{"table_name", "rebuilt", "held"},
+		PKCols:   []string{"table_name"},
+		PrivateScrubWhere: `exists (select 1 from unnest($1::text[]) k (key)
+			where t.table_name = 'public.' || public.meaning_vectors_partition_name(k.key)
+			   or strpos(coalesce(t.held::text, ''), public.meaning_vectors_partition_name(k.key)) > 0)`,
+		Why: "the index upkeep's record of each table it keeps (migration 20261222230000), the meaning_vectors partitions " +
+			"among them, one row each, kept once as the clone holds it, since a replica holds no table of its own: whether the " +
+			"server owns the table's vacuum_index_cleanup, which the restore leaves off where production's upkeep set it off " +
+			"(the dump's table options), the state of its due cycle, and an undecided cleanup's backend, instance start and " +
+			"vacuum count. Emptied, the copy's upkeep would first see each kept partition with its option off and not its own, " +
+			"and make each graph due at once (indexupkeep.Due, option_off), a rebuild of every partition's graph at the " +
+			"multiple; kept, a server whose setting names the table keeps the option off and goes on from production's cycle, " +
+			"one whose setting does not resets the option and forgets the table after indexupkeep.NamedSettle, and the first " +
+			"pass decides an undecided cleanup as one a restart ended, by its instance start. A private project's partition, " +
+			"which the copy drops when it renames the key (scrubPrivateIDs), is named by the key: its row, and a row whose hold " +
+			"names it, has its name, rebuilt graphs and hold replaced, so it names no table and the copy's first pass forgets " +
+			"it; a public partition whose hold named one is then first seen again, its graphs due",
+	},
+	"index_upkeep_state": {
+		Table: copyRuleGlobal,
+		Why: "the index upkeep's one state row, which only its migration inserts (20261222230000) and each pass reads first, " +
+			"so every pass fails where it is gone: the gauge's configuration and health, which the copy's server writes again " +
+			"where its gauge differs, the operator's pause, and whose turn it is between a want and a cycle; kept as the clone " +
+			"holds it, so the copy's upkeep is paused where production's is",
+	},
+	"index_upkeep_wants": {
+		Table: copyRuleOmit,
+		Why: "one row for each transaction that wanted a rebuild of a table's graphs (store.WantIndexUpkeep, " +
+			"meaning_vectors_count_removal), by its xid8, which the upkeep serves with a rebuild whose snapshot is past it and " +
+			"deletes once the table's clean horizon passes it: transaction IDs of production's instance, which the restored " +
+			"instance's do not order with. Kept, a want above the copy's xmin would stand for good and one below it would start " +
+			"a rebuild of the partition's graph at the multiple at once, for dead entries a graph the restore built does not " +
+			"hold; emptied, the copy owes no rebuild until a removal on the copy wants one",
 	},
 	"merge_bot_staging_cancels": {
 		Table: copyRuleGlobal,
