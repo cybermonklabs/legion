@@ -70,6 +70,19 @@ func TestMarksVMail1(t *testing.T) {
 	s := r.Settings
 	alert := unhandledHour(t, s)
 
+	// A context with no copy below the mark is answered with its registration marker as its last
+	// message below P, so the session's stand-in handles that marker, as its library does once it
+	// reads its registration, and the owner freezes the agent.
+	const never = "ses_never_resumed"
+	neverCtx := r.Heads.ContextOf(never, native.NewContextAuthority(native.ProjectScopePerson, false, []string{Project}, second, 1))
+	neverCtx.Register()
+	r.AwaitItems(t, "the registration", neverCtx, native.MarkerRegistration)
+	r.Handle(t, neverCtx, r.Mailbox(t, neverCtx)[0])
+	neverOwner := fanouttest.NewOwner(t, r.Rig, 1, fanouttest.OwnerOptions{Token: second, NeverResume: true})
+	if answer, err := neverOwner.Suspend(testnats.Context(t), never, 1, 1); err != nil || answer.Applied == nil {
+		t.Fatalf("the never-resuming owner's mark of %s is answered %+v, %v; want applied", never, answer, err)
+	}
+
 	inProject := &mailed{sid: "ses_project", send: func(ctx context.Context, data []byte) (uint64, error) {
 		return r.Senders.Daemon(ctx, "ses_project", data)
 	}}
@@ -94,15 +107,6 @@ func TestMarksVMail1(t *testing.T) {
 		m.mail(t, r, "waiting 2")
 	}
 
-	const never = "ses_never_resumed"
-	neverCtx := r.Heads.ContextOf(never, native.NewContextAuthority(native.ProjectScopePerson, false, []string{Project}, second, 1))
-	neverCtx.Register()
-	r.AwaitItems(t, "the registration", neverCtx, native.MarkerRegistration)
-	neverOwner := fanouttest.NewOwner(t, r.Rig, 1, fanouttest.OwnerOptions{Token: second, NeverResume: true})
-	if answer, err := neverOwner.Suspend(testnats.Context(t), never, 1, 1); err != nil || answer.Applied == nil {
-		t.Fatalf("the never-resuming owner's mark of %s is answered %+v, %v; want applied", never, answer, err)
-	}
-
 	type suspended struct {
 		answer native.MarkAnswer
 		err    error
@@ -117,7 +121,11 @@ func TestMarksVMail1(t *testing.T) {
 	}
 	for _, m := range sessions {
 		for _, c := range m.contexts {
-			for _, msg := range r.Copies(t, c) {
+			waiting := r.Copies(t, c)
+			if len(waiting) != len(m.sources) {
+				t.Fatalf("%s's context %s holds %d copies when its session handles them, want the %d waiting: a copy aged out first", m.sid, c.Ctx, len(waiting), len(m.sources))
+			}
+			for _, msg := range waiting {
 				if r.Owner.Agent(m.sid) == fanouttest.AgentFrozen {
 					t.Fatalf("the owner froze %s's agent while the copy at %d in its context %s was unhandled", m.sid, msg.Sequence, c.Ctx)
 				}
