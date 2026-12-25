@@ -24,6 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+// The waiter's tree, approved gate and rank are in place during the first boot, so only the flow
+// limit at T 24, limit 1 holds it. Only legion.yaml's target changes before the second boot, and
+// that boot's catch-up starts the waiter at T 48, limit 2.
 func TestFlowTargetTakesEffectAtBoot(t *testing.T) {
 	t.Parallel()
 	const project, first, waiting = "FP", "FP-1", "FP-2"
@@ -76,20 +79,9 @@ nats_urls: [%q]
 	r.publishPull(fixture, "pr-1-opened", true)
 	r.publishPull(fixture, "pr-1-closed", true)
 	r.move(2, "todo", 2)
-	waitingBefore := func(stage string) {
-		t.Helper()
-		state, _ := settled(t, r.d, stage+" records "+waiting, func(state api.State) bool {
-			return holdsSlot(state, waiting) || state.Issues[waiting].WaitingLine != nil
-		})
-		if holdsSlot(state, waiting) || state.Issues[waiting].WaitingLine == nil {
-			t.Fatalf("%s: got %s admitted, want it waiting at flow limit 1", stage, waiting)
-		}
-		wantFlowTargetReading(t, state, liveRepo, 24, 1)
-	}
-	waitingBefore("first boot")
-	writeTarget(48)
-	waitingBefore("edited file before restart")
-	r.d.stop()
+	settled(t, r.d, "first boot records "+waiting, func(state api.State) bool {
+		return holdsSlot(state, waiting) || state.Issues[waiting].WaitingLine != nil
+	})
 	artifact := "spec-" + waiting
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
@@ -109,6 +101,27 @@ nats_urls: [%q]
 	}
 	r.board.approve(artifact, 1, 1)
 	seedFixtureRank(t, r.st.Pool(), project, []string{waiting}, nil, nil)
+	r.setFlowHolds(true)
+	waitingBefore := func(stage string) {
+		t.Helper()
+		state, _ := settled(t, r.d, stage+" lists "+waiting+" as a first phase", func(state api.State) bool {
+			line := state.Issues[waiting].WaitingLine
+			return holdsSlot(state, waiting) || line != nil && line.Kind == record.LineFirstPhase.String()
+		})
+		if holdsSlot(state, waiting) {
+			t.Fatalf("%s: got %s admitted, want it waiting at flow limit 1", stage, waiting)
+		}
+		var flowHeld bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select from flow_held where project=$1 and issue=$2)`,
+			project, waiting).Scan(&flowHeld); err != nil || !flowHeld {
+			t.Fatalf("%s: got %s's flow hold %v (%v), want the last pass to hold it by flow after its gate, approval and rank", stage, waiting, flowHeld, err)
+		}
+		wantFlowTargetReading(t, state, liveRepo, 24, 1)
+	}
+	waitingBefore("first boot")
+	writeTarget(48)
+	waitingBefore("edited file before restart")
+	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
 	r.cfg.Projects = loadTarget()
 	r.boot()
