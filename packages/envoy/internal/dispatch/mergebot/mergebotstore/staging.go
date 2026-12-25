@@ -3,12 +3,12 @@ package mergebotstore
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -250,12 +250,16 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 }
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
-		if push.N != after+1 || push.Ref != fmt.Sprintf("automation/merge-bot/%s/%d", id, push.N) {
+		if push.N != after+1 {
 			return false, errors.New("staging push has another number or ref")
 		}
 		var sha *string
-		if err := tx.QueryRow(ctx, `select sha from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha); err != nil {
+		var tester string
+		if err := tx.QueryRow(ctx, `select sha,tester from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester); err != nil {
 			return false, err
+		}
+		if push.Ref != conflicts.StagingRef(mergebot.StagingRefPrefix(tester), id.String(), push.N) {
+			return false, errors.New("staging push has another number or ref")
 		}
 		if sha == nil {
 			return false, nil

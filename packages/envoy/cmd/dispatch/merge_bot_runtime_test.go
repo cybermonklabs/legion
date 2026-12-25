@@ -69,7 +69,7 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
-	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
+	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1)`, `conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+2)`}}},
 	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
 		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
