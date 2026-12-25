@@ -71,6 +71,18 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(c.Results) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
 	}
+	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS: the GitHub workflow callers whose reusable recorder jobs
+	// may exchange a token for Dispatch deploy access. Give whitespace-separated
+	// `<repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>` entries, for example
+	// `example-org/example-repo=12345=.github/workflows/deploy.yaml=refs/heads/main=.github/workflows/record.yaml=deploy-recorder`.
+	// The repository ID is a positive decimal integer without leading zeros. Both paths name
+	// literal workflow files in `.github/workflows/`, and the ref names one branch. The run's
+	// signed repository name and ID, caller and recorder paths, and ref must match exactly.
+	// The token names the caller as its service, carries the entry's fixed session, and holds
+	// only the `deploys` OAuth and project scopes. Multiple callers may share a recorder. Each
+	// caller path can appear once, and neither path may be used for another type of exchange
+	// at any ref. Set `BROKER_EXCHANGE_GITHUB_ISSUER` and `BROKER_EXCHANGE_GITHUB_AUDIENCE` too.
+	// Unset, no workflow exchanges for a deploy token.
 	const deploySetting = "BROKER_EXCHANGE_DEPLOY_WORKFLOWS"
 	deployValue := getenv(deploySetting)
 	if strings.TrimSpace(deployValue) == "" {
