@@ -24,7 +24,6 @@ import {
   patchIssue,
   quiesceDocuments,
 } from "./api";
-import { holdDocumentInventory } from "./deleted-document-reads";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import { untilRoutesSeeRequests } from "./held-press";
 import {
@@ -33,8 +32,10 @@ import {
   answerOf,
   clocksNotKept,
   clocksNotStored,
+  committedKeptEdits,
   type DocumentSocketReader,
   deleteRows,
+  holdDocumentInventory,
   holdPersistence,
   holdTextReads,
   insertedText,
@@ -44,6 +45,7 @@ import {
   keptKey,
   missingCount,
   missingRows,
+  observeKeptEdits,
   olderBuildCopies,
   openedOffline,
   openKeptEditsFromInbox,
@@ -1273,6 +1275,7 @@ test("safe delete: kept: Apply after restore saves each kind of change at the cu
   try {
     const page = await alice.newPage();
     const transport = await documentTransport(page);
+    await observeKeptEdits(page, document.id);
     await page.addInitScript(() => {
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
@@ -1342,7 +1345,7 @@ test("safe delete: kept: Apply after restore saves each kind of change at the cu
           await inbox.close();
         }
 
-        // Hold the new connection apart from the IndexedDB replacement and its later receipt.
+        const observedBefore = (await committedKeptEdits(page)).length;
         transport.hold();
         await apply.click();
         await expect(entry).toHaveCount(0);
@@ -1352,12 +1355,31 @@ test("safe delete: kept: Apply after restore saves each kind of change at the cu
           after.filter((row) => beforeKeys.has(rowName(row))),
           "only the applied entry's source row goes"
         ).toEqual(before.filter((row) => rowName(row) !== rowName(source)));
+        const replacements = after.filter((row) => !beforeKeys.has(rowName(row)));
         expect(
-          after.filter((row) => !beforeKeys.has(rowName(row))),
+          replacements,
           "the browser already holds the replacement at the current delete count when the source goes"
         ).toEqual([
           expect.objectContaining({ deletes: count, login: "alice", update: source.update }),
         ]);
+        const [replacement] = replacements;
+        if (replacement === undefined) throw new Error("the transaction added no replacement row");
+        const committed = (await committedKeptEdits(page)).slice(observedBefore);
+        const added = committed.filter(
+          (edit) => edit.operation === "add" && rowName(edit.row) === rowName(replacement)
+        );
+        const removed = committed.filter(
+          (edit) =>
+            edit.operation === "delete" &&
+            edit.key[0] === source.artifactId &&
+            edit.key[1] === source.clientId &&
+            edit.key[2] === source.seq
+        );
+        expect(added, "the replacement add committed once").toHaveLength(1);
+        expect(removed, "the source deletion committed once").toHaveLength(1);
+        expect(added[0]?.transaction, "the replacement and removal share a transaction").toBe(
+          removed[0]?.transaction
+        );
 
         await transport.release();
         await expect

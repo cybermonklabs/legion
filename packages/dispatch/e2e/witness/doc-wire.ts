@@ -173,6 +173,94 @@ export function updateOf(frame: DecodedFrame): Uint8Array | undefined {
     : undefined;
 }
 
+export function textInUpdate(update: Uint8Array): string {
+  return Y.decodeUpdate(update)
+    .structs.flatMap((item) =>
+      item instanceof Y.Item && item.content instanceof Y.ContentString ? [item.content.str] : []
+    )
+    .join("");
+}
+
+export function updateText(frame: DecodedFrame): string {
+  const update = updateOf(frame);
+  return update === undefined ? "" : textInUpdate(update);
+}
+
+export interface PageDocumentSocket {
+  readonly url: URL;
+  readonly openedAt: number;
+  readonly sent: { readonly at: number; readonly frame: DecodedFrame }[];
+  readonly received: DecodedFrame[];
+}
+
+export function watchDocumentSockets(page: Page, id: string): PageDocumentSocket[] {
+  const sockets: PageDocumentSocket[] = [];
+  const decode = (payload: string | Buffer): DecodedFrame => {
+    const frame = decodeFrame(typeof payload === "string" ? payload : frameBytes(payload));
+    return frame.kind === "auth" && frame.subtype === "token" ? { ...frame, text: "" } : frame;
+  };
+  page.on("websocket", (socket) => {
+    const url = new URL(socket.url());
+    if (url.pathname !== `/ws/doc/${id}`) return;
+    const watched: PageDocumentSocket = { openedAt: Date.now(), received: [], sent: [], url };
+    sockets.push(watched);
+    socket.on("framesent", ({ payload }) =>
+      watched.sent.push({ at: Date.now(), frame: decode(payload) })
+    );
+    socket.on("framereceived", ({ payload }) => watched.received.push(decode(payload)));
+  });
+  return sockets;
+}
+
+declare global {
+  interface Window {
+    __earlierDocumentSends?: {
+      hold: () => void;
+      release: () => number;
+    };
+  }
+}
+
+export async function installEarlierDocumentSendHold(page: Page, id: string): Promise<void> {
+  await page.addInitScript((pathname) => {
+    const send = WebSocket.prototype.send;
+    const queued: { socket: WebSocket; data: Parameters<WebSocket["send"]>[0] }[] = [];
+    let holding = false;
+    WebSocket.prototype.send = function (data) {
+      if (holding && new URL(this.url).pathname === pathname) {
+        queued.push({ data, socket: this });
+      } else {
+        send.call(this, data);
+      }
+    };
+    window.__earlierDocumentSends = {
+      hold: () => {
+        holding = true;
+      },
+      release: () => {
+        holding = false;
+        let sent = 0;
+        for (const { socket, data } of queued.splice(0)) {
+          if (socket.readyState !== WebSocket.OPEN) continue;
+          send.call(socket, data);
+          sent++;
+        }
+        return sent;
+      },
+    };
+  }, `/ws/doc/${id}`);
+}
+
+export function authenticatedWritable(socket: PageDocumentSocket): boolean {
+  return (
+    socket.sent.some(({ frame }) => frame.kind === "auth" && frame.subtype === "token") &&
+    socket.received.some(
+      (frame) =>
+        frame.kind === "auth" && frame.subtype === "authenticated" && frame.text === "read-write"
+    )
+  );
+}
+
 export interface WireFrame {
   readonly page: string;
   readonly connection: string;

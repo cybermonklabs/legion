@@ -9,11 +9,11 @@ import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-const
 import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
-import { holdDocumentInventory } from "./deleted-document-reads";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
 import { untilRoutesSeeRequests } from "./held-press";
 import {
   answerOf,
+  holdDocumentInventory,
   holdPersistence,
   holdTextReads,
   insertedText,

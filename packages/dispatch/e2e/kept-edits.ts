@@ -22,6 +22,7 @@ import {
   holdFirstRequest,
   typeAtEnd,
 } from "./editor";
+import { type HeldRequests, holdRequests } from "./held-press";
 import { sql } from "./psql";
 
 export interface StoredEditRow {
@@ -33,6 +34,9 @@ export interface StoredEditRow {
   readonly login?: string;
   readonly parked?: boolean;
 }
+
+const pendingDatabase = "dispatch-pending-edits";
+const editsStore = "edits";
 
 export function keptKey(id: string): string {
   return `\u0001${id}`;
@@ -78,18 +82,18 @@ async function inStore(
   page: Page,
   writes: readonly StoredEditRow[]
 ): Promise<(Omit<StoredEditRow, "update"> & { update: number[] })[]> {
-  return (await originPage(page)).evaluate(async (writes) => {
+  return (await originPage(page)).evaluate(async ({ databaseName, storeName, writes }) => {
     const opened = Promise.withResolvers<IDBDatabase>();
-    const request = indexedDB.open("dispatch-pending-edits", 1);
+    const request = indexedDB.open(databaseName, 1);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+      request.result.createObjectStore(storeName, { keyPath: ["artifactId", "clientId", "seq"] });
     };
     request.onsuccess = () => opened.resolve(request.result);
     request.onerror = () => opened.reject(request.error);
     const database = await opened.promise;
     try {
-      const transaction = database.transaction("edits", "readwrite");
-      const store = transaction.objectStore("edits");
+      const transaction = database.transaction(storeName, "readwrite");
+      const store = transaction.objectStore(storeName);
       for (const row of writes) store.put({ ...row, update: new Uint8Array(row.update) });
       const read = store.getAll();
       const done = Promise.withResolvers<void>();
@@ -103,13 +107,89 @@ async function inStore(
     } finally {
       database.close();
     }
-  }, writes);
+  }, { databaseName: pendingDatabase, storeName: editsStore, writes });
 }
 
 export async function storedRows(page: Page, id: string): Promise<StoredEditRow[]> {
   return (await inStore(page, [])).filter(
     (row) => row.artifactId === id || row.artifactId === keptKey(id)
   );
+}
+
+type StoredEditKey = readonly [artifactId: string, clientId: number, seq: number];
+
+type CommittedEdit =
+  | { readonly operation: "add"; readonly transaction: number; readonly row: StoredEditRow }
+  | { readonly operation: "delete"; readonly transaction: number; readonly key: StoredEditKey };
+
+declare global {
+  interface Window {
+    __committedKeptEdits?: CommittedEdit[];
+  }
+}
+
+export async function observeKeptEdits(page: Page, id: string): Promise<void> {
+  await page.addInitScript(({ artifacts, databaseName, storeName }) => {
+    const committed: CommittedEdit[] = [];
+    window.__committedKeptEdits = committed;
+    const transactions = new WeakMap<IDBTransaction, number>();
+    let next = 0;
+    const transactionOf = (transaction: IDBTransaction): number => {
+      const known = transactions.get(transaction);
+      if (known !== undefined) return known;
+      const identity = ++next;
+      transactions.set(transaction, identity);
+      return identity;
+    };
+    const isKeptStore = (store: IDBObjectStore) =>
+      store.name === storeName && store.transaction.db.name === databaseName;
+
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (value, key) {
+      const request = add.call(this, value, key);
+      if (isKeptStore(this) && artifacts.includes(value.artifactId)) {
+        const row = { ...value, update: [...value.update] } as StoredEditRow;
+        const transaction = transactionOf(this.transaction);
+        this.transaction.addEventListener(
+          "complete",
+          () => committed.push({ operation: "add", row, transaction }),
+          { once: true }
+        );
+      }
+      return request;
+    };
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (keyOrRange) {
+      const request = remove.call(this, keyOrRange);
+      if (isKeptStore(this) && Array.isArray(keyOrRange)) {
+        const [artifactId, clientId, seq] = keyOrRange;
+        if (
+          typeof artifactId === "string" &&
+          artifacts.includes(artifactId) &&
+          typeof clientId === "number" &&
+          typeof seq === "number"
+        ) {
+          const transaction = transactionOf(this.transaction);
+          const key: StoredEditKey = [artifactId, clientId, seq];
+          this.transaction.addEventListener(
+            "complete",
+            () => committed.push({ key, operation: "delete", transaction }),
+            { once: true }
+          );
+        }
+      }
+      return request;
+    };
+  }, { artifacts: [id, keptKey(id)], databaseName: pendingDatabase, storeName: editsStore });
+}
+
+export async function committedKeptEdits(page: Page): Promise<CommittedEdit[]> {
+  return page.evaluate(() => {
+    if (window.__committedKeptEdits === undefined) {
+      throw new Error("no IndexedDB edit observer was installed before loading this page");
+    }
+    return window.__committedKeptEdits;
+  });
 }
 
 export async function seedRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
@@ -536,6 +616,17 @@ export async function clocksNotKept(
     ...(await storedRows(page, id)).flatMap((row) => itemClocks(Uint8Array.from(row.update))),
   ]);
   return wanted.filter((clock) => !kept.has(clock));
+}
+
+export function holdDocumentInventory(
+  page: Page,
+  { id, key }: { id: string; key: string }
+): Promise<HeldRequests> {
+  return holdRequests(
+    page,
+    "GET",
+    new RegExp(`/api/v1/(?:issues/${key}(?:/artifacts(?:/[^/?]+)?)?|artifacts/${id})(?:\\?|$)`, "u")
+  );
 }
 
 export async function holdTextReads(
