@@ -1419,6 +1419,8 @@ func main() {
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
 	observeSessionConsumers(delivery.consumers)
+	delivery.consumers.SetBelowFloorCounter(met.NewCounter("envoy_session_consumer_messages_below_floor_total",
+		"Messages on a session's own agent subject that its new consumer, created with no resume record, leaves below the read floor (the stream's newest four hours, and its newest 300 MB by its mean message size) and so does not deliver, counted when none of the subject's messages lies at or above the floor; when some do, the ones below are not counted"))
 	delivery.checkCounters = checkCounters
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
 	delivery.rewrites = rewrites

@@ -1141,10 +1141,10 @@ type consumerStart struct {
 // rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
 // of this stream's own identity, at the stream's first sequence if the session's stored interest
-// row was stopped, otherwise at the first sequence the stream holds on the session's own agent
-// subject in either form (firstOwnMessage); and when it holds none of those either, at the sequence
-// after the stream's last, which delivers what the stream stores from then on, as DeliverNew does
-// (Ensure).
+// row was stopped, otherwise at the first sequence at or above the read floor the stream holds on
+// the session's own agent subject in either form (firstOwnMessage); and when it holds none of
+// those either, at the sequence after the stream's last, which delivers what the stream stores
+// from then on, as DeliverNew does (Ensure).
 //
 // A stopped session starts at the stream's first sequence so it gets messages stored on its kept
 // topics while it was away. A resume record and a message expire at the same age, so when the
@@ -1329,17 +1329,61 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	return start, nil
 }
 
+// firstOwnMessage is the first sequence at or above the read floor the stream holds on sessionID's
+// own agent subject in either form, none when it holds none there. The read goes through the
+// floored reader from the floor: a read from the subject's first message would have the server
+// find it through its per-subject index, whose first block it moves up only lazily, so for a
+// subject whose early messages aged out it loads every block from there, and a resumed session
+// reuses its subject. The session's messages below the floor are not delivered. When the subject
+// holds messages and none at or above the floor, the start logs how many it leaves below and
+// counts them (SetBelowFloorCounter); when some lie above the floor, those below are not counted.
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
+	floor, err := s.client.CachedReadFloor(ctx, s.readFloorBounds)
+	if err != nil {
+		return 0, fmt.Errorf("bus: read the read floor for session %s's first own message: %w", sessionID, err)
+	}
+	forms := contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))
 	first := none
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
-		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
+	for _, subject := range forms {
+		switch stored, err := s.client.NextStoredMessageAbove(ctx, floor, subject, floor.Seq); {
 		case err == nil:
 			first = min(first, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):
 			return 0, err
 		}
 	}
+	if first != none || floor.Seq <= floor.First {
+		return first, nil
+	}
+	held, err := s.client.subjectMessages(ctx, forms)
+	if err != nil {
+		s.logger.Warn("session consumer starts at the read floor, and how many of the session's messages lie below it could not be read",
+			slog.String("session_id", sessionID), slog.Uint64("floor", floor.Seq), slog.String("error", err.Error()))
+		return first, nil
+	}
+	if held > 0 {
+		s.belowFloor.Add(int64(held))
+		s.logger.Warn(sessionStartBelowFloorLine,
+			slog.String("session_id", sessionID), slog.Uint64("floor", floor.Seq), slog.Time("floor_at", floor.At),
+			slog.Uint64("messages_below_floor", held))
+	}
 	return first, nil
+}
+
+// subjectMessages is how many messages the stream holds on subjects, from its per-subject index
+// alone (filtered STREAM.INFO), so the read loads no message block.
+func (c *Client) subjectMessages(ctx context.Context, subjects []string) (uint64, error) {
+	var held uint64
+	for _, subject := range subjects {
+		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: subject}, nats.Context(ctx))
+		})
+		if err != nil {
+			return 0, fmt.Errorf("bus: count the messages on %s: %w", subject, err)
+		}
+		held += info.State.Subjects[subject]
+	}
+	return held, nil
 }
 
 func consumerAPI(op, name string) string {
