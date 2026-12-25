@@ -140,7 +140,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		t.Fatalf("the start of %s = %+v, want it marked for a row and held while the cap has none: the work is being written again",
 			sentBack, start)
 	}
-	assertWaiting(t, pool, []string{atWork, sentBack})
+	assertWaiting(t, pool, []string{"LEGION-100", "LEGION-110", atWork, sentBack})
 
 	closeTree(t, pool, admission, "first-closed", "LEGION-100", "A")
 
@@ -235,7 +235,7 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 	if start := theOneStart(t, pool, sentBack); start.role != claim.RoleReviewer || !start.needsSlot || start.claimable {
 		t.Fatalf("the start of %s = %+v, want the reviewer's, marked for a row and held while the cap has none", sentBack, start)
 	}
-	assertWaiting(t, pool, []string{sentBack})
+	assertWaiting(t, pool, []string{"LEGION-100", sentBack})
 
 	closeTree(t, pool, admission, "first-closed", "LEGION-100", "A")
 

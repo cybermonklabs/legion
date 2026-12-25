@@ -1272,7 +1272,7 @@ func TestRootsArrivingWithinOneRestAreAdmittedInLineOrder(t *testing.T) {
 	}
 
 	assertSlots(t, pool, []record.Slot{{Issue: second, Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{first})
+	assertWaiting(t, pool, []string{second, first})
 }
 
 func TestAPassOwedAtAStopIsRunByTheBootsOwnPasses(t *testing.T) {

@@ -91,7 +91,7 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 		{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-99999008", Index: 1, AdmittedAt: fixedNow},
 	})
-	assertWaiting(t, pool, []string{"LEGION-C"})
+	assertWaiting(t, pool, []string{"LEGION-99999001", "LEGION-99999008", "LEGION-C"})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -106,7 +106,7 @@ func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 	apply(t, pool, admission, "arrive-ops", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "held by the operator", Rank: "A", HandedOver: handed}, engineStub{})
 	apply(t, pool, admission, "arrive-b", intake.DispatchIssue{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999008", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-OPS"})
+	assertWaiting(t, pool, []string{"LEGION-99999008", "LEGION-OPS"})
 	if !strings.Contains(logged.String(), "admission waits for its tree's other authority") || !strings.Contains(logged.String(), "issue=LEGION-OPS") {
 		t.Fatalf("log %q, want the held root's wait named", logged.String())
 	}
@@ -125,7 +125,7 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 		t.Fatalf("child record = %#v, want engine-owned child %#v", got, child)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999049", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{child.Key})
+	assertWaiting(t, pool, []string{parent, child.Key})
 	assertEffectsWithFirstPhase(t, pool, "LEGION-99999049", phase.Planning, nil)
 }
 
@@ -609,7 +609,7 @@ func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) 
 	if got.Rank != "AB" || got.Title != "renamed" || got.Parent == nil || *got.Parent != "LEGION-9" || got.LastDispatchSeq != 2 {
 		t.Fatalf("observed record = %#v, want rank AB, title renamed, parent LEGION-9, seq 2", got)
 	}
-	assertWaiting(t, pool, []string{"LEGION-3", "LEGION-2"})
+	assertWaiting(t, pool, []string{"LEGION-1", "LEGION-3", "LEGION-2"})
 }
 
 func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *testing.T) {
@@ -961,7 +961,7 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 		{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-99999008", Index: 1, AdmittedAt: fixedNow},
 	})
-	assertWaiting(t, pool, []string{"LEGION-C"})
+	assertWaiting(t, pool, []string{"LEGION-99999001", "LEGION-99999008", "LEGION-C"})
 	firstEffects := effects(t, pool)
 	var promotions []effect
 	for _, got := range firstEffects {

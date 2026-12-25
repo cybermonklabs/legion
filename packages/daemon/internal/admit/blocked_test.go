@@ -81,7 +81,7 @@ func TestABlockedRootIsSkippedAndTheNextRootTakesItsSlot(t *testing.T) {
 	if first := issue(t, pool, "LEGION-FIRST"); first.Status != "todo" || first.Phase != phase.Admitted {
 		t.Fatalf("the blocked root = %s in %s, want it left waiting in todo at admitted", first.Status, first.Phase)
 	}
-	assertWaiting(t, pool, []string{"LEGION-FIRST"})
+	assertWaiting(t, pool, []string{"LEGION-99999052", "LEGION-FIRST"})
 }
 
 func TestABlockerThatIsNotDoneHoldsTheRoot(t *testing.T) {
@@ -190,7 +190,7 @@ func TestTheCloseOfABlockerLegionKeepsNoRecordOfAdmitsTheRoot(t *testing.T) {
 			applyMirrored(t, pool, admission, "blocker-done", moved(5, "done"), engineStub{})
 
 			assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, nil)
+			assertWaiting(t, pool, []string{root})
 			if got := maybeIssue(t, pool, blocker); got != nil {
 				t.Fatalf("the blocker Legion keeps no record of was recorded = %#v, want no record of it", got)
 			}
@@ -602,7 +602,7 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	tick(t, pool, admission, "tick-1")
 
 	assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{root})
+	assertWaiting(t, pool, []string{running, root})
 	assertControllerNotices(t, pool, []effect{
 		{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}},
 	})

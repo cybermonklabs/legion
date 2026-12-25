@@ -55,7 +55,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			if got.Phase != phase.Done || got.LingerUntil == nil || got.Status != tc.status {
 				t.Fatalf("LEGION-5 after the %s = %#v, want it out of the workflow: phase done, lingering, status %s", tc.status, got, tc.status)
 			}
-			assertWaiting(t, pool, nil)
+			assertWaiting(t, pool, []string{"LEGION-1"})
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
 			if notices := controllerNotices(t, pool); len(notices) != 0 {
 				t.Fatalf("controller notices = %#v, want none: the root's phase done beside its %s is what the controller reads", notices, tc.status)

@@ -158,7 +158,7 @@ func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) 
 	endTestPause(t, pool, pause, fixedNow)
 	applyAsTheDaemon(t, pool, admission, "timer", "resumed-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999022", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-99999022"})
 }
 
 func pushRecorded(t *testing.T, pool *pgxpool.Pool, issue, sha string) bool {

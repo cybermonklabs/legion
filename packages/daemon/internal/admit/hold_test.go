@@ -126,7 +126,7 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "another-unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
 				t.Fatalf("ApplyFact another-unrelated: %v", err)
 			}
-			assertWaiting(t, pool, nil)
+			assertWaiting(t, pool, []string{"LEGION-99999014", "LEGION-99999038"})
 			if got := issue(t, pool, "LEGION-99999014"); got.Status != "in_progress" {
 				t.Fatalf("LEGION-99999014 = %#v, want in_progress once the stream position catches up", got)
 			}
@@ -145,7 +145,7 @@ func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T)
 		{Key: "LEGION-99999008", ResolvedRepo: "acme/widgets", Title: "B", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 7},
 	}, 0, 0, true)
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999001", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-99999008"})
+	assertWaiting(t, pool, []string{"LEGION-99999001", "LEGION-99999008"})
 
 	admission = newAdmission(t, 1, log)
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
@@ -411,7 +411,7 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 			}
 
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999022", Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, []string{"LEGION-99999033"})
+			assertWaiting(t, pool, []string{"LEGION-99999022", "LEGION-99999033"})
 		})
 	}
 }

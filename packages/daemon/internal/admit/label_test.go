@@ -196,7 +196,7 @@ func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 	} {
 		apply(t, pool, admission, "arrive-"+event.Key, event, engineStub{})
 	}
-	assertWaiting(t, pool, []string{"LEGION-99999008", "LEGION-C"})
+	assertWaiting(t, pool, []string{"LEGION-99999003", "LEGION-99999008", "LEGION-C"})
 
 	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-99999003", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999008", Index: 0, AdmittedAt: fixedNow}})
@@ -215,7 +215,7 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 		t.Fatalf("unlabeled child = %#v, want it in LEGION-1's tree", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-2"})
+	assertWaiting(t, pool, []string{"LEGION-1", "LEGION-2"})
 }
 
 func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing.T) {
@@ -227,7 +227,7 @@ func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing
 	registerController(t, pool)
 
 	apply(t, pool, admission, "next-unlabeled", intake.DispatchIssue{Key: "LEGION-99999033", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "next", Rank: "B"}, engineStub{})
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-99999003"})
 	apply(t, pool, admission, "active-unlabeled", intake.DispatchIssue{Key: "LEGION-99999003", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999003", Index: 0, AdmittedAt: fixedNow}})
 
@@ -274,7 +274,7 @@ func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 		t.Fatalf("unlabeled lingering root = %#v, want generation 3, still lingering", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999027", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-99999027"})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -456,7 +456,7 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	confirmNeverMerged(t, pool, child)
 
 	apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "B"}, engine)
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-750"})
 
 	apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
 	if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Done || got.Status != "todo" {

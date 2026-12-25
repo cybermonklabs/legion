@@ -94,7 +94,7 @@ func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
 			startsOf(t, pool, "LEGION-101"))
 	}
 	assertRowHolders(t, pool, "LEGION-100", "LEGION-101")
-	assertWaiting(t, pool, []string{"LEGION-200"})
+	assertWaiting(t, pool, []string{"LEGION-100", "LEGION-200"})
 }
 
 func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
@@ -143,7 +143,7 @@ func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 			startsOf(t, pool, "LEGION-101"))
 	}
 	assertRowHolders(t, pool, "LEGION-100", "LEGION-200")
-	assertWaiting(t, pool, []string{"LEGION-101"})
+	assertWaiting(t, pool, []string{"LEGION-100", "LEGION-200", "LEGION-101"})
 
 	closeTree(t, pool, admission, "second-closed", "LEGION-200", "B")
 
@@ -233,5 +233,5 @@ func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
 	if holdsSlot(t, pool, "LEGION-101") {
 		t.Fatalf("rows = %#v, want none for LEGION-101: it owes no start, so the line never offers it one", slots(t, pool))
 	}
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-100"})
 }

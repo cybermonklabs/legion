@@ -89,7 +89,7 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 
 			tc.release(t, pool, admission)
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, []string{"LEGION-2"})
+			assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
 		})
 	}
 }

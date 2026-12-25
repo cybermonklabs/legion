@@ -30,7 +30,7 @@ func TestRankOnlyEventTakesTheFreeSlot(t *testing.T) {
 	if got := issue(t, pool, "LEGION-2"); got.Rank != "D" || got.Status != "todo" {
 		t.Fatalf("the re-ranked record = %#v, want rank D at todo, the status it already held", got)
 	}
-	assertWaiting(t, pool, []string{"LEGION-2"})
+	assertWaiting(t, pool, []string{"LEGION-1", "LEGION-3", "LEGION-2"})
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-3", Index: 1, AdmittedAt: fixedNow},

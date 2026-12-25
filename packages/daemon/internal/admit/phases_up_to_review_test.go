@@ -134,7 +134,7 @@ func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 
 	tick(t, pool, admission, "the work that came back")
 
-	assertWaiting(t, pool, []string{"LEGION-420", "LEGION-421", "LEGION-440"})
+	assertWaiting(t, pool, []string{"LEGION-410", "LEGION-420", "LEGION-421", "LEGION-440"})
 	assertRowHolders(t, pool, want...)
 
 	closeTree(t, pool, admission, "planning-closed", "LEGION-412", "c")

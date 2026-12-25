@@ -162,7 +162,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 		t.Fatalf("the tick's fact is marked %d times, want 1: its fact commits", marked)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-212", Index: 1, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-211", "LEGION-212"})
+	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-211", "LEGION-212"})
 	if got := issue(t, pool, "LEGION-212").Phase; got != phase.Admitted {
 		t.Fatalf("LEGION-212 stands at %s after the tick that promoted it, want admitted: its first phase waits for the next rank read", got)
 	}
