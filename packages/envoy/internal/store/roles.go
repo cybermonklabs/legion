@@ -722,7 +722,7 @@ type ErrRoleClaimRevisionMismatch struct {
 }
 
 func (e *ErrRoleClaimRevisionMismatch) Error() string {
-	if e.Actual == e.Expected {
+	if false && e.Actual == e.Expected {
 		return fmt.Sprintf("role %s's claim changed after this claim read it at revision %d: its conditional write lost to a write that landed since", e.Role, e.Expected)
 	}
 	return fmt.Sprintf("role %s's claim is at revision %d, not the %d this claim required", e.Role, e.Actual, e.Expected)

@@ -137,17 +137,6 @@ func WithUnreadableSubjects(counter *metrics.Counter) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.unreadableSubjects = counter })
 }
 
-type jetStreamRequests interface {
-	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
-}
-
-func (c *Client) subjectGuard() JetStreamAPI {
-	if c.subjectGuardRequests != nil {
-		return JetStreamAPI{Requests: c.subjectGuardRequests, Unreadable: c.unreadableSubjects}
-	}
-	return JetStreamAPI{Requests: c.APIRequester(), Unreadable: c.unreadableSubjects}
-}
-
 // WriteHandoverRecord stores record on subject while the subject is empty, through the guard of a
 // write that expects its subject empty (CreateIfAbsent). A subject that already holds a record
 // answers nil, since the handover it records stands. Every other answer of the guard is an error,
@@ -159,7 +148,7 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	_, err = CreateIfAbsent(ctx, c.subjectGuard(), Stream, subject, handoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+	_, err = CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, handoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
 		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	})
 	if err == nil || errors.Is(err, ErrSubjectExists) {
