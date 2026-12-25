@@ -185,6 +185,68 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 				got, answer.Total, answer.Reachable, answer.Degraded, want)
 		}
 	})
+
+	t.Run("issue placement above its own document works on the built-in path", func(t *testing.T) {
+		const word = "zygquxfluxbuiltin"
+		embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+		requireBuiltinRanker(t, database)
+		issueAdded := createInteractionIssue(t, handler, "PLCB", "Pelican roster duties", "Weekly crew notes.")
+		uploadSearchDocument(t, handler, issueAdded.Key, "rollout-plan.md", "# Rollout\n\nThe "+word+" rollout schedule for next quarter.\n")
+		issueMoved := createSearchIssue(t, handler, "PLCB", "Kestrel mapping effort", "The "+word+" calibration runs for each cycle.")
+		issueAbove := createSearchIssue(t, handler, "PLCB", word+" dashboard", "Status overview.")
+		uploadSearchDocument(t, handler, issueAbove, "above-notes.md", "# Notes\n\nThe "+word+" rollout checklist for crews.\n")
+		issueAuthor := createSearchIssue(t, handler, "PLCB", "Falcon ledger upkeep", "Routine notes.")
+		uploadAs(t, handler, issueAuthor, "bob-plan.md", "# Ledger\n\nThe "+word+" ledger rollout for the north.\n", "bob")
+		windowOwedOwners(t, deps)
+		processAllPending(t, database, embedder)
+
+		place := func(results []displaymodel.SearchResult, kind, id string) int {
+			return slices.IndexFunc(results, func(r displaymodel.SearchResult) bool { return r.Kind == kind && r.ID == id })
+		}
+		docOf := func(results []displaymodel.SearchResult, ownerKey string) int {
+			return slices.IndexFunc(results, func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == ownerKey })
+		}
+
+		for _, mode := range []string{"true", "false"} {
+			body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
+			if mode == "false" && body.Degraded != "" {
+				t.Fatalf("setting off, keywords_only=false answered degraded=%q", body.Degraded)
+			}
+			if at := place(body.Results, "issue", issueAdded.Key); at >= 0 {
+				t.Errorf("setting off, keywords_only=%s added issue %s at %d", mode, issueAdded.Key, at)
+			}
+			movedAt, specAt := place(body.Results, "issue", issueMoved), docOf(body.Results, issueMoved)
+			if movedAt < 0 || movedAt != specAt-1 {
+				t.Errorf("setting off, keywords_only=%s: moved issue at %d, spec at %d; want issue directly above spec", mode, movedAt, specAt)
+			}
+			if aboveAt := place(body.Results, "issue", issueAbove); aboveAt != 0 {
+				t.Errorf("setting off, keywords_only=%s: above issue at %d, want 0", mode, aboveAt)
+			}
+		}
+
+		served.deps.SearchAddedIssues = true
+		for _, mode := range []string{"true", "false"} {
+			body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
+			if mode == "false" && body.Degraded != "" {
+				t.Fatalf("setting on, keywords_only=false answered degraded=%q", body.Degraded)
+			}
+			addedAt, planAt := place(body.Results, "issue", issueAdded.Key), docOf(body.Results, issueAdded.Key)
+			if addedAt < 0 || addedAt != planAt-1 {
+				t.Errorf("setting on, keywords_only=%s: added issue at %d, plan at %d; want issue directly above plan", mode, addedAt, planAt)
+			} else if !strings.Contains(body.Results[addedAt].Snippet, word) || strings.Contains(strings.ToLower(body.Results[addedAt].Snippet), "pelican") {
+				t.Errorf("setting on, keywords_only=%s: added issue snippet %q, want plan passage", mode, body.Results[addedAt].Snippet)
+			}
+		}
+		filtered := searchResponse(t, handler, url.Values{"q": {word}, "author": {"bob"}}.Encode())
+		if docOf(filtered.Results, issueAuthor) < 0 || place(filtered.Results, "issue", issueAuthor) >= 0 {
+			t.Errorf("author=bob: doc at %d, issue at %d; want bob's plan and no added alice issue", docOf(filtered.Results, issueAuthor), place(filtered.Results, "issue", issueAuthor))
+		}
+		phrased := searchResponse(t, handler, url.Values{"q": {`"` + word + ` rollout"`}}.Encode())
+		if docOf(phrased.Results, issueAdded.Key) < 0 || place(phrased.Results, "issue", issueAdded.Key) >= 0 {
+			t.Errorf("phrase query: doc at %d, issue at %d; want document match and no added issue", docOf(phrased.Results, issueAdded.Key), place(phrased.Results, "issue", issueAdded.Key))
+		}
+	})
 }
 
 func TestABuiltinReadPastItsBoundAnswersSearchTimeout(t *testing.T) {

@@ -529,9 +529,18 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	fillTextVersionsPast(t, database, cut)
+	// Nothing serves the template while it fills, so the production rest would protect no readers.
+	fillOfflineTextVersionsPast(t, database, cut)
 	if indexed {
 		asOfSyntheticFinish(t, database, "128MB", 0)
+	}
+	var retiredGraphPresent bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
+		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
+		t.Fatalf("read whether the retired embeddings_cosine index exists: %v", err)
+	}
+	if retiredGraphPresent {
+		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 	}
 	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
@@ -704,6 +713,11 @@ const explainOneBlockReads = "set local io_combine_limit = 1"
 
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
+	return explainSearchSamplesWithPlannerFence(t, database, statement, scan, options, what, warmups, countedRuns, false)
+}
+
+func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
+	t.Helper()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -732,7 +746,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	if countedRuns > 1 {
+	if countedRuns > 1 && !inputsHeld {
 		explainHoldPlannerInputs(t, tx, what)
 	}
 	var fence explainFence
@@ -945,8 +959,19 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
+	return (cutReadsSampler{database: database}).armBlocks(t, statement)
+}
+
+type cutReadsSampler struct {
+	database   *store.Store
+	inputsHeld bool
+}
+
+func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Statement) map[string]cutReadsArm {
+	t.Helper()
 	const warmups, countedRuns = 1, 2
-	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns)
+	database := sampler.database
+	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)
