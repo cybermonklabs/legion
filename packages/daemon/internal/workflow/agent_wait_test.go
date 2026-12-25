@@ -353,9 +353,8 @@ func seedStepWaitingForBusyAgent(t *testing.T) (*pgxpool.Pool, *Engine, record.I
 	return pool, engine, root
 }
 
-func TestABootKeepsAStepWaitingForABusyAgentWhileTheModelIsMissing(t *testing.T) {
-	t.Parallel()
-	pool, engine, root := seedStepWaitingForBusyAgent(t)
+func bootWithLostModelWhileAgentBusy(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) record.Notice {
+	t.Helper()
 	place := stepPlace(1)
 	owed := record.ObligationRef{
 		Kind: "start", Subject: root.Key + "/owed/1/checker/agent-wait",
@@ -370,6 +369,7 @@ func TestABootKeepsAStepWaitingForABusyAgentWhileTheModelIsMissing(t *testing.T)
 	}
 	seedTreeLifecycle(t, pool, root.Key)
 	engine.cfg.Deployment = lostChecker().cfg.Deployment
+	var notice record.Notice
 	for boot := int64(1); boot <= 2; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
@@ -392,7 +392,16 @@ func TestABootKeepsAStepWaitingForABusyAgentWhileTheModelIsMissing(t *testing.T)
 			notices[0].Obligation == nil || *notices[0].Obligation != owed {
 			t.Fatalf("after boot %d the notices are %+v, want one to %s for %+v", boot, notices, architect, owed)
 		}
+		notice = notices[0]
 	}
+	return notice
+}
+
+func TestABootKeepsAStepWaitingForABusyAgentWhileTheModelIsMissing(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := seedStepWaitingForBusyAgent(t)
+	bootWithLostModelWhileAgentBusy(t, pool, engine, root)
+	place := stepPlace(1)
 
 	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
 	rebooted(t, pool)
@@ -412,6 +421,85 @@ func TestABootKeepsAStepWaitingForABusyAgentWhileTheModelIsMissing(t *testing.T)
 	if notices := obligationNoticesOf(t, pool, root.Key, record.OutboxKindNotice, record.CoreObligationOwnerNotice); len(notices) != 1 {
 		t.Fatalf("the architect has %d refusal notices after the start, want the original one", len(notices))
 	}
+}
+
+func TestAWaitAndReleaseRefusalForTheSameMissingModelQueueOneNotice(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := seedStepWaitingForBusyAgent(t)
+	first := bootWithLostModelWhileAgentBusy(t, pool, engine, root)
+	place := stepPlace(1)
+
+	taskMoves(t, pool, engine, root.Key, "busy", TriggerImplementationReady, "")
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "busy", record.TaskDone, place)
+	assertWaits(t, tasks, "owed", place, record.StepWaitNone)
+	assertNothingStarted(t, pool, root.Key, "owed", place)
+	notices := obligationNoticesOf(t, pool, root.Key, record.OutboxKindNotice, record.CoreObligationOwnerNotice)
+	if len(notices) != 1 || notices[0].Claim != first.Claim || notices[0].Reason != first.Reason ||
+		notices[0].Obligation == nil || *notices[0].Obligation != *first.Obligation {
+		t.Fatalf("after release with the same missing model the architect has %d refusal notices, want the original notice only: %+v",
+			len(notices), notices)
+	}
+	if errs := startErrorsOf(t, pool, root.Key); !slices.Equal(errs, []string{first.Reason}) {
+		t.Fatalf("after release the start refusals are %q, want the same missing-model refusal", errs)
+	}
+	var owed record.ObligationRef
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), `select o.kind, o.subject, o.episode
+			from core_live_obligations o
+			join core_start_errors e on e.issue = o.issue and e.project = o.project
+				and e.generation = o.generation and e.owed_effect = o.episode
+			where o.core = 'workflow' and o.issue = $1 and o.generation = $2 and o.kind = 'step'`,
+			root.Key, int64(root.Generation)).Scan(&owed.Kind, &owed.Subject, &owed.Episode)
+	})
+
+	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
+	for boot := int64(3); boot <= 4; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		starts := roleStartsOf(t, pool, root.Key, "checker")
+		if len(starts) != 1 || starts[0].PlanTask != "owed" || starts[0].Obligation == nil || *starts[0].Obligation != owed ||
+			starts[0].ObligationGeneration != root.Generation {
+			t.Fatalf("after boot %d the checker's starts are %+v, want one for the released obligation %+v", boot, starts, owed)
+		}
+		if errs := startErrorsOf(t, pool, root.Key); len(errs) != 0 {
+			t.Fatalf("the started checker leaves refusals %q, want none", errs)
+		}
+	}
+}
+
+func TestABootDoesNotFindAnAgentWaitForAnotherRole(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := seedStepWaitingForBusyAgent(t)
+	place := stepPlace(1)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		before, err := engine.coreEvents.OwedStart(ctx, tx, root, "owed", place)
+		if err != nil {
+			return err
+		}
+		if before.Kind != "start" || before.Subject != root.Key+"/owed/1/checker/agent-wait" || before.Episode <= 0 {
+			t.Fatalf("the control lookup found %+v, want the checker's open wait", before)
+		}
+		wrongRole := root.Key + "/owed/1/tester/agent-wait"
+		tag, err := tx.Exec(ctx, `update core_live_obligations set subject = $1
+			where core = 'workflow' and project = $2 and issue = $3 and generation = $4 and kind = $5 and subject = $6 and episode = $7`,
+			wrongRole, root.Project, root.Key, int64(root.Generation), before.Kind, before.Subject, before.Episode)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("changed %d live wait subjects, want one", tag.RowsAffected())
+		}
+		got, err := engine.coreEvents.OwedStart(ctx, tx, root, "owed", place)
+		if err != nil {
+			return err
+		}
+		if got != (record.ObligationRef{}) {
+			t.Fatalf("boot found %+v with a different role in the subject, want no current wait", got)
+		}
+		return nil
+	})
 }
 
 func TestAFreedAgentKeepsItsOwedStepPendingWhileTheModelIsMissing(t *testing.T) {
