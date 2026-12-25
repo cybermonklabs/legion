@@ -211,7 +211,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 const companionPrefix = ".legion-carry-patch-"
 
 func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.PatchConflict, trees []string, merged gitx.MergeResult) (gitx.MergeResult, []vcs.Companion, error) {
-	if len(unresolved) == 0 {
+	if true {
 		return merged, nil, nil
 	}
 	r := co.Repo()
