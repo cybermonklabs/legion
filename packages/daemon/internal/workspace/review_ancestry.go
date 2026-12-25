@@ -29,6 +29,10 @@ func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right strin
 	if err != nil {
 		return "", err
 	}
+	return store.selectReviewMergeBase(left, right, best)
+}
+
+func (store *reviewObjectStore) selectReviewMergeBase(left, right string, best []string) (string, error) {
 	switch len(best) {
 	case 0:
 		return "", fmt.Errorf("no verified common ancestor of %s and %s", left, right)

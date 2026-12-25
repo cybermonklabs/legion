@@ -724,6 +724,44 @@ func TestReviewPreparationVerifiesMergedCommitsInTheReviewRange(t *testing.T) {
 	}
 }
 
+func TestReviewPreparationExcludesHistoryFromEveryMergeBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	left := reviewFixtureCommitTree(f.at(2), tree, "left", root)
+	right := reviewFixtureCommitTree(f.at(3), tree, "right", root)
+	base := reviewFixtureCommitTree(f.at(4), tree, "base merge", left, right)
+	head := reviewFixtureCommitTree(f.at(5), tree, "review merge", right, left)
+	f.checkout(head)
+	bases := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head))
+	if len(bases) != 2 {
+		t.Fatalf("Git found %d merge bases, want 2: %v", len(bases), bases)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := &reviewPackReads{Runner: run, dir: t.TempDir()}
+	if err := PrepareReviewObjects(t.Context(), trace, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	var exclusions []string
+	for _, args := range trace.argv {
+		if !slices.Contains(args, "--boundary") || slices.Contains(args, "--ancestry-path") {
+			continue
+		}
+		for _, arg := range args {
+			if id, excluded := strings.CutPrefix(arg, "^"); excluded {
+				exclusions = append(exclusions, id)
+			}
+		}
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(exclusions)), slices.Sorted(slices.Values(bases))) {
+		t.Errorf("review range excludes %v, want Git's merge bases %v", exclusions, bases)
+	}
+}
+
 func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)

@@ -186,12 +186,12 @@ func (e *reviewIncompleteObjects) Unwrap() error { return e.cause }
 
 func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
 	started := time.Now()
-	mergeBase, err := store.prepareReviewMergeBase(ctx, base, head)
+	mergeBase, mergeBases, err := store.prepareReviewMergeBase(ctx, base, head)
 	fmt.Fprintf(os.Stderr, "review preparation: merge-base took %s\n", time.Since(started))
 	if err != nil {
 		return err
 	}
-	if err := store.verifyReviewRange(ctx, mergeBase, head); err != nil {
+	if err := store.verifyReviewRange(ctx, head, mergeBases); err != nil {
 		return err
 	}
 	ids := [3]string{base, mergeBase, head}
@@ -219,20 +219,27 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 	return &reviewIncompleteObjects{missing, errIncompleteReviewSnapshot}
 }
 
-func (store *reviewObjectStore) prepareReviewMergeBase(ctx context.Context, base, head string) (string, error) {
+func (store *reviewObjectStore) prepareReviewMergeBase(ctx context.Context, base, head string) (string, []string, error) {
 	if err := store.readReviewTips(ctx, base, head); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if base == head || slices.Contains(store.commits[head].parents, base) || slices.Contains(store.commits[base].parents, head) {
-		return store.mergeBase(ctx, base, head)
-	}
-	path, err := store.listReviewRange(ctx, base, head, "--ancestry-path")
-	if err == nil && store.readPackedReviewCommits(ctx, store.unreadReviewCommits(path.commits)) == nil {
-		if _, found := store.firstReached(head, base, func(id string) bool { return id == base }); found {
-			return base, nil
+	baseParents, headParents := store.commits[base].parents, store.commits[head].parents
+	adjacent := base == head || slices.Contains(headParents, base) || slices.Contains(baseParents, head)
+	sharedParent := slices.ContainsFunc(baseParents, func(id string) bool { return slices.Contains(headParents, id) })
+	if !adjacent && !sharedParent {
+		path, err := store.listReviewRange(ctx, head, []string{base}, "--ancestry-path")
+		if err == nil && store.readPackedReviewCommits(ctx, store.unreadReviewCommits(path.commits)) == nil {
+			if _, found := store.firstReached(head, base, func(id string) bool { return id == base }); found {
+				return base, []string{base}, nil
+			}
 		}
 	}
-	return store.mergeBase(ctx, base, head)
+	best, err := store.bestCommonAncestors(ctx, base, head)
+	if err != nil {
+		return "", nil, err
+	}
+	selected, err := store.selectReviewMergeBase(base, head, best)
+	return selected, best, err
 }
 
 type reviewCommitRange struct {
@@ -240,9 +247,13 @@ type reviewCommitRange struct {
 	listed           map[string]bool
 }
 
-func (store *reviewObjectStore) listReviewRange(ctx context.Context, mergeBase, head string, options ...string) (reviewCommitRange, error) {
+func (store *reviewObjectStore) listReviewRange(ctx context.Context, head string, mergeBases []string, options ...string) (reviewCommitRange, error) {
 	limit := int64(store.limits.readObjects) * int64(len(head)+2)
-	args := slices.Concat([]string{"rev-list", "--boundary", "--missing=print"}, options, []string{head, "^" + mergeBase, "--"})
+	args := slices.Concat([]string{"rev-list", "--boundary", "--missing=print"}, options, []string{head})
+	for _, base := range mergeBases {
+		args = append(args, "^"+base)
+	}
+	args = append(args, "--")
 	result, err := store.gitOKBounded(ctx, store.objects, "", limit, args...)
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return reviewCommitRange{}, reviewTooLarge("the review commit listing bytes", limit, "bytes")
@@ -280,11 +291,12 @@ func (store *reviewObjectStore) unreadReviewCommits(ids []string) []string {
 	return unread
 }
 
-func (store *reviewObjectStore) verifyReviewRange(ctx context.Context, mergeBase, head string) error {
-	if mergeBase == head || slices.Equal(store.commits[head].parents, []string{mergeBase}) {
+func (store *reviewObjectStore) verifyReviewRange(ctx context.Context, head string, mergeBases []string) error {
+	parents := store.commits[head].parents
+	if slices.Contains(mergeBases, head) || len(parents) == 1 && slices.Contains(mergeBases, parents[0]) {
 		return nil
 	}
-	span, err := store.listReviewRange(ctx, mergeBase, head)
+	span, err := store.listReviewRange(ctx, head, mergeBases)
 	if err != nil {
 		return err
 	}
