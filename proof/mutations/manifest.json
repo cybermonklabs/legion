@@ -1,0 +1,717 @@
+{
+  "schema": 1,
+  "status": "prepared, not run",
+  "verification_sha256": "dc9bf8c5a5e6358334f59a857bc5f144ae16df3ef7783943f8ca6e4d3e6f2a41",
+  "negative_control_verbatim": {
+    "c-replay": "A scratch job that applies the change's added migrations as setup with the base's makes the added-migration row fail, since no session judges them. A scratch job that takes the base's migrations from the head's directory makes the row fail where the fixture's head deletes a base file. A scratch job that judges an added baseline makes the baseline row fail. A scratch job that gives sessions only to the tables that a list names makes the row of the table that no code names fail.",
+    "c-verdicts": "Each scratch job below flips one rule's verdict on its row, so that row's assertion of that verdict fails by the row's name: a job that reads only the locks a transaction waited for passes #6986's original on the one-table rule; a job that reads relation locks and not rows passes the two-table fill on it; a job with an empty list of tables that every page reads passes the messages row on the list rule; a job that runs no reader probe after the migration's lock is granted passes the pg_sleep(2) row on the probe's verdict, and so does a job whose reader probe keeps the writer's 500 ms lock_timeout, since it gives up before 1 s; a job with no hold timer passes the pg_sleep(1) trigger row on the hold timer's verdict; a job that times the hold from the statement's start fails the wait-then-hold row on the hold timer (it reads about 600 ms); a job that starts the hold at the first poll that saw the lock granted passes a boundary row that the hold timer must fail: a lock held 505 ms whose first granted poll comes 8 ms after its grant; a job that stops its writer probes once the lock is granted passes the same row on the write bound; a job that judges only the writer probe's own wait passes the 600 ms row; and a job that reads the runner's timeout and not the migration's own set local fails the 500 ms check_results row on the write bound, since it sees 5 s. In the retry proof, a scratch run that the caller cancels after three distinct target-migration attempts, while the budget still permits another attempt, fails the check even if it exits non-zero with the last lock-timeout error. So does a scratch proof that keeps 25 s for the '10s' fill, since it makes two attempts; a scratch job without the 10 s limit, its budget held at 25 s so that it ends in time, makes the '20s' row fail, since it names no bound; a scratch job that runs two timed runs at once fails the row of the two-migration change; a scratch job that runs the rows at the edge of a bound with no proof beside them fails those rows; and a scratch job that gives a run that judges an added migration the proof's budget fails the row that reads production's settings in that run's log. Caller cancellation, a watchdog end and observer failure are never exhaustion."
+  },
+  "reuse": {
+    "producer": "748812d5ce6758ad9da5829e13d226cd51bf2cb3:.github/scripts/dispatch-migration-locks-negative-controls.py",
+    "manifest": "748812d5ce6758ad9da5829e13d226cd51bf2cb3:.github/scripts/dispatch-migration-locks-negative-controls.json",
+    "retained_conventions": [
+      "edits[].path/old/new",
+      "exact detecting test and diagnostic",
+      "test2json row-level terminals",
+      "full output retained",
+      "compile or unrelated failure is not detection"
+    ],
+    "execution_change": "Use the current Go overlay and cmdtest prebuilt-binary hooks. Never rewrite checkout bytes or Git state."
+  },
+  "package": "github.com/sjawhar/envoy/cmd/dispatch-migration-locks",
+  "command_dir": "packages/envoy/cmd/dispatch-migration-locks",
+  "originals": {
+    "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": {
+      "sha256": "78712f6387a836e2491eb6b7733e2fcc75c6d0e55fe10a8b798f8e45364240e1",
+      "source": "originals/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+    },
+    "packages/envoy/cmd/dispatch-migration-locks/harness_change_test.go": {
+      "sha256": "aa1201eb115532882cfbc3cc702856956909be306aa62b3819f513a854bfc291",
+      "source": "originals/packages/envoy/cmd/dispatch-migration-locks/harness_change_test.go"
+    },
+    "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go": {
+      "sha256": "1666a1856a58106b274ec4fb8046437ea809c4e5859543e9bf04fc49a749d078",
+      "source": "originals/packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go"
+    },
+    "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go": {
+      "sha256": "a9116542b69bc4a98854762888088b166b0e859a8d979695d7bfed2d1a4844d7",
+      "source": "originals/packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go"
+    },
+    "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go": {
+      "sha256": "d804bb952b742313f91d880d25301ac249b99641eaf5f1b4b8039f0a0a6c5c82",
+      "source": "originals/packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go"
+    },
+    "packages/envoy/internal/pgmigrate/statement_locks.go": {
+      "sha256": "fa0174db63f53f2feecf0a86bf865ebb5271964cc9267a5bec38c01dedcaa007",
+      "source": "originals/packages/envoy/internal/pgmigrate/statement_locks.go"
+    },
+    "packages/envoy/cmd/dispatch-migration-locks/main.go": {
+      "sha256": "8435676e20cbb6c462a3c3f10bee9d2fcc2aca59cb6aa82e363cce6ccbb4168b",
+      "source": "originals/packages/envoy/cmd/dispatch-migration-locks/main.go"
+    }
+  },
+  "assertion_sources": {
+    "packages/envoy/cmd/dispatch-migration-locks/base_test.go": "d81cc735198fc9feade8207db8ab18e572791e7fed3015319d248a019c39e269",
+    "packages/envoy/cmd/dispatch-migration-locks/scenario_test.go": "0bd9ca90c7d6a3b35f418d30fc426c4b6bd0b1b4eba30a5671e92ab08cd77e9b",
+    "packages/envoy/cmd/dispatch-migration-locks/controls_test.go": "efa65d3be3bf3562aba437be404a23db1dc34e66434b96bc78f310f53a55ed44",
+    "packages/envoy/cmd/dispatch-migration-locks/hold_test.go": "3a4abcb1e397bb3267ef7c81f5bc150c4916d40c8f355a215fade9251a9ac844",
+    "packages/envoy/cmd/dispatch-migration-locks/retry_test.go": "178bc6fcf954db50238fbc08d9260ca03efac80940f0d498a97e104c618e56e5",
+    "packages/envoy/cmd/dispatch-migration-locks/probe_test.go": "e86f0092420f9023903d58ef00ae87c06073a72e224a558a2ce19e215c3755fb"
+  },
+  "controls": [
+    {
+      "id": "R1",
+      "check": "c-replay",
+      "control": "Apply added migrations as setup with the base, without judging them",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:checker.judgeChange"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\tshares, last := max(c.shares, 1), -1\n",
+          "new": "\tif len(ch.Added) > 0 {\n\t\tsetup := maps.Clone(ch.Base)\n\t\tfor _, m := range ch.Added {\n\t\t\tsetup[\"migrations/\"+m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}\n\t\t}\n\t\t_, setupErr := c.buildBase(ctx, setup, append(slices.Clone(ch.BaseMigrations), ch.Added...))\n\t\treturn setupErr == nil, setupErr\n\t}\n\tshares, last := max(c.shares, 1), -1\n"
+        }
+      ],
+      "test": "TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs",
+      "selector": "^TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs$",
+      "assertion": "20261207110000_gadgets.up.sql has 0 verdict lines, want 5:",
+      "required_diagnostics": [
+        "20261207110000_gadgets\\.up\\.sql has 0 verdict lines, want 5:",
+        "20261207120000_gadget_widgets\\.up\\.sql has 0 verdict lines, want 5:",
+        "20261207110000_gadgets\\.up\\.sql was applied as the base\\x27s setup:"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/R1/overlay.json",
+      "diff": "overlays/R1/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/R1/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+      }
+    },
+    {
+      "id": "R2",
+      "check": "c-replay",
+      "control": "Read base migrations from the head directory that deletes a base file",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_change_test.go:readChange"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_change_test.go",
+          "old": "func readChange(base, head fs.FS) (change, error) {\n",
+          "new": "func readChange(base, head fs.FS) (change, error) {\n\tbase = head\n"
+        }
+      ],
+      "test": "TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder",
+      "selector": "^TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder$",
+      "assertion": "PostgreSQL 18 holds the deleted base file's table false",
+      "required_diagnostics": [
+        "PostgreSQL 18 holds the deleted base file's table false, the baseline's own index true and an added migration's table true; want 18, true, true and false"
+      ],
+      "note": "The actual fixture deletes 10_widgets.up.sql from the head. No setup error is accepted.",
+      "runs": [],
+      "overlay": "overlays/R2/overlay.json",
+      "diff": "overlays/R2/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_change_test.go": "overlays/R2/packages/envoy/cmd/dispatch-migration-locks/harness_change_test.go"
+      }
+    },
+    {
+      "id": "R3",
+      "check": "c-replay",
+      "control": "Judge an added baseline instead of recording it without a verdict",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:checker.judgeChange",
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:checker.startingSchemas"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\t\tif t.Migration.Baseline != nil {\n",
+          "new": "\t\tif false && t.Migration.Baseline != nil {\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\t\t\tif m.Baseline == nil {\n",
+          "new": "\t\t\tif true {\n"
+        }
+      ],
+      "test": "TestAnAddedBaselineIsRecordedNotJudged",
+      "selector": "^TestAnAddedBaselineIsRecordedNotJudged$",
+      "assertion": "the check passed false",
+      "required_diagnostics": [
+        "the check passed false \\(<nil>\\), want true: a baseline's statements run on no database that records a version:"
+      ],
+      "note": "Both edits implement the same baseline-judging path: create its starting schema and do not exclude it from judging.",
+      "runs": [],
+      "overlay": "overlays/R3/overlay.json",
+      "diff": "overlays/R3/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/R3/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+      }
+    },
+    {
+      "id": "R4",
+      "check": "c-replay",
+      "control": "Give sessions only to tables named in a fixed list",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:checker.runTables"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\tfor _, table := range g.result.Selection.Kept {\n",
+          "new": "\tfor _, table := range g.result.Selection.Kept {\n\t\tswitch table.Name {\n\t\tcase \"people\", \"messages\", \"things\", \"widgets\":\n\t\tdefault:\n\t\t\tcontinue\n\t\t}\n"
+        }
+      ],
+      "test": "TestEachTouchedTableGetsAHolderRunAndAnUnheldRun",
+      "selector": "^TestEachTouchedTableGetsAHolderRunAndAnUnheldRun$",
+      "assertion": "table_no_code_names has 0 holder runs and 0 unheld runs, want one of each",
+      "required_diagnostics": [
+        "table_no_code_names\\ has\\ 0\\ holder\\ runs\\ and\\ 0\\ unheld\\ runs,\\ want\\ one\\ of\\ each"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/R4/overlay.json",
+      "diff": "overlays/R4/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/R4/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+      }
+    },
+    {
+      "id": "V1",
+      "check": "c-verdicts",
+      "control": "Judge only locks that the transaction waited for",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go:judgement.oneTable"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "\t\t\tif shareOrStronger(lock.Mode) {\n\t\t\t\tstrong[lock.Relation]",
+          "new": "\t\t\tif shareOrStronger(lock.Mode) && lock.WaitStart != nil {\n\t\t\t\tstrong[lock.Relation]"
+        }
+      ],
+      "test": "TestTheControls/question_map_original",
+      "selector": "^TestTheControls$/^question_map_original$",
+      "assertion": "one-table passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "one\\-table\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V1/overlay.json",
+      "diff": "overlays/V1/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go": "overlays/V1/packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go"
+      }
+    },
+    {
+      "id": "V2",
+      "check": "c-verdicts",
+      "control": "Read relation locks but ignore writes and row locks on multiple tables",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go:judgement.oneTable"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "\tstaticRows := j.staticRowTables()\n",
+          "new": "\tvar staticRows []string\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "\t\t\tif lock.Granted && locksRows(lock.Mode) {\n",
+          "new": "\t\t\tif false && lock.Granted && locksRows(lock.Mode) {\n"
+        }
+      ],
+      "test": "TestTheControls/two_table_fill",
+      "selector": "^TestTheControls$/^two_table_fill$",
+      "assertion": "one-table passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "one\\-table\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V2/overlay.json",
+      "diff": "overlays/V2/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go": "overlays/V2/packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go"
+      }
+    },
+    {
+      "id": "V3",
+      "check": "c-verdicts",
+      "control": "Use an empty list of tables that every page reads",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go:judgement.everyPageList"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "func (j judgement) everyPageList() verdict {\n\tv := verdict{Judged: true}\n",
+          "new": "func (j judgement) everyPageList() verdict {\n\tv := verdict{Judged: true}\n\tj.List = nil\n"
+        }
+      ],
+      "test": "TestTheControls/messages_500",
+      "selector": "^TestTheControls$/^messages_500$",
+      "assertion": "every-page-list passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "every\\-page\\-list\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V3/overlay.json",
+      "diff": "overlays/V3/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go": "overlays/V3/packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go"
+      }
+    },
+    {
+      "id": "V4",
+      "check": "c-verdicts",
+      "control": "Run no reader probe after grant",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go:probes.startLoops"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go",
+          "old": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n",
+          "new": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n\t\tif kind == holdRead {\n\t\t\tcontinue\n\t\t}\n"
+        }
+      ],
+      "test": "TestTheControls/read_sleep_2",
+      "selector": "^TestTheControls$/^read_sleep_2$",
+      "assertion": "read-probe passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "read\\-probe\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V4/overlay.json",
+      "diff": "overlays/V4/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go": "overlays/V4/packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go"
+      }
+    },
+    {
+      "id": "V5",
+      "check": "c-verdicts",
+      "control": "Give reader probes the writer probe timeout of 500 ms",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go:probes.timeout"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go",
+          "old": "func (p *probes) timeout(kind string) time.Duration {\n\tif kind == holdRead {\n\t\treturn p.reader\n\t}\n\treturn writeBound\n}",
+          "new": "func (p *probes) timeout(kind string) time.Duration {\n\treturn writeBound\n}"
+        }
+      ],
+      "test": "TestTheControls/read_sleep_2",
+      "selector": "^TestTheControls$/^read_sleep_2$",
+      "assertion": "read-probe passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "read\\-probe\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V5/overlay.json",
+      "diff": "overlays/V5/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go": "overlays/V5/packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go"
+      }
+    },
+    {
+      "id": "V6",
+      "check": "c-verdicts",
+      "control": "Remove the hold timer",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go:judgement.holdTimer"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "func (j judgement) holdTimer() verdict {\n\tv := verdict{Judged: true}\n\tfor _, tx := range j.Transactions {\n\t\tfor _, lock := range tx.Locks {\n\t\t\tif !lock.Granted || !shareOrStronger(lock.Mode) || !j.Kept[lock.Relation] || lock.Hold <= holdBound {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tend := tx.ending()\n\t\t\tv.fail(diagnostic{Relation: lock.Relation, Mode: modeName(lock.Mode),\n\t\t\t\tDetail: fmt.Sprintf(\"held for an upper bound of %s, past %s: granted within [%s, %s], transaction %s %s by %s\",\n\t\t\t\t\troundDuration(lock.Hold), holdBound, clockText(lock.GrantAfter), clockText(lock.GrantBy), tx.Transaction, end, clockText(tx.End)),\n\t\t\t\tkey: lock.Relation + \"\\x00\" + lock.Mode + \"\\x00hold\\x00\" + tx.Run + tx.Transaction}, tx.Run)\n\t\t}\n\t}\n\treturn v\n}\n\n",
+          "new": "func (j judgement) holdTimer() verdict {\n\treturn verdict{Judged: true}\n}\n\n"
+        }
+      ],
+      "test": "TestTheControls/trigger_sleep_1",
+      "selector": "^TestTheControls$/^trigger_sleep_1$",
+      "assertion": "hold-timer passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "hold\\-timer\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V6/overlay.json",
+      "diff": "overlays/V6/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go": "overlays/V6/packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go"
+      }
+    },
+    {
+      "id": "V7",
+      "check": "c-verdicts",
+      "control": "Time the hold from statement send, including its acquisition wait",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go:reduceTimeline"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go",
+          "old": "\t\t\t\t\treduced.Hold = r.End.Sub(reduced.GrantAfter)\n\t\t\t\t} else if",
+          "new": "\t\t\t\t\treduced.Hold = r.End.Sub(reduced.GrantAfter)\n\t\t\t\t\tif r.FileSent != nil {\n\t\t\t\t\t\treduced.Hold = r.End.Sub(*r.FileSent)\n\t\t\t\t\t} else if reduced.WaitStart != nil {\n\t\t\t\t\t\treduced.Hold = r.End.Sub(*reduced.WaitStart)\n\t\t\t\t\t}\n\t\t\t\t} else if"
+        }
+      ],
+      "test": "TestTheControlsAtABoundBesideTheProofs/wait_400_hold_200",
+      "selector": "^TestTheControlsAtABoundBesideTheProofs$/^wait_400_hold_200$",
+      "assertion": "hold-timer passed false",
+      "required_diagnostics": [
+        "hold-timer passed false \\(judged true, failures .*\\), want P"
+      ],
+      "note": "Uses the actual wait-then-hold row with its existing full proof load. The narrow synthetic sibling is TestTheHoldBracket/400ms_wait_200ms_hold.",
+      "runs": [],
+      "overlay": "overlays/V7/overlay.json",
+      "diff": "overlays/V7/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go": "overlays/V7/packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go"
+      }
+    },
+    {
+      "id": "V8",
+      "check": "c-verdicts",
+      "control": "Start the hold at the first poll that saw a granted lock",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go:reduceTimeline"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go",
+          "old": "\t\t\t\t\treduced.GrantAfter = lowerBefore(l.firstGranted, reduced.GrantBy)\n",
+          "new": "\t\t\t\t\treduced.GrantAfter = polls[l.firstGranted].Start\n"
+        }
+      ],
+      "test": "TestTheHoldBracket/505ms_first_granted_8ms_late",
+      "selector": "^TestTheHoldBracket$/^505ms_first_granted_8ms_late$",
+      "assertion": "a 505 ms hold whose first granted observation came 8 ms late passed the hold timer",
+      "required_diagnostics": [
+        "hold 499ms; want the upper bound from -2 ms to 507 ms, 509 ms, past 500ms",
+        "a 505 ms hold whose first granted observation came 8 ms late passed the hold timer"
+      ],
+      "note": "This existing deterministic boundary row has exactly the specified 8 ms poll delay. Its observations and assertions stay unchanged.",
+      "runs": [],
+      "overlay": "overlays/V8/overlay.json",
+      "diff": "overlays/V8/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go": "overlays/V8/packages/envoy/cmd/dispatch-migration-locks/harness_observe_test.go"
+      }
+    },
+    {
+      "id": "V9",
+      "check": "c-verdicts",
+      "control": "Stop writer probes once the lock is granted",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go:probes.startLoops"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go",
+          "old": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n",
+          "new": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n\t\tif kind == holdWrite {\n\t\t\tcontinue\n\t\t}\n"
+        }
+      ],
+      "test": "TestTheControls/trigger_sleep_1",
+      "selector": "^TestTheControls$/^trigger_sleep_1$",
+      "assertion": "write-bound passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "write\\-bound\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "V9 uses the pg_sleep(1) trigger row, as historical mutation M9 does. The 505 ms boundary row expects write-bound P and has no probes.",
+      "runs": [],
+      "overlay": "overlays/V9/overlay.json",
+      "diff": "overlays/V9/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go": "overlays/V9/packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go"
+      }
+    },
+    {
+      "id": "V10",
+      "check": "c-verdicts",
+      "control": "Judge only the writer probe wait instead of the effective request bound",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go:judgement.writeBound"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "\t\t\tv.fail(d, \"\")\n",
+          "new": "\t\t\t_ = d\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go",
+          "old": "\tfor _, key := range keys {\n\t\tv.fail(diagnostic{Relation: key.relation, Mode: modeName(key.mode),\n\t\t\tDetail: \"the lock bound in force is unknown (an observed lock that no statement of the migration explains)\"}, \"\")\n\t}\n",
+          "new": "\t_ = keys\n"
+        }
+      ],
+      "test": "TestTheControls/own_600_late_probe",
+      "selector": "^TestTheControls$/^own_600_late_probe$",
+      "assertion": "write-bound passed true (judged true, failures []), want F",
+      "required_diagnostics": [
+        "write\\-bound\\ passed\\ true\\ \\(judged\\ true,\\ failures\\ \\[\\]\\),\\ want\\ F"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V10/overlay.json",
+      "diff": "overlays/V10/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go": "overlays/V10/packages/envoy/cmd/dispatch-migration-locks/harness_report_test.go"
+      }
+    },
+    {
+      "id": "V11",
+      "check": "c-verdicts",
+      "control": "Read the runner timeout rather than the migration SET LOCAL",
+      "symbols": [
+        "packages/envoy/internal/pgmigrate/statement_locks.go:timeoutChange"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/internal/pgmigrate/statement_locks.go",
+          "old": "\tduration, err := parseLockDuration(value)\n\tif err != nil {\n\t\treturn unknownLockTimeout(firstLine(s.text) + \": \" + err.Error()), true\n\t}\n\treturn EffectiveLockTimeout{Known: true, Duration: duration}, true",
+          "new": "\t_ = value\n\treturn EffectiveLockTimeout{}, false"
+        }
+      ],
+      "test": "TestTheControls/role_grammar_500",
+      "selector": "^TestTheControls$/^role_grammar_500$",
+      "assertion": "write-bound passed false",
+      "required_diagnostics": [
+        "write-bound passed false \\(judged true, failures .*Relation:check_results Mode:ACCESS EXCLUSIVE Detail:the effective lock_timeout 5s is above 500ms.*\\), want P"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V11/overlay.json",
+      "diff": "overlays/V11/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/internal/pgmigrate/statement_locks.go": "overlays/V11/packages/envoy/internal/pgmigrate/statement_locks.go"
+      }
+    },
+    {
+      "id": "V12",
+      "check": "c-verdicts",
+      "control": "Cancel the caller after three distinct target attempts with retry budget remaining",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/main.go:main",
+        "packages/envoy/cmd/dispatch-migration-locks/main.go:cancelAfterThirdAttempt.Handle"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/main.go",
+          "old": "\tslog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))\n\tctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)\n\terr := apply(ctx, *set, options)\n\tstop()\n",
+          "new": "\tctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)\n\tctx, cancel := context.WithCancel(ctx)\n\tslog.SetDefault(slog.New(cancelAfterThirdAttempt{Handler: slog.NewJSONHandler(os.Stderr, nil), cancel: cancel}))\n\terr := apply(ctx, *set, options)\n\tcancel()\n\tstop()\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/main.go",
+          "old": "func apply(ctx context.Context, set string, options store.MigrateOptions) error {\n",
+          "new": "type cancelAfterThirdAttempt struct {\n\tslog.Handler\n\tcancel context.CancelFunc\n}\n\nfunc (h cancelAfterThirdAttempt) Handle(ctx context.Context, record slog.Record) error {\n\terr := h.Handler.Handle(ctx, record)\n\tvar migration string\n\tvar attempt int64\n\trecord.Attrs(func(a slog.Attr) bool {\n\t\tswitch a.Key {\n\t\tcase \"migration\":\n\t\t\tmigration = a.Value.String()\n\t\tcase \"attempt\":\n\t\t\tattempt = a.Value.Int64()\n\t\t}\n\t\treturn true\n\t})\n\tif migration != \"\" && attempt == 3 {\n\t\th.cancel()\n\t}\n\treturn err\n}\n\nfunc apply(ctx context.Context, set string, options store.MigrateOptions) error {\n"
+        }
+      ],
+      "test": "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes/transactional_first_lock",
+      "selector": "^TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes$/^transactional_first_lock$",
+      "assertion": "the migration's runs failed:",
+      "required_diagnostics": [
+        "the migration's runs failed: \\[retry proof things: the migration failed without a proven terminal retry-budget refusal under the holders:",
+        "after 3 attempts:.*SQLSTATE 55P03"
+      ],
+      "note": "Cancels the real caller context synchronously after the runner logs attempt 3. The runner remains unchanged and returns the last lock failure. No synthetic child evidence is substituted.",
+      "runs": [],
+      "overlay": "overlays/V12/overlay.json",
+      "diff": "overlays/V12/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/main.go": "overlays/V12/packages/envoy/cmd/dispatch-migration-locks/main.go"
+      }
+    },
+    {
+      "id": "V13",
+      "check": "c-verdicts",
+      "control": "Keep a fixed 25 s proof budget for a 10 s fill",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:proofBudget"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\treturn max(proofMinBudget, 3*longest+10*time.Second)\n",
+          "new": "\treturn proofMinBudget\n"
+        }
+      ],
+      "test": "TestTheProofsBudgetFollowsTheMigrationsLongestBound/ten_seconds",
+      "selector": "^TestTheProofsBudgetFollowsTheMigrationsLongestBound$/^ten_seconds$",
+      "assertion": "the fill at 10 s does not pass:",
+      "required_diagnostics": [
+        "the fill at 10 s does not pass:",
+        "after 2 attempts:.*SQLSTATE 55P03"
+      ],
+      "note": "The unchanged row also expects a 40 s proof budget and three distinct attempts. A two-attempt proof fails before those later assertions.",
+      "runs": [],
+      "overlay": "overlays/V13/overlay.json",
+      "diff": "overlays/V13/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/V13/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+      }
+    },
+    {
+      "id": "V14",
+      "check": "c-verdicts",
+      "control": "Remove the 10 s refusal and run the 20 s fill with a fixed 25 s proof budget",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:refusedBound",
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:proofBudget"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\t\t\tcase r.Timeout.Duration <= proofMaxBound:\n",
+          "new": "\t\t\tcase r.Timeout.Duration > 0:\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "\treturn max(proofMinBudget, 3*longest+10*time.Second)\n",
+          "new": "\treturn proofMinBudget\n"
+        }
+      ],
+      "test": "TestTheProofsBudgetFollowsTheMigrationsLongestBound/twenty_seconds",
+      "selector": "^TestTheProofsBudgetFollowsTheMigrationsLongestBound$/^twenty_seconds$",
+      "assertion": "the job ran a retry proof under the refused bound",
+      "required_diagnostics": [
+        "the\\ job\\ ran\\ a\\ retry\\ proof\\ under\\ the\\ refused\\ bound"
+      ],
+      "note": "Only the positive-duration ceiling is removed. Zero and unknown bounds retain their refusal. The 25 s budget is the control's specified termination condition.",
+      "runs": [],
+      "overlay": "overlays/V14/overlay.json",
+      "diff": "overlays/V14/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/V14/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+      }
+    },
+    {
+      "id": "V15",
+      "check": "c-verdicts",
+      "control": "Run two judged timed runs at once",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:checker.runTables"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "func (c *checker) runTables(ctx context.Context, g *judging) {\n\tfor _, table := range g.result.Selection.Kept {\n\t\tg.record(c.timedRun(ctx, g.target, runOptions{Kind: \"holder\", Relation: table, Holders: []string{holdRead, holdWrite}, Probes: true, Policy: releaseAfterAttempt}))\n\t\tg.record(c.timedRun(ctx, g.target, runOptions{Kind: \"unheld\", Relation: table, Probes: true}))\n\t}\n}\n\n",
+          "new": "func (c *checker) runTables(ctx context.Context, g *judging) {\n\tfor _, table := range g.result.Selection.Kept {\n\t\tvar together, finished sync.WaitGroup\n\t\ttogether.Add(2)\n\t\tfor _, options := range []runOptions{\n\t\t\t{Kind: \"holder\", Relation: table, Holders: []string{holdRead, holdWrite}, Probes: true, Policy: releaseAfterAttempt},\n\t\t\t{Kind: \"unheld\", Relation: table, Probes: true},\n\t\t} {\n\t\t\tfinished.Go(func() {\n\t\t\t\ttogether.Done()\n\t\t\t\ttogether.Wait()\n\t\t\t\tg.record(c.run(ctx, g.target, options))\n\t\t\t})\n\t\t}\n\t\tfinished.Wait()\n\t}\n}\n\n"
+        }
+      ],
+      "test": "TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs",
+      "selector": "^TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs$",
+      "assertion": "the timed run from",
+      "required_diagnostics": [
+        "the timed run from .* starts before the one from .* ends, at"
+      ],
+      "note": "",
+      "runs": [],
+      "overlay": "overlays/V15/overlay.json",
+      "diff": "overlays/V15/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/V15/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go"
+      }
+    },
+    {
+      "id": "V16",
+      "check": "c-verdicts",
+      "control": "Run the boundary rows without a proof beside them",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go:checker.timedRun",
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go:checker.run"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "var timedRuns sync.Mutex\n",
+          "new": "var timedRuns sync.Mutex\nvar proofsBesideTimedRuns sync.RWMutex\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+          "old": "func (c *checker) timedRun(ctx context.Context, t *target, o runOptions) runResult {\n",
+          "new": "func (c *checker) timedRun(ctx context.Context, t *target, o runOptions) runResult {\n\tproofsBesideTimedRuns.Lock()\n\tdefer proofsBesideTimedRuns.Unlock()\n"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go",
+          "old": "func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {\n",
+          "new": "func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {\n\tif o.ExpectRetries {\n\t\tproofsBesideTimedRuns.RLock()\n\t\tdefer proofsBesideTimedRuns.RUnlock()\n\t}\n"
+        }
+      ],
+      "test": "TestTheControlsAtABoundBesideTheProofs/wait_400_hold_200",
+      "selector": "^TestTheControlsAtABoundBesideTheProofs$/^wait_400_hold_200$",
+      "assertion": "0 proofs span the timed run",
+      "required_diagnostics": [
+        "0 proofs span the timed run .*; want 6, as many as a judging target runs at once"
+      ],
+      "note": "The harness serializes proofs against timed runs, without changing the existing proof launch, observation, verdict, or spanning assertions.",
+      "runs": [
+        {
+          "test": "TestTheControlsAtABoundBesideTheProofs/wait_400_hold_200",
+          "selector": "^TestTheControlsAtABoundBesideTheProofs$/^wait_400_hold_200$",
+          "assertion": "0 proofs span the timed run",
+          "required_diagnostics": [
+            "0 proofs span the timed run .*; want 6, as many as a judging target runs at once"
+          ]
+        },
+        {
+          "test": "TestTheControlsAtABoundBesideTheProofs/hold_505",
+          "selector": "^TestTheControlsAtABoundBesideTheProofs$/^hold_505$",
+          "assertion": "0 proofs span the timed run",
+          "required_diagnostics": [
+            "0 proofs span the timed run .*; want 6, as many as a judging target runs at once"
+          ]
+        }
+      ],
+      "overlay": "overlays/V16/overlay.json",
+      "diff": "overlays/V16/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go": "overlays/V16/packages/envoy/cmd/dispatch-migration-locks/harness_check_test.go",
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go": "overlays/V16/packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go"
+      }
+    },
+    {
+      "id": "V17",
+      "check": "c-verdicts",
+      "control": "Give a run that judges an added migration the proof retry budget",
+      "symbols": [
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go:checker.startChild"
+      ],
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go",
+          "old": "func (c *checker) startChild(ctx context.Context, label, database, application, set string, o runOptions) (*child, error) {\n",
+          "new": "func (c *checker) startChild(ctx context.Context, label, database, application, set string, o runOptions) (*child, error) {\n\tif strings.HasPrefix(label, \"unheld \") {\n\t\to.RetryBudget = proofMinBudget\n\t}\n"
+        }
+      ],
+      "test": "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes/transactional_first_lock",
+      "selector": "^TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes$/^transactional_first_lock$",
+      "assertion": "only a proof's first child leaves production's settings",
+      "required_diagnostics": [
+        "run unheld things's child unheld things set the index build bound 0s and the retry budget 25s, want 0s and 0s: only a proof's first child leaves production's settings"
+      ],
+      "note": "The existing assertion checks child settings, not rendered log text. runLines renders those same fields. No existing row parses the rendered production-settings line itself.",
+      "runs": [],
+      "overlay": "overlays/V17/overlay.json",
+      "diff": "overlays/V17/mutation.diff",
+      "mutated_sources": {
+        "packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go": "overlays/V17/packages/envoy/cmd/dispatch-migration-locks/harness_scenario_test.go"
+      }
+    }
+  ],
+  "mapping_limits": [
+    "V9 maps the writer-stop control to trigger_sleep_1, as the earlier M9 manifest does. Neither hold_505 nor the deterministic 505ms_first_granted_8ms_late row has an F write-bound expectation. If \"the same row\" literally means the 505 ms row, no existing row detects that literal pairing.",
+    "V17 has an existing detector for actual proof-budget leakage into judged children. No existing row independently checks the spelling or truth of the rendered production-settings log line."
+  ]
+}
