@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -653,7 +654,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
 	client := givenUpClient(t)
-	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	reg := givenUpRegistry(t, client, WithSessionTTL(10*time.Second), WithSessionClock(time.Now), withSessionTimerClock(envoyclock.Real()), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	cacheReady(t, reg)
 
 	const sessionID = "ses_malformed"
