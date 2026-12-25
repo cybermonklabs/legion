@@ -175,15 +175,19 @@ func sameEditQuestions(t *testing.T, title string) (http.Handler, *store.Store, 
 // A `#q2` written in the question of a block that the same edit declares names the ask of that
 // block, and the edge is the document's, the one source of a question its block holds (INFRA-7366
 // R2). The edit's version is indexed before settlement opens either ask, so that version's index
-// cannot resolve `#q2`; the ask's insert owes the document's scope a re-read (refs_grammar_owed),
-// and the block index's own duty, with no command run, re-indexes the document in its next two
-// passes (the scope, then the document), as it does a `#q2` the document writes in prose. The
-// citing block's ask stores no edge of its own at any point.
+// cannot resolve `#q2`; the settlement that opens them indexes the version again in its own
+// transaction, since the version's text cites a question it opened, so the edge stands once the
+// asks do. The block index's drain of the document's scope, which the ask's insert owes
+// (refs_grammar_owed), leaves the edge as it is. The citing block's ask stores no edge of its own
+// at any point.
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()
 	_, database, documentService, issue, question, citing := sameEditQuestions(t, "Two question blocks in one edit")
 	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
 		t.Fatalf("the second new ask block's `#q2` edges to %s = %d at its settlement, want 0: its block holds its question", question, edges)
+	}
+	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
+		t.Fatalf("the spec's `#q2` edges to %s = %d once the settlement opened the asks, want 1: the second block's question is the document's", question, edges)
 	}
 	drainBlockIndexes(t, database, documentService)
 	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
@@ -195,14 +199,9 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 }
 
 // The citing block's ask.opened names no reference: its ask moves no edge of its own, the `#q2`
-// its block's question writes being the document's (INFRA-7366 R2). That edge is written by the
-// block index's drain of the settlement's scope, which appends no event, as for a `#q2` the
-// document writes in prose. So a reader holding batched backlink counts is not told to refresh
-// the cited ask: the web client takes the new count when its query goes stale after 30 seconds
-// and something asks again - the window focused, or the view mounted again
-// (web/src/api/query-client.ts, defaultQueryOptions' staleTime and refetchOnWindowFocus) - and no
-// timer of its own refetches. Before R2 the citing ask wrote the edge itself and its ask.opened
-// named the cited ask, so the reader refreshed it by name.
+// its block's question writes being the document's (INFRA-7366 R2). The settlement that opens both
+// asks writes that edge in the transaction that appends the cited ask's own ask.opened, so a reader
+// that reads the cited ask once it opens reads its count with the edge.
 func TestANewAskBlocksOpenedEventNamesNoReferenceItsBlockHolds(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, issue, question, citing := sameEditQuestions(t, "An event of a question citing one of the same edit")

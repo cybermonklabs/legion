@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -659,3 +660,31 @@ func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 }
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
+
+// CitesQuestions reports whether body writes, outside code, a `#id` that names one of blocks, the
+// ids of question blocks of the document body is the text of or belongs to.
+func CitesQuestions(body string, origins text.Origins, blocks []string) bool {
+	if len(blocks) == 0 {
+		return false
+	}
+	probe := citedQuestions{named: make(map[string]text.Ref, len(blocks))}
+	for _, block := range blocks {
+		probe.named[block] = text.Ref{Kind: citedQuestionKind, ID: block}
+	}
+	located, _ := mentions.Mentions(body, origins, probe)
+	return slices.ContainsFunc(located, func(mention text.Located) bool {
+		return mention.Kind == citedQuestionKind && !mention.InCode
+	})
+}
+
+const citedQuestionKind = "cited question"
+
+type citedQuestions struct {
+	named map[string]text.Ref
+}
+
+func (c citedQuestions) Issues([]string) (map[string]bool, error) { return nil, nil }
+
+func (c citedQuestions) Questions() (map[string]text.Ref, error) { return c.named, nil }
+
+func (c citedQuestions) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
