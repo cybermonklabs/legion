@@ -1387,14 +1387,38 @@ var (
 // answers is what the caller's own request learned from GitHub and stored nowhere (HeadAnswers): a
 // writer's read passes none and reads the stored rows, and a read-only caller's read passes its
 // own and reads the stored rows with them laid on.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]AttributedHead, error) {
+// A proposed basis instead previews the edit against stored heads only.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
-	if answers.empty() {
+	switch {
+	case proposed != nil:
+		var urls []string
+		if proposed.Links != nil {
+			urls = *proposed.Links
+		}
+		rows, err = q.Query(ctx, headsAttributedAfterRead, issueKey, proposed.Repo, proposed.Links != nil, urls)
+	case answers.empty():
 		rows, err = q.Query(ctx, headsAttributedWriterRead, issueKey)
-	} else {
+	default:
 		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
+	return scanAttributedHeads(rows, err, issueKey)
+}
+
+var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
+	union all
+	select unnest($4::text[]) where $3::boolean`, "", "link.repo is distinct from lower($2::text)") +
+	",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
+
+// ProposedHeadBasis previews a repository or link edit against stored pull request heads.
+// A nil Links field keeps the issue's stored links.
+type ProposedHeadBasis struct {
+	Repo  *string
+	Links *[]string
+}
+
+func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 	}

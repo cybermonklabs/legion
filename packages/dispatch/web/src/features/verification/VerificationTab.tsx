@@ -386,7 +386,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             )}
           </Fact>
         )}
-        {report?.tests.length ? (
+        {report?.tests?.length ? (
           <Fact label="CI tests" testId="verification-check-report-tests">
             <ul>
               {report.tests.map((test) => (
@@ -424,7 +424,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             {report.history.map((entry) => (
               <li key={entry.report_id}>
                 {testReportObservationWords(entry)}
-                {entry.tests.length === 0 ? (
+                {entry.tests === null ? null : entry.tests.length === 0 ? (
                   <p className="pl-4">{TEST_REPORT_NO_BINDINGS_WORDS}</p>
                 ) : (
                   <ul className="pl-4">

@@ -32,7 +32,7 @@ export function testReportRunWords(report: TestReport): string | undefined {
 
 export function testReportObservationWords(observation: TestReportObservation): string {
   const labels = [];
-  if (observation.tests.length > 0) {
+  if (observation.tests?.length) {
     labels.push(`tests: ${observation.state.replaceAll("_", " ")}`);
     if (observation.applicable === false) labels.push("not applicable");
   }
@@ -41,7 +41,7 @@ export function testReportObservationWords(observation: TestReportObservation): 
   return `Report ${observation.report_id}: ${reportRunWords(observation)}${details}`;
 }
 
-export function testReportTestWords(test: TestReport["tests"][number]): string {
+export function testReportTestWords(test: NonNullable<TestReport["tests"]>[number]): string {
   return `${test.test_id}: ${test.outcome === "not_run" ? "not run" : test.outcome} (revision ${test.revision}, ${test.freshness})`;
 }
 

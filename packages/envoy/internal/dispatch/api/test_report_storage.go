@@ -416,7 +416,7 @@ func (s *server) testReportBranches(ctx context.Context, q queryer, identity tes
 	if identity.RunKind == "pull_request" {
 		return []string{identity.Branch}, nil
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, issue, delivery.HeadAnswers{})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, issue, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +449,7 @@ func testReportAttribution(ctx context.Context, q queryer, attributor *delivery.
 			}
 			// Both reads must use the same attribution, including every pull request that
 			// shares this head, whether or not this report named that pull request.
-			attributed, err := attributor.HeadsAttributedTo(ctx, q, subject.issue, delivery.HeadAnswers{})
+			attributed, err := attributor.HeadsAttributedTo(ctx, q, subject.issue, delivery.HeadAnswers{}, nil)
 			if err != nil {
 				return nil, err
 			}

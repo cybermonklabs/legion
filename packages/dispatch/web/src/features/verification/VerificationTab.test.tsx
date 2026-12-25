@@ -894,13 +894,13 @@ test("a test report names missing targets and keeps a run without a URL as text"
   expect(card.getAttribute("data-pass-stands")).toBe("no");
 });
 
-test("a test report that cannot decide a check shows the server's reason", async () => {
+test.each([[[]], [null]])("a test report with tests %j shows the reason", async (tests) => {
   const reason = "No accepted report tested **this commit**.";
   const entry = check("c-unproved-report", [], { pass_stands: { answer: "no" } });
   const { getIssueResults, view } = renderTab(verification, [
     {
       ...entry,
-      report: { run_id: 0, run_attempt: 0, run_kind: "", tests: [], reason },
+      report: { run_id: 0, run_attempt: 0, run_kind: "", tests, reason },
     } satisfies CheckBlock,
   ]);
   restore = () => {
@@ -912,6 +912,7 @@ test("a test report that cannot decide a check shows the server's reason", async
   expect(within(card).getByText("test report note").tagName).toBe("DT");
   expect(within(card).getByText(reason).closest("dd")?.textContent).toBe(reason);
   expect(card.textContent).not.toContain("CI run 0");
+  expect(within(card).queryByTestId("verification-check-report-tests")).toBeNull();
 });
 
 test("a test report conflict shows both payloads when one report omits the check", async () => {
@@ -949,6 +950,16 @@ test("a test report conflict shows both payloads when one report omits the check
             attempt_conflict: true,
             applicable: true,
           },
+          {
+            report_id: 700,
+            run_id: 720,
+            run_attempt: 1,
+            run_kind: "pull_request",
+            state: "none",
+            tests: null,
+            attempt_conflict: false,
+            applicable: false,
+          },
         ],
       },
     }),
@@ -966,7 +977,8 @@ test("a test report conflict shows both payloads when one report omits the check
   expect(history?.textContent).toContain(
     "Report 702: CI run 720 attempt 2 (pull request) — conflicting payload"
   );
-  expect(history?.textContent).toContain("No test in this report declares this check.");
+  expect(within(card).getAllByText("No test in this report declares this check.")).toHaveLength(1);
+  expect(history?.textContent).toContain("Report 700: CI run 720 attempt 1 (pull request)");
   expect(history?.textContent).toContain(
     "Report 701: CI run 720 attempt 2 (pull request) — tests: pass; conflicting payload"
   );

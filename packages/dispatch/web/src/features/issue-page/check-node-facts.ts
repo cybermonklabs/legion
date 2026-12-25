@@ -39,7 +39,7 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
   if (check.report !== undefined) {
     const run = testReportRunWords(check.report);
     if (run !== undefined) facts.push({ draw: "text", name: "test_report_run", value: run });
-    for (const test of check.report.tests) {
+    for (const test of check.report.tests ?? []) {
       facts.push({ draw: "text", name: "test_report_tests", value: testReportTestWords(test) });
     }
     if (check.report.reason !== "") {

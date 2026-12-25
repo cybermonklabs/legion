@@ -319,7 +319,7 @@ func (s *server) resultTestReportNotice(ctx context.Context, request resultReque
 	if err != nil || !held {
 		return "", err
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, request.check.IssueKey, delivery.HeadAnswers{})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, request.check.IssueKey, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return "", err
 	}

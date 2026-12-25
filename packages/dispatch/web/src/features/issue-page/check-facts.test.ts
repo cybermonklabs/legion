@@ -224,14 +224,14 @@ test("issue check facts name the test report evidence without changing the verdi
   expect(factsByName(block).test_report_run).toBeUndefined();
 });
 
-test("issue check facts show why no test report counts when there is no deciding run", () => {
+test.each([[[]], [null]])("issue check facts keep the reason with report tests %j", (tests) => {
   const block = {
     ...check({ pass_stands: { answer: "no" } }),
     report: {
       run_id: 0,
       run_attempt: 0,
       run_kind: "",
-      tests: [],
+      tests,
       reason: "No report matches this commit.",
     },
   } satisfies CheckBlock;
