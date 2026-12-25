@@ -748,37 +748,81 @@ begin
 end
 $$;
 
+-- These columns can be absent when their migrations have yet to run. Check each column so a
+-- missing sibling does not prevent grants on the columns that exist.
 do $$
 declare
-  wanted record;
+  present text[];
 begin
-  for wanted in
-    select table_name, column_name from (values
-      ('merge_window_readiness_check_runs', 'repo'),
-      ('merge_window_readiness_check_runs', 'sha'),
-      ('merge_window_readiness_check_runs', 'name'),
-      ('merge_window_readiness_check_runs', 'app'),
-      ('merge_window_readiness_check_runs', 'recorded_at'),
-      ('merge_window_readiness_check_runs', 'witness'),
-      ('merge_window_readiness_policy_fences', 'repo'),
-      ('merge_window_readiness_policy_fences', 'ruleset_id'),
-      ('merge_window_readiness_policy_fences', 'recorded_at'),
-      ('merge_window_readiness_policy_fences', 'witness'),
-      ('merge_window_repositories', 'github_readiness_complete_at'),
-      ('pull_request_window_facts', 'github_readiness'),
-      ('pull_request_window_facts', 'github_readiness_fence'),
-      ('pull_request_window_facts', 'github_readiness_invalidated_at'),
-      ('check_results', 'request_id'),
-      ('check_results', 'attempt_id'),
-      ('check_results', 'ran')
-    ) as granted (table_name, column_name)
-  loop
-    if exists (select from pg_catalog.pg_attribute
-                where attrelid = to_regclass(quote_ident(wanted.table_name))
-                  and attname = wanted.column_name and not attisdropped) then
-      execute format('grant select (%I) on %I to dispatch_reader', wanted.column_name,
-        wanted.table_name);
-    end if;
-  end loop;
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('merge_window_readiness_check_runs')
+                      and attnum > 0 and not attisdropped);
+  if 'repo' = any (present) then
+    grant select (repo) on merge_window_readiness_check_runs to dispatch_reader;
+  end if;
+  if 'sha' = any (present) then
+    grant select (sha) on merge_window_readiness_check_runs to dispatch_reader;
+  end if;
+  if 'name' = any (present) then
+    grant select (name) on merge_window_readiness_check_runs to dispatch_reader;
+  end if;
+  if 'app' = any (present) then
+    grant select (app) on merge_window_readiness_check_runs to dispatch_reader;
+  end if;
+  if 'recorded_at' = any (present) then
+    grant select (recorded_at) on merge_window_readiness_check_runs to dispatch_reader;
+  end if;
+  if 'witness' = any (present) then
+    grant select (witness) on merge_window_readiness_check_runs to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('merge_window_readiness_policy_fences')
+                      and attnum > 0 and not attisdropped);
+  if 'repo' = any (present) then
+    grant select (repo) on merge_window_readiness_policy_fences to dispatch_reader;
+  end if;
+  if 'ruleset_id' = any (present) then
+    grant select (ruleset_id) on merge_window_readiness_policy_fences to dispatch_reader;
+  end if;
+  if 'recorded_at' = any (present) then
+    grant select (recorded_at) on merge_window_readiness_policy_fences to dispatch_reader;
+  end if;
+  if 'witness' = any (present) then
+    grant select (witness) on merge_window_readiness_policy_fences to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('merge_window_repositories')
+                      and attnum > 0 and not attisdropped);
+  if 'github_readiness_complete_at' = any (present) then
+    grant select (github_readiness_complete_at) on merge_window_repositories to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('pull_request_window_facts')
+                      and attnum > 0 and not attisdropped);
+  if 'github_readiness' = any (present) then
+    grant select (github_readiness) on pull_request_window_facts to dispatch_reader;
+  end if;
+  if 'github_readiness_fence' = any (present) then
+    grant select (github_readiness_fence) on pull_request_window_facts to dispatch_reader;
+  end if;
+  if 'github_readiness_invalidated_at' = any (present) then
+    grant select (github_readiness_invalidated_at) on pull_request_window_facts to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('check_results')
+                      and attnum > 0 and not attisdropped);
+  if 'request_id' = any (present) then
+    grant select (request_id) on check_results to dispatch_reader;
+  end if;
+  if 'attempt_id' = any (present) then
+    grant select (attempt_id) on check_results to dispatch_reader;
+  end if;
+  if 'ran' = any (present) then
+    grant select (ran) on check_results to dispatch_reader;
+  end if;
 end
 $$;

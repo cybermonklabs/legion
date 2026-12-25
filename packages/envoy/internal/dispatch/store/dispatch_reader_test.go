@@ -338,10 +338,15 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 // migration, so the runner grants dispatch_reader its named columns after a run's migrations, and
 // no table privilege.
 //
-// Control: on the database the migrations alone left, without the runner, the role cannot read it.
+// Control: clear the cloned database's column grants before asking the runner to restore them.
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
 	st := openMigratedTestStore(t, readerGrantVersion)
+	if _, err := st.Pool.Exec(t.Context(), `
+		revoke select (version, applied_at, name, checksum, applied_checksum)
+		  on schema_migrations from dispatch_reader`); err != nil {
+		t.Fatalf("clear the cloned version table's reader grants: %v", err)
+	}
 	const read = "select max(version), max(applied_at), max(name), max(checksum), max(applied_checksum) from schema_migrations"
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)

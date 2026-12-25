@@ -15,9 +15,7 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
-		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
-	}
+	migrateGraphBeforeReaderGrant(t, store, kindsRestatement)
 	probe := readMigrationText(t, probeRestatement+".up.sql")
 	if count := strings.Count(probe, blockRefProbeKindTest); count != 1 {
 		t.Fatalf("%s holds %q %d times, not once", probeRestatement, blockRefProbeKindTest, count)
@@ -65,9 +63,7 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
-		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
-	}
+	migrateGraphBeforeReaderGrant(t, store, kindsRestatement)
 	down := readMigrationText(t, probeRestatement+".down.sql")
 	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
 	tx, err := store.Pool.Begin(ctx)
