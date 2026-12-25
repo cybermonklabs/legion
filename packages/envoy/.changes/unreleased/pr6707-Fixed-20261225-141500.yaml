@@ -8,6 +8,9 @@ body: |-
   read is read once more in the same decision. No row, a row no listed key signed and a phase the
   service does not know still admit the operator on that grant, so that it can restore the row, and
   the broker now logs why.
+
+  After each server it restarts, the hold asks JetStream for its state again after 2 s with no
+  answer, where it waited 10 s: the hub drops a request that comes while its servers elect a leader.
 time: 2026-12-25T14:15:00Z
 custom:
     Issue: pr6707

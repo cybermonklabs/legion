@@ -11,6 +11,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -125,4 +126,38 @@ func TestARealRunsWaitsForAnAnswer(t *testing.T) {
 		})
 	}
 	require.Equal(t, 6*time.Minute+3*time.Second, readBucketWithin(time.Second), "ReadBucket's whole bound, of four waits at each of three attempts")
+}
+
+// After a pod's restart the hold gives each $JS.API.INFO 2 s to be answered, then sends it again,
+// and goes on at the first answer: in a cluster the meta leader alone answers it (nats-server
+// jetstream_api.go's jsAccountInfoRequest), so one sent while the meta group elects is dropped, as
+// the hub here drops the first. The times are a synctest bubble's. Control: an attempt bounded by
+// streams.RequestWait, under which the second is asked 10.25 s after the first.
+func TestTheRestartAsksJetStreamAgainAfterADroppedRequest(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
+		start := time.Now()
+		var asked []time.Duration
+		hub := standIn(func(subject string) string {
+			if subject != natsserver.JSApiAccountInfo {
+				return ""
+			}
+			asked = append(asked, time.Since(start))
+			if len(asked) == 1 {
+				return ""
+			}
+			return `{"type":"io.nats.jetstream.api.v1.account_info_response"}`
+		})
+		nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(hub), nats.NoReconnect())
+		require.NoError(t, err)
+		defer nc.Close()
+		js, err := jetstream.New(nc)
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), PodRestartLimit)
+		defer cancel()
+
+		require.NoError(t, awaitJetStream(ctx, js, "envoy-nats-0", PodRestartLimit))
+		again := 2*time.Second + restartPoll
+		require.Equal(t, []time.Duration{0, again}, asked, "when $JS.API.INFO was asked")
+		require.Equal(t, again, time.Since(start), "when the wait for its answer ended")
+	})
 }
