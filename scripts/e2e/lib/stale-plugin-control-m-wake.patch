@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 4191e6f417..040a3be656 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -114,7 +114,8 @@ func (m *Machine) staleReplacementOverturned(ctx context.Context) bool {
+ 			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+ 		return true
+ 	}
+-	return m.holdsReplacement(ctx, "wake")
++	// Control arm m-wake: no replacement hold is read at the wake's turn.
++	return false
+ }
+ 
+ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration bool) error {

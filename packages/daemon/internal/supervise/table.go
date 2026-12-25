@@ -258,6 +258,18 @@ type RequestReady struct {
 	Session    string
 }
 
+// RequestActivity is the activity report of a claim's process whose plugin this daemon does not
+// speak, which internal/api hands the machine rather than the store (recordActivity): the launch
+// the request's secret authenticated, the session it named, and the report.
+type RequestActivity struct {
+	Claim      claim.Token
+	Generation uint64
+	Session    string
+	Activity   claim.SessionActivity
+}
+
+func (RequestActivity) isEvent() {}
+
 type RequestSuspend struct {
 	Claim          claim.Token
 	Reason         string
@@ -484,6 +496,7 @@ const (
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
 	onReady         eventKind = "request_ready"
+	onActivity      eventKind = "request_activity"
 	onSuspend       eventKind = "request_suspend"
 	onResume        eventKind = "request_resume"
 	onRuleResume    eventKind = "request_rule_resume"
@@ -574,6 +587,8 @@ func kindOf(ev Event) eventKind {
 		return onRegister
 	case RequestReady:
 		return onReady
+	case RequestActivity:
+		return onActivity
 	case RequestSuspend:
 		return onSuspend
 	case RequestResume:
@@ -626,6 +641,8 @@ func requestName(ev Event) (string, bool) {
 		return "register", true
 	case RequestReady:
 		return "ready", true
+	case RequestActivity:
+		return "activity", true
 	case RequestSuspend:
 		return "suspend", true
 	case RequestResume, RequestRuleResume:
@@ -914,6 +931,10 @@ func fillTable(t *builder) {
 	t.ignore(onReady, "the claim is suspended and its process stopped", StateSuspended)
 	t.ignore(onReady, failedClaim, StateFailed)
 	t.ignore(onReady, retiredClaim, StateRetired)
+
+	t.row(onActivity, "the process reported what it is doing", recordActivity, nil, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.ignore(onActivity, "no process of this launch holds a secret to report with",
+		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
 
 	t.row(onSuspend, "suspend: stop the process, keep the session", suspend, []ClaimState{StateSuspended},
 		StateRegistered, StateReady, StateIdle)
@@ -1962,7 +1983,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
+	if err := m.staleRegistration(ctx, r.PluginContract, false); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -1986,7 +2007,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	return m.staleRegistration(ctx, r.PluginContract)
+	return m.staleRegistration(ctx, r.PluginContract, true)
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {

@@ -211,7 +211,11 @@ async function call(): Promise<unknown> {
       });
     case "register": {
       const registration = await client.register(args);
-      return { role: registration.role, generation: registration.generation };
+      return {
+        role: registration.role,
+        generation: registration.generation,
+        secret: registration.secret,
+      };
     }
     case "state": {
       const state = await client.state(reader);

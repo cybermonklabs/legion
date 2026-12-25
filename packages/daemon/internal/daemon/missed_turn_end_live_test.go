@@ -42,7 +42,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 
 	r.step("the-implementers-completion-reaches-the-daemon-and-waits", func() {
 		call.awaitReached(r.t, 3*time.Minute)
-		if _, found := r.heldClaim(implementer); !found {
+		if _, found := r.d.heldClaim(implementer); !found {
 			r.fails("implementer-claim", "the daemon holds no claim %s", implementer)
 		}
 		call.release()
@@ -70,7 +70,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		var held api.OperatorClaim
 		if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
-			held, _ = r.heldClaim(tester)
+			held, _ = r.d.heldClaim(tester)
 			return held.State == string(supervise.StateWorking) && held.LastTurnStart != nil
 		}) {
 			r.fails("turn-start-read", "%s's turn is at the model, and the daemon holds it as %s", tester, missedEndClaimText(held))
@@ -103,7 +103,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		var held api.OperatorClaim
 		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
-			held, _ = r.heldClaim(tester)
+			held, _ = r.d.heldClaim(tester)
 			return held.Pending != nil && held.Pending.Phase == phase.Testing
 		}) {
 			r.fails("task-queued", "the tester holds %s, want testing's task", missedEndClaimText(held))
@@ -127,7 +127,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		var implementerHeld api.OperatorClaim
 		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
 			var found bool
-			implementerHeld, found = r.heldClaim(implementer)
+			implementerHeld, found = r.d.heldClaim(implementer)
 			return !found || implementerHeld.State != string(supervise.StateWorking)
 		}) {
 			r.fails("implementer-turn-over", "the implementer is still %s", missedEndClaimText(implementerHeld))
@@ -181,7 +181,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		var held api.OperatorClaim
 		if !testwait.Holds(probe, 50*time.Millisecond, func() bool {
-			held, _ = r.heldClaim(tester)
+			held, _ = r.d.heldClaim(tester)
 			return held.Pending != nil && held.Pending.ID == queued.ID && held.Pending.ConfirmedAt != nil
 		}) {
 			r.fails("same-delivery-confirmed", "the tester is %s, want task %s confirmed", missedEndClaimText(held), queued.ID)

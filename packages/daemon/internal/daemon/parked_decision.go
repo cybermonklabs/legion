@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -139,6 +140,76 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+const unheardTellingSource = "refresh-held-unheard"
+
+func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+	architect claim.Token, why string) error {
+	if notice.Kind != record.RefreshHeldNotice {
+		return nil
+	}
+	held, _, err := claim.ResolveSlot(r.project, issue, notice.Role, notice.Claim)
+	if err != nil {
+		return fmt.Errorf("the held claim of the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
+		if err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			if !fresh {
+				r.log.Debug("outbox refresh-held telling written on its issue before under this key", args...)
+				return
+			}
+			r.log.Info("outbox refresh-held telling written on its issue and sent to the alert route: its architect did not take it", args...)
+		})
+		if !fresh {
+			return nil
+		}
+		root, err := r.heldIsRoot(ctx, tx, held, notice.Role, issue)
+		if err != nil {
+			return err
+		}
+		words := unheardTellingWords(notice.Reason, architect, why, heldOperatorActs(held, root))
+		now := r.now().UTC()
+		for _, payload := range []record.OutboxPayload{record.MessagePost{Body: words}, record.ControllerNotice{Kind: record.RefreshHeldAlertNotice,
+			Role: notice.Role, Claim: notice.Claim, Reason: words, HeldSince: notice.HeldSince}} {
+			written, err := record.NewOutboxRow(issue, payload, now)
+			if err != nil {
+				return fmt.Errorf("the %s row of the telling is one the outbox refuses: %w", payload.OutboxKind(), err)
+			}
+			if err := r.records.Enqueue(ctx, tx, written); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
+	}
+	return nil
+}
+
+func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {
+	if view := r.supervisedClaim(held); view.State != "" {
+		return claim.IsTreeArchitect(view.Role, view.Issue, view.Tree), nil
+	}
+	recorded, err := r.records.Issue(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return recorded != nil && claim.IsTreeArchitect(role, issue, recorded.Tree), nil
+}
+
+func unheardTellingWords(reason string, architect claim.Token, why string, acts []string) string {
+	took := "No architect that owns this issue took this notice."
+	if architect != "" {
+		took = "The architect that owns this issue (" + string(architect) + ") did not take this notice."
+	}
+	return reason + "\n\n" + took + " Reason: " + why + ".\n\n" +
+		"The operator of the daemon can end the hold. Do one of these:\n\n- " + strings.Join(acts, "\n- ")
 }
 
 func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, gave bool) error {

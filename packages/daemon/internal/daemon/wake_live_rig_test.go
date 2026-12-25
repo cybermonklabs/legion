@@ -710,6 +710,7 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 
 func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
 	r.t.Helper()
+	reportsActivity(r.t, r.cfg, c.Generation, settledAt(time.Now()), c.Token)
 	turn.endTurn()
 	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}
 	testwait.Eventually(r.t, "the held turn's plugin refresh to join after the boot", func() bool {
