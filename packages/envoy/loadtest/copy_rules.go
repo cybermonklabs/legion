@@ -2429,10 +2429,14 @@ var copyRules = map[string]copyTableRule{
 			"repeat pass drains (store.MarkMeaningVectorRepeats); the copy's own inserts of every replica's windows queue each " +
 			"replica's owner here, so kept, the run's repeat pass would start owing every replica owner of the multiple and read " +
 			"the whole queue at each batch. The copy keeps none: its truncate after the multiply (truncateNonKeptTables) drops " +
-			"production's queued owners and those the replicas' inserts queued, as it drops meaning_vectors_owner_repairs. So each " +
-			"replica's window keeps the text_repeat its insert gives it, false, and a replica of a repeated window stays in its " +
-			"partition's bit graph until a write of its owner queues it, except in a partition the copy's server builds its first " +
-			"graph on, whose every window it marks first (store.BuildMeaningVectorIndexes)",
+			"production's queued owners and those the replicas' inserts queued, as it drops meaning_vectors_owner_repairs. In the " +
+			"queue's place, the copy's repeat step (markRepeats), once every replica is written and before the copy builds an " +
+			"index, sets the marks of each project's document and comment windows over 256 ranges of owners with " +
+			"meaning_vectors_set_repeats, as the server does before a partition's first graph build " +
+			"(store.BuildMeaningVectorIndexes): each replica of a repeated window is marked as its source is, and so is each " +
+			"window of an owner production had queued, so a graph built after the copy holds the multiple of production's " +
+			"windows. A graph that stands through the multiply took each replica's window at its insert, and the mark leaves " +
+			"that entry dead until a vacuum's index pass or a rebuild of the graph, as a mark of the repeat pass does",
 	},
 	"meaning_vectors_hidden_copies": {
 		Table: copyRuleOmit,
@@ -2454,11 +2458,14 @@ var copyRules = map[string]copyTableRule{
 	},
 	"meaning_vectors_stale_sweep": {
 		Table: copyRuleGlobal,
-		Why: "the stale-copy sweep's one progress row (migration 20261222230009), which only that migration inserts and each " +
-			"maintenance pass reads first (store.SweepStaleMeaningVectorCopies), so every pass fails where it is gone; kept as " +
-			"the clone holds it. A sweep production finished stays finished, and one it left part way resumes at its cursor, an " +
-			"owner's kind and id, over the multiplied partitions, deleting the stale copies the clone holds and none of the " +
-			"replicas', whose copies the embeddings triggers write as the copy writes them",
+		Why: "the stale-copy sweep's one progress row (migration 20261222230009), which only that migration inserts and the " +
+			"sweep reads first (store.SweepStaleMeaningVectorCopies); kept as the clone holds it. Where it is gone, the sweep " +
+			"fails and is logged at each maintenance pass, while the owner repair, the repeat pass and the shrink sweep of the " +
+			"same pass still run (api's maintenancePass). A sweep production finished stays finished, and one it left part way " +
+			"resumes at its cursor, an owner's kind and id, over the multiplied partitions, deleting the stale copies the clone " +
+			"holds and none of the replicas', whose copies the embeddings triggers write as the copy writes them. A row the " +
+			"copy's own migration inserts, where the dump predates that migration, is not done and has no cursor: the copy's " +
+			"sweep reads every copy at the multiple from the first owner, 10 batches a pass, and deletes none",
 	},
 	"meaning_vectors_residency": {
 		Table: copyRuleOmit,
@@ -2483,9 +2490,9 @@ var copyRules = map[string]copyTableRule{
 			"node, the replicas' inserts grow it, and the restored instance counts its tables' updates and deletes from 0. Kept, " +
 			"a partition's counters below its baseline would make each partition's graph due at once (indexupkeep.Due, " +
 			"counters_reset), a rebuild at the multiple that production does not owe; emptied, the upkeep's first pass records " +
-			"each graph at the copy's size, population and counters, and none is due at once, since index_upkeep_tables keeps " +
-			"the server's ownership of each table's option. Its names name a private project's partition by the key the copy " +
-			"renames",
+			"each graph at the copy's size, population and counters, and makes none due by its counters, since " +
+			"index_upkeep_tables keeps the server's ownership of each table's option. A cycle production had due at the dump is " +
+			"index_upkeep_tables', which the copy keeps. Its names name a private project's partition by the key the copy renames",
 	},
 	"index_upkeep_tables": {
 		Table:    copyRuleGlobal,
@@ -2493,19 +2500,28 @@ var copyRules = map[string]copyTableRule{
 		PKCols:   []string{"table_name"},
 		PrivateScrubWhere: `exists (select 1 from unnest($1::text[]) k (key)
 			where t.table_name = 'public.' || public.meaning_vectors_partition_name(k.key)
-			   or strpos(coalesce(t.held::text, ''), public.meaning_vectors_partition_name(k.key)) > 0)`,
+			   or lower(coalesce(t.held::text, '')) ~ (public.meaning_vectors_partition_name(k.key) || '([^a-z0-9]|$)'))`,
 		Why: "the index upkeep's record of each table it keeps (migration 20261222230000), the meaning_vectors partitions " +
 			"among them, one row each, kept once as the clone holds it, since a replica holds no table of its own: whether the " +
 			"server owns the table's vacuum_index_cleanup, which the restore leaves off where production's upkeep set it off " +
 			"(the dump's table options), the state of its due cycle, and an undecided cleanup's backend, instance start and " +
 			"vacuum count. Emptied, the copy's upkeep would first see each kept partition with its option off and not its own, " +
 			"and make each graph due at once (indexupkeep.Due, option_off), a rebuild of every partition's graph at the " +
-			"multiple; kept, a server whose setting names the table keeps the option off and goes on from production's cycle, " +
-			"one whose setting does not resets the option and forgets the table after indexupkeep.NamedSettle, and the first " +
-			"pass decides an undecided cleanup as one a restart ended, by its instance start. A private project's partition, " +
-			"which the copy drops when it renames the key (scrubPrivateIDs), is named by the key: its row, and a row whose hold " +
-			"names it, has its name, rebuilt graphs and hold replaced, so it names no table and the copy's first pass forgets " +
-			"it; a public partition whose hold named one is then first seen again, its graphs due",
+			"multiple. Kept, a server whose setting names the table keeps the option off and takes production's cycle as the " +
+			"dump holds it: a row with cycle_due_at stays due, and a cycle that had rebuilt graphs and not started its cleanup " +
+			"starts again from its first graph, since production's last_rebuild_at is older than the 3-hour restart window " +
+			"(indexupkeep.StaleCycle), so where production had a due cycle at the dump, the copy rebuilds those graphs at the " +
+			"multiple. A server whose setting does not name the table resets its option and forgets the row at its first pass, " +
+			"since production's named_at is older than indexupkeep.NamedSettle. The first pass decides an undecided cleanup as " +
+			"one a restart ended, by its instance start. A private project's partition, which the copy drops when it renames " +
+			"the key (scrubPrivateIDs), is named by the key, its name followed by no letter or digit, so a private key that " +
+			"begins a public key names none of the public partition's names: the partition's row, and a row whose hold names " +
+			"it, has its name, rebuilt graphs and hold replaced, so it names no table and the copy's first pass forgets it. The " +
+			"scrub replaces every text column of a row its rule matches and cannot clear a hold alone, so a public partition " +
+			"whose hold names a private one, as a give-way's statement or a failure can, loses its name with the hold: the " +
+			"copy forgets its record and first sees the partition again, its option off and not its own, and makes its graphs " +
+			"due at once (indexupkeep.Due, option_off), a rebuild of that partition's graphs at the multiple that production " +
+			"does not owe",
 	},
 	"index_upkeep_state": {
 		Table: copyRuleGlobal,
