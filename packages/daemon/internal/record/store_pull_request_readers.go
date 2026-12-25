@@ -16,7 +16,7 @@ import (
 )
 
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
-	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
+	head_confirmed, head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at, merge_read_fence,
@@ -906,7 +906,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
+		&pr.HeadConfirmed, &pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,

@@ -102,7 +102,7 @@ func (r *closeReadLeftRig) seed(issue record.Issue) {
 func (r *closeReadLeftRig) merged(key string) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 42, Head: "1111111111111111111111111111111111111111",
+		_, err := r.records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 42, Head: "1111111111111111111111111111111111111111", HeadConfirmed: true,
 			SHA: closeReadLeftMerge, Base: "main", Repo: "acme/widgets", MergedAt: r.entered})
 		return err
 	}); err != nil {

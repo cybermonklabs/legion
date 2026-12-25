@@ -1716,13 +1716,14 @@ func countingHello(bootToken string) shimwire.Hello2 {
 }
 
 type stepRecordsGitHub struct {
-	t            *testing.T
-	url          string
-	reviews      githubReviews
-	mu           sync.Mutex
-	pulls        []stepRecordsPull
-	repository   *githubtest.GitRepo
-	servedMerges map[int]string
+	t             *testing.T
+	url           string
+	reviews       githubReviews
+	mu            sync.Mutex
+	pulls         []stepRecordsPull
+	repository    *githubtest.GitRepo
+	servedMerges  map[int]string
+	protectedMain string
 }
 
 type stepRecordsPull struct {
@@ -1770,7 +1771,10 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+			g.mu.Lock()
+			head := cmp.Or(g.protectedMain, "base-main")
+			g.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": head}})
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
@@ -1959,6 +1963,10 @@ func (g *stepRecordsGitHub) opened(number int) bool {
 }
 
 func (g *stepRecordsGitHub) merged(number int) {
+	g.mergedOnMain(number, "")
+}
+
+func (g *stepRecordsGitHub) mergedOnMain(number int, commit string) {
 	g.t.Helper()
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1971,6 +1979,12 @@ func (g *stepRecordsGitHub) merged(number int) {
 		g.t.Fatalf("GitHub merged pull request #%d, which the walk never opened; it opened %v", number, opened)
 	}
 	pull.merged = true
+	if commit != "" {
+		pull.mergeSHA = commit
+		if pull.repo == "" {
+			g.protectedMain = commit
+		}
+	}
 }
 
 func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {

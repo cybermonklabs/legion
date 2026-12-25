@@ -87,7 +87,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: since}))
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", record.Merge{Number: 70, Head: mergeHead, SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+		_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", record.Merge{Number: 70, Head: mergeHead, HeadConfirmed: true, SHA: "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
 			Base: "main", Repo: "acme/widgets", MergedAt: since})
 		return err
 	}); err != nil {
@@ -217,7 +217,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		{name: "missing tokens fails ordinarily", noTokens: true, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			merge := record.Merge{Number: 70 + index, Head: mergeHead, SHA: recordedMerge, Base: "main", Repo: "acme/widgets",
+			merge := record.Merge{Number: 70 + index, Head: mergeHead, HeadConfirmed: true, SHA: recordedMerge, Base: "main", Repo: "acme/widgets",
 				MergedAt: since.Add(time.Duration(index+1) * time.Minute)}
 			if tc.recordedRepo != "" {
 				merge.Repo = tc.recordedRepo
@@ -352,6 +352,87 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 }
 
+func TestTheCloseReadConfirmsALegacyMergeAfterARepositoryRename(t *testing.T) {
+	t.Parallel()
+	const (
+		served = "acme/renamed-widgets"
+		final  = "1111111111111111111111111111111111111111"
+		squash = "2222222222222222222222222222222222222222"
+	)
+	for _, tc := range []struct {
+		name    string
+		hasRepo bool
+	}{
+		{name: "the merge records the old repository", hasRepo: true},
+		{name: "only the issue records the old repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			legacy := record.Merge{Number: 70, Head: strings.Repeat("b", 40), SHA: squash, Base: "main", MergedAt: since}
+			if tc.hasRepo {
+				legacy.Repo = issue.Repo
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, legacy)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			renames := ghrepo.MustRenames(ghrepo.MustRename(issue.Repo, served))
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || req.URL.Path != "/repos/"+served+"/pulls/70" {
+					githubtest.Unexpected(t, w, req)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{
+					"number": 70, "state": "closed", "merged": true, "merged_at": since, "merge_commit_sha": squash,
+					"head": map[string]string{"ref": claim.IssueBranch(issue.Key), "sha": final},
+					"base": map[string]string{"ref": "main"},
+				}); err != nil {
+					t.Error(err)
+				}
+			}})
+			basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Repo: served, Commit: final, Merged: true}
+			check := dispatch.CheckBlock{BlockID: "verified", When: dispatch.CheckBeforeMerge,
+				ComparedWith: []dispatch.CheckBasis{basis}, PassStands: dispatch.PassStands{
+					Answer: dispatch.PassStandsYes, Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsYes}},
+				}}
+			handler := &outboxFactHandler{}
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, RepositoryRenames: renames},
+				quietLogger(), workflowtest.Core)
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+				repositories: renamedRepositories([]string{served}, renames),
+				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{},
+					results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{check}}},
+				handlers: []intake.Handler{closeSnapshotCapture{outboxFactHandler: handler, engine: engine}},
+				now:      func() time.Time { return since.Add(time.Hour) }}
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, since)
+			row.ID = 97
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			got := storedIssueOf(t, ctx, pool, records, issue.Key)
+			want := record.Merge{Number: 70, Repo: issue.Repo, Head: final, HeadConfirmed: true, SHA: squash, Base: "main", MergedAt: since}
+			if got.Repo != issue.Repo || got.Merge != want {
+				t.Fatalf("issue repository = %s, merge = %+v; want retained repository %s and merge %+v", got.Repo, got.Merge, issue.Repo, want)
+			}
+			facts := handler.facts()
+			if len(facts) != 1 {
+				t.Fatalf("the close read carried %#v, want one answer", facts)
+			}
+			if read, ok := facts[0].(intake.CloseChecksRead); !ok || read.Answer == nil {
+				t.Fatalf("the close read carried %#v, want an answer bound to the confirmed merge", facts[0])
+			}
+		})
+	}
+}
+
 func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
@@ -399,7 +480,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
+			answer, err := runner.readCloseChecks(t.Context(), record.OutboxRow{}, record.Issue{Key: results.Issue, Repo: "acme/widgets",
 				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, closeHeads{})
 			if err != nil {
 				t.Fatal(err)

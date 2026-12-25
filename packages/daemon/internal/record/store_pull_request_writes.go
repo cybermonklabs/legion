@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -91,12 +92,14 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
 		forward_read, conflict_notice, merged_at, merged_as_own,
-		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted)
+		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted, head_confirmed)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, coalesce($38::bigint[], '{}'), $39, $40, $41, $42, $43, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, coalesce($38::bigint[], '{}'), $39, $40, $41, $42, $43, 0, 0, '', $44)
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
-		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
+		head_sha = case when pull_requests.head_confirmed then pull_requests.head_sha else excluded.head_sha end,
+		head_confirmed = pull_requests.head_confirmed or excluded.head_confirmed,
+		head_updated_at = excluded.head_updated_at,
 		failing = excluded.failing, cancelled = excluded.cancelled, check_runs = excluded.check_runs,
 		generation = excluded.generation, snapshot = excluded.snapshot, statuses = excluded.statuses,
 		pushes = excluded.pushes, head_moves = excluded.head_moves, head_run = excluded.head_run,
@@ -106,7 +109,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		head_checks = excluded.head_checks, null_mergeable_reads = excluded.null_mergeable_reads,
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
 		state_read_at = excluded.state_read_at,
-		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
+		conflicting_head = excluded.conflicting_head,
+		merge_sha = case when pull_requests.state = 'merged' and (pull_requests.head_confirmed or excluded.head_confirmed)
+			then coalesce(nullif(pull_requests.merge_sha, ''), excluded.merge_sha) else excluded.merge_sha end,
 		conflict_read = excluded.conflict_read, forward_read = excluded.forward_read,
 		conflict_notice = excluded.conflict_notice,
 		merged_at = excluded.merged_at,
@@ -115,7 +120,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		dismissed_review_ids = excluded.dismissed_review_ids,
 		review_applied = excluded.review_applied, review_applied_at = excluded.review_applied_at,
 		review_applied_head = excluded.review_applied_head, direct_review = excluded.direct_review, review_fences = excluded.review_fences
-		where pull_requests.state <> 'merged' or excluded.state = 'merged'
+		where (pull_requests.state <> 'merged' or excluded.state = 'merged')
+			and (not (pull_requests.head_confirmed or excluded.head_confirmed) or pull_requests.issue = excluded.issue)
+			and (pull_requests.state <> 'merged' or not (pull_requests.head_confirmed or excluded.head_confirmed)
+				or pull_requests.merge_sha = '' or excluded.merge_sha = '' or lower(pull_requests.merge_sha) = lower(excluded.merge_sha))
+			and (not pull_requests.head_confirmed or lower(pull_requests.head_sha) = lower(excluded.head_sha))
 		returning issue`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
@@ -125,6 +134,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.StateReadAt,
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
 		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
+		pr.State == PullRequestMerged && pr.HeadConfirmed && pr.HeadSHA != "" && pr.Repo != "",
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -139,30 +149,54 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
-func (s *Postgres) CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, merge Merge) error {
+func (s *Postgres) CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, generation uint64, merge Merge) error {
 	describe := fmt.Sprintf("complete the merge of %s#%d for %s", merge.Repo, merge.Number, issue)
-	if merge.SHA == "" {
-		return fmt.Errorf("%s: no merge commit was supplied", describe)
+	confirmed := merge.HeadConfirmed && merge.Head != ""
+	if merge.Number < 1 || merge.Repo == "" || (merge.SHA == "" && !confirmed) {
+		return fmt.Errorf("%s: expected a pull request and its merge commit or confirmed head", describe)
+	}
+	var current int64
+	err := tx.QueryRow(ctx, `select generation from issues where key = $1 for no key update`, issue).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && uint64(current) != generation) {
+		return fmt.Errorf("%s: the issue is no longer at generation %d", describe, generation)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: read the issue generation: %w", describe, err)
 	}
 	const mergedPull = `issue = $1 and lower(repo) = lower($2) and number = $3 and state = 'merged'`
-	tag, err := tx.Exec(ctx, `update pull_requests set merge_sha = $4, head_sha = $5,
-		head_run = case when $5 <> '' and head_sha = $5 then head_run end where `+mergedPull+` and merge_sha = ''`,
-		issue, merge.Repo, merge.Number, merge.SHA, merge.Head)
+	var head, sha string
+	var headConfirmed bool
+	err = tx.QueryRow(ctx, `select head_sha, head_confirmed, merge_sha from pull_requests where `+mergedPull+` for update`,
+		issue, merge.Repo, merge.Number).Scan(&head, &headConfirmed, &sha)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: the merged pull request no longer matches GitHub's answer", describe)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if tag.RowsAffected() != 0 {
-		noteIssueWrite(ctx, issue)
+	if sha != "" && merge.SHA != "" && !strings.EqualFold(sha, merge.SHA) {
+		return fmt.Errorf("%s: GitHub's merge commit conflicts with the recorded merge commit", describe)
+	}
+	if headConfirmed && confirmed && !strings.EqualFold(head, merge.Head) {
+		return fmt.Errorf("%s: GitHub's final head conflicts with the recorded final head", describe)
+	}
+	fillCommit := sha == "" && merge.SHA != ""
+	fillHead := confirmed && !headConfirmed
+	if !fillCommit && !fillHead {
 		return nil
 	}
-	var same bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests where `+mergedPull+` and merge_sha = $4)`,
-		issue, merge.Repo, merge.Number, merge.SHA).Scan(&same); err != nil {
+	if fillCommit {
+		sha = merge.SHA
+	}
+	if fillHead {
+		head, headConfirmed = merge.Head, true
+	}
+	if _, err := tx.Exec(ctx, `update pull_requests set merge_sha = $4, head_sha = $5, head_confirmed = $6,
+		head_run = case when lower(head_sha) = lower($5) then head_run end where `+mergedPull,
+		issue, merge.Repo, merge.Number, sha, head, headConfirmed); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if !same {
-		return fmt.Errorf("%s: the merged pull request no longer matches GitHub's answer", describe)
-	}
+	noteIssueWrite(ctx, issue)
 	return nil
 }
 
@@ -282,7 +316,7 @@ func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx,
 
 func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
 	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
-	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
+	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false, head_confirmed = false
 		where issue = $1 and lower(repo) = lower($2) and ended_while_left and not `+pullRequestLinked+`
 		returning number`, issue, repo, PullRequestOpen)
 	if err != nil {
@@ -307,7 +341,7 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 }
 
 func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
+	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false, head_confirmed = false,
 		head_updated_at = greatest(head_updated_at, $4)
 		where lower(repo) = lower($1) and number = $2 and ended_while_left
 		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,

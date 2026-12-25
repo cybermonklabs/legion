@@ -786,6 +786,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
 	pr.HeadSHA = fact.HeadSHA
+	pr.HeadConfirmed = validMergeHead(fact.HeadSHA)
 	if pr.HeadSHA == "" {
 		pr.Run = nil
 	}

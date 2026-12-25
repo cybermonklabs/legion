@@ -358,6 +358,8 @@ func mergeWithMetadata(known record.Merge, candidate record.MergeReadCandidate) 
 	answer := candidate.Answer
 	if known.Head == "" {
 		known.Head = answer.Head
+		known.HeadConfirmed = validCloseCommit(answer.Head) &&
+			(known.SHA == "" || answer.SHA == "" || strings.EqualFold(known.SHA, answer.SHA))
 	}
 	if known.Base == "" {
 		known.Base = answer.Base
@@ -428,7 +430,8 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 		if answer == nil || !answer.Merged || !answer.Names {
 			continue
 		}
-		merge := record.Merge{Number: candidate.Number, Head: answer.Head, SHA: answer.SHA, Base: answer.Base, Repo: candidate.Repo, MergedAt: answer.MergedAt}
+		merge := record.Merge{Number: candidate.Number, Head: answer.Head, HeadConfirmed: validCloseCommit(answer.Head),
+			SHA: answer.SHA, Base: answer.Base, Repo: candidate.Repo, MergedAt: answer.MergedAt}
 		if !newest.Merged() || merge.MergedAt.After(newest.MergedAt) || merge.MergedAt.Equal(newest.MergedAt) && merge.Number > newest.Number {
 			newest = merge
 		}

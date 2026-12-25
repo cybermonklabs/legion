@@ -304,7 +304,7 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 }
 
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
-	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
+	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, head_confirmed, merge_sha, base, repo, merged_at, head_updated_at,
 		merged_as_own, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
@@ -322,7 +322,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			current  int64
 		)
 		pr := &row.pr
-		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
+		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.HeadConfirmed, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
 			&pr.HeadUpdatedAt, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
@@ -348,7 +348,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	for _, issueRows := range merged {
 		kept, found, err := s.clearedMerge(ctx, tx, issueRows)
 		if err == nil && found {
-			_, err = s.putMergeSnapshot(ctx, tx, kept.pr.Issue, kept.merge(), MergeMadeAt(&kept.pr))
+			_, err = s.putMergeSnapshot(ctx, tx, kept.pr.Issue, kept.pr.MergeSnapshot(), MergeMadeAt(&kept.pr))
 		}
 		if err != nil {
 			return fmt.Errorf("%s: keep the merge of the pull request to delete: %w", describe, err)
@@ -372,11 +372,6 @@ type clearedRow struct {
 	pr                                             PullRequest
 	issueRepo, issueGitHubRepo, issueDefaultBranch string
 	generation                                     uint64
-}
-
-func (row clearedRow) merge() Merge {
-	return Merge{Number: row.pr.Number, Head: row.pr.HeadSHA, SHA: row.pr.MergeSHA, Base: row.pr.Base, Repo: row.pr.Repo,
-		MergedAt: row.pr.MergedAt}
 }
 
 func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (clearedRow, bool, error) {
