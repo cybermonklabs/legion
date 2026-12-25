@@ -7,13 +7,21 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
-  Do not merge directly into `main`; the merge train tests each group before it merges.
+  Merge through a pull request.
+  `ci` is the required check for `main`.
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
+  GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
+  GitHub reports merge conflicts and does not start this job until they are resolved.
+  Bazel-diff selects the affected targets.
+  It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
+  The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
-  Until their inputs are declared, small tests that run outside the sandbox are included for any changed path.
-  The `main-cache` job does the same for a push to `main`, comparing the old and new tips.
+  Tests that run outside the sandbox must also declare every input they read.
+  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  If none is found, it checks the inventory against the previous tip and selects all targets.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
@@ -30,13 +38,15 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
+  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
+  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.
   The replacement stays within the row's limits and the budget its runnable test had at the base.
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
-  If checker files change, the comparison base's checker runs on both trees concurrently.
+  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
   Before the candidate's checker starts, the comparison saves new findings from the base checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
@@ -55,6 +65,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
+
+- To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
+  Leave `publish` off to build and scan the archives without creating a release.
+  With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
+  Use the published asset digests for Bazel's archive pins, not the build artifact names.
+  The scan checks named terms in binary and text files, including the public dependencies.
+  It applies the hostname and proper-noun heuristics only to this repository's source.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 
