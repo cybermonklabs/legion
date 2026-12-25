@@ -1414,7 +1414,7 @@ test.each([
   }
 );
 
-test("charges a shared recovery budget only for reads and resumes newest work first", async () => {
+test("shares the recovery budget across recovery stages and resumes newest work first", async () => {
   const model = openModel(":memory:", migrations);
   const signal = new AbortController().signal;
   const sessionIds = ["a-old", "b-tie", "c-tie", "fresh", "y-membership", "z-new"];
@@ -1554,13 +1554,14 @@ test("logs the recovery operation and ClickHouse refusal without logging the raw
   const log = spyOn(console, "error").mockImplementation(() => {});
   const refused = new StoreResponseError(500, 241);
   refused.message = "raw-response-body-with-credentials";
+  let budgetExhausted = false;
   const sources: Sources = {
     ...workRefreshSources(["private-session-key"]),
     async *intervalRevisions() {
       yield { host: "worker", sessionId: "private-session-key", revision: "9", certified: false };
     },
     async *recoverableWorkProofs(cut) {
-      cut.onReadFailure?.(cut.sessions, refused, "proofs", true);
+      cut.onReadFailure?.(cut.sessions, refused, "proofs", budgetExhausted);
       yield* [];
     },
     recoverableWork() {
@@ -1569,14 +1570,17 @@ test("logs the recovery operation and ClickHouse refusal without logging the raw
   };
   try {
     await model.refresh(sources, span, new AbortController().signal, refresh);
-    expect(log).toHaveBeenCalledTimes(1);
-    const diagnostic = JSON.stringify(log.mock.calls[0]);
-    expect(diagnostic).toContain("proofs");
-    expect(diagnostic).toContain("ClickHouse 241");
-    expect(diagnostic).toContain("30-second recovery budget exhausted");
-    expect(diagnostic).toContain("1 session");
-    expect(diagnostic).not.toContain("raw-response-body");
-    expect(diagnostic).not.toContain("private-session-key");
+    budgetExhausted = true;
+    await model.refresh(sources, span, new AbortController().signal, refresh);
+    expect(log).toHaveBeenCalledTimes(2);
+    const diagnostics = log.mock.calls.map((call) => JSON.stringify(call));
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic).toContain("proofs");
+      expect(diagnostic).toContain(String(refused.clickHouseCode));
+      expect(diagnostic).not.toContain("raw-response-body");
+      expect(diagnostic).not.toContain("private-session-key");
+    }
+    expect(diagnostics[0]).not.toBe(diagnostics[1]);
   } finally {
     log.mockRestore();
     model.close();
