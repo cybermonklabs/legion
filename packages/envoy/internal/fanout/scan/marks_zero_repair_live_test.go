@@ -19,10 +19,11 @@ import (
 )
 
 // The repair report's times in these tests: the restored-record window, partition 0's poll of the
-// counts, and a re-wake interval of more than twice the poll.
+// counts, and a re-wake interval of more than twice the poll. The window moves on the AheadClock;
+// the poll runs on the wall clock, so each wait for the sum lasts up to one poll.
 const (
 	repairWindow = time.Hour
-	repairPoll   = time.Minute
+	repairPoll   = 10 * time.Second
 	repairRewake = 10 * time.Minute
 )
 

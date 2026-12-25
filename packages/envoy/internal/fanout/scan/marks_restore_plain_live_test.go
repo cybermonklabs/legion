@@ -436,189 +436,205 @@ func TestAPlainRestartGatesNothingForACopyOfThisActivationsTerm(t *testing.T) {
 
 func TestAPlainRestartGatesNothingForAnEndOfTheOldProcesssHeldCreate(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		after bool
-	}{
-		{name: "before the listing returns"},
-		{name: "after the listing returns", after: true},
-	} {
-		t.Run("an end of the old process's held create put "+row.name, func(t *testing.T) {
-			w := startMarksWorld(t, fanouttest.Options{})
-			sid := w.sessionIn(t, "ses_plain_held_create", 0)
-			w.owned(t, sid, ctxN(1), 1)
-			// The restart stops the old process, whose store then sends nothing, so its create is held in
-			// transit rather than at the store.
-			a := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
-			awaitGate(t, a.Partition)
-			create := a.proxy.Withhold("$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+sid, "")
-			_, p := w.mark(t, sid, 1, 1)
-			requireHeldWithin(t, create, "the old process's record put of "+sid)
-			w.awaitCheckpoint(t, 0, p)
-			deposed, ok := w.copyOf(t, sid)
-			if !ok || deposed.Record == nil || deposed.Record.N != 1 {
-				t.Fatalf("with its record put held the old process's copy is %+v (found %t), want its create of N 1", deposed, ok)
-			}
-			a.conn.Close()
+	endOfTheOldProcesssHeldCreate(t, heldCreateRow{name: "before the listing returns"})
+}
 
-			listing, session := newSeamHold(t), newSeamHold(t)
-			seam := &scan.RecordingPendingSeam{}
-			marksCfg := marksOn()
-			marksCfg.Pending = seam
-			cfg := w.marksConfig("fanout-a", marksCfg)
-			cfg.MarksHooks.BeforeMarkcopyListing = listing.wait
-			cfg.MarksHooks.BeforeReconcileSession = func(s string) {
-				if s == sid {
-					session.wait()
-				}
+func TestAPlainRestartGatesNothingForAnEndOfTheOldProcesssHeldCreateAfterTheListing(t *testing.T) {
+	t.Parallel()
+	endOfTheOldProcesssHeldCreate(t, heldCreateRow{name: "after the listing returns", after: true})
+}
+
+// heldCreateRow is an end of the old process's held create, put after the restart's markcopy.*
+// listing returns where after, and before it otherwise.
+type heldCreateRow struct {
+	name  string
+	after bool
+}
+
+func endOfTheOldProcesssHeldCreate(t *testing.T, row heldCreateRow) {
+	t.Run("an end of the old process's held create put "+row.name, func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_plain_held_create", 0)
+		w.owned(t, sid, ctxN(1), 1)
+		// The restart stops the old process, whose store then sends nothing, so its create is held in
+		// transit rather than at the store.
+		a := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
+		awaitGate(t, a.Partition)
+		create := a.proxy.Withhold("$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+sid, "")
+		_, p := w.mark(t, sid, 1, 1)
+		requireHeldWithin(t, create, "the old process's record put of "+sid)
+		w.awaitCheckpoint(t, 0, p)
+		deposed, ok := w.copyOf(t, sid)
+		if !ok || deposed.Record == nil || deposed.Record.N != 1 {
+			t.Fatalf("with its record put held the old process's copy is %+v (found %t), want its create of N 1", deposed, ok)
+		}
+		a.conn.Close()
+
+		listing, session := newSeamHold(t), newSeamHold(t)
+		seam := &scan.RecordingPendingSeam{}
+		marksCfg := marksOn()
+		marksCfg.Pending = seam
+		cfg := w.marksConfig("fanout-a", marksCfg)
+		cfg.MarksHooks.BeforeMarkcopyListing = listing.wait
+		cfg.MarksHooks.BeforeReconcileSession = func(s string) {
+			if s == sid {
+				session.wait()
 			}
-			restarted := w.startMarked(t, cfg)
-			listing.await(t, "the restart's markcopy.* listing to be held")
-			if !row.after {
-				w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
-				w.requireNoEndAnswer(t, "before the listing returns", sid, ownerEndKey(t, sid), 2*time.Second)
-			}
-			listing.Release()
-			session.await(t, "the reconcile to hold the listed session before its read")
-			if row.after {
-				w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
-			}
-			w.requireNoEndAnswer(t, "after the listing returns, before the session settles", sid, ownerEndKey(t, sid), 2*time.Second)
-			if pending := restarted.MarkPending(sid); pending != (marks.ReconcileUnsettled{}) {
-				t.Errorf("before the session settles MarkPending answers %T, want ReconcileUnsettled", pending)
-			}
-			session.Release()
-			if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseA, 1) {
-				t.Errorf("once the session settled the end is answered %+v, want ended (a) at N 1", answer)
-			}
-			rec := w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
-			_, endedAt, _ := w.record(t, sid)
-			if rec.N != 1 || rec.PublicationID != deposed.Record.PublicationID || rec.Source != deposed.Record.Source {
-				t.Errorf("the ended record is %+v, want the written-back create of N 1 ended (a)", rec)
-			}
-			requireCallWithin(t, "the restart's write-back", seam, scan.PendingCall{Sid: sid, Pos: positionOf(deposed.Record.Source)}, 2*time.Second)
-			create.Release()
-			time.Sleep(time.Second)
-			if got, revision, ok := w.record(t, sid); !ok || revision != endedAt || !sameMark(got, rec) {
-				t.Errorf("after the old process's create was released the record is %+v at %d (found %t), want the ended record at %d: the create refused", got, revision, ok, endedAt)
-			}
-		})
-	}
+		}
+		restarted := w.startMarked(t, cfg)
+		listing.await(t, "the restart's markcopy.* listing to be held")
+		if !row.after {
+			w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+			w.requireNoEndAnswer(t, "before the listing returns", sid, ownerEndKey(t, sid), 2*time.Second)
+		}
+		listing.Release()
+		session.await(t, "the reconcile to hold the listed session before its read")
+		if row.after {
+			w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		}
+		w.requireNoEndAnswer(t, "after the listing returns, before the session settles", sid, ownerEndKey(t, sid), 2*time.Second)
+		if pending := restarted.MarkPending(sid); pending != (marks.ReconcileUnsettled{}) {
+			t.Errorf("before the session settles MarkPending answers %T, want ReconcileUnsettled", pending)
+		}
+		session.Release()
+		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseA, 1) {
+			t.Errorf("once the session settled the end is answered %+v, want ended (a) at N 1", answer)
+		}
+		rec := w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
+		_, endedAt, _ := w.record(t, sid)
+		if rec.N != 1 || rec.PublicationID != deposed.Record.PublicationID || rec.Source != deposed.Record.Source {
+			t.Errorf("the ended record is %+v, want the written-back create of N 1 ended (a)", rec)
+		}
+		requireCallWithin(t, "the restart's write-back", seam, scan.PendingCall{Sid: sid, Pos: positionOf(deposed.Record.Source)}, 2*time.Second)
+		create.Release()
+		time.Sleep(time.Second)
+		if got, revision, ok := w.record(t, sid); !ok || revision != endedAt || !sameMark(got, rec) {
+			t.Errorf("after the old process's create was released the record is %+v at %d (found %t), want the ended record at %d: the create refused", got, revision, ok, endedAt)
+		}
+	})
 }
 
 func TestAPlainRestartGatesNothingForAReplayBeforeTheReconcileReachesItsSession(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		ended bool
-	}{
-		{name: "answered not_owner"},
-		{name: "answered ended under the owner's stored end", ended: true},
-	} {
-		t.Run("a replay stepped by hand "+row.name+" before the reconcile reaches its session", func(t *testing.T) {
-			w := startMarksWorld(t, fanouttest.Options{})
-			sid, other := w.sessionIn(t, "ses_plain_stepped", 0), w.sessionIn(t, "ses_plain_stepped_other", 0)
-			c := w.owned(t, sid, ctxN(1), 1)
-			w.owned(t, other, ctxN(1), 1)
-			cfg := w.marksConfig("fanout-a", marksOn())
-			fake := clocktest.New(time.Now())
-			cfg.Clock = fake
-			a := w.activate(t, 0, cfg, 0)
-			awaitGate(t, a.Partition)
-			w.awaitRegistered(t, c)
-			create := a.proxy.Withhold("$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+sid, "")
-			id, p := w.mark(t, sid, 1, 1)
-			requireHeldWithin(t, create, "the deposed owner's record put of "+sid)
-			deposed, ok := w.copyOf(t, sid)
-			if !ok || deposed.Record == nil || deposed.Record.N != 1 {
-				t.Fatalf("with its record put held the deposed copy is %+v (found %t), want its create of N 1", deposed, ok)
-			}
-			if row.ended {
-				w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
-			} else {
-				w.retireByRequest(t, c)
-			}
-			if got := w.checkpoint(t, 0); got >= p {
-				t.Fatalf("the deposed owner's checkpoint is at %d, want it below the mark at %d", got, p)
-			}
+	replayBeforeTheReconcileReachesItsSession(t, replayRow{name: "answered not_owner"})
+}
 
-			reach := newSeamHold(t)
-			seam := &scan.RecordingPendingSeam{}
-			marksCfg := marksOn()
-			marksCfg.Pending = seam
-			next := w.marksConfig("fanout-b", marksCfg)
-			next.MarksHooks.BeforeReconcileSession = func(s string) {
-				if s == sid {
-					reach.wait()
-				}
+func TestAPlainRestartGatesNothingForAReplayBeforeTheReconcileReachesItsSessionAnsweredEnded(t *testing.T) {
+	t.Parallel()
+	replayBeforeTheReconcileReachesItsSession(t, replayRow{name: "answered ended under the owner's stored end", ended: true})
+}
+
+// replayRow is a replay stepped by hand before the reconcile reaches its session, under the owner's
+// stored end where ended, and with the session's context retired by request otherwise.
+type replayRow struct {
+	name  string
+	ended bool
+}
+
+func replayBeforeTheReconcileReachesItsSession(t *testing.T, row replayRow) {
+	t.Run("a replay stepped by hand "+row.name+" before the reconcile reaches its session", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid, other := w.sessionIn(t, "ses_plain_stepped", 0), w.sessionIn(t, "ses_plain_stepped_other", 0)
+		c := w.owned(t, sid, ctxN(1), 1)
+		w.owned(t, other, ctxN(1), 1)
+		cfg := w.marksConfig("fanout-a", marksOn())
+		fake := clocktest.New(time.Now())
+		cfg.Clock = fake
+		a := w.activate(t, 0, cfg, 0)
+		awaitGate(t, a.Partition)
+		w.awaitRegistered(t, c)
+		create := a.proxy.Withhold("$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+sid, "")
+		id, p := w.mark(t, sid, 1, 1)
+		requireHeldWithin(t, create, "the deposed owner's record put of "+sid)
+		deposed, ok := w.copyOf(t, sid)
+		if !ok || deposed.Record == nil || deposed.Record.N != 1 {
+			t.Fatalf("with its record put held the deposed copy is %+v (found %t), want its create of N 1", deposed, ok)
+		}
+		if row.ended {
+			w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		} else {
+			w.retireByRequest(t, c)
+		}
+		if got := w.checkpoint(t, 0); got >= p {
+			t.Fatalf("the deposed owner's checkpoint is at %d, want it below the mark at %d", got, p)
+		}
+
+		reach := newSeamHold(t)
+		seam := &scan.RecordingPendingSeam{}
+		marksCfg := marksOn()
+		marksCfg.Pending = seam
+		next := w.marksConfig("fanout-b", marksCfg)
+		next.MarksHooks.BeforeReconcileSession = func(s string) {
+			if s == sid {
+				reach.wait()
 			}
-			conn, proxy := w.rig.ConnectFanout(t, 0)
-			b, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, next), 0)
-			if err != nil {
-				t.Fatalf("activate partition 0 as fanout-b: %v", err)
-			}
-			t.Cleanup(b.Close)
-			// On its held clock the deposed owner's pass would never meet the takeover's fence, and the
-			// deliveries it holds would reach the new owner only after the durable's acknowledgement wait.
-			awaitWithin(t, 10*time.Second, fake, time.Minute, "the deposed owner to stop at the takeover's fence", func() (error, bool) {
-				err := a.Err()
-				return err, err != nil
+		}
+		conn, proxy := w.rig.ConnectFanout(t, 0)
+		b, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, next), 0)
+		if err != nil {
+			t.Fatalf("activate partition 0 as fanout-b: %v", err)
+		}
+		t.Cleanup(b.Close)
+		// On its held clock the deposed owner's pass would never meet the takeover's fence, and the
+		// deliveries it holds would reach the new owner only after the durable's acknowledgement wait.
+		awaitWithin(t, 10*time.Second, fake, time.Minute, "the deposed owner to stop at the takeover's fence", func() (error, bool) {
+			err := a.Err()
+			return err, err != nil
+		})
+		reach.await(t, "the reconcile to hold the session before its read")
+		w.stepUntil(t, b, other, "the replay's answer", func() bool {
+			_, _, ok := w.answerTo(t, sid, id)
+			return ok
+		})
+		answer, _, _ := w.answerTo(t, sid, id)
+		if row.ended && !(answer.Ended != nil && answer.Ended.Case == native.MarkEndCaseA && answer.Ended.N == 1) {
+			t.Errorf("the replay is answered %+v, want ended by the owner's end (a) at N 1", answer)
+		}
+		if !row.ended && (answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalNotOwner) {
+			t.Errorf("the replay is answered %+v, want refused: not_owner", answer)
+		}
+		if pending := b.MarkPending(sid); pending != (marks.ReconcileUnsettled{}) {
+			t.Errorf("at the replay MarkPending answers %T, want ReconcileUnsettled", pending)
+		}
+
+		reach.Release()
+		testwait.Until(t, "the reconcile to write the deposed copy back with pending", func() (native.MarkCopy, bool) {
+			got, ok := w.copyOf(t, sid)
+			return got, ok && got.Record == nil && got.Tombstone == nil && got.Pending != nil && got.Pending.N == 1
+		})
+		w.stepUntil(t, b, other, "the written-back view", func() bool {
+			wb, ok := b.MarkPending(sid).(marks.PendingWrittenBack)
+			return ok && wb.Mark.N == 1
+		})
+		requireCallWithin(t, "the views hand-off", seam, scan.PendingCall{Sid: sid, Pos: positionOf(deposed.Record.Source)}, 2*time.Second)
+		endCase := native.MarkEndCaseA
+		if row.ended {
+			// The ends step reads the session's heads through the partition's hand-off, which only
+			// the partition's steps serve.
+			w.stepUntil(t, b, other, "the stored end's answer", func() bool {
+				return len(w.endAnswersTo(t, sid, ownerEndKey(t, sid))) > 0
 			})
-			reach.await(t, "the reconcile to hold the session before its read")
-			w.stepUntil(t, b, other, "the replay's answer", func() bool {
-				_, _, ok := w.answerTo(t, sid, id)
+			if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseA, 1) {
+				t.Errorf("the stored end is answered %+v, want ended (a) at N 1", answer)
+			}
+		} else {
+			endCase = native.MarkEndCaseM
+			retry, _ := w.mark(t, sid, 1, 1)
+			w.stepUntil(t, b, other, "the owner's retry's answer", func() bool {
+				_, _, ok := w.answerTo(t, sid, retry)
 				return ok
 			})
-			answer, _, _ := w.answerTo(t, sid, id)
-			if row.ended && !(answer.Ended != nil && answer.Ended.Case == native.MarkEndCaseA && answer.Ended.N == 1) {
-				t.Errorf("the replay is answered %+v, want ended by the owner's end (a) at N 1", answer)
-			}
-			if !row.ended && (answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalNotOwner) {
-				t.Errorf("the replay is answered %+v, want refused: not_owner", answer)
-			}
-			if pending := b.MarkPending(sid); pending != (marks.ReconcileUnsettled{}) {
-				t.Errorf("at the replay MarkPending answers %T, want ReconcileUnsettled", pending)
-			}
-
-			reach.Release()
-			testwait.Until(t, "the reconcile to write the deposed copy back with pending", func() (native.MarkCopy, bool) {
-				got, ok := w.copyOf(t, sid)
-				return got, ok && got.Record == nil && got.Tombstone == nil && got.Pending != nil && got.Pending.N == 1
-			})
-			w.stepUntil(t, b, other, "the written-back view", func() bool {
-				wb, ok := b.MarkPending(sid).(marks.PendingWrittenBack)
-				return ok && wb.Mark.N == 1
-			})
-			requireCallWithin(t, "the views hand-off", seam, scan.PendingCall{Sid: sid, Pos: positionOf(deposed.Record.Source)}, 2*time.Second)
-			endCase := native.MarkEndCaseA
-			if row.ended {
-				// The ends step reads the session's heads through the partition's hand-off, which only
-				// the partition's steps serve.
-				w.stepUntil(t, b, other, "the stored end's answer", func() bool {
-					return len(w.endAnswersTo(t, sid, ownerEndKey(t, sid))) > 0
-				})
-				if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseA, 1) {
-					t.Errorf("the stored end is answered %+v, want ended (a) at N 1", answer)
-				}
-			} else {
-				endCase = native.MarkEndCaseM
-				retry, _ := w.mark(t, sid, 1, 1)
-				w.stepUntil(t, b, other, "the owner's retry's answer", func() bool {
-					_, _, ok := w.answerTo(t, sid, retry)
-					return ok
-				})
-				w.requireNotOwner(t, "the owner's retry with no live head", sid, retry)
-			}
-			rec := w.awaitEnded(t, sid, endCase, 1)
-			_, endedAt, _ := w.record(t, sid)
-			if rec.PublicationID != deposed.Record.PublicationID || rec.Source != deposed.Record.Source {
-				t.Errorf("the ended record is %+v, want the written-back create of N 1 ended (%s) from pending", rec, endCase)
-			}
-			create.Release()
-			time.Sleep(time.Second)
-			if got, revision, ok := w.record(t, sid); !ok || revision != endedAt || !sameMark(got, rec) {
-				t.Errorf("after the deposed create was released the record is %+v at %d (found %t), want the ended record at %d: the create refused", got, revision, ok, endedAt)
-			}
-		})
-	}
+			w.requireNotOwner(t, "the owner's retry with no live head", sid, retry)
+		}
+		rec := w.awaitEnded(t, sid, endCase, 1)
+		_, endedAt, _ := w.record(t, sid)
+		if rec.PublicationID != deposed.Record.PublicationID || rec.Source != deposed.Record.Source {
+			t.Errorf("the ended record is %+v, want the written-back create of N 1 ended (%s) from pending", rec, endCase)
+		}
+		create.Release()
+		time.Sleep(time.Second)
+		if got, revision, ok := w.record(t, sid); !ok || revision != endedAt || !sameMark(got, rec) {
+			t.Errorf("after the deposed create was released the record is %+v at %d (found %t), want the ended record at %d: the create refused", got, revision, ok, endedAt)
+		}
+	})
 }
