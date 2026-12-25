@@ -931,8 +931,41 @@ func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statemen
 	t.Helper()
 	ctx := context.Background()
 	types, literals := statementLiterals(t, connection, statement, arguments)
-	generic := explaintest.GenericPlan(t, ctx, connection, name, statement, types, literals, searchPlanSettings...)
-	return []searchStatementPlan{{"generic", generic}, {"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s's plan transaction: %v", name, err)
+	}
+	defer tx.Rollback(ctx)
+	prepare, execute := "prepare "+name, "explain (format json) execute "+name
+	if len(types) != 0 {
+		prepare += "(" + strings.Join(types, ", ") + ")"
+		execute += "(" + strings.Join(literals, ", ") + ")"
+	}
+	message := strings.Join(searchPlanSettings, "; ") + "; " + prepare + " as " + statement +
+		"; set local plan_cache_mode = force_generic_plan; " + execute +
+		"; set local plan_cache_mode = force_custom_plan; " + execute + "; deallocate " + name
+	results, err := tx.Conn().PgConn().Exec(ctx, message).ReadAll()
+	if err != nil {
+		t.Fatalf("read the generic and custom plans for %s: %v", name, err)
+	}
+	if want := len(searchPlanSettings) + 6; len(results) != want {
+		t.Fatalf("the plan message for %s answered %d of %d statements", name, len(results), want)
+	}
+	generic := explaintest.OnePlan(t, explainMessageValue(t, results[len(searchPlanSettings)+2], name))
+	custom := explaintest.OnePlan(t, explainMessageValue(t, results[len(searchPlanSettings)+4], name))
+	if name == "present_meaning_reads_0" || name == "present_meaning_reads_5" || name == "growing_reads_0_0" {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("release the paired plans before checking %s: %v", name, err)
+		}
+		oldGeneric := explaintest.GenericPlan(t, ctx, connection, name, statement, types, literals, searchPlanSettings...)
+		oldCustom := searchStatementPlanWithValues(t, connection, statement, arguments)
+		if string(generic) != string(oldGeneric) || string(custom) != string(oldCustom) {
+			t.Errorf("PLAN_PAIR %s: the two plans do not match the individually explained plans", name)
+		} else {
+			t.Logf("PLAN_PAIR %s: both plans match the individually explained plans", name)
+		}
+	}
+	return []searchStatementPlan{{"generic", generic}, {"with values", custom}}
 }
 
 func searchStatementPlanWithValues(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) json.RawMessage {
