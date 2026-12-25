@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -23,7 +23,7 @@ _BUILD_SOURCES = _PACKAGE + [
 ]
 
 _BUILD_DATA = _BUILD_SOURCES + [
-    "//.github/scripts:reads_claude_envoy_build",
+    "//:.github/scripts/release-push.sh",
 ]
 
 _ROOT_FILES = [
@@ -34,9 +34,17 @@ _ROOT_FILES = [
 
 _PACKS = ["//:bun_install_inputs"]
 
-_TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
-    "//.github/actions/private-names-packed-plugin:all_files",
-    "//.github/scripts:reads_claude_envoy",
+_RELEASE_SCRIPTS = [
+    "//:.github/scripts/check-private-names.sh",
+    "//:.github/scripts/release-claude-envoy-check-packed.sh",
+    "//:.github/scripts/release-claude-envoy-manifest-repository.sh",
+    "//:.github/scripts/release-claude-envoy-version.sh",
+    "//:.github/scripts/release-codex-envoy-check-packed.sh",
+    "//:.github/scripts/repo-paths.sh",
+]
+
+_TEST_DATA = _BUILD_DATA + _ROOT_FILES + _RELEASE_SCRIPTS + [
+    "//:.github/actions/private-names-packed-plugin/action.yml",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -64,6 +72,25 @@ bun_output(
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+bun_build(
+    name = "delivery_rank_clients_bundle",
+    srcs = [
+        "tests/delivery-rank-clients.ts",
+        "tests/transpiler-cache.ts",
+    ],
+    command = [
+        "bun",
+        "build",
+        "tests/delivery-rank-clients.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/delivery-rank-clients.js",
+    ],
+    out_dir = "bundle",
+    visibility = ["//scripts:__pkg__"],
 )
 
 bun_script_test(
@@ -73,7 +100,7 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_sleep_plugin"],
+    data = _PACKAGE,
     tools = ["node"],
 )
 
@@ -268,10 +295,9 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + [
+    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
         ":built",
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/scripts:reads_claude_envoy",
+        "//:.github/actions/private-names-packed-plugin/action.yml",
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
@@ -361,7 +387,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 all_files()

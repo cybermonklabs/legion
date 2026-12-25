@@ -3,11 +3,9 @@ import type { LegionPaneProgress } from "@legion/pi-shared/test/omp-harness";
 
 export const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
 
-export function wakeReportsAfter(
-  pane: Pick<LegionPaneProgress, "requests" | "turns">,
-  turn: number,
-  before?: number
-): (number | null)[] {
+type ReportingPane = Pick<LegionPaneProgress, "requests" | "turns">;
+
+function activitiesAfter(pane: ReportingPane, turn: number, before?: number) {
   const turns = pane.turns();
   const request = turns[turn - 1];
   const from = request === undefined ? -1 : pane.requests.indexOf(request);
@@ -20,11 +18,29 @@ export function wakeReportsAfter(
     }
     to = pane.requests.indexOf(bound);
   }
-  return pane.requests.slice(from + 1, to).flatMap((later) => {
-    if (later.path !== ACTIVITY_ROUTE) return [];
-    const { at, phase } = LegionActivityRequest.parse(later.body).activity;
-    return [
-      phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt) - Date.parse(at),
-    ];
-  });
+  return pane.requests
+    .slice(from + 1, to)
+    .flatMap((later) =>
+      later.path === ACTIVITY_ROUTE ? [LegionActivityRequest.parse(later.body).activity] : []
+    );
+}
+
+export function wakeReportsAfter(
+  pane: ReportingPane,
+  turn: number,
+  before?: number
+): (number | null)[] {
+  return activitiesAfter(pane, turn, before).map(({ at, phase }) =>
+    phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt) - Date.parse(at)
+  );
+}
+
+export function reminderTimesAfter(
+  pane: ReportingPane,
+  turn: number,
+  before?: number
+): (number | null)[] {
+  return activitiesAfter(pane, turn, before).map(({ phase }) =>
+    phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt)
+  );
 }

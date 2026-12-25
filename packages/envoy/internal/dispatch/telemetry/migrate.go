@@ -46,6 +46,36 @@ func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 	return migrate(ctx, client, lock, migrations)
 }
 
+// MigrateBefore applies the embedded migrations older than version, as the store of the release
+// before that migration holds them, with no key held: a test then stores rows as that release would
+// and applies the rest with Migrate (timeline_stored_test.go, repository_ci_test.go).
+func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, error) {
+	migrations, err := embeddedSchema()
+	if err != nil {
+		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
+	}
+	var before []pgmigrate.Migration
+	for _, migration := range migrations {
+		if migration.Version < version {
+			before = append(before, migration)
+		}
+	}
+	applied, err := migrate(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, before)
+	if err != nil {
+		return applied, err
+	}
+	recorded, err := readRecorded(ctx, client)
+	if err != nil {
+		return applied, err
+	}
+	for _, row := range recorded {
+		if row.Version >= version {
+			return applied, fmt.Errorf("the store records clickhouse migration %d, so it holds a later schema than the release before %d", row.Version, version)
+		}
+	}
+	return applied, nil
+}
+
 func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
 		if migration.NonTransactional {

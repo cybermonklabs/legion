@@ -169,7 +169,8 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          judge_prompt=args.judge_prompt, second_judge=args.second_judge, sample_data=sample,
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
-                         gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
+                         gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
+                         workers=args.judge_workers)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -340,10 +341,10 @@ def _score(args):
                     path = Path(directory) / _answers_name(label)
                     run = runs[label]
                     write_saved_run(path, {**run.header, "half": "tuning"}, run.lines)
-                    write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+                    write_artifact(args.set_issue, _answers_name(label), path)
         else:
             for label, path in paths.items():
-                write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+                write_artifact(args.set_issue, _answers_name(label), path)
 
 
 def _run(args):
@@ -453,7 +454,7 @@ def _production(args):
             name = _answers_name(label)
             path = scratch / name
             later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path, set_issue=args.set_issue)
-            write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
+            write_artifact(args.set_issue, name, path)
         _print_production_times(later)
         _report_outcome(args, query_set, later, *inputs)
 
@@ -492,7 +493,7 @@ def _upload_gate_runs(args, whole_paths, step_paths):
 
     def upload(side, mode, path):
         name = _answers_name(f"gate-{change_key}-{side}-{mode}")
-        write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
+        write_artifact(args.set_issue, name, path)
 
     for mode, pair in whole_paths.items():
         for side, path in pair.items():
@@ -608,7 +609,7 @@ def _gate(args):
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
                           query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers,
                           leave_out=leave_out_numbers)
-    save_record(target, record, omit_env=args.gateway_key_env)
+    save_record(target, record)
     scoring.print_judging(query_set, args.seed)
     print_aims(first, record["gate_runs"])
     if named != first:

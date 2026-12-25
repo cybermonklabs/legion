@@ -1,11 +1,14 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from bazel_patterns import RuleGraph
+from casecap import stale
 from casecap.graph import compare, declarations, read_rows, scan_scope, trusted_rows
 
 A = "//a:test"
@@ -23,7 +26,13 @@ def rows(*lines):
 
 
 def test_rule(
-    label, *, source="//bazel/go:wrapper.sh", cap=None, fragment=None, runner=None
+    label,
+    *,
+    source="//bazel/go:wrapper.sh",
+    cap=None,
+    fragment=None,
+    runner=None,
+    tags=(),
 ):
     data = ["//bazel/casecap:check"]
     if fragment:
@@ -31,13 +40,14 @@ def test_rule(
     env = {"LEGION_CASE_CAP_TARGET": label}
     if cap is not None:
         env["LEGION_CASE_CAPS"] = cap
-    tags = ["bun-runner"] if runner == "bun" else []
+    tags = [*tags, *(["bun-runner"] if runner == "bun" else [])]
     return json.dumps(
         {
             "type": "RULE",
             "rule": {
                 "name": label,
                 "ruleClass": "sh_test",
+                "ruleInput": data,
                 "attribute": [
                     {"name": "srcs", "stringListValue": [source]},
                     {"name": "data", "stringListValue": data},
@@ -135,6 +145,171 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertIn(want, "\n".join(errors))
                 else:
                     self.assertEqual(errors, [])
+
+    def test_shards_share_their_tests_fragment(self):
+        shard = "//a:test_shard_2"
+        label = "//bazel/casecap/fragments:a/test.tsv"
+        own = "//bazel/casecap/fragments:a/test_shard_2.tsv"
+        reference = f"$(rlocationpath {label})"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{OLD}\t122\n")
+            for name, keyed, cap, fragment, reader, want in (
+                ("shared", A, reference, label, None, None),
+                (
+                    "own fragment",
+                    A,
+                    f"$(rlocationpath {own})",
+                    own,
+                    None,
+                    f"cap fragment must be {label}",
+                ),
+                ("default", A, "default", None, None, "missing exception fragment"),
+                ("shard row", shard, reference, label, None, f"key them by {A}"),
+                (
+                    "other test",
+                    A,
+                    reference,
+                    label,
+                    label,
+                    f"{B}: reaches {label}, reserved for {A}",
+                ),
+            ):
+                with self.subTest(name=name):
+                    graph = RuleGraph(
+                        [
+                            test_rule(
+                                A, cap=reference, fragment=label, tags=["go-case-cap"]
+                            ),
+                            test_rule(
+                                shard, cap=cap, fragment=fragment, tags=["go-case-cap"]
+                            ),
+                            test_rule(B, cap="default", fragment=reader),
+                        ]
+                    )
+                    errors = []
+                    declarations(
+                        graph,
+                        {A: 122, shard: 122, B: 60},
+                        rows(row(keyed)),
+                        root,
+                        errors,
+                    )
+                    if want:
+                        self.assertIn(want, "\n".join(errors))
+                    else:
+                        self.assertEqual(errors, [])
+
+    def test_stale_rows_take_the_union_of_a_tests_shards(self):
+        shard = A + "_shard_2"
+        runs = {A: [], shard: ["TestOld"]}
+
+        def census(argv, *, input, **kwargs):
+            return "".join(
+                json.dumps(runs[json.loads(line)["Label"]]) + "\n"
+                for line in input.splitlines()
+            )
+
+        gone = f'{A} go ["TestGone"]: stale row: remove it'
+        for name, owners, changed, want in (
+            ("union", {shard: A}, {shard}, [gone]),
+            ("one shard alone", {}, {A}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+        ):
+            with (
+                self.subTest(name=name),
+                mock.patch.object(
+                    stale,
+                    "go_census_request",
+                    lambda graph, root, label: {"Label": label},
+                ),
+                mock.patch.object(stale.subprocess, "check_output", census),
+            ):
+                errors, warnings = [], []
+                stale.check_go(
+                    RuleGraph([test_rule(A), test_rule(shard)]),
+                    Path("."),
+                    rows(row(), row(case='["TestGone"]')),
+                    {},
+                    changed,
+                    owners,
+                    errors,
+                    warnings,
+                )
+                self.assertEqual(errors, [])
+                self.assertEqual(warnings, want)
+
+    def test_go_deletions_warn_and_a_reused_stale_case_cannot_keep_its_cap(self):
+        removed = [f"TestRemoved{i:02}" for i in range(18)]
+        retained = rows(*(row(case=json.dumps([case])) for case in [*removed, "TestKept", "TestReused"]))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "a"
+            package.mkdir()
+            source = package / "a_test.go"
+            source.write_text("package a\n" + "".join(
+                f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
+            ))
+            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "-C", root, "add", "a/a_test.go"], check=True)
+            subprocess.run(
+                ["git", "-C", root, "-c", "user.name=Fixture", "-c",
+                 "user.email=fixture@example.invalid", "commit", "-qm", "base"],
+                check=True,
+            )
+            base = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+            for names, reuse, expected_warnings in (
+                (["TestKept"], False, 18),
+                (["TestKept", "TestReused"], True, 18),
+                ([*removed, "TestKept"], False, 0),
+            ):
+                head = retained if reuse else {
+                    key: entry for key, entry in retained.items()
+                    if key[2] != '["TestReused"]'
+                }
+                with (
+                    self.subTest(names=names),
+                    mock.patch.object(stale, "go_census_request", return_value={"Label": A}),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
+                ):
+                    problems, warnings = [], []
+                    stale.check_go(
+                        RuleGraph([test_rule(A)]), root, head,
+                        {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                        base=base, before=retained,
+                    )
+                    self.assertEqual(len(warnings), expected_warnings, warnings)
+                    self.assertEqual(len(problems), int(reuse), problems)
+                    if problems:
+                        self.assertIn("TestReused", problems[0])
+
+    def test_bun_row_for_deleted_target_warns_but_cannot_grant_a_new_target_a_cap(self):
+        case = '["a/test.test.ts","example"]'
+        retained = rows(row(case=case, runner="bun"))
+        fragment = "//bazel/casecap/fragments:a/test.tsv"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{case}\t122\n")
+            action = test_rule(
+                A, source="//a:test.test.ts", runner="bun",
+                cap=f"$(rlocationpath {fragment})", fragment=fragment,
+            )
+            for rules, ceilings, base_tests, counts in (
+                ([], {}, {A}, (0, 1)),
+                ([action], {A: 122}, set(), (1, 0)),
+                ([action], {A: 122}, {A}, (0, 0)),
+                ([test_rule(A, cap="default")], {A: 122}, {A}, (1, 0)),
+            ):
+                with self.subTest(rules=rules, base_tests=base_tests):
+                    problems, warnings = [], []
+                    defaults = declarations(
+                        RuleGraph(rules), ceilings, retained, root, problems, warnings,
+                    )
+                    compare(retained, retained, defaults, problems, base_tests=base_tests)
+                    self.assertEqual((len(problems), len(warnings)), counts, (problems, warnings))
 
     def test_case_scan_scope_keeps_launch_changes_full(self):
         self.assertEqual(scan_scope({"a/test.ts": "M"}, True), set())

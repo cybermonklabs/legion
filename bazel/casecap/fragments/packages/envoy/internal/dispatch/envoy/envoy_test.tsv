@@ -48,6 +48,5 @@
 ["TestSessionsSendsEnvoyToken"]	300
 ["TestSuccessorsReadsTheListenersListAndTellsAnUnansweredRead"]	300
 ["TestTheListenerClientKeepsMoreThanTwoIdleConnections"]	300
-["TestTheListenerTransportsTimeoutsAreTheWindowOnTheRealClockAlone"]	300
 ["TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved"]	300
 ["TestUnsubscribeReportsUnavailableListener"]	300

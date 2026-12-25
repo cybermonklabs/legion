@@ -275,6 +275,9 @@ A view of a newer run can ask for another read.
 Otherwise, a refresh that reads the pull request for another reason answers the check, or the next repair pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The repair passes, the cold starts and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so none runs beside another.
+The `merge-window-github-readiness-repair` lease covers the separate reader for pull requests whose GitHub observations an event invalidated.
+The `merge-window-github-readiness-sweep` lease covers the periodic sweep.
+Neither readiness reader needs the ordinary reconcile lease.
 A pull request whose reviews are unread is not read again by a refresh: the next repair pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due.
 If the queue read still fails after the applicable retries, the next repair pass reads the queue again, subject to GitHub's wait after a rate limit.
@@ -432,6 +435,41 @@ The driver read the real GitHub list, queue and rules through the role's App cre
 Its attribution reads and absent CI record were fixtures.
 These times do not measure production attribution repairs.
 
+### GitHub readiness observations
+
+The independent readiness sweep records GitHub's review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base.
+It reads the complete merge queue and lists every open pull request.
+It reads the default branch's effective rules once and asks for check rollups in batches of 20, only for possible candidates whose trunk is that branch.
+For a native stack, the trunk can be the default branch even when the pull request's immediate base is another branch.
+Other pull requests count toward coverage without a rules or rollup read.
+A request for changes leaves a positive decision unread until GitHub shows that the same reviewer replaced the request with a later approval, or that GitHub dismissed the named review.
+A review dismissal leaves approval unread until GitHub reports the named review dismissed and confirms the aggregate for the observed head.
+A ruleset event leaves the rules unread until the default branch's effective rules reflect the delivered policy for that branch.
+A status or check-run event can leave a required check unread before the combined check result settles.
+That invalidation applies to the observed head or validated test merge.
+A check run from a different App does not replace a check result pinned to one App.
+Dispatch keeps recent runs by repository, commit, name, and App even before it knows which pull request uses that commit.
+A later read cannot expose a superseded run on either commit, even when a direct read was the only source of the newer run.
+Check events on a pull request already known not to be a candidate do not start a repair.
+Before the first observation, the last recorded default-branch rules can filter check events for a pull request targeting that branch, if no ruleset event has arrived.
+When an observed candidate's rules become unread, the window keeps check events without starting another repair.
+Only runs required by the verified rules can leave a pull request's check results unread.
+Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
+It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
+The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
+A missing page is not coverage.
+An explicit `UNKNOWN` conflict result does not mean the pull request is mergeable.
+A candidate with that result still needs readable review, rules and head checks to count toward coverage.
+A push to the target branch marks the conflict result `UNKNOWN` and the test-merge checks unread.
+The next readiness read verifies the target ref and the test merge's two parents with GitHub before it records those facts again.
+Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
+The independent observations do not change admission in this release.
+
+To roll back the readiness reader, redeploy the previous image.
+Keep the tables and their migration record.
+For a database rollback in a maintenance window, stop all processes that use the reader before running the readiness down migration.
+It discards the observations and deletes the migration record in the same transaction so a later release can create the storage again.
+
 ### The `merge-window` check run
 
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that may land on the default branch and that is queued, or is not a draft and is approved at any commit or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
@@ -456,7 +494,10 @@ A change of the open pull requests the gate places for the issue moves it, thoug
 There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
-It sends them subject by subject, each with every question its verdict reads, in two tiers. First it serves members of a group in flight, the top-ranked subjects at those members' heads, and ready pull requests the merge bot would take, in the order it may admit them. It takes each subject whole when it fits the remaining budget. It uses the budget left for the other subjects, least recently served first.
+It sends them subject by subject, each with every question its verdict reads, in two tiers.
+First it serves members of a group in flight, the top-ranked subjects at those members' heads, and ready pull requests the merge bot would take, in the order it may admit them.
+It takes each subject whole when it fits the remaining budget.
+It uses the budget left for the other subjects, least recently served first.
 The budget is the worker's measured pace, the answers it gave the last pass the deadline stopped (64 before any pace is known), and a first-tier subject larger than it goes to the second tier; only a second-tier subject larger than the budget left is split, taking it whole on its turn from where its last turn stopped, and a subject's turn ends with its attempt, its unanswered questions resent on its next turn.
 The pass sends no request once less than the worker's five-second margin remains before its deadline.
 The evaluator also hands a judged snapshot and its evaluation to the configured [print-only merge bot](/legion/dispatch/merge-bot/).

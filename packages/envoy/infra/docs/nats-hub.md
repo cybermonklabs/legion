@@ -1140,9 +1140,8 @@ this test decides is checked by a reviewer.
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage` and its row in `.github/ci-images.yaml`; the `services:` NATS image of
-  `ci.yaml`'s test legs; `testnats.Image` and its row; and the release `lastseqfault.Run` requires
-  of the server it links. No test holds those images and rows to the module's release, so the
+  `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
+  it links. No test holds those images to the module's release, so the
   moving pull request makes these edits together and its reviewer checks them. It also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
@@ -1154,13 +1153,15 @@ this test decides is checked by a reviewer.
   service on a list of patched builds that names only the patched build, a rollback to a stock
   release fails closed for that service, which refuses the hub until a release it passes runs
   again.
-- The regression run: the module pull request's merge-group run of `lastseqfault_test` and
-  `lastseqfault_listener_test`. The pin pull request is approved only once that pull request
-  merged with a clean run. Where the run's linked nats-server is at or above the rule's minimum,
-  or, with no minimum set, at or above a release that a shipped-fix record in
-  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one
-  and a varying trial's included, since a fixed release has none to declare. On harm there, the
-  pin does not move: the release goes on the rule's refused list instead, and that refused version
+- The regression run: the module pull request's merge-group run of the `lastseqfault_*` and
+  `lastseqfault_listener_*` targets (`packages/envoy/scripts/lastseqfault.bzl`), and a run of
+  `packages/envoy/scripts/lastseqfault-outside.sh` at that pull request's head, whose report its
+  reviewer reads. The pin pull request is approved only once that pull request merged with clean
+  runs of both. Where the run's linked nats-server is at or above the rule's minimum, or, with no
+  minimum set, at or above a release that a shipped-fix record in
+  `packages/envoy/internal/lastseqfault/asks` names, the judge fails every harm, a declared one and
+  a varying trial's included, since a fixed release has none to declare. On harm there, the pin
+  does not move: the release goes on the rule's refused list instead, and that refused version
   reaches each service's release from `main` before any later pin move, so a running check
   refuses it before the hub can run it. Below the minimum, or with none set and no shipped-fix
   record naming a release at or below the run's, every release still has the fault, so the
@@ -2267,6 +2268,45 @@ listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing
 gauge; the AWS listener's `bucket-missing` alarm pages on that line
 ([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
 Google Cloud: the deployment repository's companion change installs this query for its hubs.
+
+The deployment that scrapes the session listener's `/metrics` (9020, no credential; this module
+renders no scrape of it) reads there the mail the listener held rather than drop, the lines the
+AWS listener's `interest-row-held` and `handover-pending` alarms page on.
+`envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
+whose consumer filter a rebuild left as it was because the session's interest row is missing
+while the session is not gone. Such a consumer starts no pull and skips no followed-topic
+message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
+the session's registration errors and the interest bucket's health.
+`envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
+Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+a rolling release a listener of the earlier build still deletes a session's row at a
+deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
+session such a listener deregistered holds its rebuilds on a listener of this build until its next
+registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
+`envoy_listener_handovers_pending_total` counts the handover passes that copied nothing because the
+replaced session has no known-session record while its subject holds unread messages, or while the
+check for them did not finish in time: those messages wait until the handover record ends after the
+stream's retention or the replaced session registers again as the successor's principal, the
+successor was told once, and each five-minute pass counts it again; a subject too long to read in
+time counts at every pass until the handover record ends, whether or not it holds mail. On a rise,
+find why `envoy_known_sessions` lost the replaced session's record, and write no known-session
+record by hand: nothing verifies that a written copy is the session's last registration. The
+listener logs an ERROR at each held rebuild, each minute for each session it still holds and at
+each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the
+handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record
+ends, and `mail_check`, `found mail` or `did not finish`). Alert, with no hold, while any session
+is held, and on each rise of the pending count over three passes:
+
+```promql
+sum(envoy_listener_interest_rows_held) > 0
+```
+
+```promql
+sum(increase(envoy_listener_handovers_pending_total[15m])) > 0
+```
+
+The deployment that scrapes the listener installs these two rules in its own alerting
+configuration; this module renders neither.
 
 A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet host
 (`<n>-tailnet-…`, container `tailscale`) or the session listener (`<n>-listener-…`, container
