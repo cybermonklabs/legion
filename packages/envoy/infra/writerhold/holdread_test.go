@@ -70,6 +70,22 @@ func requireRefusedAt(t *testing.T, err error, what string) {
 	require.ErrorIs(t, err, nats.ErrAuthorization, "%s was not refused", what)
 }
 
+// awaitDecisions waits until r has counted at least want refusals of a service for reason: the auth
+// service answers the hub before it counts, so the refused client can be first.
+func awaitDecisions(t *testing.T, r *holdtest.Replica, reason string, want int64) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the replica to count %d refusals for %s", want, reason), func() bool {
+		return r.Decisions("service", "refused", reason) >= want
+	})
+}
+
+// requireDecisions awaits want refusals of a service for reason on r, and fails on one more.
+func requireDecisions(t *testing.T, r *holdtest.Replica, reason string, want int64, what ...any) {
+	t.Helper()
+	awaitDecisions(t, r, reason, want)
+	require.Equal(t, want, r.Decisions("service", "refused", reason), what...)
+}
+
 // grantedOn reports whether c's grant lets it send a request to subject: the server answers it,
 // or refuses the publish with a permissions violation naming subject.
 func grantedOn(t *testing.T, c *holdClient, subject string) bool {
@@ -250,7 +266,7 @@ func TestHoldReadTheRedTeamsSchedule(t *testing.T) {
 
 	admitted, a := redTeamSchedule(t, s, "h-red-team", nil)
 	require.False(t, admitted, "A admitted the writer after the census while its reads timed out")
-	require.GreaterOrEqual(t, a.Decisions("service", "refused", "hold_unknown"), int64(1), "A's refusal of the writer")
+	awaitDecisions(t, a, "hold_unknown", 1)
 	require.Error(t, lastReading(t, a).Err, "A's last reading, the writer's")
 	t.Logf("A refused the writer hold_unknown: %d hold_unknown refusals, its last reading's error: %v",
 		a.Decisions("service", "refused", "hold_unknown"), lastReading(t, a).Err)
@@ -272,7 +288,7 @@ func TestHoldReadAFailureAfterHeldIsUnknown(t *testing.T) {
 		t.Helper()
 		_, err := connectListener(s)
 		requireRefusedAt(t, err, "a listener under held")
-		require.Equal(t, int64(1), r.Decisions("service", "refused", "held"), "the replica's refusal under held")
+		requireDecisions(t, r, "held", int64(1), "the replica's refusal under held")
 		require.Equal(t, string(natsgrant.OperatorPhaseHeld), lastReading(t, r).Phase)
 		require.Equal(t, "0", r.HoldUnknown())
 		before := len(r.Readings())
@@ -398,12 +414,12 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	replica = s.StartReplica(t, holdtest.ReplicaConfig{})
 	_, err = connectListener(s)
 	requireRefusedAt(t, err, "a listener under held")
-	require.Equal(t, int64(1), replica.Decisions("service", "refused", "held"))
+	requireDecisions(t, replica, "held", int64(1))
 	for index, c := range cases {
 		c.make()
 		_, err := connectListener(s)
 		requireRefusedAt(t, err, "a listener with "+c.name)
-		require.Equal(t, int64(index+1), replica.Decisions("service", "refused", "hold_unknown"), "%s: the listener's refusal", c.name)
+		requireDecisions(t, replica, "hold_unknown", int64(index+1), "%s: the listener's refusal", c.name)
 		reading := lastReading(t, replica)
 		op, err := connectOperator(s)
 		require.NoError(t, err, "%s: the operator is never refused for the hold's sake", c.name)

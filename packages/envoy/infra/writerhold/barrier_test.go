@@ -36,7 +36,7 @@ func heldGrantCluster(t *testing.T) (*testnats.Cluster, Hub) {
 		}
 		return strings.Join(quoted, ", ")
 	}
-	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf(`authorization {
+	cluster := holdtest.StartClusterConfig(t, 3, fmt.Sprintf(`authorization {
   users = [
     { user: operator, password: operator1, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }
     { user: admin, password: admin1 }

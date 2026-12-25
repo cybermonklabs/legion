@@ -127,7 +127,7 @@ func lists(t *testing.T, hub Hub, pod, name string) bool {
 // harmless, or reads a server that does not answer as clean.
 func TestHoldDiscovery(t *testing.T) {
 	t.Run("declared servers and strangers", func(t *testing.T) {
-		cluster := testnats.StartCluster(t, 3)
+		cluster := holdtest.StartClusterConfig(t, 3, "")
 		hub := hubOf(holdtest.NewKube(t, cluster))
 		ctx := rowContext(t)
 
@@ -159,7 +159,7 @@ func TestHoldDiscovery(t *testing.T) {
 	})
 
 	t.Run("a leafnode", func(t *testing.T) {
-		cluster := testnats.StartClusterConfig(t, 2, "leafnodes {\n  listen: \"127.0.0.1:-1\"\n}\n")
+		cluster := holdtest.StartClusterConfig(t, 2, "leafnodes {\n  listen: \"127.0.0.1:-1\"\n}\n")
 		hub := hubOf(holdtest.NewKube(t, cluster))
 		ctx := rowContext(t)
 		_, err := Discover(ctx, hub)
@@ -185,7 +185,7 @@ func TestHoldDiscovery(t *testing.T) {
 	})
 
 	t.Run("a gateway", func(t *testing.T) {
-		cluster := testnats.StartClusterConfig(t, 2, "gateway {\n  name: \"envoy-test\"\n  listen: \"127.0.0.1:-1\"\n}\n")
+		cluster := holdtest.StartClusterConfig(t, 2, "gateway {\n  name: \"envoy-test\"\n  listen: \"127.0.0.1:-1\"\n}\n")
 		_, err := Discover(rowContext(t), hubOf(holdtest.NewKube(t, cluster)))
 		requireRefusal(t, err, StepPreflight, "a gateway", `name "envoy-test"`)
 	})

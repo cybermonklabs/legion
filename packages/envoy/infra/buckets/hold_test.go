@@ -542,7 +542,7 @@ func TestHoldBackupAndRestoreThroughJsm(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Three members, as the backup's stream has three copies.
-		uri := testnats.StartClusterConfig(t, 3, config).Servers[0].URL()
+		uri := holdtest.StartClusterConfig(t, 3, config).Servers[0].URL()
 		nc, err := testnats.ConnectSeed(t, uri, seed, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 		if err != nil {
 			t.Fatal(err)

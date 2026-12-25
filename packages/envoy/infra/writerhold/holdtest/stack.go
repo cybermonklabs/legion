@@ -252,6 +252,16 @@ func StartCluster(t testing.TB, keys testnats.CalloutKeys, static ...testnats.St
 	return start(t, 3, keys, static...)
 }
 
+// StartClusterConfig starts a hub of n members under config, their stores as StartCluster's.
+func StartClusterConfig(t testing.TB, n int, config string) *testnats.Cluster {
+	t.Helper()
+	start := testnats.LargeFileStoreLimit.StartClusterConfig
+	if runtime.GOOS == "linux" {
+		start = testnats.LargeFileStoreLimit.StartClusterConfigOnMemoryFilesystem
+	}
+	return start(t, n, config)
+}
+
 // startAuth starts an auth service on the stack's hub with deps: the stack's keys as seed files and
 // its services, closed when t ends, and returns it once its subscription reaches the hub. what
 // names it in a failure.
