@@ -301,6 +301,7 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 			return incomingAttempt{}, fmt.Errorf("decode the marker: %w", err)
 		}
 		in.repo, in.sha, in.marker = clean(marker.Repository), clean(marker.HeadSHA), true
+		in.repoID = markerRepositoryID(marker.RepositoryID)
 		return in, nil
 	}
 	run, ok, err := top.object("workflow_run")

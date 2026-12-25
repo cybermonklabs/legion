@@ -295,6 +295,7 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 			return incomingSuite{}, fmt.Errorf("the marker names check suite %q of %q", marker.ObjectID, marker.Repository)
 		}
 		in.id, in.repo, in.sha, in.marker = id, clean(marker.Repository), clean(marker.HeadSHA), true
+		in.repoID = markerRepositoryID(marker.RepositoryID)
 		return in, nil
 	}
 	suite, ok, err := top.object("check_suite")

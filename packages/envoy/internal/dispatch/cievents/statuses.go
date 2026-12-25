@@ -246,9 +246,10 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	}
 	if _, ok := top["body_omitted"]; ok {
 		var marker struct {
-			Repository string `json:"repository"`
-			ObjectName string `json:"object_name"`
-			HeadSHA    string `json:"head_sha"`
+			Repository   string `json:"repository"`
+			RepositoryID string `json:"repository_id"`
+			ObjectName   string `json:"object_name"`
+			HeadSHA      string `json:"head_sha"`
 		}
 		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
 			return incomingStatus{}, fmt.Errorf("decode the marker: %w", err)
@@ -257,6 +258,7 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 			return incomingStatus{}, fmt.Errorf("the marker names context %q at %q of %q", marker.ObjectName, marker.HeadSHA, marker.Repository)
 		}
 		in.repo, in.sha, in.context, in.marker = clean(marker.Repository), clean(marker.HeadSHA), clean(marker.ObjectName), true
+		in.repoID = markerRepositoryID(marker.RepositoryID)
 		return in, nil
 	}
 	observation, ok := contracts.GithubStatusEventObservation(top)

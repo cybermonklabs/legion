@@ -338,7 +338,16 @@ func (in incoming) ofMarker(payload string) (incoming, error) {
 		return incoming{}, fmt.Errorf("the marker names check run %q of %q", marker.ObjectID, marker.Repository)
 	}
 	in.id, in.repo, in.sha, in.marker = id, clean(marker.Repository), clean(marker.HeadSHA), true
+	in.repoID = markerRepositoryID(marker.RepositoryID)
 	return in, nil
+}
+
+func markerRepositoryID(text string) int64 {
+	id, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || id < 0 {
+		return 0
+	}
+	return id
 }
 
 func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
