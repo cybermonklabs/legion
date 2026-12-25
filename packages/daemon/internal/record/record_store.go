@@ -61,6 +61,10 @@ type Store interface {
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
+	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) error
+
+	ClearStopped(ctx context.Context, tx pgx.Tx, key string) error
+
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
