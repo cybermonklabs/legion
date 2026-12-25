@@ -961,7 +961,14 @@ func (d *scratchDispatch) stop() bool {
 	d.command = nil
 	clean := true
 	d.t.Logf("%s rigmark scratch Dispatch stop begins", time.Now().UTC().Format("15:04:05.000"))
-	defer func() { d.t.Logf("%s rigmark scratch Dispatch stopped", time.Now().UTC().Format("15:04:05.000")) }()
+	defer func() {
+		d.t.Logf("%s rigmark scratch Dispatch stopped", time.Now().UTC().Format("15:04:05.000"))
+		for _, line := range strings.Split(d.output.String(), "\n") {
+			if strings.Contains(line, "shutdown") || strings.Contains(line, "timed out") || strings.Contains(line, "deregister") || strings.Contains(line, "drain") || strings.Contains(line, "settle") || strings.Contains(line, "close") {
+				d.t.Logf("rigmark dispatch log: %s", line)
+			}
+		}
+	}()
 	_ = command.Process.Signal(os.Interrupt)
 	giveUp, cancel := replyContext(d.t)
 	defer cancel()
