@@ -103,6 +103,9 @@ type rigConfig struct {
 	// sampling measured it for the test (testnats.CatchupClusterConfig.StoreRoom); 0 for a test it
 	// did not measure, which states the largest measured room.
 	storeRoom uint64
+	// memberProcesses runs each member as an OS process of its own, so a test can kill one
+	// (testnats.CatchupCluster.KillMemberProcess); the cluster then has no Servers.
+	memberProcesses bool
 }
 
 // queuedAnswer is an answer to a request the test wrote into the queue: the reply subject it came
@@ -122,6 +125,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		SessionIDs:         append([]string{rigSession}, config.sessions...),
 		SessionContexts:    config.bound,
 		StoreRoom:          config.storeRoom,
+		MemberProcesses:    config.memberProcesses,
 	})
 	stores := catchuptest.Stores()
 	for i := range stores {
@@ -240,8 +244,8 @@ func (r *rig) launch(name string, member int, config replicaConfig) *replica {
 // of their own.
 func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
-	proxy := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
-	pinned := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	proxy := testnats.StartProxy(r.t, r.cluster.URLs()[member], testnats.ProxyRecordSubjects())
+	pinned := testnats.StartProxy(r.t, r.cluster.URLs()[member], testnats.ProxyRecordSubjects())
 	answer := testnats.StartProxy(r.t, proxy.URL())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	config.hooks.AnswerURLs = []string{answer.URL()}

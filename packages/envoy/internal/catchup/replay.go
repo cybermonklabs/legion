@@ -40,7 +40,7 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	var opened []*bus.Reader
-	readCtx, cancel := context.WithTimeout(ctx, s.settings.ReadBound)
+	readCtx, cancel := context.WithTimeout(askingAgain(ctx), s.settings.ReadBound)
 	result, err := s.replay(readCtx, request, operator, &opened)
 	cancel()
 	s.closeReaders(ctx, opened)
