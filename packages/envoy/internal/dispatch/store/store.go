@@ -68,6 +68,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	noStatementTimeout bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -81,6 +82,16 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+// WithoutStatementTimeout starts every connection of the store's pools with statement_timeout = 0,
+// a startup parameter, which takes precedence over the default the role has in its database
+// (RoleStatementTimeout). It is for a tool whose statements over a whole data set rightly run past
+// that default, such as dispatch-seed.
+func WithoutStatementTimeout() OpenOption {
+	return func(options *openOptions) {
+		options.noStatementTimeout = true
 	}
 }
 
@@ -102,10 +113,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, sizes, options)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, options openOptions) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -123,9 +134,12 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		return nil, err
 	}
 	config.MaxConns = sizes.Shared
-	if maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = maxConnIdleTime
-		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	if options.maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = options.maxConnIdleTime
+		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
+	}
+	if options.noStatementTimeout {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
