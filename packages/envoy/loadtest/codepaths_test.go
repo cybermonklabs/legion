@@ -200,6 +200,7 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 }
 
 func TestCodepathsCountsTheUTF16LengthUnderEitherName(t *testing.T) {
+	t.Parallel()
 	p := cpProfile(cpuTypes,
 		cpuStack(17, "testing.(*B).run1.func1", "testing.(*B).runN",
 			dispatchPkg+"text.BenchmarkUnits16",
