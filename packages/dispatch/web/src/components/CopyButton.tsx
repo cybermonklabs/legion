@@ -83,7 +83,7 @@ export function CopyButton({
 
   return (
     <>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}

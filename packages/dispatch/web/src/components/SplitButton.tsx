@@ -146,11 +146,11 @@ export function SplitButton({
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
         data-ask-action=""
         onClick={(event) => {
@@ -181,12 +181,12 @@ export function SplitButton({
         </span>
       )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
@@ -205,7 +205,7 @@ export function SplitButton({
       {menuOpen ? (
         <AnchoredPanel
           anchorRef={groupRef}
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+          // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
           className={`z-50 w-68 max-w-[calc(100vw-1rem)] rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
           label="More actions"
           onDismiss={close}
@@ -255,13 +255,13 @@ export function SplitButton({
                   const described = !tooltips && item.refused !== undefined;
                   const key = shownKey(item.hotkey);
                   return (
-                    // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+                    // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
                     <button
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named}
                       aria-label={item.label}
-                      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+                      // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
                       className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
@@ -272,7 +272,7 @@ export function SplitButton({
                     >
                       <span {...wordsMark}>{item.label}</span>
                       <kbd
-                        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+                        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
                         {key.drawn}

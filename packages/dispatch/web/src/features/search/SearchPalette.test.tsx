@@ -47,7 +47,6 @@ import type {
   SearchResult,
 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
-import { thePageLeftItThere } from "../../lib/readers-offset";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

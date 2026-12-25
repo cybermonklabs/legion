@@ -53,23 +53,23 @@ export interface AskHeaderBlock {
 export interface AskHeaderProps {
   agentNames?: AgentNames;
   ask?: Ask;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   badge?: ReactNode;
   block?: AskHeaderBlock;
   carded?: boolean;
   children?: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   control?: (name: ReactNode) => ReactNode;
   inBlock?: boolean;
   labelTone?: string;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   leading?: ReactNode;
   lineTone?: string;
   marks?: TextMarks;
   owner?: DocumentOwner;
   palette?: AskPalette;
   place: AskHeaderPlace;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   trailing?: ReactNode;
 }
 
@@ -173,19 +173,19 @@ export function askStateLabel(state: string, resolution: AskResolution | undefin
 }
 
 interface AskHeaderFacts {
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly askedAt: ReactNode;
   readonly attributes: Record<string, string>;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly copy: (className: string, failureIn: Element | null) => ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly notch: ReactNode;
   readonly provenance: boolean;
   readonly stateLabel: {
     readonly attributes: Record<string, string>;
     readonly words: string;
   } | null;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly urgencyPill: ReactNode;
 }
 
@@ -344,7 +344,7 @@ function useCopyControl(
   facts: AskHeaderFacts,
   className: string,
   place: string
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
 ): { copy: ReactNode; failureLine: ReactNode } {
   const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
   const copy = facts.copy(className, failureIn);
@@ -688,9 +688,9 @@ function RecordAskHeader({
         />
       )}
       {children}
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
+      {/* biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws */}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
+        {/* biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws */}
         <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
           {facts.stateLabel === null ? null : labelBox === undefined ? (
             <span className={labelClass} {...facts.stateLabel.attributes}>

@@ -342,7 +342,7 @@ function Excerpt({
         </ExcerptTitle>
       )}
       {clampable ? (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           aria-expanded={expanded}
           className={`min-h-11 text-xs font-medium ${tokens.link}`}
@@ -389,7 +389,7 @@ export function ReferencedByToggle({
   }
 
   return (
-    // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+    // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
     <button
       aria-controls={controls}
       aria-expanded={expanded}
@@ -415,7 +415,7 @@ export function ReferencedBy({
   page?: boolean;
   pages?: {
     readonly drawn: number;
-    // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+    // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
     readonly more: (
       count: number,
       entry: (index: number) => Element | null | undefined
@@ -472,7 +472,7 @@ export function ReferencedBy({
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
           {}
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
           <button
             className={`font-medium underline ${tokens.link}`}
             {...heldPress(query.isFetching, retry)}

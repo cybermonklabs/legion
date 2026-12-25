@@ -311,7 +311,7 @@ type MarkdownBodyProps = {
       editor: {
         className: string;
         paint: PaintMarkdown;
-        // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+        // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
         wrap: (body: ReactNode) => ReactNode;
       };
     }

@@ -204,7 +204,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
       {answer === undefined ? null : (
         <div className={`text-sm ${textPrimaryOnCanvas}`}>
           {(answer.selected ?? []).length === 0 ? null : (
-            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+            // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
             <CappedGroup className="flex flex-wrap gap-1.5" label="options" name="options">
               {(answer.selected ?? []).map((label, index) => (
                 <Pill className="max-w-full" key={label} tone="selected-label">

@@ -152,7 +152,7 @@ export interface AskBodyProps {
   factsUnknown?: boolean;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   thread?: ReactNode;
 }
 
@@ -363,7 +363,7 @@ export function AskBody({
     askBackRefusedRef.current = refusedPress.askBack;
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+        {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
         <button
           {...heldPress(refusing, sendClarification)}
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
@@ -415,7 +415,7 @@ export function AskBody({
         >
           {ASK_FORM_WORDS.save_answer}
         </RefusableButton>
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+        {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
         <button
           {...heldPress(refusing, cancelChanging)}
           className={
@@ -875,7 +875,7 @@ export function AskBody({
       {inBlock ? (
         rest
       ) : (
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         <div className="flex gap-x-2 [&>[data-ask-bullet]]:mt-[calc((var(--copy-box)_-_1.5rem)/2)]">
           <KindBullet colour={pageKindBullet.question} mark="data-ask-bullet" />
           <div className="min-w-0 flex-1">{rest}</div>

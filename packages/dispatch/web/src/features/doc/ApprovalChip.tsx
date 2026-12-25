@@ -171,13 +171,13 @@ function ReviewsDialog({
     <>
       <div
         aria-hidden="true"
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
         onClick={onClose}
       />
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
+      {/* biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws */}
       <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+        {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
         <div
           aria-label="Reviews"
           aria-modal="true"
@@ -191,7 +191,7 @@ function ReviewsDialog({
             >
               Reviews
             </h2>
-            {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+            {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
             <button
               className={`text-sm font-medium ${page === null ? textMutedOnSurface : ON_PAGE.dismiss}`}
               onClick={onClose}
@@ -280,13 +280,13 @@ function RequestChangesDialog({
     <>
       <div
         aria-hidden="true"
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
         onClick={onClose}
       />
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open */}
+      {/* biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws */}
       <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+        {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
         <div
           aria-label="Request changes"
           aria-modal="true"
@@ -354,9 +354,9 @@ function RequestChangesDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+            {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
             <button
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+              // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`}
               {...heldPress(page === null && saving, onClose)}
               type="button"
@@ -658,7 +658,7 @@ export function ApprovalChip({
       className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
       ref={chipRef}
     >
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-haspopup="dialog"
         className={approvalPillClassName(approval.state, size, page !== null)}
@@ -691,12 +691,12 @@ export function ApprovalChip({
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
           {!approve || approval.state === "approved" ? null : (
-            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+            // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
             <button
               aria-label={actionNames?.approve}
               className={
                 size === "compact"
-                  ? // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+                  ? // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
                     `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
@@ -726,7 +726,7 @@ export function ApprovalChip({
               {approveLabel}
             </button>
           )}
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
           <button
             aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={

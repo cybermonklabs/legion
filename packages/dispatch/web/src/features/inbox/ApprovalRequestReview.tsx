@@ -324,7 +324,7 @@ export function ApprovalRequestReview({
         ))}
       </ul>
       {awaitsReview(documents) ? (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""

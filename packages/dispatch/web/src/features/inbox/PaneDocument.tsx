@@ -179,7 +179,7 @@ export function PaneFrame({
 }: {
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   head: ReactNode;
   label?: string;
   scroller?: RefObject<HTMLElement | null>;
@@ -564,14 +564,14 @@ export interface PaneThread {
 }
 
 export interface DocumentPaneProps {
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   after?: ReactNode;
   artifactId: string;
   blockId: string;
   decision?: PaneDecision;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   fallback: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   head: (document: DocumentAtBlock) => ReactNode;
   issueKey: string | null;
   item: string;

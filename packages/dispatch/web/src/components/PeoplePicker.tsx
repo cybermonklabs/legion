@@ -79,18 +79,18 @@ export function PeoplePicker({
   return (
     <AnchoredPanel
       anchorRef={anchorRef}
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+      // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
       className={`z-50 w-64 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       label={label}
       onDismiss={onClose}
       returnFocusRef={opener}
       role="dialog"
     >
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <input
         aria-label={label}
         data-control={CONTROL.peoplePicker}
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className={`mb-1 block min-h-9 w-full rounded-md border px-2.5 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.field}`}
         onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {
@@ -103,13 +103,13 @@ export function PeoplePicker({
         value={filter}
       />
       {people.isPending ? (
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         <p className={`px-2.5 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.loading}`}>
           Loading…
         </p>
       ) : people.isError ? (
         <p
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+          // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
           className={`px-2.5 py-2 text-sm ${tooltips ? dangerText : ON_PAGE.failure}`}
           role="alert"
         >
@@ -119,9 +119,9 @@ export function PeoplePicker({
         <ul className="max-h-64 overflow-auto">
           {shown.map((login) => (
             <li key={login}>
-              {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+              {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
               <button
-                // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+                // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
                 className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
                 data-ask-hand-on-person={login}
                 onClick={(event) => pick(login, event.currentTarget)}

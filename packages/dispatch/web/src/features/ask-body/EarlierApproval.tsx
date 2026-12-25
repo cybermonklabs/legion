@@ -132,7 +132,7 @@ export function EarlierApproval({
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
       {palette === "page" ? (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           aria-expanded={diffOpen}
           className={`flex min-h-11 items-center gap-1 text-sm font-medium ${tones.quiet}`}

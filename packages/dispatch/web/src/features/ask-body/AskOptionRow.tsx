@@ -68,7 +68,7 @@ function OptionText({
         })}
       </span>
       {option.description === undefined ? null : (
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         <span className={`mt-0.5 block text-sm ${tones.description}`}>
           {renderText({
             markdown: option.description,
@@ -126,10 +126,10 @@ export function AskChoiceRow({
       className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}
       {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
     >
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <input
         {...heldChoice(held, onChange)}
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}

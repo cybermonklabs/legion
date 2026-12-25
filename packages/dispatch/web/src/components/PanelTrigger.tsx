@@ -26,7 +26,7 @@ export interface PanelTriggerProps {
   readonly describedBy?: string;
   readonly focusOnOpen?: boolean;
   readonly handOffOnPress?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
@@ -119,7 +119,7 @@ export function PanelTrigger({
         : ownTrigger;
   return (
     <>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-describedby={describedBy}
         aria-disabled={press["aria-disabled"]}

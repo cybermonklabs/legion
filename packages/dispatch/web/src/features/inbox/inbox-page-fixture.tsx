@@ -78,7 +78,7 @@ export function RouteProbe() {
   return (
     <>
       <output data-testid="location">{`${pathname}${search}`}</output>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button onClick={back} type="button">
         History back
       </button>
@@ -106,7 +106,7 @@ export function renderInbox(
     pane = true,
     runtime,
   }: {
-    // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+    // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
     beside?: ReactNode;
     client?: QueryClient;
     commits?: Commits<null>;

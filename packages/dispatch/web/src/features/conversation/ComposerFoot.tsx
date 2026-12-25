@@ -22,7 +22,7 @@ export function ComposerFoot({
   readonly compact: boolean;
   readonly footId: string;
   readonly held: boolean;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];

@@ -197,7 +197,7 @@ export function PhoneReadingView({
   const next = step(steps.next);
   const itemControls = (
     <>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-label="Previous item"
         className={phoneControl}
@@ -208,7 +208,7 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="previous" />
       </button>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-label="Next item"
         className={phoneControl}
@@ -219,7 +219,7 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="next" />
       </button>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-controls={menuId}
         aria-expanded={menuOpen}
@@ -243,7 +243,7 @@ export function PhoneReadingView({
     >
       {selectionShown ? null : (
         <div
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+          // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
           className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
@@ -259,7 +259,7 @@ export function PhoneReadingView({
         : null}
       {}
       <div
-        // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+        // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
         className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}

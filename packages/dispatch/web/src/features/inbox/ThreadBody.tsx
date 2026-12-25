@@ -129,7 +129,7 @@ interface ThreadTurn {
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly note?: ReactNode;
 }
 
@@ -174,7 +174,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         </span>
         {unread ? (
           <span
-            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+            // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
             className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
           >
             New
@@ -207,7 +207,7 @@ function ThreadEarlierReplies({
 }: {
   folded: readonly ThreadTurn[];
   onOpen: () => void;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   turnView: (turn: ThreadTurn) => ReactNode;
 }): ReactNode {
   const [drawn, setDrawn] = useState<number | null>(null);
@@ -260,7 +260,7 @@ function ThreadTurns({
   threadOn,
   unread,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   composer: ReactNode;
   composerWaits?: boolean;
   dataAt: number;
@@ -452,7 +452,7 @@ function QuotableReplyThread({
   sending,
   thread,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   composer: ReactNode;
   dataAt: number;
   markNewest: DwellRef;

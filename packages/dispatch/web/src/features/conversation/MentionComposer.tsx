@@ -231,11 +231,11 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button className="font-semibold underline" onClick={onDiscard} type="button">
         Discard
       </button>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button className="underline" onClick={onKeep} type="button">
         Keep
       </button>
@@ -426,7 +426,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly label: ReactNode;
 }
 
@@ -456,7 +456,7 @@ export interface OutlineLook {
     readonly goneWaits: string;
     readonly take: string;
   };
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly target?: ReactNode;
 }
 
@@ -504,7 +504,7 @@ function OutlineRefusal({
     >
       <p>{message}</p>
       {onRetry === undefined ? null : (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
           {...heldPress(retrying, onRetry)}
@@ -549,7 +549,7 @@ interface MentionComposerProps {
   readonly kind?: ComposerKind;
   readonly listed?: ListedReplies;
   readonly mutationKey?: MutationKey;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: (byReader: boolean) => void;
@@ -1559,15 +1559,15 @@ interface SharedControls {
   readonly bodyLabel: string;
   readonly box: DispatchWritingBox;
   readonly changed: SentDraft | undefined;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly deliveryNotices: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly discardPrompt: ReactNode;
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly footId: string;
   readonly heldFieldset: ComponentProps<"fieldset">;
   readonly homes: DraftHomes;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly keptOffers: ReactNode;
   readonly kind: ComposerKind;
   readonly offered: OfferedDraft | undefined;
@@ -1577,7 +1577,7 @@ interface SharedControls {
   readonly sendBusy: string | undefined;
   readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
   readonly sending: boolean;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
   readonly writes: DispatchWriting;
@@ -1639,7 +1639,7 @@ function OutlineControls({
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
-    // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+    // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
     <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
       {outline.target === undefined ? null : (
         <OutlineTargetLine
@@ -1760,7 +1760,7 @@ function ComposerKindSwitch({
       <fieldset className="flex gap-1">
         <legend className="sr-only">Kind</legend>
         {(["comment", "suggestion", "ask"] as const).map((next) => (
-          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+          // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
             aria-pressed={kind === next}
             className={`min-h-11 rounded-lg px-3 text-sm ${kind === next ? primaryButtonBg : textSecondaryOnSurface}`}
@@ -1847,7 +1847,7 @@ function renderComposerAskOptionRow(
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-label={`Remove option ${index + 1}`}
         className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
@@ -1895,14 +1895,14 @@ function ComposerControls({
   readonly controls: SharedControls;
   readonly docked: boolean;
   readonly inline: boolean;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
   readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly replyQuote: ReactElement | false;
   readonly setConfirmingDiscard: (value: boolean) => void;
   readonly setReplacement: (value: string) => void;

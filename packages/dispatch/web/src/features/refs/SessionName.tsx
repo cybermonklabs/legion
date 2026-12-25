@@ -100,7 +100,7 @@ export type AgentVariant =
     }
   | {
       kind: "control";
-      // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+      // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
       control: (name: ReactNode) => ReactNode;
       onNavigate?: never;
       replace?: never;

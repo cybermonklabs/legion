@@ -86,7 +86,7 @@ const ON_PAGE = {
 } as const;
 
 interface SharedProps {
-  // biome-ignore lint/plugin/free-element-prop: INFRA-8370 R4 legacy: main's element prop; a typed design place would change this component's callers outside LINUX-3826
+  // biome-ignore lint/plugin/free-element-prop: a typed design place would change every caller of this component
   readonly afterOptions?: ReactNode;
   readonly children?: ReactNode;
   readonly chevron?: boolean;
@@ -456,7 +456,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         className={
           single
             ? "w-4 shrink-0 text-center"
-            : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+            : // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
               `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
         }
       >
@@ -489,7 +489,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           {triggerName}
         </span>
       ) : null}
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+      {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
       <button
         aria-controls={open ? panelId : undefined}
         aria-describedby={triggerDescribedBy}
@@ -550,7 +550,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
             ref={headRef}
           >
-            {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+            {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
             <input
               aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
               aria-autocomplete="list"
@@ -577,7 +577,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               value={query}
             />
           </div>
-          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
           <div
             aria-label={`${label} options`}
             aria-multiselectable={single ? undefined : "true"}
@@ -585,7 +585,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             role="listbox"
           >
             {visibleDisabledOption === undefined ? null : (
-              // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+              // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
               <button
                 aria-disabled="true"
                 aria-selected={isPicked(visibleDisabledOption.value)}
@@ -603,7 +603,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               const detail = optionDetail?.(option);
               const spokenDetail = optionDetailLabel?.(option) ?? detail;
               return (
-                // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+                // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
                 <button
                   aria-label={spokenDetail === undefined ? undefined : `${label}, ${spokenDetail}`}
                   aria-selected={isSelected}
@@ -634,7 +634,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               </p>
             ) : null}
             {createValue === undefined ? null : (
-              // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+              // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
               <button
                 aria-selected="false"
                 className={rowClassName(activeRow === createValue)}
@@ -668,7 +668,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               className={`sticky bottom-0 border-t p-2 ${tooltips ? card : ON_PAGE.panel}`}
               ref={footRef}
             >
-              {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+              {/* biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
               <button
                 className={`min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium ${tooltips ? `${surfaceMutedBg} ${textSecondaryOnSurface}` : ON_PAGE.clear}`}
                 disabled={disabled}

@@ -265,7 +265,7 @@ function AskRecord({
   const identifier = useInboxOpenElementTiming();
   return (
     <article
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+      // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
       className={`relative rounded-xl p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
       data-ask-record={askId}
       data-testid={`ask-${askId}`}
@@ -419,7 +419,7 @@ function AnsweredAsk({
       </AskHeader>
       <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
       {onChangeAnswer === undefined ? null : (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+        // biome-ignore lint/plugin/native-control: the design Button takes no className and only a string child, so it cannot draw this control unchanged
         <button
           className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
           data-ask-change-answer=""

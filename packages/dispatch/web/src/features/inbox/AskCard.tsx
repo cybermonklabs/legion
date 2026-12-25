@@ -273,7 +273,7 @@ export function AskCard({
         className={
           inBlock
             ? "relative mt-3"
-            : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+            : // biome-ignore lint/plugin/literal-style: a design token in its place would change how this element draws
               `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
         }
         data-ask-card={displayedAsk.id}
