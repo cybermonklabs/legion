@@ -341,6 +341,13 @@ class LoadedLedgerTest(unittest.TestCase):
             # A gateway's own prose names no ClickHouse code, whatever number follows "Code:".
             ((502, None, b'<html>Bad Gateway Code: 502</html>'), f'{refused} (HTTP 502)'),
             ((500, None, b'Code: 252 is a part count, not an error'), f'{refused} (HTTP 500)'),
+            # Every exception class ClickHouse raises names its code the same way.
+            ((500, None, b'Code: 210. DB::NetException: Connection reset by peer'),
+             f'{refused} (HTTP 500, ClickHouse error 210)'),
+            ((500, None, b'Code: 999. Coordination::Exception: Session expired'),
+             f'{refused} (HTTP 500, ClickHouse error 999)'),
+            ((500, None, b'0\t0\nCode: 252. DB::Exception: Too many parts.\nStack trace:\n0. x'),
+             f'{refused} (HTTP 500, ClickHouse error 252)'),
         ]
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
             worker = Thread(target=server.serve_forever)

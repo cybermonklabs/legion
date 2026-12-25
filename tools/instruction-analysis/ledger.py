@@ -611,9 +611,11 @@ def _check_artifact(path, logical_name, data):
     return actual
 
 
-# A ClickHouse exception in a response body, where no header carried its code. Only its
-# DB::Exception line gives a code: a gateway's own prose can also hold a number after "Code:".
-BODY_CODE = re.compile(rb'(?:\A|[^0-9A-Za-z])Code:\s*([0-9]+)\.\s*DB::Exception')
+# A ClickHouse exception in a response body, where no header carried its code. The code comes
+# from the exception line alone, whichever class raised it (DB::Exception, DB::NetException,
+# Coordination::Exception): a gateway's own prose can also hold a number after "Code:".
+BODY_CODE = re.compile(rb'(?:\A|[^0-9A-Za-z])Code:\s*([0-9]+)\.\s*'
+                       rb'[A-Za-z_][A-Za-z0-9_]*::[A-Za-z0-9_]*Exception')
 
 
 def _raised(response_headers, body):
