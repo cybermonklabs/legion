@@ -38,7 +38,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
 	t.Cleanup(ci.StopWatch)
-	github := startCIReconcileGitHub(t, 0)
+	github := startCIReconcileGitHub(t)
 	_, pemText := githubtest.Key(t)
 
 	bucket := ciStateBucket(t, natsURL)
@@ -194,7 +194,7 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	}
 }
 
-func startCIReconcileGitHub(t *testing.T, checkRunsAfter time.Duration) *httptest.Server {
+func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	installation := map[string]any{
 		"id":          1,
@@ -226,7 +226,6 @@ func startCIReconcileGitHub(t *testing.T, checkRunsAfter time.Duration) *httptes
 		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
-		testwait.Pause(checkRunsAfter)
 		write(w, http.StatusOK, map[string]any{"total_count": 2, "check_runs": []map[string]any{
 			{
 				"id": 11, "name": "build", "head_sha": ciReconcileHeadSHA,

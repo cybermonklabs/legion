@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,29 +25,36 @@ func (d ciRepairDeadline) Run(_ context.Context, deadline time.Time) {
 	}
 }
 
-type ciResultsListings struct {
-	mu      sync.Mutex
-	created map[string][]string
+// ciResultsListing is one listing of a workflow's runs the CI-results repair asked GitHub for: the
+// window it asked and how long the request had left until its deadline.
+type ciResultsListing struct {
+	created string
+	left    time.Duration
 }
 
-func (l *ciResultsListings) first(workflow string) (string, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.created[workflow]) == 0 {
-		return "", false
+type ciResultsListings struct {
+	base     http.RoundTripper
+	listings chan ciResultsListing
+}
+
+func (t ciResultsListings) RoundTrip(r *http.Request) (*http.Response, error) {
+	if deadline, bounded := r.Context().Deadline(); bounded && strings.HasSuffix(r.URL.Path, "/runs") {
+		select {
+		case t.listings <- ciResultsListing{created: r.URL.Query().Get("created"), left: time.Until(deadline)}:
+		default:
+		}
 	}
-	return l.created[workflow][0], true
+	return t.base.RoundTrip(r)
 }
 
 func TestACapLeavesTheDeliveryReconcilePassItsProductionBounds(t *testing.T) {
 	t.Parallel()
-	const periodCap, answerAfter = time.Second, 500 * time.Millisecond
+	const periodCap = time.Second
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo) values ('CAP', 'CAP', 'alice', 'acme/results')`); err != nil {
 		t.Fatalf("seed the project whose default repository the CI-results repair lists: %v", err)
 	}
-	listings := &ciResultsListings{created: map[string][]string{}}
 	write := func(w http.ResponseWriter, status int, payload any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -63,15 +68,10 @@ func TestACapLeavesTheDeliveryReconcilePassItsProductionBounds(t *testing.T) {
 		write(w, http.StatusCreated, map[string]any{"token": "ghs_capped", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{workflow...}", func(w http.ResponseWriter, r *http.Request) {
-		workflow, runs := strings.CutSuffix(r.PathValue("workflow"), "/runs")
-		if !runs {
+		if !strings.HasSuffix(r.PathValue("workflow"), "/runs") {
 			write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
-		listings.mu.Lock()
-		listings.created[workflow] = append(listings.created[workflow], r.URL.Query().Get("created"))
-		listings.mu.Unlock()
-		testwait.Pause(answerAfter)
 		write(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -79,7 +79,9 @@ func TestACapLeavesTheDeliveryReconcilePassItsProductionBounds(t *testing.T) {
 	})
 	server := githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	_, pem := githubtest.Key(t)
-	github, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.capped", PEM: pem}, server.URL)
+	listings := make(chan ciResultsListing, 1)
+	github, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.capped", PEM: pem}, server.URL,
+		githubapp.WithHTTPClient(&http.Client{Transport: ciResultsListings{base: http.DefaultTransport, listings: listings}}))
 	if err != nil {
 		t.Fatalf("build the App's GitHub client: %v", err)
 	}
@@ -100,22 +102,13 @@ func TestACapLeavesTheDeliveryReconcilePassItsProductionBounds(t *testing.T) {
 		<-stopped
 	})
 
-	poll := time.NewTicker(50 * time.Millisecond)
-	defer poll.Stop()
-	bound := time.After(6 * time.Second)
-	for listed := false; !listed; {
-		select {
-		case <-poll.C:
-			_, listed = listings.first(contracts.CIResultsPath)
-		case <-bound:
-			t.Fatalf("under a %s cap no pass listed the %s runs after GitHub took %s to answer the %s listing: the CI-results repair's share of the pass ends at a fifth of the cap, not of production's %s",
-				periodCap, contracts.CIResultsPath, answerAfter, contracts.CIResultsPushPath, delivery.ReconcileInterval)
-		}
+	first := testwait.Receive(t, "the CI-results repair's first listing", listings)
+	if first.left <= periodCap {
+		t.Errorf("under a %s cap the first CI-results listing had %s left, want the repair's share of production's pass of %s: the cap moves no deadline", periodCap, first.left, delivery.ReconcileInterval)
 	}
-	first, _ := listings.first(contracts.CIResultsPushPath)
-	since, err := time.Parse(time.RFC3339, strings.Split(first, "..")[0])
+	since, err := time.Parse(time.RFC3339, strings.Split(first.created, "..")[0])
 	if err != nil {
-		t.Fatalf("read the first listing's created window %q: %v", first, err)
+		t.Fatalf("read the first listing's created window %q: %v", first.created, err)
 	}
 	if reach := began.Sub(since); reach < delivery.CIResultsRecentReach+delivery.ReconcileInterval-10*time.Second {
 		t.Errorf("under a %s cap the first CI-results listing reaches back %s from the pass, want CIResultsRecentReach and production's %s", periodCap, reach, delivery.ReconcileInterval)

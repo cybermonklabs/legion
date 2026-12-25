@@ -207,7 +207,8 @@ func (c *cluster) apply(t testing.TB, acc *runAccount, named []string) ([]reconc
 			stores = append(stores, store)
 		}
 	}
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Minute)
+	const bound = 2 * time.Minute
+	ctx, cancel := context.WithTimeout(testwait.Context(t), bound)
 	defer cancel()
 	changes := make([][]reconcile.Change, len(stores))
 	errs := make([]error, len(stores))
@@ -217,14 +218,11 @@ func (c *cluster) apply(t testing.TB, acc *runAccount, named []string) ([]reconc
 		applied.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			for {
+			testwait.Holds(bound, namesPoll, func() bool {
 				made, err := reconcile.Apply(ctx, conn, []topology.Store{store})
 				changes[i], errs[i] = append(changes[i], made...), err
-				if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !reconcile.IsMomentary(err) {
-					return
-				}
-				testwait.Pause(namesPoll)
-			}
+				return err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !reconcile.IsMomentary(err)
+			})
 		})
 	}
 	applied.Wait()
