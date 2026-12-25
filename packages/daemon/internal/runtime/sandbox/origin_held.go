@@ -79,11 +79,12 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 }
 
 // originHoldsWhole says whether a read's answer is all work origin holds with no read again: the
-// working copy unchanged, the list whole (its count is its length), and every listed commit a tip
-// that origin names. A pod made before 64-digit merged heads refuses the read again in a SHA-256
-// repository; this keeps its clean case clean and leaves every other answer as the pod read it.
+// answer affirms it read the side heads or every head, the working copy is unchanged, the list is
+// whole (its count is its length), and every listed commit is a tip that origin names. A pod made
+// before 64-digit merged heads refuses the read again in a SHA-256 repository; this keeps its clean
+// case clean and leaves every other answer as the pod read it.
 func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
-	if work.Changed || len(work.Commits) == 0 || work.Count != len(work.Commits) {
+	if !work.SideHeadsRead || work.Changed || len(work.Commits) == 0 || work.Count != len(work.Commits) {
 		return false
 	}
 	for _, commit := range work.Commits {
