@@ -10,11 +10,11 @@
   Before the cases: when the read fails, or the rules both hold a `merge_queue` rule and require `merge-bot`, take no queue step and merge nothing into `main`: tell the architect, with the read.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **While the Envoy role `_.infra-7964-train` is claimed and the rules hold a rule of type `merge_queue` but do not require `merge-bot`, the merge bot session's train merges into `main`: take no queue step and merge nothing into `main`.**
+- **While the Envoy role `_.infra-7964-train` is claimed and the rules do not require `merge-bot`, the merge bot session's train merges into `main`: take no queue step and merge nothing into `main`.**
   The merge bot session holds the role, and its train tests a group of accepted pull requests together, on top of the last group it tested, then squash-merges each member in turn.
   Rules that require `merge-bot` never take this case, whatever the role holds, so check them for it first; the merge bot session releases the role when `main`'s rules start to require `merge-bot`.
   Read the role each time you read the rules, with `envoy_role_get` and the arguments `{"role":"_.infra-7964-train"}`; the answer names the role without its `_.`.
-  An answer that names a holder last seen within the hour, live or unresponsive, means this case, and the answer `no holder for role infra-7964-train` with the reason `unclaimed` means the next case.
+  An answer that names a holder last seen within the hour, live or unresponsive, means this case, and the answer `no holder for role infra-7964-train` with the reason `unclaimed` means one of the cases below.
   On a gone holder (last seen over an hour ago), or on any other failed read, take no queue step and tell the architect once, with the read.
   Take step 1's cases with this case in place of steps 2 and 3.
   Once the issue's architect has accepted the pull request, recorded in Dispatch as the issue's checks require, send the holder this line alone with `envoy_send`, once for each head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
@@ -49,7 +49,7 @@
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
 
-- **While the rules hold no rule of type `merge_queue` and do not require `merge-bot`, merge the head yourself with your role's direct merge, as `CONTRIBUTING.md` says: merge through a pull request, and `ci` is the required check for `main`.**
+- **While the Envoy role `_.infra-7964-train` is unclaimed, the rules hold no rule of type `merge_queue` and they do not require `merge-bot`, merge the head yourself with your role's direct merge, as `CONTRIBUTING.md` says: merge through a pull request, and `ci` is the required check for `main`.**
   Squash-merge with `expectedHeadOid` set to the head that you read, and use no bypass: GitHub refuses the merge until every rule of `main` holds, including a passed `ci` and each review that `main` requires, and your role's direct-merge step says what to do then.
   A failed required check goes to your role's step that reads a failure's log, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
 
