@@ -6,7 +6,7 @@ import {
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../../../shared/contract";
-import { workCoverageLabel } from "../../../shared/timeline";
+import { timeIsUnknown, unknownTimeLabel, workCoverageLabel } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { StaleSessionSpansError } from "../../model/session-spans";
@@ -836,6 +836,7 @@ export function createQuery({
     const incomplete = sessionCoverage
       ? workCoverageLabel(sessionCoverage.partialWorkSessions, sessionCoverage.sessions)
       : null;
+    const unknownClassification = unknownTimeLabel(sessionCoverage?.timeByPart ?? null);
     const notMeasured = timeCoverage?.find(({ source }) => source === workNotMeasuredSource);
     const measuringAgain = timeCoverage?.find(({ source }) => source === workRemeasurementSource);
     const uncountedWorkUnknown = sessionCoverage?.uncountedWorkKnown === 0;
@@ -843,6 +844,7 @@ export function createQuery({
       notMeasured?.detail,
       measuringAgain?.detail,
       incomplete && `${incomplete}.`,
+      unknownClassification && `${unknownClassification}.`,
       uncountedWorkUnknown &&
         "The number of sessions without measured work is unknown for this snapshot.",
       ...workHostNotes(timeCoverage ?? [], read.receipt.window.to),
@@ -862,7 +864,12 @@ export function createQuery({
       })
     );
     let text: string;
-    if (!known && (notMeasured || incomplete || uncountedWorkUnknown)) {
+    const unknown =
+      sessionCoverage &&
+      (notMeasured ||
+        uncountedWorkUnknown ||
+        timeIsUnknown(sessionCoverage.timeByPart, sessionCoverage.partialWorkSessions, 0));
+    if (!known && unknown) {
       text = "So the result is unknown.";
     } else {
       const prompt = scope.kind === "experiments" ? experimentSummaryPrompt : summaryPrompt;

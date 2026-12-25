@@ -1,5 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
+import type { TimeParts } from "../../../shared/timeline";
 import type { ReadModel } from "../../model";
 
 export type Value = string | number | null;
@@ -27,6 +28,7 @@ export type CoverageSession = {
 };
 export type TimeCoverage = {
   rows: Coverage[];
+  timeByPart: TimeParts | null;
   sessions: number;
   partialWorkSessions: number;
   uncountedWorkKnown: number;

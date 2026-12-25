@@ -865,11 +865,11 @@ function measuredTimeTables(db: Database, read: SelectionRead, focus: readonly s
       }`;
     const bindings = sessions ? { ...params, sessions: JSON.stringify(sessions) } : params;
     const uniqueSessions = `SELECT DISTINCT host, session_id FROM (${periods})`;
+    const population = `WITH population AS (SELECT '' AS rowKey, p.* FROM (${periods}) p)`;
     const spans = sessionSpans(db, generation);
     const counts = db
-      .query<Omit<TimeCoverage, "rows">, typeof bindings>(`
-        WITH population AS (SELECT '' AS rowKey, p.* FROM (${periods}) p),
-        ${workCoverageByHost(spans)}
+      .query<Omit<TimeCoverage, "rows" | "timeByPart">, typeof bindings>(`
+        ${population}, ${workCoverageByHost(spans)}
         SELECT coalesce(sum(sessions), 0) AS sessions,
           coalesce(sum(partialWorkSessions), 0) AS partialWorkSessions,
           (SELECT uncounted_work_generation_id IS id FROM generation) AS uncountedWorkKnown
@@ -879,6 +879,7 @@ function measuredTimeTables(db: Database, read: SelectionRead, focus: readonly s
     if (!counts) throw new Error("Expected one row of time coverage counts.");
     return {
       ...counts,
+      timeByPart: workTimeParts(readWork(db, population, bindings)),
       rows: readHostCoverage(db, read, { sql: uniqueSessions, periods, bindings }),
     };
   }

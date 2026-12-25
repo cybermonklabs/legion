@@ -1082,6 +1082,39 @@ test.each([
   }
 );
 
+// Fails if a runtime session-list fallback loses the SQLite reason and job ID in the service log.
+test("a read-time fallback logs the job ID and reason", async () => {
+  const log = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let calls = 0;
+    const result = await ask(
+      roleMeasurementFixture(),
+      issue,
+      "How long did the testers of DEMO-1 wait?",
+      async () =>
+        ++calls === 1
+          ? {
+              sql: roleTimeSql,
+              sessions_sql:
+                "SELECT host, session_id, issue_key FROM session_links WHERE abs(-9223372036854775808)",
+              reports: "measured_time",
+            }
+          : { text: "Recorded tester waiting time." }
+    );
+    expect(result.text).toStartWith(selectionNotes);
+    expect(result.text).toEndWith("Recorded tester waiting time.");
+    expect(calls).toBe(2);
+    expect(log.mock.calls).toEqual([
+      [
+        "Ask refused a SQL plan",
+        { id: "07859af4-4b77-4007-9390-d7017aaabe11", reason: "integer overflow" },
+      ],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
 // Fails if Ask accepts a session query that reads a duration instead of retrying exactly once.
 test("a session query that reads a time column is refused and repaired once", async () => {
   const inputs: unknown[] = [];
@@ -1319,23 +1352,109 @@ test.each([
   }
 );
 
-// Fails if a remeasurement note on its own makes a zero result unknown.
-test("zero work in a retained period keeps the remeasurement note and the answer", async () => {
+// Fails if complete coverage alone makes a zero known without measured or classified time.
+test.each([
+  { name: "no work rows", statement: "DELETE FROM work_hours", unknown: null },
+  {
+    name: "unknown classification",
+    statement:
+      "UPDATE work_hours SET classifier_tag = 'older' WHERE state IN ('message_wait', 'parked')",
+    unknown: 2_100_000,
+  },
+])(
+  "complete coverage with $name does not make a waiting zero known",
+  async ({ statement, unknown }) => {
+    const deps = fixture(timelineMigrations);
+    deps.model.db.run("DELETE FROM experiment_memberships WHERE host = 'host-b'");
+    deps.model.db.run(statement);
+    const { totals } = withSelection(deps.model, experiment, (selection) =>
+      new TimelineRead(deps.model, selection).totals(false)
+    );
+    expect(totals.partialWorkSessions).toBe(0);
+    if (unknown === null) expect(totals.timeByPart).toBeNull();
+    else expect(totals.timeByPart).toMatchObject({ waiting: 0, unknown });
+
+    let calls = 0;
+    const result = await ask(deps, experiment, "How much waiting time was recorded?", async () =>
+      ++calls === 1
+        ? {
+            sql: "SELECT coalesce(sum(waiting_ms), 0) AS waiting_ms FROM session_time",
+            sessions_sql: "SELECT host, session_id FROM experiment_sessions",
+            reports: "measured_time",
+          }
+        : { text: "No waiting time was recorded." }
+    );
+    expect(result.queries.at(-1)?.rows).toEqual([{ waiting_ms: 0 }]);
+    expect(result.text).toBe(
+      unknown === null
+        ? "So the result is unknown."
+        : "0.6 h with unknown classification. So the result is unknown."
+    );
+    expect(calls).toBe(1);
+  }
+);
+
+// Fails if unknown classification from another session contributes to a filtered answer's note.
+test("the unknown-classification note counts only sessions from the companion query", async () => {
+  const deps = fixture(timelineMigrations);
+  const { db } = deps.model;
+  db.run(
+    "UPDATE work_hours SET classifier_tag = 'older' WHERE state IN ('message_wait', 'parked')"
+  );
+  db.run("INSERT INTO session_work_coverage VALUES ('host-b', ?, ?)", [session, to]);
+  db.run("DELETE FROM uncounted_work");
+  db.run(`INSERT INTO work_hours
+    SELECT 'host-b', session_id, hour, state, classifier_tag, ms, slope, edges
+    FROM work_hours WHERE host = 'host-a'`);
+  let calls = 0;
+  const result = await ask(deps, experiment, "How much work did host-a record?", async () =>
+    ++calls === 1
+      ? {
+          sql: "SELECT sum(work_ms) AS work_ms FROM session_time WHERE host = 'host-a'",
+          sessions_sql: "SELECT host, session_id FROM experiment_sessions WHERE host = 'host-a'",
+          reports: "measured_time",
+        }
+      : { text: "Recorded work on host-a." }
+  );
+  expect(result.queries.at(-1)?.rows).toEqual([{ work_ms: 1_500_000 }]);
+  expect(result.text).toBe("0.6 h with unknown classification. Recorded work on host-a.");
+  expect(calls).toBe(2);
+});
+
+// Fails if a remeasurement note alone makes a measured zero unknown, or if it masks missing rows.
+test.each([
+  { name: "with measured work rows", hasRows: true },
+  { name: "without measured work rows", hasRows: false },
+])("a retained period $name agrees with the Timeline on a waiting zero", async ({ hasRows }) => {
   const deps = fixture(timelineMigrations);
   const { db } = deps.model;
   db.run("DELETE FROM experiment_memberships WHERE host = 'host-b'");
-  db.run("DELETE FROM work_hours");
+  db.run(
+    hasRows
+      ? "DELETE FROM work_hours WHERE state IN ('message_wait', 'parked')"
+      : "DELETE FROM work_hours"
+  );
   db.run("INSERT INTO session_work_history VALUES ('fixture', 'host-a', ?, ?, ?, 1, '1', '2')", [
     session,
     from,
     to,
   ]);
-  const note = withSelection(deps.model, experiment, (selection) =>
-    new TimelineRead(deps.model, selection)
-      .coverage()
-      .coverage.find(({ source }) => source === "work being measured again")
-  )?.detail;
-  expect(note).toBe("1 session is being measured again. Those hours can still change.");
+  const { note, totals } = withSelection(deps.model, experiment, (selection) => {
+    const read = new TimelineRead(deps.model, selection);
+    return {
+      note: read.coverage().coverage.find(({ source }) => source === "work being measured again")
+        ?.detail,
+      totals: read.totals(false).totals,
+    };
+  });
+  expect(totals.partialWorkSessions).toBe(0);
+  if (hasRows) expect(totals.timeByPart).toMatchObject({ work: 1_500_000, waiting: 0, unknown: 0 });
+  else expect(totals.timeByPart).toBeNull();
+  expect(note).toBe(
+    hasRows
+      ? "1 session is being measured again. The total includes 0.42 hours from its earlier measurement. Those hours can still change."
+      : "1 session is being measured again. Those hours can still change."
+  );
   const summary = "No measured waiting time matched.";
   const model = responses(
     "SELECT coalesce(sum(waiting_ms), 0) AS waiting_ms FROM session_time",
@@ -1343,8 +1462,10 @@ test("zero work in a retained period keeps the remeasurement note and the answer
   );
   const result = await ask(deps, experiment, "How much waiting time was recorded?", model.complete);
   expect(result.queries.at(-1)?.rows).toEqual([{ waiting_ms: 0 }]);
-  expect(result.text).toBe(`${selectionNotes} ${note} ${summary}`);
-  expect(model.calls()).toBe(2);
+  expect(result.text).toBe(
+    `${selectionNotes} ${note} ${hasRows ? summary : "So the result is unknown."}`
+  );
+  expect(model.calls()).toBe(hasRows ? 2 : 1);
 });
 
 // Fails if an unknown classifier or a missing transcript cutoff hides measured time in an issue.

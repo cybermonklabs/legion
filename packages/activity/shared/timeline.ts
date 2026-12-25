@@ -38,6 +38,22 @@ const timePartsSchema = z.strictObject({
 });
 export type TimeParts = z.infer<typeof timePartsSchema>;
 
+const decimalHours = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+export function hours(ms: number) {
+  return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimalHours.format(ms / 3_600_000)} h`;
+}
+
+export function timeIsUnknown(parts: TimeParts | null, partialWorkSessions: number, value: number) {
+  return parts === null || (value === 0 && (partialWorkSessions > 0 || parts.unknown > 0));
+}
+
+export function unknownTimeLabel(parts: TimeParts | null) {
+  return parts !== null && parts.unknown > 0
+    ? `${hours(parts.unknown)} with unknown classification`
+    : null;
+}
+
 export interface WorkStateDuration {
   state: string;
   classifier: string | null;
