@@ -301,10 +301,11 @@ func measureCarriesVersionBoundary(t testing.TB, server string) {
 	}
 	admin.Path = "/postgres"
 	ctx := context.Background()
-	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_carries_version_size"))
+	opened, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_carries_version_size"))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	database := withTestDeadline(t, opened)
 	name := database.Pool.Config().ConnConfig.Database
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
