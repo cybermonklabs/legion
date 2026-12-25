@@ -495,11 +495,11 @@ func CanWaitOnPerson(root Issue, slotted bool) bool {
 	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root)
 }
 
-func CatchesUp(issue Issue) bool {
+func CatchesUp(issue Issue, slotted bool) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
 		return false
 	}
-	return issue.Phase == phase.AwaitingPerson || issue.Phase == phase.Admitted
+	return issue.Phase == phase.AwaitingPerson || CanWaitOnPerson(issue, slotted)
 }
 
 func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []HeldIssue) {

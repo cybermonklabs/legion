@@ -29,6 +29,18 @@ const (
 	catchUpRetryDelay = 2 * time.Second
 )
 
+func (w *workflowRuntime) slottedIssues(ctx context.Context, tx pgx.Tx) (map[string]struct{}, error) {
+	slots, err := w.records.Slots(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("list admission slots: %w", err)
+	}
+	slotted := make(map[string]struct{}, len(slots))
+	for _, slot := range slots {
+		slotted[slot.Issue] = struct{}{}
+	}
+	return slotted, nil
+}
+
 func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if w.dispatch == nil {
 		return nil
@@ -37,9 +49,14 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return fmt.Errorf("list the roots to catch up: %w", err)
 	}
+	slotted, err := w.slottedIssues(ctx, tx)
+	if err != nil {
+		return err
+	}
 	var keys []string
 	for _, issue := range issues {
-		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue) && !done {
+		_, holds := slotted[issue.Key]
+		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, holds) && !done {
 			keys = append(keys, issue.Key)
 		}
 	}
@@ -62,8 +79,12 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		slotted, err := w.slottedIssues(ctx, tx)
+		if err != nil {
+			return err
+		}
 		for _, issue := range issues {
-			if !record.CatchesUp(issue) {
+			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, holds) {
 				continue
 			}
 			root := catchUpRoot{issue: issue}
