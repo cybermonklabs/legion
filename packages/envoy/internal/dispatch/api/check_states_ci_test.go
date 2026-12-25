@@ -1160,7 +1160,7 @@ func (p provedReceipts) CIStreamInfo(context.Context, string) (bus.NotificationS
 }
 
 func (p provedReceipts) CIConsumerInfoOn(context.Context, string, string) (bus.CIConsumerState, error) {
-	return bus.CIConsumerState{Exists: true, Created: p.created, Config: natsgo.ConsumerConfig{
+	return bus.CIConsumerState{Exists: true, Created: p.created, AckFloorStreamSeq: 1, Config: natsgo.ConsumerConfig{
 		FilterSubject: cievidence.ReceiptsSubjects, DeliverPolicy: natsgo.DeliverAllPolicy, AckPolicy: natsgo.AckExplicitPolicy,
 	}}, nil
 }

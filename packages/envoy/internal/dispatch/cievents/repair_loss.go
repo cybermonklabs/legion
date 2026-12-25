@@ -455,11 +455,6 @@ func receiptDurableDeclared(consumer bus.CIConsumerState) bool {
 		!consumer.Config.HeadersOnly && consumer.Config.DeliverSubject == ""
 }
 
-// receiptLedgerRefusal answers why the receipt ledger cannot prove a loss range's coverage, or ""
-// where it can. It reads the stream on either side of the durable, as readReceiptCoverage does, so
-// a stream replaced during the read proves nothing, and it requires the intake to have applied
-// every receipt the stream held at the first read: a receipt stored but not applied can still hold
-// a copy-first mark, which would taint the activation after the switch.
 func receiptLedgerRefusal(ctx context.Context, q store.Queryer, streams ReceiptStreams) (string, error) {
 	before, err := streams.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
