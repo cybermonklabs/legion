@@ -6,7 +6,8 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 `e2e/acceptance/production-delete-check.sh` types in two new documents of a scratch project.
 It deletes and restores the first through Chromium and the second using the `dispatch` command line.
-It waits for the newest version of each document, then reads both documents' stored Yjs updates from PostgreSQL.
+The first command waits for the newest document versions and records the stored update range that the server reports for each document.
+The remaining commands read both documents' stored Yjs updates from PostgreSQL and check the result against those ranges.
 Only the decoded PostgreSQL read can finish the check.
 
 Run the test stack with `bazel test //packages/dispatch:e2e_production_safe_delete`.
@@ -21,6 +22,8 @@ Set `DISPATCH_SESSION_ID` to the calling agent's session.
 Use the credential broker to pass a short-lived personal bearer with `person` to the first command as `DISPATCH_CHECK_BEARER`.
 Revoke the bearer when the check ends.
 The first command records the releases named by `DISPATCH_CHECK_S1_TAG`, `DISPATCH_CHECK_S1_DIGEST`, `DISPATCH_CHECK_S2_TAG`, and `DISPATCH_CHECK_S2_DIGEST`.
+Set `DISPATCH_CHECK_S2_COMMIT` to the full commit from the same release record as `DISPATCH_CHECK_S2_DIGEST`, not to a commit read from `/healthz`.
+The run stops unless the reported server and fleet commits, each pod's reported commit, and each ready pod's image digest match that release.
 It reads the live fleet using `DISPATCH_CHECK_KUBE_CONTEXT`, `DISPATCH_CHECK_KUBE_NAMESPACE`, `DISPATCH_CHECK_KUBE_SELECTOR`, `DISPATCH_CHECK_KUBE_DEPLOYMENT`, and `DISPATCH_CHECK_KUBE_CONTAINER`.
 Set those inputs for the chosen deployment, not for a different fleet.
 Set `DISPATCH_CHECK_READ_ORIGIN` to the same deployment origin, `DISPATCH_CHECK_READ_CONTROLLER` to the session that can read that deployment's database, and `DISPATCH_CHECK_READ_ISSUE` to the issue that will hold the request and answer.
@@ -36,10 +39,12 @@ test "$status" -eq 4 && bash e2e/acceptance/production-read-request.sh &&
   bun e2e/acceptance/decode-updates.ts --from-artifact
 ```
 
-Exit 4 means the scenario is recorded but the database read is pending.
+The first command does not run a database query itself.
+Exit 4 means the scenario finished and the PostgreSQL read is pending.
+Exit 2 means setup or the scenario failed; do not run the other commands.
 The request sends the controller a read-only query for only those two documents.
 It reads a checkpoint's position, never its contents.
-The last command combines the scenario and the database result, and never passes with a missing document or a checkpoint.
+The last command reports unknown if a document has no rows, a checkpoint exists, or the rows do not cover the complete range the server reported.
 
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI

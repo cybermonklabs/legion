@@ -18,6 +18,11 @@ interface SocketEvidence {
   receipt?: number;
   closeCode?: number;
 }
+export interface UpdateRange {
+  first: string;
+  last: string;
+}
+
 export interface ScenarioDocument {
   path: "page" | "cli";
   artifactId: string;
@@ -26,6 +31,7 @@ export interface ScenarioDocument {
   checks: { name: string; passed: boolean; observed: string }[];
   rawSocket: SocketEvidence;
   bReplay?: SocketEvidence;
+  updateRange: UpdateRange | null;
   storage: "PENDING";
 }
 export interface Scenario {
@@ -138,6 +144,11 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
     );
     return { name: check.name, passed: check.passed, observed: check.observed };
   });
+  const updateRange = readUpdateRange(value.updateRange);
+  requireEvidence(
+    value.updateRange === null || updateRange !== null,
+    `the ${path} document has no valid update-range observation`
+  );
   const named = new Set(observations.map(({ name }) => name));
   requireEvidence(
     named.size === observations.length && checks.every((name) => named.has(name)),
@@ -153,8 +164,22 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
     ...(value.bReplay === undefined
       ? {}
       : { bReplay: readSocket(value.bReplay, `the ${path} B replay observation is invalid`) }),
+    updateRange,
     storage: "PENDING",
   };
+}
+
+export function readUpdateRange(value: unknown): UpdateRange | null {
+  if (
+    !record(value) ||
+    !matches(value.first, /^[1-9][0-9]{0,18}$/u) ||
+    !matches(value.last, /^[1-9][0-9]{0,18}$/u) ||
+    BigInt(value.first) > BigInt(value.last) ||
+    BigInt(value.last) > 9223372036854775807n
+  ) {
+    return null;
+  }
+  return { first: value.first, last: value.last };
 }
 
 function readSocket(value: unknown, reason: string): SocketEvidence {
@@ -186,9 +211,11 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
   };
 }
 
+export const releaseCommitPattern = /^[0-9a-f]{40}$/u;
+
 export function deploymentEvidence(value: Record<string, unknown>, project: string) {
   const { health, releases, kubernetes } = value;
-  function release(entry: unknown) {
+  function release(entry: unknown): entry is { tag: string; digest: string; commit?: unknown } {
     return (
       record(entry) &&
       matches(entry.tag, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u) &&
@@ -197,12 +224,24 @@ export function deploymentEvidence(value: Record<string, unknown>, project: stri
   }
   requireEvidence(
     record(health) &&
-      matches(health.commit, /^[0-9a-f]{7,40}$/u) &&
       record(releases) &&
       release(releases.s1) &&
       release(releases.s2) &&
       record(kubernetes),
     "the deployed scenario lacks release, health or Kubernetes evidence"
+  );
+  const { commit, digest } = releases.s2;
+  requireEvidence(
+    matches(commit, releaseCommitPattern),
+    "the S2 release commit is missing or invalid"
+  );
+  requireEvidence(
+    health.commit === commit,
+    "the health commit does not match the selected S2 release"
+  );
+  requireEvidence(
+    health.fleet_commit === commit,
+    "the fleet commit does not match the selected S2 release"
   );
   const { replicas, pods } = kubernetes;
   const fleet = health.fleet_pods;
@@ -216,15 +255,17 @@ export function deploymentEvidence(value: Record<string, unknown>, project: stri
       pods.length === replicas,
     "the deployed scenario does not enumerate the healthy replica count"
   );
+  const deleteFlag = `project:${project}`;
   const names = new Set<string>();
   for (const entry of fleet) {
     requireEvidence(
-      record(entry) &&
-        matches(entry.pod, /^[a-z0-9][a-z0-9.-]*$/u) &&
-        !names.has(entry.pod) &&
-        entry.commit === health.commit &&
-        entry.document_delete === `project:${project}`,
-      "the deployed scenario has a repeated pod, a different commit, or a different flag in its health roster"
+      record(entry) && matches(entry.pod, /^[a-z0-9][a-z0-9.-]*$/u) && !names.has(entry.pod),
+      "the health pod roster has an invalid or repeated pod name"
+    );
+    requireEvidence(entry.commit === commit, "a pod commit does not match the selected S2 release");
+    requireEvidence(
+      entry.document_delete === deleteFlag,
+      "a pod's delete flag does not match the project"
     );
     names.add(entry.pod);
   }
@@ -232,11 +273,14 @@ export function deploymentEvidence(value: Record<string, unknown>, project: stri
     requireEvidence(
       record(pod) &&
         matches(pod.name, /^[a-z0-9][a-z0-9.-]*$/u) &&
-        names.delete(pod.name) &&
         pod.phase === "Running" &&
         pod.ready === true &&
-        matches(pod.digest, /^sha256:[0-9a-f]{64}$/u),
-      "the deployed scenario has an invalid or repeated pod image observation"
+        names.delete(pod.name),
+      "the ready Kubernetes pod roster does not match the health roster"
+    );
+    requireEvidence(
+      pod.digest === digest,
+      "a ready Kubernetes pod's image digest does not match the selected S2 release"
     );
   }
 }

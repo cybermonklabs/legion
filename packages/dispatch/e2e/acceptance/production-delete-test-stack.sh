@@ -33,6 +33,8 @@ fi
 : "${DATABASE_URL:?with-harness.sh must supply a disposable database}"
 export DISPATCH_URL="http://127.0.0.1:$DISPATCH_E2E_PORT" DISPATCH_CHECK_MODE=test
 export DISPATCH_CHECK_PROJECT=SDCHECK DISPATCH_CHECK_CONTROL="$control" DISPATCH_CHECK_DATABASE_URL="$DATABASE_URL"
+export DISPATCH_CHECK_TEST_COMPACTION=0
+if [[ $case_name == compaction ]]; then DISPATCH_CHECK_TEST_COMPACTION=1; fi
 unset DISPATCH_CHECK_BEARER
 root=${DISPATCH_CHECK_EVIDENCE_DIR:-${TEST_UNDECLARED_OUTPUTS_DIR:-${TMPDIR:-/tmp}}}
 root=$(cd -- "$root" && pwd)
@@ -70,15 +72,6 @@ scenario=$DISPATCH_CHECK_DIR/scenario.json
 ids=$(jq -er '[.documents[].artifactId] | select(length == 2 and (unique | length == 2)) | select(all(test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))) | .[]' "$scenario")
 mapfile -t documents <<< "$ids"
 case "$case_name" in
-  compaction)
-    for id in "${documents[@]}"; do
-      bun "$acceptance/production-stack-read-control.ts" "$case_name" "$id"
-      if ! call_hook POST "/api/v1/artifacts/$id/_test/compact" '{}'; then
-        printf 'UNKNOWN: The compaction hook did not confirm one row for %s.\n' "$id" >&2
-        exit 3
-      fi
-    done
-    ;;
   checkpoint|empty)
     bun "$acceptance/production-stack-read-control.ts" "$case_name" "${documents[0]}"
     ;;

@@ -25,16 +25,6 @@ async function main() {
   const owns = `artifact_id = '${artifactId}'::uuid
     and exists (select 1 from artifacts where id = '${artifactId}'::uuid
       and issue_key like 'SDCHECK-%' and kind = 'doc')`;
-  if (kind === "compaction") {
-    const count = Number(await sqlAt(database, [`select count(*) from doc_updates where ${owns}`]));
-    if (!Number.isSafeInteger(count) || count < 2) {
-      throw new Error(
-        `No compaction control: expected multiple rows for ${artifactId}, got ${count}.`
-      );
-    }
-    console.log(`Before compaction, ${artifactId} had ${count} stored rows.`);
-    return;
-  }
   const mutate =
     kind === "checkpoint"
       ? `insert into doc_checkpoints (artifact_id, ceiling)

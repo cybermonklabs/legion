@@ -5,7 +5,52 @@ import { test } from "@playwright/test";
 
 import { runSafeDeleteScenario, ScenarioSetupError } from "../scenarios/safe-delete-scenario";
 import { prepareSafeDeleteRun } from "./production-delete-preflight";
-import { readScenario, UnknownEvidence } from "./production-read-evidence";
+import { readScenario, readUpdateRange, UnknownEvidence } from "./production-read-evidence";
+
+async function witnessUpdates(
+  origin: string,
+  bearer: string,
+  artifactId: string,
+  compact: boolean
+) {
+  const artifact = `/api/v1/artifacts/${artifactId}`;
+  const request = (path: string, method: "GET" | "POST") => {
+    const url = new URL(path, origin);
+    if (url.origin !== origin)
+      throw new ScenarioSetupError("History witness requested another origin");
+    return fetch(url, {
+      method,
+      headers: { Authorization: `Bearer ${bearer}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    }).catch(() => undefined);
+  };
+  async function range() {
+    const response = await request(`${artifact}/text?update_range=true`, "GET");
+    if (response?.status !== 200) return null;
+    const answer = (await response.json().catch(() => undefined)) as
+      | { update_range?: unknown }
+      | undefined;
+    return readUpdateRange(answer?.update_range);
+  }
+  const before = await range();
+  if (!compact) return { updateRange: before, compaction: undefined };
+  const folded =
+    before && before.first !== before.last
+      ? await request(`${artifact}/_test/compact`, "POST")
+      : undefined;
+  const after = folded?.status === 204 ? await range() : null;
+  const passed =
+    before !== null && after !== null && after.first === before.last && after.last === before.last;
+  return {
+    updateRange: passed ? after : null,
+    compaction: {
+      name: "compaction folded the stored update range into its final row",
+      passed,
+      observed: `${before ? `${before.first}..${before.last}` : "no range"}; HTTP ${folded?.status ?? "not sent"}; ${after ? `${after.first}..${after.last}` : "no range"}`,
+    },
+  };
+}
 
 test("records the page and CLI delete scenarios for the storage read", async ({ browser }) => {
   const runId = randomUUID();
@@ -26,13 +71,30 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     throw new Error("DISPATCH_CHECK_DIR already contains scenario.json; use a new directory");
   }
   try {
+    const compact = process.env.DISPATCH_CHECK_TEST_COMPACTION === "1";
+    if (compact && process.env.DISPATCH_CHECK_MODE !== "test") {
+      throw new ScenarioSetupError("Compaction is a control for the test stack only");
+    }
     const { context, mode, control, deployment, revoke } = await prepareSafeDeleteRun(
       process.env,
       runId,
       directory
     );
     let revoked: number | undefined;
-    const documents = await runSafeDeleteScenario(browser, context).finally(async () => {
+    const documents = await (async () => {
+      const observed = [];
+      for (const document of await runSafeDeleteScenario(browser, context)) {
+        const { updateRange, compaction } = await witnessUpdates(
+          context.origin,
+          context.bearer,
+          document.artifactId,
+          compact
+        );
+        if (compaction) document.checks.push(compaction);
+        observed.push({ ...document, updateRange });
+      }
+      return observed;
+    })().finally(async () => {
       revoked = await revoke?.();
     });
     if (revoked !== undefined) {
