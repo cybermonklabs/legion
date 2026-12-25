@@ -97,8 +97,9 @@ func (s *server) requestedTasks(req PlanRegisterRequest) ([]dispatch.WorkflowTas
 	roles := plan.RolesOf(defined, s.deployment)
 	tasks := make([]dispatch.WorkflowTask, 0, len(req.Tasks))
 	var refusals []plan.Refusal
+	refused := 0
 	refuse := func(task, reason string) {
-		if len(refusals) < plan.MostReasons {
+		if refused++; refused <= plan.MostReasons {
 			refusals = append(refusals, plan.Refusal{Task: task, Reason: reason})
 		}
 	}
@@ -117,6 +118,10 @@ func (s *server) requestedTasks(req PlanRegisterRequest) ([]dispatch.WorkflowTas
 			agents[task.Agent] = task
 		}
 		tasks = append(tasks, task)
+	}
+	if left := refused - plan.MostReasons; left > 0 {
+		refusals = append(refusals, plan.Refusal{Reason: fmt.Sprintf(
+			"Legion leaves out %d more of the tasks it refuses: this answer names the first %d.", left, plan.MostReasons)})
 	}
 	return tasks, refusals
 }

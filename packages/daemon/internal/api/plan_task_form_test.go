@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 type taskPlanRecorder struct {
@@ -224,6 +226,43 @@ func TestRegisterPlanRefusesTwoModelsForOneAgent(t *testing.T) {
 			want := []PlanReason{{Task: "port", Reason: "tasks build and port name the agent pair on the models " + row.models + ", and one agent runs on one model"}}
 			if !reflect.DeepEqual(refusal.Reasons, want) || len(plans.writes) != 0 {
 				t.Fatalf("refusal %+v after %d plan writes, want %+v and no write", refusal.Reasons, len(plans.writes), want)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanCountsTheRefusalsItLeavesOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refused int
+		counted string
+	}{
+		{name: "more refused tasks than an answer names", refused: plan.MostReasons + 7,
+			counted: fmt.Sprintf("Legion leaves out 7 more of the tasks it refuses: this answer names the first %d.", plan.MostReasons)},
+		{name: "control: as many refused tasks as an answer names", refused: plan.MostReasons},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h, plans, architect := taskFormHarness(t)
+			tasks := make([]map[string]any, row.refused)
+			for i := range tasks {
+				tasks[i] = map[string]any{"id": fmt.Sprintf("port-%d", i), "role": "implementer", "needs": []string{}, "pullRequest": "https://example.com/acme/widgets/pull/12"}
+			}
+			answer := registerTaskForm(h, architect.grant(t), 3, tasks)
+			if answer.Code != http.StatusConflict || len(plans.writes) != 0 {
+				t.Fatalf("register_plan = %d %s after %d plan writes, want 409 and no write", answer.Code, answer.Body, len(plans.writes))
+			}
+			var refusal PlanRefusal
+			decodeInto(t, answer, &refusal)
+			named := min(row.refused, plan.MostReasons)
+			want := len(refusal.Reasons) == named
+			if row.counted != "" {
+				want = len(refusal.Reasons) == named+1 && refusal.Reasons[named] == PlanReason{Reason: row.counted}
+			}
+			if !want || refusal.Reasons[named-1].Task != fmt.Sprintf("port-%d", named-1) {
+				t.Fatalf("register_plan refused %d tasks with %d reasons, last %+v; want the first %d named and, past them, %q",
+					row.refused, len(refusal.Reasons), refusal.Reasons[len(refusal.Reasons)-1], named, row.counted)
 			}
 		})
 	}
