@@ -21,6 +21,10 @@ import (
 // shardCluster is the cluster runShard started for the process's runs, nil where it started none.
 var shardCluster *cluster
 
+// binaryBegan is when the test binary's package began, before TestMain: runShard reports how long
+// after it the cluster's start began.
+var binaryBegan = time.Now()
+
 // clusterOfShard is shardCluster, on which t's run takes an account of its own.
 func clusterOfShard(t *testing.T) *cluster {
 	t.Helper()
@@ -41,8 +45,9 @@ func clusterOfShard(t *testing.T) *cluster {
 // cluster starts beside that setup, and run waits for it; where no test the process runs starts
 // Dispatch's program, runShard leaves the database out (databaseLeftOut), so harness makes no
 // template. A start that fails ends the process with no test run, its log on stderr; one
-// that succeeds writes to stderr when the cluster was ready and how long its start and its election
-// took, which the test's log keeps where the test passes too.
+// that succeeds writes to stderr when the cluster was ready, how long after the binary began its
+// start began, and how long its start and its election took, which the test's log keeps where the
+// test passes too.
 func runShard(harness func(run func() int) int, run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -92,8 +97,8 @@ func runShard(harness func(run func() int) int, run func() int) int {
 		if shardCluster.Fresh {
 			fresh = ", after a fresh start"
 		}
-		fmt.Fprintf(os.Stderr, "storeaudit: the cluster with %d run accounts was ready at %s, %s after its start began; its members elected their meta leader %s after they were ready%s\n",
-			accounts*count, time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), shardCluster.Elected.Round(time.Millisecond), fresh)
+		fmt.Fprintf(os.Stderr, "storeaudit: the cluster with %d run accounts was ready at %s, %s after its start began, which began %s after the test binary did; its members elected their meta leader %s after they were ready%s\n",
+			accounts*count, time.Now().UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(binaryBegan).Round(time.Millisecond), shardCluster.Elected.Round(time.Millisecond), fresh)
 		return run()
 	})
 	<-started
