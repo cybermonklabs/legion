@@ -89,7 +89,7 @@ func TestGlobalIssueListAnswersEachFullMemberOnlyTheProjectsTheySee(t *testing.T
 	t.Run("the_pages_of_the_list", func(t *testing.T) {
 		var walked []string
 		for offset := range 4 {
-			page := read(t, "bob", "open=true&sort=rank&limit=1&offset="+itoa(offset))
+			page := read(t, "bob", "open=true&sort=rank&limit=1&offset="+strconv.Itoa(offset))
 			if page.Offset != offset {
 				t.Fatalf("page at offset %d answered offset %d", offset, page.Offset)
 			}
