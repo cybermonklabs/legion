@@ -521,8 +521,13 @@ export function createSources(
           dropped += 1;
           droppedMemberships = dropped;
           if (dropped === 1) firstField = field;
-          if (dropped > droppedMembershipLimit)
+          if (dropped > droppedMembershipLimit) {
+            // The case that matters most keeps the same signal as the small one.
+            console.error(
+              `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
+            );
             throw new Error("The activity store returned an invalid membership row.");
+          }
         }),
         signal
       ))

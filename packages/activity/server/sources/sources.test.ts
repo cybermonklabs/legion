@@ -464,9 +464,32 @@ test("says nothing when every membership row reads", async () => {
   expect(said).toEqual([]);
 });
 
-test("a read that refuses more rows than the cap fails, and publishes none of them", async () => {
+test("a read that refuses exactly the cap keeps going", async () => {
+  brokenMembershipRows = droppedMembershipLimit;
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await fixture(async (source) => {
+      const rows = await collect(source.memberships(cut, new AbortController().signal));
+      expect(rows.map((row) => row.sessionId)).toEqual([sessionId]);
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
+  expect(said).toEqual([
+    `Activity dropped ${droppedMembershipLimit} membership rows it could not read; the first failed at evidence.`,
+  ]);
+});
+
+test("a read that refuses more rows than the cap fails, and says the count before it does", async () => {
   brokenMembershipRows = droppedMembershipLimit + 1;
-  const log = spyOn(console, "error").mockImplementation(() => undefined);
+  const said: string[] = [];
+  const log = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
   try {
     await fixture(async (source) => {
       await expect(collect(source.memberships(cut, new AbortController().signal))).rejects.toThrow(
@@ -477,6 +500,9 @@ test("a read that refuses more rows than the cap fails, and publishes none of th
     log.mockRestore();
     brokenMembershipRows = 0;
   }
+  expect(said).toEqual([
+    `Activity dropped ${droppedMembershipLimit + 1} membership rows it could not read; the first failed at evidence.`,
+  ]);
 });
 
 test("the issue-link coverage names the membership rows this version could not read", async () => {
