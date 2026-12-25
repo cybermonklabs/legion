@@ -49,8 +49,8 @@ func workspaceSaveStatus(ctx context.Context, client *vwsclient.Client, workspac
 	case vwsv1.SaveResult_STORED:
 		return shimwire.WorkspaceSaveStored, nil
 	case vwsv1.SaveResult_RECORDED:
-		if omitted := len(save.GetNotCaptured()); omitted != 0 {
-			return "", fmt.Errorf("the final workspace save omitted %d workspace paths", omitted)
+		if len(save.GetNotCaptured()) != 0 {
+			return shimwire.WorkspaceSaveLocal, nil
 		}
 		return shimwire.WorkspaceSaveRecorded, nil
 	case vwsv1.SaveResult_SUPERSEDED:

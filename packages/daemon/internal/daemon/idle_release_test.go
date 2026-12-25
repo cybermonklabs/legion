@@ -627,14 +627,18 @@ func TestIdleReleaseWaitsForTheSamePodsFinalWorkspaceSave(t *testing.T) {
 		pod      string
 		state    string
 		err      error
+		hold     bool
 		expires  bool
 		replaced bool
 	}{
-		{name: "local then recorded", pod: releasedPodUID, state: "local"},
-		{name: "unavailable then recorded", err: errors.New("launcher stream closed")},
-		{name: "unavailable at expiry", err: errors.New("launcher stream closed"), expires: true},
-		{name: "foreign recorded then same pod recorded", pod: "another-pod", state: "recorded"},
-		{name: "replaced after same pod recorded", pod: releasedPodUID, state: "local", replaced: true},
+		{name: "local then recorded", pod: releasedPodUID, state: "local", hold: true},
+		{name: "stored then recorded", pod: releasedPodUID, state: "stored", hold: true},
+		{name: "superseded then recorded", pod: releasedPodUID, state: "superseded", hold: true},
+		{name: "local at expiry", pod: releasedPodUID, state: "local", hold: true, expires: true},
+		{name: "unsupported launcher", pod: releasedPodUID, err: errors.New("launcher cannot report final saves")},
+		{name: "old sidecar reports no state", pod: releasedPodUID},
+		{name: "foreign stored result", pod: "another-pod", state: "stored"},
+		{name: "replaced after same pod recorded", pod: releasedPodUID, state: "local", hold: true, replaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
@@ -662,6 +666,12 @@ func TestIdleReleaseWaitsForTheSamePodsFinalWorkspaceSave(t *testing.T) {
 			rig.runner.now = func() time.Time { return markedAt.Add(workflow.WakeHeldForRelease - time.Second) }
 			teardownDueAgain(t, rig, false)
 			rig.drain(t)
+			if !tc.hold {
+				if _, suspended := rig.rt.reads(); suspended != 1 || len(rig.records(t).Releases) != 1 || rig.marked(t) {
+					t.Fatalf("unknown save status blocked ordinary release: pod teardowns = %d and release marked = %t", suspended, rig.marked(t))
+				}
+				return
+			}
 			if _, suspended := rig.rt.reads(); suspended != 0 || !rig.marked(t) {
 				t.Fatalf("before save confirmation or expiry, pod teardowns = %d and release marked = %t, want 0 and true", suspended, rig.marked(t))
 			}

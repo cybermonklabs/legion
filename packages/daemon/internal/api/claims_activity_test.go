@@ -117,6 +117,12 @@ func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
 	if got := h.request(http.MethodPost, route, ordinary, nil); got.Code != http.StatusNoContent {
 		t.Fatalf("ordinary activity before final save = %d: %s", got.Code, got.Body)
 	}
+	t.Run("rejects recorded", func(t *testing.T) {
+		unsupported := ordinary
+		unsupported.FinalSave = &claim.FinalSave{State: "recorded", Detail: "the daemon has the receipt"}
+		wantRefusal(t, h.request(http.MethodPost, route, unsupported, nil), http.StatusBadRequest,
+			"finalSave.state must be local, stored, or superseded")
+	})
 	before := time.Now().UTC()
 	if got := h.request(http.MethodPost, route, report, nil); got.Code != http.StatusNoContent {
 		t.Fatalf("final workspace save report = %d, want 204: %s", got.Code, got.Body)
@@ -156,15 +162,33 @@ func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
 	if err := h.store.PutClaim(h.ctx, next); err != nil {
 		t.Fatalf("replace the claim's generation: %v", err)
 	}
-	var stale bool
-	if err := h.store.Pool().QueryRow(h.ctx, `
-		select final_workspace_save is not null from claims where token = $1 and generation = $2
-	`, string(token), int64(next.Generation)).Scan(&stale); err != nil {
-		t.Fatalf("read the replacement generation: %v", err)
+	hasReplacementReceipt := func(t *testing.T) bool {
+		t.Helper()
+		var present bool
+		if err := h.store.Pool().QueryRow(h.ctx, `
+			select final_workspace_save is not null from claims where token = $1 and generation = $2
+		`, string(token), int64(next.Generation)).Scan(&present); err != nil {
+			t.Fatalf("read the replacement generation: %v", err)
+		}
+		return present
 	}
-	if stale {
+	if hasReplacementReceipt(t) {
 		t.Fatal("the replacement generation inherited the old final save receipt")
 	}
+
+	t.Run("rejects stale receipt", func(t *testing.T) {
+		late := time.Now().UTC()
+		known, err := h.store.PutClaimActivityWithFinalSave(h.ctx, token, claim.SessionActivity{At: late}, claim.FinalSaveReceipt{
+			FinalSave:  claim.FinalSave{State: "stored", Detail: "the old pod saved after its claim was replaced"},
+			Generation: uint64(generation), PodUID: pod, ReceivedAt: late,
+		})
+		if err != nil || known {
+			t.Fatalf("write a final save from the old generation: known = %v, error = %v", known, err)
+		}
+		if hasReplacementReceipt(t) {
+			t.Fatal("the late final save wrote a receipt onto the replacement generation")
+		}
+	})
 }
 
 func TestFinalWorkspaceSaveCanReportWhileItsClaimStops(t *testing.T) {
