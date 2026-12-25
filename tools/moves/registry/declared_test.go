@@ -68,7 +68,6 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 }
 
 const (
-	registryTargetEnv    = "LEGION_REGISTRY_TARGET"
 	registryTestTarget   = "//tools/moves/registry:registry_test"
 	registryFoldTarget   = "//tools/moves/registry:registry_fold_test"
 	registryFormatTarget = "//tools/moves/registry:registry_format_test"
@@ -102,12 +101,9 @@ func checkDeclared(t *testing.T) {
 	default:
 		t.Fatalf("unknown registry comparison state %q", data.State)
 	}
-	target := os.Getenv(registryTargetEnv)
+	target := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@")
 	if !slices.Contains(registryTargets, target) {
-		t.Fatalf("%s is %q, not the target that runs: one of %s", registryTargetEnv, target, strings.Join(registryTargets, ", "))
-	}
-	if running := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"); running != "" && running != target {
-		t.Fatalf("%s names %s, and Bazel runs %s", registryTargetEnv, target, running)
+		t.Fatalf("Bazel runs %q (TEST_TARGET), which is none of %s", target, strings.Join(registryTargets, ", "))
 	}
 
 	ctx := t.Context()
