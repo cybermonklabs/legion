@@ -251,7 +251,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		return framePasses()
 	}
 	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
-	if !projection.Needed() {
+	if !projection.NeedsPayload() {
 		return framePasses()
 	}
 	payload, err := exactJSONObject(frame.event["payload"])
