@@ -207,8 +207,8 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 			waits.Issues = append(waits.Issues, child.Key)
 		}
 	}
-	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {
-		waits.WaitingOn = declared.WaitingOn
+	if declared := facts.DeclaredWaits[issue.Key]; len(declared) != 0 {
+		waits.WaitingOn = declared[0].Wait.WaitingOn
 	}
 	return waits
 }

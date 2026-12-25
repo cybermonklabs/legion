@@ -81,9 +81,10 @@ type Admission struct {
 
 type operation struct {
 	*Admission
-	fact      factRun
-	last      *passJudgement
-	releasing map[string]heldSummary
+	fact           factRun
+	last           *passJudgement
+	releasing      map[string]heldSummary
+	declaredReturn string
 }
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
@@ -169,6 +170,9 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
+	if debt, ok := ctx.Value(factDebtKey{a}).(*factDebt); ok {
+		op.declaredReturn, debt.declaredReturn = debt.declaredReturn, ""
+	}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	if read, ok := fact.(intake.RankDecisionRead); ok {
 		matched, err := op.applyRankRead(ctx, tx, read)
@@ -371,6 +375,11 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err := a.recordP0BoundChange(ctx, tx, changed.Change); err != nil {
 			return nil, nil, err
 		}
+		_, returned, err := a.promote(ctx, tx)
+		return returned, nil, err
+	}
+
+	if a.declaredReturn != "" {
 		_, returned, err := a.promote(ctx, tx)
 		return returned, nil, err
 	}
@@ -1907,6 +1916,7 @@ func (a *operation) promoteOn(ctx context.Context, tx pgx.Tx, kind signals.PassK
 	if err != nil {
 		return 0, nil, err
 	}
+	gate.declaredReturn = a.declaredReturn
 	read, err := a.adoptQueuedRoots(ctx, tx)
 	if err != nil {
 		return 0, nil, err
@@ -2241,7 +2251,7 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
-	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
+	if entry.Issue.Key == gate.declaredReturn && entry.Kind == record.LineWaitingOnIssue {
 		return ""
 	}
 	if a.cap <= 0 {

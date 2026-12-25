@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const ciWait = "CI on head-42"
@@ -165,63 +168,110 @@ func TestAPartialDeclaredWaitDoesNotBypassTheCapAfterABlockerEnds(t *testing.T) 
 		filler  = "LEGION-60"
 		blocker = "LEGION-90"
 	)
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	advance := steppingClock(admission)
-	seedStarted(t, pool, waiter, phase.Implementing, nil)
-	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	seedTwoActiveWaitTasks(t, pool, waiter, first)
-	taskA, taskB := agentToken(t, waiter, "implementer"), agentToken(t, waiter, "implementer-2")
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		startStepRun(t, tx, records, waiter, 1, "a", first, taskA, record.RunEntry{Entry: 1}, fixedNow)
-		startStepRun(t, tx, records, waiter, 1, "b", first, taskB, record.RunEntry{Entry: 1}, fixedNow)
-	})
-	putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, claim.RoleImplementer, 1, supervise.StateIdle, "")
-	putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskB, claim.RoleImplementer, 1, supervise.StateWorking, "")
-	seedMirror(t, pool, waiter, "in_progress")
-	seedMirror(t, pool, blocker, "in_progress")
-	seedWaiting(t, pool, filler, "B")
-	seedMirror(t, pool, filler, "todo")
-	tick(t, pool, admission, "before-the-link-wait")
-	assertRowHolders(t, pool, waiter)
-	if got := issue(t, pool, waiter).Running; !slices.ContainsFunc(got, func(step record.RunningStep) bool { return step.Task == "b" && !step.Held }) {
-		t.Fatalf("%s has no active step for task b: %+v", waiter, got)
-	}
+	for _, tc := range []struct {
+		name        string
+		declaration time.Duration
+	}{
+		{name: "standing-only"},
+		{name: "declared-before-release", declaration: time.Minute},
+		{name: "declared-after-release", declaration: 3 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			now := fixedNow
+			clock := func() time.Time { return now }
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Clock: clock}, nil, workflowtest.Core)
+			admission := New(records, engine, 1, testProject, nil)
+			admission.now = clock
+			seedStarted(t, pool, waiter, phase.Implementing, nil)
+			first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			seedTwoActiveWaitTasks(t, pool, waiter, first)
+			taskA, taskB := agentToken(t, waiter, "implementer"), agentToken(t, waiter, "implementer-2")
+			inTx(t, pool, func(tx pgx.Tx) {
+				startStepRun(t, tx, records, waiter, 1, "a", first, taskA, record.RunEntry{Entry: 1}, fixedNow)
+				startStepRun(t, tx, records, waiter, 1, "b", first, taskB, record.RunEntry{Entry: 1}, fixedNow)
+			})
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, claim.RoleImplementer, 1, supervise.StateIdle, "")
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskB, claim.RoleImplementer, 1, supervise.StateWorking, "")
+			seedMirror(t, pool, waiter, "in_progress")
+			seedMirror(t, pool, blocker, "in_progress")
+			seedWaiting(t, pool, filler, "B")
+			seedMirror(t, pool, filler, "todo")
+			tick(t, pool, admission, "before-the-link-wait")
+			assertRowHolders(t, pool, waiter)
+			if got := issue(t, pool, waiter).Running; !slices.ContainsFunc(got, func(step record.RunningStep) bool { return step.Task == "b" && !step.Held }) {
+				t.Fatalf("%s has no active step for task b: %+v", waiter, got)
+			}
 
-	dispatchEvent(t, pool, admission, "wait-for-blocker", waiter, "in_progress", blocker)
-	assertRowHolders(t, pool, filler)
-	if released := issue(t, pool, waiter).ReleasedForWaitAt; released == nil {
-		t.Fatalf("%s has no recorded release after waiting for %s", waiter, blocker)
-	}
+			const release = 2 * time.Minute
+			if tc.declaration != 0 && tc.declaration < release {
+				now = fixedNow.Add(tc.declaration)
+				declareSlotTestWait(t, pool, admission, waiter, "a", now)
+				assertRowHolders(t, pool, waiter)
+			}
 
+			now = fixedNow.Add(release)
+			dispatchEvent(t, pool, admission, "wait-for-blocker", waiter, "in_progress", blocker)
+			assertRowHolders(t, pool, filler)
+			if released := issue(t, pool, waiter).ReleasedForWaitAt; released == nil || !released.Equal(now) {
+				t.Fatalf("%s release time after waiting for %s = %v, want %s", waiter, blocker, released, now)
+			}
+
+			if tc.declaration > release {
+				now = fixedNow.Add(tc.declaration)
+				declareSlotTestWait(t, pool, admission, waiter, "a", now)
+			}
+			now = fixedNow.Add(4 * time.Minute)
+			declareSlotTestWait(t, pool, admission, waiter, "b", now)
+			assertRowHolders(t, pool, filler)
+
+			if tc.declaration != 0 {
+				now = fixedNow.Add(5 * time.Minute)
+				result := pwApply(t, pool, admission, "api", "wait-news:a", intake.WaitNews{
+					Issue: waiter, Claim: taskA, Session: pnSession(t, pool, taskA), ID: "wait-a",
+				})
+				if result.Refusal != nil || !result.WaitEnded {
+					t.Fatalf("news did not end task a's wait: %+v", result)
+				}
+				assertRowHolders(t, pool, filler)
+			}
+
+			inTx(t, pool, func(tx pgx.Tx) {
+				run, found, err := records.RunOfClaimWait(t.Context(), tx, waiter, taskB, "wait-b")
+				if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
+					t.Fatalf("task b's wait is not standing before blocker clearance: %+v (found %t, error %v)", run, found, err)
+				}
+			})
+			now = fixedNow.Add(6 * time.Minute)
+			dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
+			assertRowHolders(t, pool, filler)
+			assertWaitsOnce(t, pool, waiter)
+
+			now = fixedNow.Add(7 * time.Minute)
+			dispatchEvent(t, pool, admission, "filler-done", filler, "done")
+			assertRowHolders(t, pool, waiter)
+		})
+	}
+}
+
+func declareSlotTestWait(t *testing.T, pool *pgxpool.Pool, admission *Admission, key, task string, at time.Time) {
+	t.Helper()
 	var run record.Run
 	inTx(t, pool, func(tx pgx.Tx) {
 		var found bool
 		var err error
-		run, found, err = record.NewStore().LatestRun(t.Context(), tx, waiter, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1})
+		run, found, err = record.NewStore().LatestRun(t.Context(), tx, key, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1})
 		if err != nil || !found || run.Mark != record.RunOpen {
-			t.Fatalf("task a has no open run: %+v (found %t, error %v)", run, found, err)
+			t.Fatalf("task %s has no open run: %+v (found %t, error %v)", task, run, found, err)
 		}
 	})
-	declared := fixedNow.Add(time.Minute)
-	advance(declared)
-	result := pwApply(t, pool, admission, "api", "wait-declared:partial", intake.WaitDeclared{
-		Run: run.Ref, Claim: run.Claim, Session: pnSession(t, pool, run.Claim), ID: "partial-wait", WaitingOn: ciWait,
-		At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry,
+	result := pwApply(t, pool, admission, "api", "wait-declared:"+task, intake.WaitDeclared{
+		Run: run.Ref, Claim: run.Claim, Session: pnSession(t, pool, run.Claim), ID: "wait-" + task, WaitingOn: ciWait,
+		At: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry,
 	})
 	if result.Refusal != nil || result.Wait == nil || result.Wait.Wait == nil || result.Wait.Wait.EndedAt != nil {
-		t.Fatalf("task a's declaration did not leave its wait standing: %+v", result)
+		t.Fatalf("task %s's declaration did not leave its wait standing: %+v", task, result)
 	}
-	assertRowHolders(t, pool, filler)
-
-	dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
-	if holdsSlot(t, pool, waiter) {
-		t.Fatalf("%s took a second slot at cap 1 after %s finished while %s still held the sole slot and task a's wait stood", waiter, blocker, filler)
-	}
-	assertRowHolders(t, pool, filler)
-	assertWaitsOnce(t, pool, waiter)
-
-	dispatchEvent(t, pool, admission, "filler-done", filler, "done")
-	assertRowHolders(t, pool, waiter)
 }

@@ -395,29 +395,28 @@ type LineEntry struct {
 }
 
 type LineFacts struct {
-	Lifecycles          map[string]treelifecycle.Lifecycle
-	Gates               map[string]TreeGate
-	Owed                map[string]OwedStart
-	OwedRows            []OwedStart
-	Parents             map[string]Issue
-	Roots               map[string]Issue
-	Now                 time.Time
-	RankState           RankState
-	RankCurrent         bool
-	RankRanked          int
-	RankRefresh         bool
-	RankReason          string
-	RankFallback        bool
-	Held                map[string][]string
-	ChildWaits          map[string]ChildWait
-	Waits               map[string]StartedWait
-	DeclaredWaits       map[string]RunWait
-	DeclaredWaitReturns map[string]struct{}
-	Rule                SlotRule
-	StartedParentWaits  map[string]ChildWait
-	RetroHolds          map[string]RetroHolds
-	childrenFirst       map[string]ChildWait
-	pass                *passChain
+	Lifecycles         map[string]treelifecycle.Lifecycle
+	Gates              map[string]TreeGate
+	Owed               map[string]OwedStart
+	OwedRows           []OwedStart
+	Parents            map[string]Issue
+	Roots              map[string]Issue
+	Now                time.Time
+	RankState          RankState
+	RankCurrent        bool
+	RankRanked         int
+	RankRefresh        bool
+	RankReason         string
+	RankFallback       bool
+	Held               map[string][]string
+	ChildWaits         map[string]ChildWait
+	Waits              map[string]StartedWait
+	DeclaredWaits      map[string][]Run
+	Rule               SlotRule
+	StartedParentWaits map[string]ChildWait
+	RetroHolds         map[string]RetroHolds
+	childrenFirst      map[string]ChildWait
+	pass               *passChain
 }
 
 func (f LineFacts) KeepsSlot(issue Issue) bool {
@@ -580,7 +579,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
-	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
+	if facts.DeclaredWaits, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
 	held := RetroHeldParents(issues)

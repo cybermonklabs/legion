@@ -161,8 +161,9 @@ func (a *operation) endFact(ctx context.Context) {
 type factDebtKey struct{ admission *Admission }
 
 type factDebt struct {
-	owes, wrote bool
-	on          pgx.Tx
+	owes, wrote    bool
+	on             pgx.Tx
+	declaredReturn string
 }
 
 func (a *Admission) addDebt(ctx context.Context, wrote bool) bool {
