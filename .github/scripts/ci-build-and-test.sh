@@ -10,19 +10,29 @@ ci_bazel_prepare() {
   ci_bazel_binary=$(type -P bazel)
   mkdir -p "$BEP_DIR" "$state"
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
-  ci_bazel_deadline=$((SECONDS + deadline_seconds))
+  ci_bazel_started=$SECONDS
+  ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
 }
 
 ci_bazel_run() {
-  local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS))
+  local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS)) grace=5 timeout_diagnostics=''
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
-    timeout --kill-after=5s "${remaining}s" "$ci_bazel_binary" "$@" || status=$?
+    {
+      timeout_diagnostics=$(timeout --verbose --kill-after="${grace}s" "${remaining}s" \
+        bash -c 'exec "$@" 2>&4 3>&- 4>&-' bash "$ci_bazel_binary" "$@" 2>&1 1>&3) || status=$?
+    } 3>&1 4>&2
+    if [[ -n $timeout_diagnostics ]]; then printf '%s\n' "$timeout_diagnostics" >&2 || :; fi
   else
     status=124
   fi
-  if [[ $status == 124 ]]; then
+  if [[ $status == 124 ]] ||
+    { [[ $status == 137 && $timeout_diagnostics == *' KILL '* ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
     printf '%s\n' "$status" > "$state/deadline-exit" || return
+    if [[ $command == build ]]; then
+      printf '::error::Bazel build budget expired with no tests judged (budget: %s s, elapsed: %s s).\n' \
+        "$((ci_bazel_deadline - ci_bazel_started))" "$((SECONDS - ci_bazel_started))" >&2 || :
+    fi
   else
     printf '%s\n' "$status" > "$state/$command.exit" || return
   fi

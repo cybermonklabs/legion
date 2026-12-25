@@ -136,7 +136,11 @@ harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
-    data = [".github/scripts/ci-failed-targets.py"],
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-oom-kills.sh",
+    ],
     tags = ["block-network"],
 )
 

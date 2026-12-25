@@ -4,7 +4,9 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python3 - "$script_dir/ci-failed-targets.py" <<'PY'
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -154,6 +156,55 @@ class FailedTargets(unittest.TestCase):
                          ['cfg', 2, 1, 3, True])
         self.assertEqual(attempt['xml_path'], 'saved-retry.xml')
         self.assertEqual(attempt['outputs']['test.xml'], 'file:///renamed.xml')
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')
+class BazelBudget(unittest.TestCase):
+    def run_build(self, behavior):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bazel = root / 'bazel'
+            bazel.write_text('#!/usr/bin/env python3\n'
+                             'import os, signal, sys\n'
+                             'print("Bazel stdout", flush=True)\n'
+                             'print("Bazel stderr", file=sys.stderr, flush=True)\n'
+                             'mode = os.environ["BAZEL_PROBE_BEHAVIOR"]\n'
+                             'if mode == "unrelated":\n'
+                             '    print("timeout: sending signal KILL to command", file=sys.stderr, flush=True)\n'
+                             '    os.kill(os.getpid(), signal.SIGKILL)\n'
+                             'signal.signal(signal.SIGTERM, (lambda *_: sys.exit(8)) if mode == "term" else signal.SIG_IGN)\n'
+                             'signal.pause()\n')
+            bazel.chmod(0o755)
+            head = 'a' * 40
+            wrapper = Path(writer).with_name('ci-build-and-test.sh')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', RUNNER_TEMP=str(root),
+                       BEP_DIR=str(root / 'bazel-bep'), TESTED_SHA=head, BAZEL_PROBE_BEHAVIOR=behavior)
+            run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare 2; ci_bazel_run build',
+                                  'test', str(wrapper)], env=env, text=True, capture_output=True, timeout=15)
+            subprocess.run(['bash', str(wrapper), 'record', 'fixture', behavior], env=env, check=True)
+            result = json.loads((root / 'bazel-bep/ci-failed-targets.json').read_text())
+            self.assertIn('Bazel stdout', run.stdout)
+            self.assertIn('Bazel stderr', run.stderr)
+            return run, result
+
+    def test_budget_expiry_records_timeout_even_if_the_client_needs_kill(self):
+        for behavior, exit_code, minimum_elapsed in (('term', 124, 2), ('kill', 137, 7)):
+            with self.subTest(behavior=behavior):
+                run, result = self.run_build(behavior)
+                self.assertEqual(run.returncode, exit_code)
+                self.assertEqual((result['command'], result['termination'], result['exit_code']),
+                                 ('build', 'timed_out', exit_code))
+                self.assertEqual((result['tests_judged'], result['failed_targets']), (0, []))
+                message = re.search(r'build budget expired with no tests judged \(budget: 2 s, elapsed: (\d+) s\)', run.stderr)
+                self.assertIsNotNone(message, run.stderr)
+                self.assertGreaterEqual(int(message.group(1)), minimum_elapsed)
+
+    def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
+        run, result = self.run_build('unrelated')
+        self.assertEqual(run.returncode, 137)
+        self.assertEqual((result['termination'], result['exit_code']), ('interrupted', 137))
+        self.assertIn('timeout: sending signal KILL to command', run.stderr)
+        self.assertNotIn('build budget expired', run.stderr)
 
 
 unittest.main()
