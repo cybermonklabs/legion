@@ -9,6 +9,9 @@ import {
   PUBLICATION_DIGEST_HEADER,
   type PublicationId,
   publicationDigest,
+  REBUILD_MARKER_PLACES,
+  type RebuildMarkerPlace,
+  rebuildRegistrationMarkerDigest,
   registrationMarkerDigest,
   SEQUENCE_MAX,
 } from "./envoy-native-digest";
@@ -609,7 +612,17 @@ export interface FanoutMarkerInput {
   readonly fenceSeq: bigint;
   readonly expectedSeq?: bigint;
   readonly nonce?: string;
+  /** For a registration marker a rebuild stores (rebuildRegistrationMarkerDigest): its place, with
+   *  the recovery id of each rebuild_complete the rebuild stores, one to
+   *  FANOUT_REBUILD_RECOVERY_IDS_MAX, in its order. Absent from every other marker, whose id stays
+   *  as it was. */
+  readonly rebuildPlace?: RebuildMarkerPlace;
+  readonly rebuildRecoveryIds?: readonly string[];
 }
+
+/** The most recovery ids a rebuild's registration marker id takes in: one rebuild_complete for the
+ *  newest restore of each of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout's stream. */
+export const FANOUT_REBUILD_RECOVERY_IDS_MAX = 3;
 
 const RECOVERY_ID = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u;
 
@@ -640,6 +653,11 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
   const loss = gapContext !== "" || gapLoss !== "";
   const fenced = input.fencePartition !== 0n || input.fenceSeq !== 0n;
+  const rebuildIds = input.rebuildRecoveryIds ?? [];
+  const rebuildPlaced = input.rebuildPlace !== undefined || rebuildIds.length > 0;
+  if (rebuildPlaced && input.kind !== "registration") {
+    throw new TypeError("only a registration marker names a rebuild's place and recovery ids");
+  }
   if (input.kind === "term") {
     if (registration || rebuild || gap || loss || fenced) {
       throw new TypeError(
@@ -666,6 +684,19 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
     ) {
       throw new TypeError(
         "a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss"
+      );
+    }
+    if (
+      rebuildPlaced &&
+      (input.rebuildPlace === undefined ||
+        !(REBUILD_MARKER_PLACES as readonly string[]).includes(input.rebuildPlace) ||
+        rebuildIds.length < 1 ||
+        rebuildIds.length > FANOUT_REBUILD_RECOVERY_IDS_MAX ||
+        new Set(rebuildIds).size !== rebuildIds.length ||
+        !rebuildIds.every((id) => RECOVERY_ID.test(id)))
+    ) {
+      throw new TypeError(
+        `a rebuild's registration marker names its place, end or rebuilt, and 1 to ${FANOUT_REBUILD_RECOVERY_IDS_MAX} different recovery ids`
       );
     }
   } else if (input.kind === "rebuild_complete") {
@@ -699,6 +730,18 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
 
 export function fanoutMarkerId(input: FanoutMarkerInput): string {
   checkFanoutMarker(input);
+  if (input.kind === "registration" && input.rebuildPlace !== undefined) {
+    return rebuildRegistrationMarkerDigest(
+      input.rebuildPlace,
+      input.registrationOrigin as string,
+      input.registrationRevision as bigint,
+      input.sourceStreamId as string,
+      input.sourceSeq as bigint,
+      input.notificationsStreamId as string,
+      input.rebuildRecoveryIds ?? [],
+      input.mailboxSubject
+    );
+  }
   if (input.kind === "registration") {
     return registrationMarkerDigest(
       input.registrationOrigin as string,

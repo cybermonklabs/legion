@@ -111,6 +111,8 @@ type FanoutMarkerVector = {
   fence_seq: string;
   expected_seq?: string;
   nonce?: string;
+  rebuild_place?: string;
+  rebuild_recovery_ids?: string[];
 };
 type DecodeVector = {
   name: string;
@@ -300,6 +302,8 @@ function fanoutMarkerInput(vector: FanoutMarkerVector): FanoutMarkerInput {
     fenceSeq: BigInt(vector.fence_seq),
     expectedSeq: seq(vector.expected_seq),
     nonce: vector.nonce,
+    rebuildPlace: vector.rebuild_place as FanoutMarkerInput["rebuildPlace"],
+    rebuildRecoveryIds: vector.rebuild_recovery_ids,
   };
 }
 

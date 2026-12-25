@@ -16,6 +16,8 @@ export const FANOUT_MARKER_ID_TAG = "envoy-fanout-marker-id-v1";
 export const GAP_LOSS_RECORD_KEY_TAG = "envoy-gap-loss-record-key-v1";
 export const GAP_CHALLENGE_RECORD_KEY_TAG = "envoy-gap-challenge-record-key-v1";
 export const REGISTRATION_MARKER_ID_TAG = "envoy-registration-marker-id-v1";
+export const END_PHASE_MARKER_ID_TAG = "envoy-registration-marker-rebuild-end-id-v1";
+export const OWN_PLACE_MARKER_ID_TAG = "envoy-registration-marker-rebuilt-id-v1";
 
 export const PUBLICATION_DIGEST_HEADER = "Envoy-Publication-Digest";
 
@@ -198,6 +200,37 @@ export function registrationMarkerDigest(
     { text: pairStream },
     { seq: pairSeq },
     { text: notificationsStreamId },
+    { text: mailboxSubject },
+  ]);
+}
+
+/** Where a rebuild stores a registration marker: at its end before each rebuild_complete, or at the
+ *  registration's own place in a rebuild after a restore of ENVOY_MAILBOXES. */
+export const REBUILD_MARKER_PLACES = ["end", "rebuilt"] as const;
+export type RebuildMarkerPlace = (typeof REBUILD_MARKER_PLACES)[number];
+
+/** The id of a registration marker a rebuild stores at place: the registration marker's inputs,
+ *  the recovery id of each rebuild_complete the rebuild stores, in its order, and the mailbox, under
+ *  the place's own tag, so it differs from the registration's own marker, from the same rebuild's
+ *  marker at the other place and in another mailbox, and from each earlier rebuild's. */
+export function rebuildRegistrationMarkerDigest(
+  place: RebuildMarkerPlace,
+  origin: string,
+  revision: bigint,
+  pairStream: string,
+  pairSeq: bigint,
+  notificationsStreamId: string,
+  recoveryIds: readonly string[],
+  mailboxSubject: string
+): string {
+  return domainDigest(place === "end" ? END_PHASE_MARKER_ID_TAG : OWN_PLACE_MARKER_ID_TAG, [
+    { text: origin },
+    { seq: revision },
+    { text: pairStream },
+    { seq: pairSeq },
+    { text: notificationsStreamId },
+    { seq: BigInt(recoveryIds.length) },
+    ...recoveryIds.map((id) => ({ text: id })),
     { text: mailboxSubject },
   ]);
 }

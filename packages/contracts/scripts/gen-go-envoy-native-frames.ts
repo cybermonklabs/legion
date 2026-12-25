@@ -33,15 +33,18 @@ import {
 import {
   COPY_ID_TAG,
   COVERED_COPY_STATES,
+  END_PHASE_MARKER_ID_TAG,
   FANOUT_MARKER_ID_TAG,
   GAP_CHALLENGE_RECORD_KEY_TAG,
   GAP_DIGEST_TAG,
   GAP_LOSS_RECORD_KEY_TAG,
   GAP_RANGE_DIGEST_TAG,
+  OWN_PLACE_MARKER_ID_TAG,
   PUBLICATION_DIGEST_HEADER,
   PUBLICATION_DIGEST_TAG,
   PUBLICATION_ID_KINDS,
   PUBLICATION_POSITION_SEPARATOR,
+  REBUILD_MARKER_PLACES,
   REGISTRATION_MARKER_ID_TAG,
 } from "../src/envoy-native-digest";
 import {
@@ -54,6 +57,7 @@ import {
   FANOUT_HOLD_SECONDS_SERIES,
   FANOUT_MAX_PARTITIONS,
   FANOUT_MSG_ID_PREFIX,
+  FANOUT_REBUILD_RECOVERY_IDS_MAX,
   FRAME_HEADER,
   FRAME_ITEM_TYPES,
   FRAME_KINDS,
@@ -168,6 +172,8 @@ ${constBlock("// The domain tags of the native digests (digest.go, gap.go, heade
   ["GapRangeDigestTag", GAP_RANGE_DIGEST_TAG],
   ["FanoutMarkerIDTag", FANOUT_MARKER_ID_TAG],
   ["RegistrationMarkerIDTag", REGISTRATION_MARKER_ID_TAG],
+  ["EndPhaseMarkerIDTag", END_PHASE_MARKER_ID_TAG],
+  ["OwnPlaceMarkerIDTag", OWN_PLACE_MARKER_ID_TAG],
   ["GapLossRecordKeyTag", GAP_LOSS_RECORD_KEY_TAG],
   ["GapChallengeRecordKeyTag", GAP_CHALLENGE_RECORD_KEY_TAG],
 ])}
@@ -261,6 +267,13 @@ ${constBlock("// The fan-out series that catch-up's alert rules read.", [
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ${JSON.stringify(SESSION_CONTEXTS_SEPARATOR)}
 
+${constBlock(
+  "// The places of a rebuild's registration marker (FanoutMarker.RebuildPlace) and the most recovery\n// ids its id takes in.",
+  [
+    ...words("RebuildPlace", REBUILD_MARKER_PLACES),
+    ["FanoutRebuildRecoveryIDsMax", FANOUT_REBUILD_RECOVERY_IDS_MAX],
+  ]
+)}
 ${constBlock(
   "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind and form, and a refusal's reason.",
   [
