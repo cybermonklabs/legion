@@ -1743,6 +1743,8 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
 		}
 		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
+	case shimwire.LauncherRefreshGitHub:
+		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
 	return nil, false
 }
@@ -1791,7 +1793,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
-			case shimwire.LauncherStart, shimwire.LauncherStop:
+			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
 					case <-holdStart:

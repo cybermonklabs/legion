@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -115,6 +116,13 @@ func roleCoverFor(rolesDir string, virtualPod bool) RoleCover {
 	return cover
 }
 
+func brokerKeysForSlot(rolesDir, role string) string {
+	if role == string(claim.RoleController) {
+		return filepath.Join(rolesDir, role, RoleAgentSecretsDir)
+	}
+	return filepath.Join(rolesDir, RoleBrokerKeysDir, role)
+}
+
 type roleReplacementKind int
 
 const (
@@ -165,7 +173,10 @@ func (c RoleCover) replaced() []roleReplacement {
 		readOnly(fixed(RoleGHDir, false)),
 		fixed(RolePrivateDir, false),
 		fixed(RoleStateDir, false),
-		fixed(RoleAgentSecretsDir, true),
+		{
+			path: filepath.Join(c.FixedRoot, RoleAgentSecretsDir), kind: roleBound, optional: true,
+			from: func(role, _ string) string { return brokerKeysForSlot(c.RolesDir, filepath.Base(role)) },
+		},
 		{path: c.Home, kind: roleOverlaid},
 		temporary("tmp", "tmp"),
 		temporary("var/tmp", "var-tmp"),
