@@ -234,15 +234,13 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
   }
 });
 
-test("Board Load more reached from the keyboard hands the focus on once its last page lands", async ({
-  page,
-}) => {
+async function openBoardPages(page: Page, cards: number) {
   await createProject({ key: "PAGE", name: "Board pages" });
   await sql(`
     insert into issues (key, project_key, number, title, status, created_by, rank)
     select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
            lpad(n::text, 7, '0')
-      from generate_series(1, 52) n
+      from generate_series(1, ${cards}) n
   `);
   await page.addInitScript(() =>
     localStorage.setItem("dispatch.project.issue-view:alice", "board")
@@ -253,39 +251,84 @@ test("Board Load more reached from the keyboard hands the focus on once its last
     .getByRole("region", { name: "Todo", exact: true });
   await expect(todo.getByRole("article"), "the Board draws its first page").toHaveCount(50);
   const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
-  const held = await holdRequests(
-    page,
-    "GET",
-    /\/api\/v2\/projects\/PAGE\/issues\?/,
-    (request) => new URL(request.url()).searchParams.get("offset") === "50"
-  );
-  try {
-    const last = todo.getByRole("article").last();
-    await last.getByRole("link").first().focus();
-    await page.keyboard.press("Tab");
-    await expect(
-      last.getByRole("button", { name: /^Priority of PAGE-50\b/ }),
-      "Tab from the last card's link reaches its Priority"
-    ).toBeFocused();
-    await expect
-      .poll(held.count, { message: "the Tab that brings Load more into view reads the next page" })
-      .toBe(1);
-    await expect(more, "Load more says it is busy before the Tab reaches it").toHaveAccessibleName(
-      "Loading more Todo cards…"
+  const holdPageAt = (offset: number) =>
+    holdRequests(
+      page,
+      "GET",
+      /\/api\/v2\/projects\/PAGE\/issues\?/,
+      (request) => new URL(request.url()).searchParams.get("offset") === String(offset)
     );
-    await page.keyboard.press("Tab");
-    await afterPress(page);
-    await expect(more, "the next Tab reaches Load more while its read runs").toBeFocused();
-  } finally {
-    await held.release();
-  }
-  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
-  await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
+  return { holdPageAt, more, todo };
+}
+
+async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locator) {
+  const last = todo.getByRole("article").last();
+  await last.getByRole("link").first().focus();
+  await page.keyboard.press("Tab");
+  await expect(
+    last.getByRole("button", { name: /^Priority of PAGE-50\b/ }),
+    "Tab from the last card's link reaches its Priority"
+  ).toBeFocused();
+  await expect(more, "Load more says it is busy before the Tab reaches it").toHaveAccessibleName(
+    "Loading more Todo cards…"
+  );
+  await page.keyboard.press("Tab");
+  await afterPress(page);
+  await expect(more, "the next Tab reaches Load more while its read runs").toBeFocused();
+}
+
+async function expectFocusOnACardOf(page: Page, todo: Locator) {
   await afterPress(page);
   await expect(
     todo.getByRole("article").locator(":focus"),
     "the focus Load more had goes to a card's control in its column, not BODY"
   ).toHaveCount(1);
+}
+
+test("Board Load more reached from the keyboard hands the focus on once its last page lands", async ({
+  page,
+}) => {
+  const { holdPageAt, more, todo } = await openBoardPages(page, 52);
+  const held = await holdPageAt(50);
+  try {
+    await tabFromLastCardToLoadMore(page, todo, more);
+    expect(held.count(), "the Tab that brings Load more into view reads the next page").toBe(1);
+  } finally {
+    await held.release();
+  }
+  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
+  await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
+  await expectFocusOnACardOf(page, todo);
+});
+
+test("Board Load more pressed with Enter hands the focus on once its last page lands", async ({
+  page,
+}) => {
+  const { holdPageAt, more, todo } = await openBoardPages(page, 102);
+  const second = await holdPageAt(50);
+  try {
+    await tabFromLastCardToLoadMore(page, todo, more);
+  } finally {
+    await second.release();
+  }
+  await expect(todo.getByRole("article"), "the second page lands").toHaveCount(100);
+  await expect(more, "Load more stays, idle, with the focus").toHaveAccessibleName(
+    "Load more Todo cards"
+  );
+  await expect(more).toBeFocused();
+  const last = await holdPageAt(100);
+  try {
+    await page.keyboard.press("Enter");
+    await expect.poll(last.count, { message: "Enter reads the last page once" }).toBe(1);
+    await afterPress(page);
+    await expect(more, "Load more keeps the focus while its read runs").toBeFocused();
+    await expect(more).toHaveAccessibleName("Loading more Todo cards…");
+  } finally {
+    await last.release();
+  }
+  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
+  await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
+  await expectFocusOnACardOf(page, todo);
 });
 
 const inboxWrites = [

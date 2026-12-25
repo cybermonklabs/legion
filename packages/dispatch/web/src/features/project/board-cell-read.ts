@@ -42,7 +42,8 @@ export function useBoardCellRead(
 
   return {
     hasMore: hasNextPage,
-    loadingMore: isFetching,
+    reading: isFetching,
+    loadingMore: isFetchingNextPage,
     loadMore: fetchNextPage,
   };
 }
