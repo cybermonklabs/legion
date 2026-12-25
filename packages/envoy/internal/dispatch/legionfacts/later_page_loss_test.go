@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// A change cursor that a later page (not a pass's first page) finds pruned must still be answered
-// by a whole-project read, because the page moves the cursor past the gap.
 func TestALossMetOnALaterPageIsAnswered(t *testing.T) {
 	run := newConsumer(t, 3)
 	run.pass(t)
@@ -60,9 +58,6 @@ func TestALossMetOnALaterPageIsAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A later page of a pass, which carries no work the feeds do not name: unfed is false. It may
-	// not answer the loss, so it holds the change cursor where it stood and tells the page after
-	// it to carry the whole read at once (readPages).
 	_, next, err := passPage(t.Context(), run.deps, run.sched, safe, run.at, false)
 	if err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { z } from "zod";
+import { candidateDeadline, reportCandidateStartFailure } from "./candidate-start";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import { releaseAll, untilStopped } from "./envoy-stack";
@@ -112,6 +113,9 @@ Environment:
   DISPATCH_TEST_DATABASE_URL names an existing isolated test PostgreSQL server.
   TMPDIR names scratch outside both checkouts. Go and Bun must be on PATH.
   Genuine jobs need GITHUB_TOKEN, ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN.
+  LEGION_PROOF_DEADLINE_MS ends the candidate's start, in epoch milliseconds: the step's start plus
+  its timeout-minutes, less 30 s, so its failure and cleanup print before GitHub cancels the step;
+  unset, the start has 120 s from the server's spawn, and the driver says so on stderr.
 
 One POST, no outcome retries or skips. The driver stops its candidate and metadata adapter,
 drops its fresh database, and removes its scratch on success or failure. It starts no broker.
@@ -712,6 +716,8 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     releases.push(() => adapter.stop());
     stack = await startDispatchStack({
       work: dispatchWork,
+      ...candidateDeadline(),
+      reportStartFailure: reportCandidateStartFailure,
       checkout: options.candidateCheckout,
       signal: stopped.signal,
       buildEnv: {

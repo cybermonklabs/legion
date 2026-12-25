@@ -1,0 +1,113 @@
+import { expect, mock, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { ApiError, api } from "../../api/client";
+import { asksWaitingCountQuery } from "../../api/queries";
+import type { InboxRow } from "../../api/types";
+import { renderApp } from "../../app-sign-out-fixture";
+import { pushDeviceQuery } from "./browser-push";
+import { PushBrowser } from "./PushBrowser";
+
+for (const signedIn of [true, false]) {
+  test(`the moved page closes local notifications without reading the Inbox (signed in: ${signedIn})`, async () => {
+    const close = mock(() => {});
+    const getRegistration = mock(async () => ({ getNotifications: async () => [{ close }] }));
+    const original = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { getRegistration },
+    });
+    const redirect = { former: true, origins: ["https://dispatch.example.test"] };
+    const app = renderApp({
+      whoAmI: async () => {
+        if (!signedIn)
+          throw new ApiError(401, { code: "AUTH_REQUIRED", error: "Sign in", ...redirect });
+        return { event_head: "0", kind: "user", login: "alice", ...redirect };
+      },
+    });
+    try {
+      await screen.findByText("Dispatch moved");
+      await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      expect(getRegistration).toHaveBeenCalledWith("/");
+      expect(api.getInbox).not.toHaveBeenCalled();
+    } finally {
+      app.teardown();
+      if (original) Object.defineProperty(navigator, "serviceWorker", original);
+      else Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+}
+
+test("a count that stays at one still closes the ask that stopped waiting", async () => {
+  const first = { id: "first", waiting_on: "human", waiting_on_person: "alice" } as InboxRow;
+  const second = { ...first, id: "second" };
+  const closeFirst = mock(() => {});
+  const closeSecond = mock(() => {});
+  const notifications = [{ tag: "ask-first", close: closeFirst }];
+  const registration = {
+    getNotifications: async () => notifications.slice(),
+  } as unknown as ServiceWorkerRegistration;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const device = pushDeviceQuery("alice").queryKey;
+  const count = asksWaitingCountQuery().queryKey;
+  client.setQueryData(device, { registration, on: false, subscription: null });
+  client.setQueryData(count, 1, { updatedAt: 1 });
+  const inbox = spyOn(api, "getInbox").mockResolvedValue([first]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PushBrowser login="alice" />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(inbox).toHaveBeenCalledTimes(1));
+    expect(closeFirst).not.toHaveBeenCalled();
+    notifications.push({ tag: "ask-second", close: closeSecond });
+    inbox.mockResolvedValue([second]);
+    await act(async () => {
+      client.setQueryData(count, 1, { updatedAt: 2 });
+    });
+    await waitFor(() => expect(closeFirst).toHaveBeenCalledTimes(1));
+    expect(closeSecond).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    inbox.mockRestore();
+    client.clear();
+  }
+});
+
+test("an Inbox read cannot close a notification shown after that read started", async () => {
+  const closeOld = mock(() => {});
+  const closeNew = mock(() => {});
+  const old = { tag: "ask-repeat", data: { as_of: "2026-01-01T00:00:00.000Z" }, close: closeOld };
+  const fresh = { ...old, data: { as_of: "2026-01-01T00:00:02.000Z" }, close: closeNew };
+  const read = mock(async () => [old]);
+  const registration = { getNotifications: read } as unknown as ServiceWorkerRegistration;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(pushDeviceQuery("alice").queryKey, {
+    registration,
+    on: false,
+    subscription: null,
+  });
+  client.setQueryData(asksWaitingCountQuery().queryKey, 0);
+  const answer = Promise.withResolvers<InboxRow[]>();
+  const inbox = spyOn(api, "getInbox").mockImplementation(() => answer.promise);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PushBrowser login="alice" />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(inbox).toHaveBeenCalledTimes(1));
+    read.mockResolvedValue([fresh]);
+    await act(async () => {
+      answer.resolve([]);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(closeOld).not.toHaveBeenCalled();
+    expect(closeNew).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    inbox.mockRestore();
+    client.clear();
+  }
+});

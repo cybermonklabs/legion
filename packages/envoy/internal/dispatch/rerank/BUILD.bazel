@@ -21,6 +21,7 @@ go_test(
         "azure_test.go",
         "rerank_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/rerank/rerank_test.tsv",
     embed = [":rerank"],
     deps = [
         "//packages/envoy/internal/testport",

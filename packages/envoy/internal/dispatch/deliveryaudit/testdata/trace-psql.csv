@@ -1,0 +1,5 @@
+section,event_id,seq,type,actor,notify,created_at,published_at,published_destinations,refused_destinations
+section,target,delivery,resolved_session_id
+section,target,attempt,delivery,session_id,state,error,resolve_error,envelope_id,duplicate,created_at
+section,issue,as_of,route_used,route_source,claim_used,claim_source,route_now,claim_now,closed_now
+section,kind,id,is_comment,author,created_at,resolved,resolved_by,resolved_at,ask_state

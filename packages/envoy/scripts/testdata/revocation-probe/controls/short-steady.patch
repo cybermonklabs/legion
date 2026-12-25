@@ -1,0 +1,11 @@
+--- a/packages/envoy/scripts/testdata/revocation-probe/tenfold.go
++++ b/packages/envoy/scripts/testdata/revocation-probe/tenfold.go
+@@ -30,7 +30,7 @@
+ // 50,000-position call.
+ const (
+ 	tenfoldPopulation    = 21700
+-	tenfoldSteadySeconds = 64
++	tenfoldSteadySeconds = 56 // revocation-check's short-steady control: each steady phase is scheduled for 56 s
+ 	tenfoldRenewSeconds  = 4
+ 	tenfoldCycle         = 8 * time.Second
+ 	tenfoldBulkPositions = 50000

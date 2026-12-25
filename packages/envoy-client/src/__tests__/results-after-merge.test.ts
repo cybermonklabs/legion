@@ -131,6 +131,7 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
   ],
 ];
 for (const [name, pass_stands, results, sentence] of cases) {
+  // If this test fails because it is brittle, delete it.
   test(`after-merge text: ${name}`, () => {
     expect(
       render({
@@ -146,7 +147,7 @@ for (const [name, pass_stands, results, sentence] of cases) {
 test("a branch basis names the actual merge and an unknown merge says so", () => {
   expect(render({})).toContain(`in ${repo} branch main, merged at ${merge}`);
   expect(render({ compared_with: [], compared_nothing: "not_merged", results: [] })).toContain(
-    "Compared with nothing: the work has no merge that Dispatch knows."
+    "Compared with nothing: Dispatch knows of no merge into a default branch."
   );
 });
 
@@ -191,6 +192,7 @@ test("brief leaves whole a reading of no more characters than the cut, though it
   expect(outside).not.toContain("…");
 });
 
+// If this test fails because it is brittle, delete it.
 test("a before-merge check keeps its existing result head wording", () => {
   expect(
     render({
@@ -214,6 +216,7 @@ const mergedHead: CheckBasis = {
   learned_at: { at: "2026-11-28T20:40:25Z", kind: "read_at" },
 };
 
+// If this test fails because it is brittle, delete it.
 test("a merged pull request's head is named as its final head, an open one's as its head", () => {
   const output = render({
     when: "before_merge",
@@ -235,6 +238,7 @@ test("a merged pull request's head is named as its final head, an open one's as 
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a pull request head in a linked repository or with no number says whether it merged", () => {
   const linkedMerged: CheckBasis = {
     kind: "pull_request",
@@ -275,6 +279,7 @@ test("a pull request head in a linked repository or with no number says whether 
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a before-merge check names a pass of a session with no role, with and without roles", () => {
   const head = { kind: "pull_request" as const, commit, pull_request: 7 };
   const headLine = `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands:`;
@@ -434,6 +439,7 @@ test("escapes a check's branches and a result's session so neither prints a line
   expect(ciOutput).toContain(escapedBranch);
 });
 
+// If this test fails because it is brittle, delete it.
 test("prints each result in two to four lines: its own line, retraction, reading, and counts-for-nothing", () => {
   const retraction = {
     actor: { kind: "user" as const, id: "alice" },

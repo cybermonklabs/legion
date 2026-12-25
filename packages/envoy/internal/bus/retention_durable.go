@@ -11,40 +11,20 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const retentionDurablePrefix = "keep-to-max-age-g"
 
-// RetentionDurable is the name of this generation's retention durable (retentionDurablePrefix).
 var RetentionDurable = retentionDurableName(streamConfigGeneration)
 
 func retentionDurableName(generation int) string {
 	return retentionDurablePrefix + strconv.Itoa(generation)
 }
 
-func retentionFilters(subjects []string) []string {
-	var filters []string
-	for _, subject := range subjects {
-		if subject == contracts.GithubTopicPrefix+">" {
-			filters = append(filters, contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix+"*.*")...)
-			continue
-		}
-		filters = append(filters, subject)
-	}
-	return filters
-}
-
-var compiledRetentionFilters = retentionFilters(streamCarriedSubjects)
-
-// RetentionDurableConfig is this build's retention durable as a start creates it; no build
-// updates it. Nothing reads it, so under interest retention it keeps every message its
-// filters cover until the stream's MaxAge.
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        RetentionDurable,
-		FilterSubjects: slices.Clone(compiledRetentionFilters),
+		FilterSubjects: slices.Clone(streamCarriedSubjects),
 		AckPolicy:      nats.AckExplicitPolicy,
 		MaxDeliver:     -1,
 		DeliverPolicy:  nats.DeliverAllPolicy,
@@ -112,7 +92,7 @@ func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*n
 }
 
 func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, older []*nats.ConsumerInfo) error {
-	own := compiledRetentionFilters
+	own := streamCarriedSubjects
 	for _, info := range older {
 		name := info.Name
 		outside := slices.DeleteFunc(consumerFilters(info.Config), func(filter string) bool {
@@ -133,7 +113,7 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 }
 
 func coveringFilters(older []*nats.ConsumerInfo) []string {
-	filters := slices.Clone(compiledRetentionFilters)
+	filters := slices.Clone(streamCarriedSubjects)
 	for _, info := range older {
 		filters = append(filters, consumerFilters(info.Config)...)
 	}
@@ -141,7 +121,7 @@ func coveringFilters(older []*nats.ConsumerInfo) []string {
 }
 
 func uncoveredSubjects(subjects, covering []string) []string {
-	return slices.DeleteFunc(retentionFilters(subjects), func(subject string) bool {
+	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
 		return slices.ContainsFunc(covering, func(filter string) bool { return SubjectContains(filter, subject) })
 	})
 }
@@ -270,21 +250,12 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	case update.declined:
 		return nil
 	}
-	logger.Info("envoy nats stream retention switched; the retention durable keeps every non-CI message to the stream's age",
+	logger.Info("envoy nats stream retention switched; the retention durable keeps the notifications to the stream's age",
 		slog.String("stream", Stream), slog.String("from", update.from.Config.Retention.String()), slog.String("to", nats.InterestPolicy.String()),
-		slog.String("durable", RetentionDurable), slog.Any("filters", compiledRetentionFilters))
+		slog.String("durable", RetentionDurable), slog.Any("filters", streamCarriedSubjects))
 	return nil
 }
 
-// HoldRetention turns the client's retention steps on (retentionHold.enabled) and makes them now,
-// as a start makes them (ensureStreamReported at atStart): this generation's retention durable,
-// then the stream's full ensure, which a start left at a lower generation if it runs interest
-// retention (leftToTheRetentionDurable) and which may replace or remove subjects where a keeper
-// pass only adds, then the lower durables' delete and the switch to interest retention when the
-// client was configured for it (WithInterestRetention). The caller is the one client whose user
-// holds the session consumers' calls (retentionHold). A failure is logged at WARN: the keeper's
-// passes make the steps again, and a reconnect's ensure makes the full one. A client that owns no
-// stream makes none.
 func (c *Client) HoldRetention() {
 	if c.streamConfig == nil {
 		return
