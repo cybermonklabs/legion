@@ -43,12 +43,12 @@ assert_each_refused() {
   done
 }
 
-echo "case: a clean repository"
+echo "$(date -u +%s.%N) case: a clean repository"
 root=$(fixture clean)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: every spelling of the deployment repository and its project key is refused"
+echo "$(date -u +%s.%N) case: every spelling of the deployment repository and its project key is refused"
 mentions=(
   "the $repo repository"
   "see $repo's README"
@@ -73,7 +73,7 @@ mentions=(
 )
 assert_each_refused repo "names the private deployment repository" mentions 2
 
-echo "case: every spelling of the company is refused"
+echo "$(date -u +%s.%N) case: every spelling of the company is refused"
 # shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
 mentions=(
   "$company_proper Labs"
@@ -95,7 +95,7 @@ mentions=(
 )
 assert_each_refused company "names the company" mentions
 
-echo "case: a private internal host is refused, whatever its case"
+echo "$(date -u +%s.%N) case: a private internal host is refused, whatever its case"
 # shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
 hosts=(
   "https://listener.$internal.$private_host_suffix"
@@ -121,7 +121,7 @@ hosts=(
 )
 assert_each_refused host "names a private internal host" hosts
 
-echo "case: a reserved example host passes, the vendored NATS client's property in its own file, and" \
+echo "$(date -u +%s.%N) case: a reserved example host passes, the vendored NATS client's property in its own file, and" \
   "Lean and OCaml names"
 root=$(fixture public-host)
 {
@@ -154,7 +154,7 @@ for index in "${!namespaces[@]}"; do
   check "namespace-$index passes" "$(is "$status" 0)"
 done
 
-echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
+echo "$(date -u +%s.%N) case: a Tailscale MagicDNS host passes, since no rule reads it"
 root=$(fixture tailnet-host)
 {
   printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
@@ -163,7 +163,7 @@ root=$(fixture tailnet-host)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: identifiers that merely start with those letters, and the English word, pass"
+echo "$(date -u +%s.%N) case: identifiers that merely start with those letters, and the English word, pass"
 root=$(fixture lookalikes)
 {
   printf 'agentCursor AgentConversationPage subagentContext agentCount agentCalls agentCard\n'
@@ -175,7 +175,7 @@ root=$(fixture lookalikes)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: the log names the file and line, never the text"
+echo "$(date -u +%s.%N) case: the log names the file and line, never the text"
 root=$(fixture quiet)
 printf 'the %s repository\n' "$repo" > "$root/docs/notes.md"
 run_check "$root"
@@ -185,14 +185,14 @@ check "annotates the file and line for GitHub" \
 check "does not repeat the name" "$(is "$(contains "$out" "$repo")" false)"
 check "counts the findings" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 
-echo "case: a line naming both is reported once"
+echo "$(date -u +%s.%N) case: a line naming both is reported once"
 root=$(fixture both)
 printf '%s, by %s Labs\n' "$repo" "$company_proper" > "$root/docs/notes.md"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "one finding counted" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 
-echo "case: a file git has not been told about still counts; an ignored one does not"
+echo "$(date -u +%s.%N) case: a file git has not been told about still counts; an ignored one does not"
 root=$(fixture untracked)
 printf '%s\n' "$key-7" > "$root/docs/new.md"
 run_check "$root"
@@ -207,7 +207,7 @@ printf '%s\n' "$key-7" > "$root/dist/page.html"
 run_check "$root"
 check "an ignored file passes the repository scan" "$(is "$status" 0)"
 
-echo "case: a file git tracks under an ignored path still counts"
+echo "$(date -u +%s.%N) case: a file git tracks under an ignored path still counts"
 root=$(fixture tracked-ignored)
 printf 'notes/\n' > "$root/.gitignore"
 git -C "$root" add .gitignore
@@ -218,7 +218,7 @@ run_check "$root"
 check "a tracked file under an ignored path fails" "$(is "$status" 1)"
 check "names it" "$(contains "$out" 'notes/report.md:1:')"
 
-echo "case: a name in a file's path is refused, and the log does not print it"
+echo "$(date -u +%s.%N) case: a name in a file's path is refused, and the log does not print it"
 root=$(fixture path-name)
 mkdir -p "$root/docs/notes"
 printf 'clean text\n' > "$root/docs/notes/$key-7-runbook.md"
@@ -236,7 +236,7 @@ run_check "$root"
 check "a directory naming the company fails" "$(is "$status" 1)"
 check "does not print the directory's name" "$(is "$(contains "$out" "$company_proper")" false)"
 
-echo "case: a non-ASCII file name reaches the rules unquoted"
+echo "$(date -u +%s.%N) case: a non-ASCII file name reaches the rules unquoted"
 root=$(fixture path-name-dash)
 printf 'clean text\n' > "$root/docs/$repo_en_dash.md"
 git -C "$root" add docs
@@ -251,7 +251,7 @@ run_check "$root"
 check "a hit in a non-ASCII file fails" "$(is "$status" 1)"
 check "names the file as it is, unquoted" "$(contains "$out" '^::error file=docs/café.md,line=1::')"
 
-echo "case: lockfiles and binary files are skipped"
+echo "$(date -u +%s.%N) case: lockfiles and binary files are skipped"
 root=$(fixture skipped)
 mkdir -p "$root/packages/x"
 printf '"%s": "sha512-%s"\n' "$repo" "$key" > "$root/bun.lock"
@@ -261,7 +261,7 @@ git -C "$root" add bun.lock packages/x/go.sum docs/image.bin
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-echo "case: named paths are scanned instead of the repository, ignored or not"
+echo "$(date -u +%s.%N) case: named paths are scanned instead of the repository, ignored or not"
 root=$(fixture paths)
 printf 'dist/\n' > "$root/.gitignore"
 mkdir -p "$root/dist/reference"
@@ -282,20 +282,20 @@ rm "$root/dist/reference/tools.html" "$root/dist/captions.vtt"
 run_check "$root" dist
 check "a named path is all that is scanned" "$(is "$status" 0)"
 
-echo "case: a single named file is reported under its own name"
+echo "$(date -u +%s.%N) case: a single named file is reported under its own name"
 root=$(fixture single-file)
 printf 'line one\n%s\n' "$key-7" > "$root/body.md"
 run_check "$root" body.md
 check "fails" "$(is "$status" 1)"
 check "names the file and line" "$(contains "$out" '^::error file=body.md,line=2::body.md:2: names the private deployment repository')"
 
-echo "case: a named path that does not exist"
+echo "$(date -u +%s.%N) case: a named path that does not exist"
 root=$(fixture missing)
 run_check "$root" dist
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$out" 'dist does not exist')"
 
-echo "case: a repository git cannot list, or a search grep cannot finish, exits 2"
+echo "$(date -u +%s.%N) case: a repository git cannot list, or a search grep cannot finish, exits 2"
 root=$(fixture ls-files-fails)
 # The stand-in lives outside the fixture: the search case below runs the script from inside the
 # same fixture, and Bazel's test wrapper puts `.` first on PATH, so a `git` there would answer it.
@@ -323,7 +323,7 @@ check "a search grep cannot finish exits 2" "$(is "$status" 2)"
 check "names the search that failed" "$said"
 [ "$status" = 2 ] && [ "$said" = true ] || printf '    the search run printed:\n%s\n' "$out"
 
-echo "case: a relative path from a subdirectory is read from that subdirectory"
+echo "$(date -u +%s.%N) case: a relative path from a subdirectory is read from that subdirectory"
 root=$(fixture relative-subdir)
 mkdir -p "$root/work"
 printf 'line one\n%s\n' "$key-7" > "$root/work/body.md"
@@ -334,7 +334,7 @@ set -e
 check "fails" "$(is "$status" 1)"
 check "names the file and line" "$(contains "$out" '^::error file=work/body.md,line=2::work/body.md:2: names the private deployment repository')"
 
-echo "case: a missing relative path from a subdirectory is still refused"
+echo "$(date -u +%s.%N) case: a missing relative path from a subdirectory is still refused"
 root=$(fixture relative-missing)
 mkdir -p "$root/work"
 set +e
@@ -344,7 +344,7 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$out" 'work/body.md does not exist')"
 
-echo "case: a relative path from a subdirectory of a checkout reached through a symlink"
+echo "$(date -u +%s.%N) case: a relative path from a subdirectory of a checkout reached through a symlink"
 root=$(fixture relative-symlinked)
 mkdir -p "$root/work"
 printf 'line one\n%s\n' "$key-7" > "$root/work/body.md"
@@ -356,7 +356,7 @@ set -e
 check "fails" "$(is "$status" 1)"
 check "names the file by its repository path" "$(contains "$out" '^::error file=work/body.md,line=2::work/body.md:2: names the private deployment repository')"
 
-echo "case: a symlink before a '..' is followed as the kernel follows it"
+echo "$(date -u +%s.%N) case: a symlink before a '..' is followed as the kernel follows it"
 root=$(fixture relative-symlink-dotdot)
 mkdir -p "$root/work" "$root/elsewhere/deep"
 ln -s ../elsewhere/deep "$root/work/link"
@@ -372,7 +372,7 @@ set -e
 check "from the subdirectory, fails" "$(is "$status" 1)"
 check "from the subdirectory, names the file the link leads to" "$(contains "$out" '^::error file=work/link/\.\./body\.md,line=2::')"
 
-echo "case: a relative name starting with '-' is read as a path"
+echo "$(date -u +%s.%N) case: a relative name starting with '-' is read as a path"
 root=$(fixture relative-dash)
 mkdir -p "$root/work"
 printf 'line one\n%s\n' "$key-7" > "$root/-dash.md"
@@ -387,7 +387,7 @@ set -e
 check "from the subdirectory, fails" "$(is "$status" 1)"
 check "from the subdirectory, names the file" "$(contains "$out" '^::error file=work/-dash\.md,line=2::')"
 
-echo "case: an empty argument from a subdirectory is refused"
+echo "$(date -u +%s.%N) case: an empty argument from a subdirectory is refused"
 root=$(fixture relative-empty)
 mkdir -p "$root/work"
 set +e
@@ -397,7 +397,7 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$out" '^check-private-names:  does not exist')"
 
-echo "case: a relative path from a directory outside the repository is read from that directory"
+echo "$(date -u +%s.%N) case: a relative path from a directory outside the repository is read from that directory"
 root=$(fixture relative-outside)
 outside="$work/relative-outside-caller"
 mkdir -p "$outside"
@@ -409,7 +409,7 @@ set -e
 check "fails" "$(is "$status" 1)"
 check "names the file by its absolute path" "$(contains "$out" '^::error file=/.*/relative-outside-caller/body\.md,line=2::')"
 
-echo "case: an exported CDPATH does not move the repository root"
+echo "$(date -u +%s.%N) case: an exported CDPATH does not move the repository root"
 root=$(fixture relative-cdpath)
 set +e
 out=$(cd "$root" && CDPATH=. .github/scripts/check-private-names.sh docs/notes.md 2>&1)
@@ -418,7 +418,7 @@ set -e
 check "exits 0" "$(is "$status" 0)"
 check "scans the file" "$(contains "$out" '(1 files under docs/notes\.md)')"
 
-echo "case: a relative path from a directory whose name ends in a newline"
+echo "$(date -u +%s.%N) case: a relative path from a directory whose name ends in a newline"
 root=$(fixture relative-newline)
 newline_dir="$root/work"$'\n'
 mkdir -p "$newline_dir"
@@ -430,14 +430,14 @@ set -e
 check "fails" "$(is "$status" 1)"
 check "names the file's line" "$(contains "$out" '/body\.md:2: names the private deployment repository')"
 
-echo "case: a repository whose directory name ends in a newline"
+echo "$(date -u +%s.%N) case: a repository whose directory name ends in a newline"
 root=$(fixture relative-newline-root$'\n'; printf x)
 root=${root%$'\n'x}
 run_check "$root" docs/notes.md
 check "exits 0" "$(is "$status" 0)"
 check "scans the file" "$(contains "$out" '(1 files under docs/notes\.md)')"
 
-echo "case: a public-only run says on stdout that the deployment's own list was not checked"
+echo "$(date -u +%s.%N) case: a public-only run says on stdout that the deployment's own list was not checked"
 # Its notice is stderr's, so a reader of stdout alone would take a public-only pass for a pass of
 # the list: stdout says, beside the verdict, that the list was not checked and how to check it.
 # run_public_only_stdout <root> [path...]: the check public-only with no list, as CI's public-only
@@ -479,7 +479,7 @@ check "and its stdout still says the list was not checked" \
   "$(contains "$out" "^check-private-names: $unchecked")"
 check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
 
-echo "case: public rules still reject separate content and path findings"
+echo "$(date -u +%s.%N) case: public rules still reject separate content and path findings"
 root=$(fixture public-rules)
 printf 'Ask the %s team.\n' "$company_proper" > "$root/docs/people.md"
 printf 'See %s-%s-example for context.\n' "$company" "$labs" > "$root/docs/team.md"
@@ -500,7 +500,7 @@ check "checks the path of a file with clean contents" \
 check "does not read lockfile contents" "$(is "$(contains "$out" 'docs/bun\.lock')" false)"
 check "does not follow a named tree's file symlink" "$(is "$(contains "$out" 'docs/linked\.md')" false)"
 
-echo "case: a run that follows links reads a named tree whose every file is a link"
+echo "$(date -u +%s.%N) case: a run that follows links reads a named tree whose every file is a link"
 root=$(fixture follow-links)
 mkdir -p "$root/real/docs" "$root/real/shelf" "$root/tree/docs"
 printf 'Nothing private here.\n' > "$root/real/docs/notes.md"
@@ -521,7 +521,7 @@ PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request '' "$root" tree
 check "without the opt-in, the links are still skipped: exits 0" "$(is "$status" 0)"
 check "and reads no file" "$(contains "$out" '(0 files under tree)')"
 
-echo "case: a run that follows links and finds no regular file exits 2"
+echo "$(date -u +%s.%N) case: a run that follows links and finds no regular file exits 2"
 root=$(fixture follow-links-none)
 mkdir -p "$root/tree/docs"
 ln -s ../../missing.md "$root/tree/docs/gone.md"
@@ -530,7 +530,7 @@ check "a tree of a dangling link: exits 2" "$(is "$status" 2)"
 check "says there is nothing to scan" \
   "$(contains "$out" '^check-private-names: no regular file under tree, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan$')"
 
-echo "case: a run that follows links refuses a link that reaches no file beside a clean file"
+echo "$(date -u +%s.%N) case: a run that follows links refuses a link that reaches no file beside a clean file"
 root=$(fixture follow-links-dangling)
 mkdir -p "$root/tree/docs"
 printf 'Nothing private here.\n' > "$root/tree/docs/notes.md"
@@ -541,7 +541,7 @@ check "counts the links that reach no file" \
   "$(contains "$out" '^check-private-names: 1 link(s) under tree reach no file, with links followed (PRIVATE_NAME_FOLLOW_LINKS=yes), so no rule reads what they name:$')"
 check "names each" "$(contains "$out" '^  tree/docs/gone\.md$')"
 
-echo "case: PRIVATE_NAME_FOLLOW_LINKS takes yes or no, with named paths alone"
+echo "$(date -u +%s.%N) case: PRIVATE_NAME_FOLLOW_LINKS takes yes or no, with named paths alone"
 root=$(fixture follow-links-refused)
 PRIVATE_NAME_FOLLOW_LINKS=yes run_check "$root"
 check "with no named path: exits 2" "$(is "$status" 2)"
