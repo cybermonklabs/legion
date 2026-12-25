@@ -267,6 +267,8 @@ func (s *Service) appendFailed(room string, instance *roomInstance, err error) e
 }
 
 func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) error {
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	failed := a.service.roomFailed(room)
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
