@@ -1091,8 +1091,6 @@ export interface PlaceholderRoom {
 
 export async function placeholderRoom(scope: Locator): Promise<PlaceholderRoom> {
   const field = scope.locator('input[data-control="search-box"]').first();
-  // Every caller reads a bar or a header line it waited for, drawn with its controls, so whether
-  // it holds a search box is settled by now.
   if ((await field.count()) === 0) return { placeholder: "", placeholderWidth: 0, room: 0 };
   return field.evaluate((node: HTMLInputElement) => {
     const style = getComputedStyle(node);
@@ -1303,8 +1301,6 @@ async function expectSurfaceNoGrowth(
   unmoved: boolean
 ): Promise<void> {
   const { name } = surface;
-  // `openSurface` waited for the page's first row, so the bar is laid out, and its width follows
-  // the viewport the row set before it opened the page.
   const width = await surface.row.evaluate((node) => node.getBoundingClientRect().width);
   const where = `${at}, its bar ${Math.round(width)}px wide (the ${width < NARROW_BELOW ? "narrow" : "wide"} layout)`;
   await resetScroll(page, surface.firstRow);

@@ -53,16 +53,20 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	}
 }
 
-func TestVirtualRefusedBesideKeptVolumes(t *testing.T) {
-	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %s}\n      virtual: {issues: [LEGSMOKE-9]}\n"
-	const want = "runtime.kubernetes.sandbox.virtual cannot be set while runtime.kubernetes.sandbox.microvm.keep_volume is true:" +
-		" a virtual pod's edits that jj has not snapshotted are on vws-disk, which goes with the pod, so a kept volume would not keep them;" +
-		" this lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps vws-disk with the issue's Sandbox"
-	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, "true")), noEnv); err == nil || err.Error() != want {
-		t.Fatalf("LoadForValidation error = %v, want %q", err, want)
-	}
-	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, "false")), noEnv); err != nil {
-		t.Fatalf("the control, the same block with keep_volume false: LoadForValidation = %v, want it loaded", err)
+func TestVirtualSelectionAlongsideKeptVolumes(t *testing.T) {
+	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %t}\n      virtual: {issues: [LEGSMOKE-9]}\n"
+	for _, keep := range []bool{false, true} {
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, keep)), noEnv)
+		if err != nil {
+			t.Fatalf("LoadForValidation with keep_volume %t: %v", keep, err)
+		}
+		sandbox := cfg.Runtime.Kubernetes.Sandbox
+		if sandbox.MicroVM.KeepVolume != keep {
+			t.Errorf("KeepVolume = %t, want %t", sandbox.MicroVM.KeepVolume, keep)
+		}
+		if !sandbox.VirtualWorkspace("LEGSMOKE-9", "acme/widgets") || sandbox.VirtualWorkspace("LEGSMOKE-8", "acme/widgets") {
+			t.Errorf("virtual selector should match only LEGSMOKE-9 with keep_volume %t", keep)
+		}
 	}
 }
 
@@ -72,7 +76,18 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		name, block, want string
 	}{
 		{"the block a word", "      virtual: on\n", "runtime.kubernetes.sandbox.virtual must be a mapping"},
-		{"warm_pool before its reader", "      virtual: {warm_pool: {acme/widgets: 2}}\n", "unknown key runtime.kubernetes.sandbox.virtual.warm_pool"},
+		{"warm_pool a word", "      virtual: {repositories: [acme/widgets], warm_pool: two}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool must be a mapping of owner/name to a count"},
+		{"a warm pool of a repository the block does not name", "      virtual: {repositories: [acme/widgets], warm_pool: {acme/gadgets: 2}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool names acme/gadgets, which runtime.kubernetes.sandbox.virtual.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace"},
+		{"a warm pool of an issue's repository alone", "      virtual: {issues: [LEGSMOKE-9], warm_pool: {acme/widgets: 2}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool names acme/widgets, which runtime.kubernetes.sandbox.virtual.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace"},
+		{"a warm pool of no pod", "      virtual: {repositories: [acme/widgets], warm_pool: {acme/widgets: 0}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool[0] must be a positive integer"},
+		{"a warm pool named twice in other cases", "      virtual: {repositories: [acme/widgets], warm_pool: {acme/widgets: 1, Acme/Widgets: 2}}\n",
+			"runtime.kubernetes.sandbox.virtual.warm_pool names acme/widgets twice"},
+		{"a warm pool that is no owner/name", "      virtual: {repositories: [acme/widgets], warm_pool: {widgets: 1}}\n",
+			`runtime.kubernetes.sandbox.virtual.warm_pool[0] must be "owner/name" (got "widgets")`},
 		{"source before its reader", "      virtual: {source: lattice}\n", "unknown key runtime.kubernetes.sandbox.virtual.source"},
 		{"lattice before its reader", "      virtual: {lattice: {server: https://lattice.example}}\n", "unknown key runtime.kubernetes.sandbox.virtual.lattice"},
 		{"an issue entry that is no issue key", "      virtual: {issues: [legsmoke-9]}\n",
@@ -151,8 +166,9 @@ func TestTheVirtualBlockSettlesAndNamesItsIssues(t *testing.T) {
 		want        VirtualConfig
 	}{
 		{"an empty block", "      virtual: {}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole, GitCache: "https://git-cache-serving.git-cache.svc.cluster.local"}},
-		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, git_cache: 'https://git-cache.example:8443/mirror'}\n",
-			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy, GitCache: "https://git-cache.example:8443/mirror"}},
+		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, git_cache: 'https://git-cache.example:8443/mirror', warm_pool: {Acme/Widgets: 3}}\n",
+			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy, GitCache: "https://git-cache.example:8443/mirror",
+				WarmPool: map[string]int{"acme/widgets": 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)

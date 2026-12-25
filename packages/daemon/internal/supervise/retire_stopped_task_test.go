@@ -280,16 +280,6 @@ func childrenWaitHarness(t *testing.T, c Claim, waits, stands *atomic.Bool, pace
 	return h
 }
 
-// A claim the wait stopped is retired charged nothing, its session kept, at each recovery of an
-// ended process, and its write is marked no stop (Claim.RetireNoStop). An operator's stop of the
-// retired claim asks the store to stamp the stop's mark and releases nothing (stopRetired). The
-// next start of its role (RequestRetry, as the outbox's start of a retired claim makes it)
-// launches it again in that session, and a stop after that start is a stop again.
-//
-// The negative controls are retiresWhileChildrenWait answering false, which fails every retired
-// row; died asking retireWhileChildrenWait after chargeDeath, which fails the death row of the
-// turn on work its issue left; and runWake asking it of a death's relaunch alone, which fails the
-// retired rows of the parked end from outside the pod and the parked displacement.
 func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 	t.Parallel()
 	ends := []struct {

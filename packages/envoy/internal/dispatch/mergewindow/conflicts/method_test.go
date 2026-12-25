@@ -739,9 +739,9 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 			if !ok {
 				t.Fatal("no kept landing of m_apart at base1")
 			}
-			loose := filepath.Join(clone, "objects", change[:2], change[2:])
+			loose := filepath.Join(clone, "comparison-objects", change[:2], change[2:])
 			if _, err := os.Stat(loose); err != nil {
-				t.Fatalf("the change commit %s of m_apart's landing at base1 is no loose object: %v", change, err)
+				t.Fatalf("the change commit %s of m_apart's landing at base1 is no loose object of the comparison store: %v", change, err)
 			}
 
 			ask(base2, against(o.SHA("p12")))

@@ -50,6 +50,8 @@ func MovePairs() []string {
 	return slices.Clone(movePairs)
 }
 
+var sameStepPhases = []Phase{Implementing, Testing, Reviewing}
+
 func IsMovePair(from, to Phase) bool {
 	return movePairSet[Pair(from, to)]
 }
@@ -83,7 +85,7 @@ func buildBackwardPairs() []string {
 }
 
 func buildMovePairs() []string {
-	pairs := make([]string, 0, len(Order)*(len(Order)-1)+2*len(Order)+1)
+	pairs := make([]string, 0, len(Order)*(len(Order)-1)+2*len(Order)+1+len(sameStepPhases))
 	pairs = append(pairs, backwardPairs...)
 	for fromIndex, from := range Order {
 		for _, to := range Order[fromIndex+1:] {
@@ -96,7 +98,11 @@ func buildMovePairs() []string {
 	for _, from := range Order {
 		pairs = append(pairs, Pair(from, Step))
 	}
-	return append(pairs, Pair(Step, Step))
+	pairs = append(pairs, Pair(Step, Step))
+	for _, again := range sameStepPhases {
+		pairs = append(pairs, Pair(again, again))
+	}
+	return pairs
 }
 
 func buildMovePairSet() map[string]bool {

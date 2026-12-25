@@ -136,7 +136,7 @@ func TestVerifyRequestObjectTellsAnotherAudienceFromEveryOtherRefusal(t *testing
 	other := strings.Split(sign("https://another-broker.internal.example", "second", now), ".")
 	forged := signed[0] + "." + signed[1] + "." + other[2]
 	for _, c := range []struct{ name, compact, reason string }{
-		{"a bad signature", forged, "request object invalid: signature"},
+		{"a bad signature", forged, "request object invalid: signature does not verify"},
 		{"an iat outside the skew", sign("https://secrets.test", "late", now.Add(-time.Hour)), "request object invalid: iat outside 1m0s"},
 	} {
 		_, err := VerifyRequestObject(c.compact, "https://secrets.test", time.Minute, now)
@@ -621,8 +621,8 @@ func TestForgedSignatureFailsForRequestObject(t *testing.T) {
 	forged := base64.RawURLEncoding.EncodeToString(forgedProtected) + "." + parts[1] + "." + parts[2]
 
 	_, err = VerifyRequestObject(forged, "https://secrets.test", time.Minute, now)
-	if err == nil || !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), "signature") {
-		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrRequestInvalid mentioning signature, got %v", err)
+	if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), "signature does not verify") {
+		t.Fatalf("forged signature (embedded key not the actual signer) must be rejected with ErrRequestInvalid saying the signature does not verify, got %v", err)
 	}
 }
 
@@ -1004,8 +1004,12 @@ func TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound(t *testing.T)
 			if !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Verify = %v, want it to name %q", err, c.want)
 			}
-			if _, byTheJudge := JudgeLogin(c.event.Actor); byTheJudge && !strings.Contains(err.Error(), judgeModel) {
+			_, byTheJudge := JudgeLogin(c.event.Actor)
+			if byTheJudge && !strings.Contains(err.Error(), judgeModel) {
 				t.Fatalf("Verify = %v, want the refusal to name the model %q", err, judgeModel)
+			}
+			if byTheJudge != errors.Is(err, ErrNotJudgeable) {
+				t.Fatalf("Verify = %v, ErrNotJudgeable %t; want it exactly where the judge approved (%t)", err, !byTheJudge, byTheJudge)
 			}
 		})
 	}

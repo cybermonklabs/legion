@@ -496,16 +496,10 @@ plugin refuses it:
 envoy-infra:aws:NatsService resource 'example-nats' has a problem: failed to copy inputs for example-nats (envoy-infra:aws:NatsService): copying input "configHeader": expected destination type to implement pulumi.Input or pulumi.Output, got []string
 ```
 
-`subnetIds` is a list of inputs, not an input of a list: each subnet ID may be an output, but the
-list itself must be known when the program runs, since each component counts the subnets to name
-their mount targets and place the service. The generated SDK accepts one output for the whole
-list, such as `subnet_ids=vpc.private_subnet_ids`, and the plugin refuses it:
-
-```text
-copying input "subnetIds": expected destination type to implement pulumi.Input or pulumi.Output, got []pulumi.StringInput
-```
-
-Pass a list with one entry per subnet, each entry a subnet's ID or its output.
+Pass `subnetIds` as one entry per subnet. Each entry may be an ID or an output.
+The NATS service and webhook listener require that form.
+Dispatch and SecretsBroker also accept one output containing the whole list if the list is known in preview, as with an existing stack reference.
+Each entry retains the list's dependencies and secrecy. An empty list or a whole list unknown in preview is refused.
 Each `clients` entry has a plain `key` and a `securityGroupId` that may be an output.
 
 ### Secrets
@@ -650,13 +644,15 @@ values and the `*.internal.example` hosts stand for your own.
 
 #### The defaults
 
-The NATS service makes its network, group, cluster, roles and namespace; the listener, serving no
-webhook, takes the NATS service's network, cluster and namespace from its outputs and makes its own
-group, roles, API token and alarm topic:
+The NATS service makes the shared network, cluster and private namespace.
+The listener takes them from the NATS service's outputs.
+Dispatch and SecretsBroker use the same network and serve on the tailnet.
+Dispatch reaches the NATS and listener ports through its `peers` rules.
 
 ```python
 import pulumi
 import pulumi_aws as aws
+import pulumi_command as command
 import pulumi_random as random
 import sjawhar_envoy_infra as envoy_infra
 
@@ -671,7 +667,9 @@ aws_provider = aws.Provider(
     ),
 )
 random_provider = random.Provider("envoy-random")
-components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
+command_provider = command.Provider("envoy-command")
+components = pulumi.ResourceOptions(providers=[aws_provider, command_provider, random_provider])
+tailnet_oauth = f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf"
 
 nats = envoy_infra.aws.NatsService(
     "example-nats",
@@ -679,9 +677,7 @@ nats = envoy_infra.aws.NatsService(
     tailscale_image="example.registry/tailscale@sha256:<digest>",
     tailnet_hostname="example-bus",
     tailnet_tags=["tag:example-bus"],
-    # A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
-    # may read exactly the ARN it is given, and a partial ARN matches no secret.
-    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
+    tailnet_client_secret_arn=tailnet_oauth,
     opts=components,
 )
 
@@ -705,15 +701,55 @@ listener = envoy_infra.aws.WebhookListener(
     opts=components,
 )
 
+subnet_ids = [nats.subnet_ids[0], nats.subnet_ids[1]]
+
+dispatch = envoy_infra.aws.Dispatch(
+    "example-dispatch",
+    image="example.registry/envoy@sha256:<digest>",
+    nats_url=nats.internal_url,
+    envoy_url=listener.internal_url,
+    envoy_api_token_secret_arn=listener.api_token_secret_arn,
+    tailnet=envoy_infra.aws.DispatchTailnetArgs(
+        image="example.registry/tailscale@sha256:<digest>",
+        client_secret_arn=tailnet_oauth,
+        tags=["tag:example-dispatch"],
+        hostname="example-dispatch",
+        dns_name="example-dispatch.example-tailnet.ts.net",
+    ),
+    vpc_id=nats.vpc_id,
+    subnet_ids=subnet_ids,
+    peers=[
+        envoy_infra.aws.DispatchPeerArgs(key="nats", security_group_id=nats.security_group_id, port=4222),
+        envoy_infra.aws.DispatchPeerArgs(key="envoy-listener", security_group_id=listener.security_group_id, port=9020),
+    ],
+    opts=components,
+)
+
+broker = envoy_infra.aws.SecretsBroker(
+    "example-secrets",
+    image="example.registry/envoy@sha256:<digest>",
+    tailnet=envoy_infra.aws.SecretsBrokerTailnetArgs(
+        image="example.registry/tailscale@sha256:<digest>",
+        client_secret_arn=tailnet_oauth,
+        tags=["tag:example-secrets"],
+        hostname="example-secrets",
+        dns_name="example-secrets.example-tailnet.ts.net",
+    ),
+    vpc_id=nats.vpc_id,
+    subnet_ids=subnet_ids,
+    opts=components,
+)
+
 pulumi.export("natsUrl", nats.internal_url)
 pulumi.export("listenerUrl", listener.internal_url)
 pulumi.export("apiTokenSecretArn", listener.api_token_secret_arn)
+pulumi.export("dispatchUrl", dispatch.url)
+pulumi.export("brokerUrl", broker.broker_url)
 ```
 
-`subnet_ids` takes one entry per subnet, as [Inputs that take an output](#inputs-that-take-an-output)
-says, so the listener names the NATS service's two private subnets one by one. Its outputs are
-`natsUrl: "nats://example-nats.example-nats.internal:4222"` and
-`listenerUrl: "http://example-listener.example-nats.internal:9020"`.
+The program names the NATS service's two private subnets one by one.
+The NATS and listener URLs are private to that network.
+The Dispatch and broker URLs are on the tailnet.
 
 #### Every piece named
 

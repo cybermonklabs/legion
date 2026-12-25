@@ -22,6 +22,8 @@ type documentCursor interface {
 
 var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durable head", ErrServiceUnavailable)
 
+// (Service.documentRemoved). A rebuild of a document a delete marked is refused with it too, read
+// under the owner's lock the delete takes (RebuildDocument).
 var ErrDocumentDeleted = errors.New("docs: the document is deleted")
 
 var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store never will, so nothing more of that room is stored", ErrServiceUnavailable)

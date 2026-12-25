@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The references read of the Dispatch client takes `dependencyKind` (`build` or `runtime`), which it
+  sends as `dependency_kind` to keep the `depends_on` edges of that kind alone; a read without it
+  sends the same URL as before. The `dispatch` command prints a `depends_on` edge with its kind
+  after the relation's name, such as `depends_on (runtime)`, and an edge with no kind as before.
+time: 2026-12-04T03:36:48Z
+custom:
+  Issue: INFRA-7390

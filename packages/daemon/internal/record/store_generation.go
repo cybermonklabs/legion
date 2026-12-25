@@ -222,7 +222,7 @@ func runStatements(where, phases string) []string {
 	return []string{
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null, direct_review = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, forward_read = null, review_decision = null, direct_review = null where " + where,
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
 		"delete from phases where " + phases + " and (issue, role, step_task, step_place) not in " +
 			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + phases +
@@ -450,8 +450,9 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 	if len(cleared) > 0 {
 		noteRecordWrite(ctx)
 	}
+	steps := DesignSteps()
 	slices.SortFunc(cleared, func(a, b DesignGate) int {
-		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(DesignSteps, a.Step), slices.Index(DesignSteps, b.Step)))
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(steps, a.Step), slices.Index(steps, b.Step)))
 	})
 	state := s.state.Load()
 	emptied := make([]string, 0, len(cleared))

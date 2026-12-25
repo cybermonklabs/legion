@@ -526,7 +526,7 @@ func (r *checkStatesIntakeRig) pushed(t *testing.T, number int, before, head, is
 	stored, err := r.publisher.PublishAckWithin(testwait.Context(t), contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id,
 		Topic:   contracts.GithubResourceSubject(owner, name, "pr", strconv.Itoa(number)),
-		Payload: string(payload), TraceID: id, IssuedAt: time.Now().Unix(),
+		Payload: string(payload), TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("publish the push of #%d: %v", number, err)
@@ -1173,13 +1173,22 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
 		t.Fatalf("switch without a full backfill: %v, want refusal", err)
 	}
+	rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
+		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`, generation, bus.DispatchCIDurable)
+	if err := cievents.RecordFullBackfill(ctx, pool, generation, bus.DispatchCIDurable); err != nil {
+		t.Fatalf("seed the backfill against the legacy cursor: %v", err)
+	}
+	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
+		t.Fatalf("a matching legacy cursor cannot prove the dedicated notification intake's progress: %v", err)
+	}
 	switchTo := func(next int64) {
 		t.Helper()
 		rig.exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 			select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
 			on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, last_applied_seq = excluded.last_applied_seq,
-				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, bus.DispatchCIDurable)
-		if err := cievents.RecordFullBackfill(ctx, pool, next, bus.DispatchCIDurable); err != nil {
+				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, bus.DispatchCINotificationsDurable)
+		if err := cievents.RecordFullBackfill(ctx, pool, next, bus.DispatchCINotificationsDurable); err != nil {
 			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
 		}
 		if err := cievents.SetServing(ctx, pool, next, true); err != nil {
