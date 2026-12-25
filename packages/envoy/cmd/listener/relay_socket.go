@@ -134,6 +134,8 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 func relaySocketRoute(sockets *relaySockets) http.Handler {
 	if sockets == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			println("FORCED K12: the non-edge listener answers its relay route 6 s late")
+			time.Sleep(6 * time.Second)
 			writeJSONError(w, http.StatusNotFound, "not found")
 		})
 	}
