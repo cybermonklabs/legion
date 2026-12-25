@@ -39,7 +39,7 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 		return value
 	}
 	start, end := bound(lower), bound(upper)
-	var matching []workflowRun
+	matching := []workflowRun{}
 	for _, run := range runs {
 		if run.CreatedAt.Before(start) || run.CreatedAt.After(end) {
 			continue
@@ -59,7 +59,11 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 	from := min((page-1)*100, available)
 	through := min(from+100, available)
 	if through < available {
-		w.Header().Set("Link", fmt.Sprintf(`<https://api.example/runs?page=%d>; rel="next"`, page+1))
+		next := *r.URL
+		q := next.Query()
+		q.Set("page", strconv.Itoa(page+1))
+		next.RawQuery = q.Encode()
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s>; rel="next"`, r.Host, next.RequestURI()))
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(matching), "workflow_runs": matching[from:through]}); err != nil {
 		t.Error(err)
@@ -246,11 +250,11 @@ func (b *goalSearchBudget) refusals() int {
 	return b.refused
 }
 
-func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
+func (b *goalSearchBudget) serve(w http.ResponseWriter, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !time.Now().Before(b.reset.Add(b.late)) {
-		b.left, b.reset = 30, time.Now().Add(time.Minute)
+	if !now.Before(b.reset.Add(b.late)) {
+		b.left, b.reset = 30, now.Add(time.Minute)
 	}
 	refused := b.left == 0
 	if refused {
@@ -331,7 +335,7 @@ func TestGoalSearchesWaitForTheSearchReset(t *testing.T) {
 			var coreAt atomic.Pointer[time.Time]
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/search/issues" {
-					if search.serve(w) {
+					if search.serve(w, time.Now()) {
 						_, _ = fmt.Fprint(w, `{"total_count":0,"incomplete_results":false,"items":[]}`)
 					}
 					return

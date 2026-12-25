@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  `merge-bot-check writer` checks an interval, `--from` until `--until` (RFC 3339), as well as a
+  UTC `--day`, and judges each commit on `main` by the phase of the cutover. It reads the phase
+  from ruleset 12331919's version history at the time the commit landed: from the cutover's write
+  while the version in force requires `merge-bot` from App 5341240, before that write, or after a
+  rollback. A commit that landed in the second of a version's write is judged from the cutover's
+  write where the version before that second or the one written in it is the cutover's. From the
+  cutover's write, a commit that no journal row names passes as an admin's merge or push, read
+  from the actor's repository permission, or as a merge within the known limit, a merge by
+  `legion-implementer[bot]` where the newest `merge-bot` run of App 5341240 that completed by
+  `main`'s update to the commit is a success; any other such commit fails. Before the write and
+  after a rollback, a merge that the journal names fails and every other commit passes, and no
+  permission is read. A success that stands at the interval's end on a pull request open then,
+  including one closed or merged since, fails. The report lists each admin's merge or push, each
+  merge within the known limit, and each other merge before the write or after a rollback, with
+  its actor and phase. An unread ruleset history, a ruleset version whose state was not read or
+  holds no `rules`, an unread permission, or a check-run list that holds fewer runs than its
+  `total_count` gives UNKNOWN. Reading the version history needs a repository admin's token.
+time: 2026-12-25T12:13:35Z
+custom:
+  Issue: INFRA-7964

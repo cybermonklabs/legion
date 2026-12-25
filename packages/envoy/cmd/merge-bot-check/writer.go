@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"net/url"
 	"slices"
@@ -15,21 +17,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+func writerCommand() subcommand {
+	command := newSubcommand("writer", writerDescription, collectWriter, checkWriter)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD: the interval of that day; or give --from and --until")
+		fs.StringVar(&o.from, "from", "", "the interval's start, RFC 3339")
+		fs.StringVar(&o.intervalUntil, "until", "", "the interval's end, RFC 3339; run after it")
+		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the interval's end")
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		_, _, err := writerSpan(*o)
+		return err
+	}
+	return command
+}
+
 type writerRecord struct {
-	Repo       string                      `json:"repo"`
-	Day        string                      `json:"day"`
-	ReadAt     time.Time                   `json:"read_at"`
-	Journal    []writerJournalRow          `json:"journal"`
-	MainRef    string                      `json:"main_ref"`
-	Main       []mainCommit                `json:"main"`
-	GitHubMain string                      `json:"github_main"`
-	TipCompare string                      `json:"tip_compare,omitempty"`
-	Merges     map[string][]writerPull     `json:"merges"`
-	Activity   []mainUpdate                `json:"main_activity"`
-	ForceBases map[string]string           `json:"force_merge_bases"`
-	OpenPulls  []writerPull                `json:"open_pulls"`
-	Checks     map[string][]writerCheckRun `json:"checks"`
-	Ruleset    ruleset                     `json:"ruleset"`
+	Repo           string                      `json:"repo"`
+	Day            string                      `json:"day,omitempty"`
+	From           time.Time                   `json:"from"`
+	Until          time.Time                   `json:"until"`
+	ReadAt         time.Time                   `json:"read_at"`
+	Journal        []writerJournalRow          `json:"journal"`
+	MainRef        string                      `json:"main_ref"`
+	Main           []mainCommit                `json:"main"`
+	GitHubMain     string                      `json:"github_main"`
+	TipCompare     string                      `json:"tip_compare,omitempty"`
+	Merges         map[string][]writerPull     `json:"merges"`
+	Activity       []mainUpdate                `json:"main_activity"`
+	ForceBases     map[string]string           `json:"force_merge_bases"`
+	OpenPulls      []writerPull                `json:"open_pulls"`
+	ClosedPulls    []writerPull                `json:"closed_pulls"`
+	PullHistory    map[int]writerPullHistory   `json:"pull_history,omitempty"`
+	Checks         map[string][]writerCheckRun `json:"checks"`
+	RulesetHistory []writerRulesetVersion      `json:"ruleset_history"`
+	Permissions    map[string]string           `json:"permissions"`
+	Ruleset        ruleset                     `json:"ruleset"`
 }
 
 type writerJournalRow struct {
@@ -65,21 +88,29 @@ func (row writerJournalRow) gaveUp() *time.Time {
 type writerPull struct {
 	Number int `json:"number"`
 	Head   struct {
-		SHA string `json:"sha"`
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref,omitempty"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo,omitempty"`
 	} `json:"head"`
 	MergedAt       *time.Time `json:"merged_at,omitempty"`
 	MergeCommitSHA string     `json:"merge_commit_sha,omitempty"`
 	MergedBy       *runActor  `json:"merged_by,omitempty"`
+	CreatedAt      *time.Time `json:"created_at,omitempty"`
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
 }
 
 type writerCheckRun struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	HeadSHA    string    `json:"head_sha"`
-	Status     string    `json:"status"`
-	Conclusion string    `json:"conclusion"`
-	StartedAt  time.Time `json:"started_at"`
-	App        struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	HeadSHA     string     `json:"head_sha"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	App         struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
 }
@@ -97,11 +128,12 @@ const writerWalkLimit = 7 * 24 * time.Hour
 
 func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord) error {
 	r.Repo, r.Day, r.MainRef, r.ReadAt = o.repo, o.day, o.mainRef, time.Now().UTC()
-	day, err := time.Parse(time.DateOnly, o.day)
+	from, until, err := writerSpan(o)
 	if err != nil {
 		return err
 	}
-	if r.Journal, err = c.writerJournal(ctx, o.repo, day); err != nil {
+	r.From, r.Until = from, until
+	if r.Journal, err = c.writerJournal(ctx, o.repo, from, until); err != nil {
 		return err
 	}
 	history, err := firstParentHistory(ctx, checkoutDir(), o.mainRef)
@@ -126,7 +158,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		}
 		r.TipCompare = compare.Status
 	}
-	if err := walkMain(ctx, c, o.repo, history, day, r); err != nil {
+	if err := walkMain(ctx, c, o.repo, history, from, r); err != nil {
 		return err
 	}
 	open, err := pageList[writerPull](ctx, c, "/repos/"+o.repo+"/pulls?state=open", "")
@@ -137,6 +169,13 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 		open = []writerPull{}
 	}
 	r.OpenPulls = open
+	if r.ClosedPulls, err = c.closedSince(ctx, o.repo, until); err != nil {
+		return err
+	}
+	if r.RulesetHistory, err = c.rulesetHistory(ctx, o.repo, until); err != nil {
+		return err
+	}
+	phases, _ := phasesOf(r.RulesetHistory, o.repo, until)
 	var heads []string
 	numbers := map[int]bool{}
 	for _, row := range r.Journal {
@@ -152,39 +191,101 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 			}
 		}
 	}
-	for _, pull := range open {
-		heads = append(heads, pull.Head.SHA)
-	}
+	heads = append(heads, c.collectWriterPullHeads(ctx, r)...)
+	merged, logins := intervalMerges(r, from, until, phases)
+	heads = append(heads, merged...)
 	r.Checks = map[string][]writerCheckRun{}
 	for _, head := range heads {
 		if _, read := r.Checks[head]; read || head == "" {
 			continue
 		}
-		path := "/repos/" + o.repo + "/commits/" + url.PathEscape(head) + "/check-runs?" +
-			url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}.Encode()
-		runs, err := pageList[writerCheckRun](ctx, c, path, "check_runs")
-		if err != nil {
+		if r.Checks[head], err = c.mergeBotRuns(ctx, o.repo, head); err != nil {
 			return err
 		}
-		if runs == nil {
-			runs = []writerCheckRun{}
-		}
-		r.Checks[head] = runs
+	}
+	if r.Permissions, err = c.permissions(ctx, o.repo, logins); err != nil {
+		return err
 	}
 	return c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset)
 }
 
-func (c *apiClient) writerJournal(ctx context.Context, repo string, day time.Time) ([]writerJournalRow, error) {
-	var journal struct {
-		Entries []writerJournalRow `json:"entries"`
-	}
-	if err := c.dispatchGet(ctx, "journal", repo, day.Format(time.DateOnly), &journal); err != nil {
+func (c *apiClient) mergeBotRuns(ctx context.Context, repo, head string) ([]writerCheckRun, error) {
+	path := "/repos/" + repo + "/commits/" + url.PathEscape(head) + "/check-runs"
+	query := url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}
+	read, err := c.readListPages(ctx, listRead{key: "check_runs", limit: githubResultLimit}, path+"?"+query.Encode())
+	if err != nil {
 		return nil, err
 	}
-	if journal.Entries == nil {
-		journal.Entries = []writerJournalRow{}
+	if g := read.complete(); len(g) > 0 {
+		if read.Total != nil && *read.Total > len(read.Rows) && *read.Total < githubResultLimit {
+			return nil, fmt.Errorf("GitHub counts %d merge-bot check runs of App %d at %s, but its list holds %d", *read.Total, legionAppID, head, len(read.Rows))
+		}
+		return nil, fmt.Errorf("GitHub check runs at %s: %s %s", head, g[0].path, g[0].reason)
 	}
-	return journal.Entries, nil
+	return listDecode[writerCheckRun](read)
+}
+
+func (c *apiClient) closedSince(ctx context.Context, repo string, end time.Time) ([]writerPull, error) {
+	path := "/repos/" + repo + "/pulls?state=closed&sort=updated&direction=desc"
+	read, err := c.readListPages(ctx, listRead{stopAfterPage: func(page []json.RawMessage) bool {
+		if len(page) == 0 {
+			return false
+		}
+		var last writerPull
+		return json.Unmarshal(page[len(page)-1], &last) == nil && last.UpdatedAt != nil && last.UpdatedAt.Before(end)
+	}}, path)
+	if err != nil {
+		return nil, err
+	}
+	closed, err := listDecode[writerPull](read)
+	if err != nil {
+		return nil, err
+	}
+	pulls := []writerPull{}
+	var newer time.Time
+	for _, pull := range closed {
+		if pull.UpdatedAt == nil || pull.CreatedAt == nil || pull.ClosedAt == nil {
+			return nil, fmt.Errorf("GitHub's closed pull request #%d names no created_at, closed_at or updated_at", pull.Number)
+		}
+		if !newer.IsZero() && pull.UpdatedAt.After(newer) {
+			return nil, fmt.Errorf("GitHub's closed pull requests are out of order at #%d", pull.Number)
+		}
+		newer = *pull.UpdatedAt
+		if !pull.UpdatedAt.Before(end) {
+			pulls = append(pulls, pull)
+		}
+	}
+	return pulls, nil
+}
+
+func (c *apiClient) writerJournal(ctx context.Context, repo string, from, until time.Time) ([]writerJournalRow, error) {
+	rows := []writerJournalRow{}
+	at := map[int64]int{}
+	for day := from.Truncate(24 * time.Hour); day.Before(until); day = day.AddDate(0, 0, 1) {
+		source := "merge-bot journal on " + day.Format(time.DateOnly)
+		var raw json.RawMessage
+		if err := c.dispatchGet(ctx, "journal", repo, day.Format(time.DateOnly), &raw); err != nil {
+			return nil, err
+		}
+		if _, g := readDispatchJournal(source, raw); len(g) > 0 {
+			return nil, fmt.Errorf("%s: %s %s", source, g[0].path, g[0].reason)
+		}
+		var journal struct {
+			Entries []writerJournalRow `json:"entries"`
+		}
+		if err := json.Unmarshal(raw, &journal); err != nil {
+			return nil, err
+		}
+		for _, row := range journal.Entries {
+			if i, seen := at[row.ID]; seen {
+				rows[i] = row
+				continue
+			}
+			at[row.ID] = len(rows)
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
 }
 
 func (c *apiClient) mergedAs(ctx context.Context, repo, commit string) ([]writerPull, error) {
@@ -316,36 +417,38 @@ func writerFloor(rows []writerJournalRow, start time.Time) time.Time {
 	return floor
 }
 
-func inDay(at, day time.Time) bool { return !at.Before(day) && at.Before(day.AddDate(0, 0, 1)) }
-
 type writerDay struct {
 	r                 *writerRecord
 	start, end, floor time.Time
+	span              string
 	walk              []mainCommit
 	at                map[string]int
 	tipIsGitHubMain   bool
 	ix                writerIndex
 	rows              []writerJournalRow
 	commits           [][]string
+	phases            []phaseChange
+	phasesRead        bool
 }
 
 func checkWriter(r *writerRecord, _ options) result {
 	var out result
-	start, err := time.Parse(time.DateOnly, r.Day)
+	start, end, err := r.interval()
 	if err != nil {
-		out.unread("writer day %q is unreadable", r.Day)
+		out.unread("the writer's interval is unreadable: %v", err)
 		return out
 	}
-	d := &writerDay{r: r, start: start, end: start.AddDate(0, 0, 1)}
+	d := &writerDay{r: r, start: start, end: end, span: spanName(start, end)}
 	switch {
 	case r.ReadAt.Before(d.end):
-		out.unread("the reading began at %s, before the day's end", r.ReadAt.Format(time.RFC3339))
+		out.unread("the reading began at %s, before the interval's end", r.ReadAt.Format(time.RFC3339))
 		return out
 	case r.Journal == nil:
 		out.unread("the merge journal was not read")
 		return out
 	}
-	for _, row := range r.Journal {
+	d.rows = slices.DeleteFunc(slices.Clone(r.Journal), func(row writerJournalRow) bool { return !row.IntendedAt.Before(end) })
+	for _, row := range d.rows {
 		switch {
 		case row.RefusedKind == "" && row.RefusedReason != "":
 			out.unread("the journal row of %s records a refusal with no kind: %s", rowName(row), row.RefusedReason)
@@ -356,6 +459,7 @@ func checkWriter(r *writerRecord, _ options) result {
 	if !d.readHistory(&out) {
 		return out
 	}
+	d.readPhases(&out)
 	d.checkCommits(&out)
 	d.checkRows(&out)
 	d.checkStanding(&out)
@@ -387,7 +491,6 @@ func (d *writerDay) readHistory(out *result) bool {
 		return false
 	}
 	d.ix = indexRecord(r)
-	d.rows = r.Journal
 	d.floor = writerFloor(d.rows, d.start)
 	boundary := -1
 	for i, commit := range r.Main {
@@ -425,7 +528,7 @@ func (d *writerDay) readHistory(out *result) bool {
 		return false
 	}
 	if at, _ := landing(d.ix.arrival, tip.SHA); !d.tipIsGitHubMain && at.Before(d.end) {
-		out.unread("%s was not fetched past the day's end: its tip %s landed at %s, and GitHub's main is %s", r.MainRef, tip.SHA, at.Format(time.RFC3339), r.GitHubMain)
+		out.unread("%s was not fetched past the interval's end: its tip %s landed at %s, and GitHub's main is %s", r.MainRef, tip.SHA, at.Format(time.RFC3339), r.GitHubMain)
 		return false
 	}
 	d.commits = make([][]string, len(d.rows))
@@ -448,7 +551,8 @@ func (d *writerDay) checkCommits(out *result) {
 	merged := 0
 	for i := len(d.walk) - 2; i >= 0; i-- {
 		commit := d.walk[i]
-		if at, _ := landing(d.ix.arrival, commit.SHA); !inDay(at, d.start) {
+		landed, _ := landing(d.ix.arrival, commit.SHA)
+		if !within(landed, d.start, d.end) {
 			continue
 		}
 		merged++
@@ -457,11 +561,15 @@ func (d *writerDay) checkCommits(out *result) {
 			continue
 		}
 		refs := of[commit.SHA]
+		phase, known := d.phaseAt(out, commit.SHA, landed)
 		switch {
-		case len(refs) == 0:
-			out.fail("commit %s on main (%s) has no journal row", commit.SHA, d.describeMerge(commit.SHA))
 		case len(refs) > 1:
 			out.fail("commit %s on main is the squash commit of %d journal rows, not one", commit.SHA, len(refs))
+		case !known:
+		case len(refs) == 0:
+			d.checkOutside(out, commit.SHA, phase)
+		case phase != phaseFromWrite:
+			out.fail("commit %s on main (%s) is a merge by the bot %s, when the bot merges nothing", commit.SHA, d.describeMerge(commit.SHA), phase)
 		case d.rows[refs[0].row].mergedOutside():
 			row := d.rows[refs[0].row]
 			out.fail("commit %s on main (#%d) is in a %s journal row the bot did not confirm as its merge: %s",
@@ -469,9 +577,9 @@ func (d *writerDay) checkCommits(out *result) {
 		}
 	}
 	if merged == 0 {
-		out.unread("main's first-parent history holds no commit on %s", d.r.Day)
+		out.unread("main's first-parent history holds no commit %s", d.span)
 	}
-	out.summary = append(out.summary, fmt.Sprintf("main: %d commits on %s", merged, d.r.Day))
+	out.summary = append(out.summary, fmt.Sprintf("main: %d commits %s", merged, d.span))
 }
 
 func mergeArrival(update mainUpdate) bool {
@@ -655,13 +763,23 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 		return nil, false
 	}
 	var own []writerCheckRun
+	seen := map[int64]bool{}
 	for _, run := range runs {
+		if run.Name == "" || run.App.ID <= 0 {
+			return nil, false
+		}
 		if run.App.ID != legionAppID || run.Name != checknames.MergeBotCheck {
 			continue
 		}
-		if run.StartedAt.IsZero() {
+		switch run.Status {
+		case "completed", "queued", "in_progress", "requested", "waiting", "pending":
+		default:
 			return nil, false
 		}
+		if run.ID <= 0 || seen[run.ID] || run.StartedAt.IsZero() || run.HeadSHA != "" && run.HeadSHA != head {
+			return nil, false
+		}
+		seen[run.ID] = true
 		own = append(own, run)
 	}
 	slices.SortFunc(own, func(a, b writerCheckRun) int { return cmp.Compare(b.ID, a.ID) })
@@ -701,13 +819,22 @@ func (d *writerDay) checkStanding(out *result) {
 	if r.OpenPulls == nil {
 		out.unread("open pull requests were not read")
 	}
+	if r.ClosedPulls == nil {
+		out.unread("the pull requests closed since the interval's end were not read")
+	}
 	type head struct {
 		number int
 		sha    string
 	}
 	var heads []head
-	for _, pull := range r.OpenPulls {
-		heads = append(heads, head{pull.Number, pull.Head.SHA})
+	for pull, closed := range r.endpointPulls {
+		sha, err := r.PullHistory[pull.Number].headAt(pull, d.end, closed)
+		switch {
+		case err != nil:
+			out.unread("pull request #%d at the interval's end: %v", pull.Number, err)
+		case sha != "":
+			heads = append(heads, head{pull.Number, sha})
+		}
 	}
 	for _, row := range d.rows {
 		for _, layer := range row.Layers {
@@ -739,7 +866,7 @@ func (d *writerDay) checkStanding(out *result) {
 			if gaveUp != nil {
 				detail = ": it gave up the merge at " + gaveUp.UTC().Format(time.RFC3339Nano)
 			}
-			out.fail("a merge-bot %s from App 5341240 (check run %d, posted %s) stands at the day's end on #%d's head %s, which the bot is not merging%s",
+			out.fail("a merge-bot %s from App 5341240 (check run %d, posted %s) stands at the interval's end on #%d's head %s, which the bot is not merging%s",
 				runs[i].Conclusion, runs[i].ID, runs[i].StartedAt.Format(time.RFC3339), h.number, h.sha, detail)
 		}
 	}
@@ -762,14 +889,14 @@ func (d *writerDay) landingAtEnd(head string, runs []writerCheckRun, i int) (lan
 		case row.ConfirmedAt != nil, !row.mergedOutside() && j < mergedRun(commits):
 			return true, "", nil
 		case row.unsettled():
-			unknown = fmt.Sprintf("the journal has not settled the bot's merge of #%d at %s, on which merge-bot success (check run %d) stands at the day's end", row.Layers[j].Number, head, runs[i].ID)
+			unknown = fmt.Sprintf("the journal has not settled the bot's merge of #%d at %s, on which merge-bot success (check run %d) stands at the interval's end", row.Layers[j].Number, head, runs[i].ID)
 		case row.gaveUp() != nil:
 			if !row.gaveUp().Before(d.end) {
 				return true, "", nil
 			}
 			gaveUp = row.gaveUp()
 		case slices.ContainsFunc(runs[:i], func(run writerCheckRun) bool { return !run.passed() }):
-			unknown = fmt.Sprintf("the journal does not show when the bot gave up #%d at %s, whose merge-bot success (check run %d) stood at the day's end", row.Layers[j].Number, head, runs[i].ID)
+			unknown = fmt.Sprintf("the journal does not show when the bot gave up #%d at %s, whose merge-bot success (check run %d) stood at the interval's end", row.Layers[j].Number, head, runs[i].ID)
 		}
 	}
 	return false, unknown, gaveUp
@@ -782,14 +909,17 @@ func checkBypassActors(out *result, rules ruleset) {
 		out.unread("ruleset bypass_actors is unreadable")
 		return
 	}
+	if len(rules.BypassActors) != 1 {
+		out.fail("ruleset has %d bypass actors, not exactly one", len(rules.BypassActors))
+	}
 	for _, actor := range rules.BypassActors {
-		if actor.ActorType == "RepositoryRole" && actor.ActorID != nil && *actor.ActorID == repositoryAdminRole && actor.BypassMode == "pull_request" {
+		if actor.ActorType == "RepositoryRole" && actor.ActorID != nil && *actor.ActorID == repositoryAdminRole && actor.BypassMode == "always" {
 			continue
 		}
 		id := "with no id"
 		if actor.ActorID != nil {
 			id = fmt.Sprint(*actor.ActorID)
 		}
-		out.fail("ruleset bypass actor %s %s in mode %q is not RepositoryRole %d in mode %q", actor.ActorType, id, actor.BypassMode, repositoryAdminRole, "pull_request")
+		out.fail("ruleset bypass actor %s %s in mode %q is not RepositoryRole %d in mode %q", actor.ActorType, id, actor.BypassMode, repositoryAdminRole, "always")
 	}
 }

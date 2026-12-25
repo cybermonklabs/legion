@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -67,6 +66,9 @@ func requestFailed(method, path string, err error) error {
 	if errors.Is(err, errWriteRedirect) {
 		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
 	}
+	if errors.Is(err, errGitHubRedirectOrigin) {
+		return fmt.Errorf("GitHub %s %s: %w", method, path, errGitHubRedirectOrigin)
+	}
 	return fmt.Errorf("GitHub %s %s: request failed", method, path)
 }
 
@@ -94,51 +96,6 @@ func (c *apiClient) send(ctx context.Context, method, path string, body, dst any
 	return nil
 }
 
-func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json.RawMessage) error) error {
-	for page := 1; ; page++ {
-		u, err := url.Parse(path)
-		if err != nil {
-			return err
-		}
-		q := u.Query()
-		q.Set("per_page", "100")
-		q.Set("page", strconv.Itoa(page))
-		u.RawQuery = q.Encode()
-		b, headers, err := c.request(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return err
-		}
-		var rows []json.RawMessage
-		if key == "" {
-			err = json.Unmarshal(b, &rows)
-		} else {
-			var envelope map[string]json.RawMessage
-			err = json.Unmarshal(b, &envelope)
-			if err == nil {
-				if raw, ok := envelope[key]; ok {
-					err = json.Unmarshal(raw, &rows)
-				} else {
-					return fmt.Errorf("GitHub %s: missing %s", path, key)
-				}
-			}
-		}
-		if err != nil || rows == nil {
-			return fmt.Errorf("GitHub %s: invalid page", path)
-		}
-		for _, row := range rows {
-			if err := visit(row); err != nil {
-				return err
-			}
-		}
-		if !strings.Contains(headers.Get("Link"), `rel="next"`) {
-			return nil
-		}
-		if len(rows) == 0 {
-			return fmt.Errorf("GitHub %s: empty page claims a next page", path)
-		}
-	}
-}
-
 func nextLink(header, base string) (string, error) {
 	for part := range strings.SplitSeq(header, ",") {
 		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
@@ -154,19 +111,6 @@ func nextLink(header, base string) (string, error) {
 		return link, nil
 	}
 	return "", nil
-}
-
-func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
-	var list []T
-	err := c.pages(ctx, path, key, func(raw json.RawMessage) error {
-		var row T
-		if err := json.Unmarshal(raw, &row); err != nil {
-			return err
-		}
-		list = append(list, row)
-		return nil
-	})
-	return list, err
 }
 
 func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {

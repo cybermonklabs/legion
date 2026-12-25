@@ -4,11 +4,13 @@ Run from `packages/envoy`:
 
 ```sh
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
-go run ./cmd/merge-bot-check required-set
+go run ./cmd/merge-bot-check required-set --profile cutover --before ruleset-before.json
+git fetch origin main && go run ./cmd/merge-bot-check writer --from <the cutover's write, RFC 3339> --until <24 hours later>
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -40,50 +42,76 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The checker downloads each archive to a temporary file that it unlinks at once, and reads
   only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and matches `.github/workflows/ci.yaml`
-  on `main`:
-  - When `ci` is the only job that runs on pull requests, require GitHub Actions' `ci` (App 15368).
-    The ruleset may also require `private-names` from App 15368 and `merge-bot` from App 5341240.
-  - For a recorded split workflow, require `ci-ok` and `pr-title` from App 15368 and `merge-bot`
-    from App 5341240.
+- `required-set --profile <profile> --before <record>` checks ruleset 12331919, the rules GitHub
+  applies to `main` and `.github/workflows/ci.yaml` on `main` against one profile. A profile
+  names the one change the write made and `ci.yaml`'s staging push trigger:
+  - `cutover`: the write replaced `ci` from GitHub Actions (App 15368) with `merge-bot` from App
+    5341240, and the push trigger for `automation/merge-bot/**` stays. It holds from the
+    cutover's one write until the trigger's removal merges.
+  - `trigger-removed`: the same change, and no push trigger.
+  - `cutover-rollback`: the write replaced `merge-bot` from App 5341240 with `ci` from App
+    15368, and the push trigger stays. A rollback after the cutover's write uses it, with the
+    record taken before the rollback's write.
+  - `cutover-rollback-unwritten`: no write, for a rollback before the cutover's write: `ci`
+    from App 15368, the push trigger, and a ruleset equal to the `--before` record. GitHub's
+    `updated_at` is not later than the record's. `--before-taken` and `--rollback-started` give
+    when the record was taken and when the rollback started; a record taken after the rollback
+    started fails.
 
-  Either layout may require `Dispatch verification` from App 5341305. An unlisted required
-  check fails, as does a check pinned to the wrong App or no App. Missing enforcement, rules
-  or required checks give UNKNOWN.
+  Every profile may also require `Dispatch verification` from the App that `DISPATCH_APP_ID`
+  names. The record keeps that App (`dispatch_app_id`), and a read that requires the check while
+  `DISPATCH_APP_ID` is unset gives UNKNOWN. Any other required check fails, `Legion
+  verification` and `private-names` among them, as does a check pinned to the wrong App or no
+  App. Missing enforcement, rules or required checks give UNKNOWN.
+  `--before` names GitHub's JSON of the ruleset taken before the write
+  (`gh api repos/cybermonklabs/legion/rulesets/12331919`). Its required checks must be the
+  profile's starting set: `ci` from App 15368, or `merge-bot` from App 5341240 under
+  `cutover-rollback`, with `Dispatch verification` allowed. A record with no required checks
+  fails. The ruleset's required checks must be exactly that set with the profile's one change,
+  so a write that also drops or adds `Dispatch verification` fails. The record's name, target,
+  enforcement, conditions and `bypass_actors` must equal the ruleset's, and so must each rule
+  and each of its parameters, every parameter of the `pull_request` rule included, those this
+  check names no field for too. A record with no `bypass_actors` gives UNKNOWN. An unreadable
+  record, or an unread `updated_at` or time, gives UNKNOWN. A recorded input names its own
+  profile, record, times and Dispatch App, so `--from-file` takes none of these flags.
   The ruleset must hold no `merge_queue` rule, set
-  `strict_required_status_checks_policy` to false, keep its
-  `required_linear_history` rule, and allow squash alone in its `pull_request`
+  `strict_required_status_checks_policy` to false, keep its `deletion`, `non_fast_forward` and
+  `required_linear_history` rules, and allow squash alone in its `pull_request`
   rule's `allowed_merge_methods`. The ruleset must require one approving review
   with or without `Dispatch verification`, or zero approving reviews with
   `Dispatch verification`. With zero approving reviews, both the ruleset and the
-  rules GitHub applies to `main` must require the check from App 5341305.
+  rules GitHub applies to `main` must require the check from the App `DISPATCH_APP_ID` names.
   The `pull_request` rule must set `require_code_owner_review` to true even
-  when it requires zero approving reviews. A missing `pull_request` rule or
-  an explicit false fails. A record that lacks the policy, the merge methods,
-  the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  when it requires zero approving reviews, and `require_last_push_approval` to false. A missing
+  `pull_request` rule or an explicit false code-owner review fails. A record that lacks the
+  policy, the merge methods, the review count, the code-owner review setting or the last-push
+  setting gives UNKNOWN. The
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
-  the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
-  every active ruleset at any level) to the same set, and fails a required
-  check there from any ruleset but 12331919, and a `merge_queue` or
-  `workflows` rule from any ruleset. It reads `main`'s
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. Every rule GitHub applies to `main`
+  (`GET /repos/{repo}/rules/branches/main`, every active ruleset at any level) must come from
+  ruleset 12331919, and they must be exactly its rules, each with its parameters, so the
+  ruleset applies to `main` as recorded. A rule from any other ruleset fails, as does a
+  `merge_queue` or `workflows` rule. It reads `main`'s
   classic branch protection (`GET /repos/{repo}/branches/main/protection`) and
   fails any required status check there. A 404 `Branch not protected` or a
   protection with `enabled: false` is no protection; any other answer but 200,
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token. The pull-request workflow must trigger on `pull_request` and on pushes to
-  `automation/merge-bot/**`, with `branches: ['automation/merge-bot/**']` as the push trigger's
-  whole filter. The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`
-  and judging that push's run, so a workflow with no such trigger fails, and so does a push
-  trigger for any other branch, tag or path. GitHub lists a skipped job in a run, and the bot
-  judges a staging run only when it lists `ci` alone, so `ci` is the workflow's one job:
-  `main-cache` and `ci-ok` fail like any other job. `ci` waits for no job and runs on every staging
-  push and every pull request that is not a draft, at each of its heads:
+  token. The pull-request workflow must trigger on `pull_request`, and, under every profile but
+  `trigger-removed`, on pushes to `automation/merge-bot/**`, with
+  `branches: ['automation/merge-bot/**']` as the push trigger's whole filter; under
+  `trigger-removed` any push trigger fails. The merge bot tests a group by pushing it to
+  `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow with no such
+  trigger fails, and so does a push trigger for any other branch, tag or path. GitHub lists a
+  skipped job in a run, and the bot judges a staging run only when it lists `ci` alone, so `ci`
+  is the workflow's one job: a workflow with no `ci` job fails, and `main-cache` and `ci-ok`
+  fail like any other job. `ci` waits for no job and runs on every staging push and every pull
+  request that is not a draft, at each of its heads:
   - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
     include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.
   - To skip a draft, it must be `main`'s job: the name
@@ -105,9 +133,58 @@ Both help forms accept `-h` and exit successfully without reading an API.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
-- `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
-  (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
-  `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
+- `staging --ref-prefix <prefix> --since <time> --until <time>` judges a window of the GitHub
+  tester instead of one run. It refuses `--run` and `--sha`, and needs `--since` before
+  `--until`, each RFC 3339, and a prefix that ends in `/`. It lists the pushes from GitHub's
+  repository activity (`GET /repos/{repo}/activity`, newest first, followed by its `Link` cursor
+  until an entry older than `--since`), independently of the journal: each `push`, `force_push`
+  or `branch_creation` of a ref under `refs/heads/<prefix>` timed from `--since` through
+  `--until`. A recorded push outside that population fails. For each push it reads the runs of
+  every workflow on that branch at that commit (`GET /repos/{repo}/actions/runs?branch=&head_sha=`)
+  with their `total_count`, each run's attempt-1 jobs with their steps and `total_count`, and the
+  run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
+  build invocation, `build.json`. It reads the bot's journal (`GET /api/v2/merge-bot/staging`)
+  for each UTC day from the day before `--since` through the day of `--until`.
+  The window fails when it holds no push; when a push started no run of `ci.yaml`, more than
+  one, or a run of another workflow; when the push moved its ref to another commit than its
+  staging's; when a run of `ci.yaml` tests another commit, has an event other than `push`, an
+  actor other than the bot user, or lists any job but the one job `ci`; when a run ended and no
+  journal staging pushed its ref; and when the journal names another run for a push, or no run
+  for the push a staging ended on. The stagings of the window are those with activity in it:
+  they started in it, or a push of them was intended or sent in it, also a first push still
+  pending at `--until` of a staging that started before `--since`. Each must have settled by
+  `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
+  window that ends at the cutover needs while a GitHub staging or its restart is in flight.
+  The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
+  needs the `ci` job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
+  evidence names no member, or is incomplete) need its failure. The other verdicts,
+  `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
+  `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
+  run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose
+  `Build and test` step concluded `success` or `failure` with no such artifact, also where the
+  journal records it lost: a later push of the same staging has the reason `outside_cancel` or
+  `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
+  step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
+  the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
+  above. The artifact must hold the build invocation that `ci.yaml` runs before its test, and,
+  where the `Build and test` step succeeded, its test invocation too; a red run's artifact may
+  hold the build invocation alone. UNKNOWN: a read that fails; a record whose activity, runs,
+  jobs or journal were not read; an activity read that ended before `--since`; a journal push
+  under the prefix sent inside the window that the activity read does not list; a journal row
+  with no list of pushes, or with a verdict a run gives and no push; a verdict the check does not
+  know; a run list or a job list shorter than its `total_count`, or with no `total_count`; a run
+  that has not completed or records no status; a job with no status; a run with no artifact whose
+  jobs hold no steps; a `bazel-bep` artifact with no build invocation, or with no test invocation
+  where `Build and test` succeeded; and a run whose latest attempt is not 1, since the check reads
+  attempt 1's jobs. Window mode does not test that a BEP stream ran to its end; it reads each
+  invocation's command options.
+  `--record` writes a window record with `ref_prefix`, which `--from-file` tells from a run record.
+- `writer` checks who merged into `main` over an interval, by the phase of the cutover, against
+  the merge bot's journal (`GET /api/v2/merge-bot/journal`, read for each UTC day the interval
+  touches). The interval is `--from` until `--until` (RFC 3339), or the UTC day `--day`. The
+  Verification runs it over the 24 hours after the cutover's write and over the 24 hours after
+  the start of each rollback. Run it soon after the interval, from a checkout whose
+  `--main-ref` (default `origin/main`) was fetched after the interval's end. It reads that ref's whole
   first-parent history with git and places each commit by when it landed on `main`: when the
   update of `main` that brought it happened, as `main`'s activity log records it
   (`GET /repos/{repo}/activity?ref=refs/heads/main`, newest first, followed by its cursor only to
@@ -118,27 +195,66 @@ Both help forms accept `-h` and exit successfully without reading an API.
   holds `before`), so a rewind to a commit `main` held before brings nothing; the update that created `main`, from the all-zero commit, brings its `after` and every commit below it, with no compare. Committer dates are out of order
   on `main`, because the merge queue committed a group before `main` moved to it, and GitHub
   stamps a pull request's `merged_at` up to a second after `main` moved, so no rule reads either
-  to place a commit; a direct push after midnight counts on its own day only. The pull request
+  to place a commit; a direct push after the interval's end counts in a later interval only. The pull request
   GitHub merged as each commit (`GET /repos/{repo}/commits/{sha}/pulls`, then the pull request
   for its `merged_by`) names who merged it. The walk goes down from the tip to the first commit
-  that landed before the day and before every row's write, and stops sooner at a commit that
+  that landed before the interval and before every row's write, and stops sooner at a commit that
   nothing in the log, read to its end, dates. Each commit on the way costs one or two GitHub
-  calls, so a reading long after the day costs more; a `--main-ref` just past the day's end
+  calls, so a reading long after the interval costs more; a `--main-ref` just past the interval's end
   bounds it. A tip that is not GitHub's `main` must be on it (GitHub's `compare` gives `ahead` or
-  `identical`) and must have landed after the day's end; otherwise the day is UNKNOWN. A commit
+  `identical`) and must have landed after the interval's end; otherwise the interval is UNKNOWN. A commit
   no update in the activity log brought, an unread log, or a shallow checkout (a read error)
   gives UNKNOWN.
 
-  The rows are the day's journal: the route lists a row on each UTC day of its `intended_at`,
+  The phase of each commit that landed in the interval comes from ruleset 12331919's version
+  history (`GET /repos/{repo}/rulesets/12331919/history`, then
+  `GET /repos/{repo}/rulesets/12331919/history/{version_id}` for each version written before
+  the interval's end), not from the operator. The version in force when the commit landed (the
+  newest written at or before then) decides it: from the cutover's write while that version
+  applies to `main`, is active and requires `merge-bot` from App 5341240; after a rollback of the
+  cutover where it does not and an earlier version did; before the cutover's write where no
+  version has. A rollback before the cutover's write writes nothing, so its interval reads as
+  before the write. GitHub stamps whole seconds, so the order of a commit and a version written in
+  the second it landed is unknown: the commit is judged from the cutover's write where the
+  version in force before that second or a version written in it is the cutover's. A history
+  with no version from before a commit's landing, or a version missing its rules, conditions,
+  enforcement or required-check parameters, gives UNKNOWN. GitHub gives the version history only to a token with the
+  repository's Administration write permission (a GitHub App's `administration: write`, or a
+  fine-grained token with Administration write), so App 5341240 (`administration: read`) and a
+  non-admin's token get HTTP 403, which gives UNKNOWN. Run `writer` with a repository admin's
+  token, the same token `required-set` needs to read `bypass_actors`.
+
+  From the cutover's write, each commit is a bot merge or a merge found done (a layer of a row,
+  under the rules below), an admin's merge or push through the bypass, or a merge within the
+  known limit (`d-app-attribution-limit`). A commit a row names is judged by those rules whoever
+  merged it; no other reading saves it. A commit no row names passes as an admin's merge or push
+  where its actor (the pull request's `merged_by`, or the update's actor for a push) holds
+  `admin` permission on the repository (`GET /repos/{repo}/collaborators/{login}/permission`,
+  read now, not at the merge; a login ending in `[bot]` is an App's bot user, which holds no
+  repository role, so it is never read and never an admin). It passes as within the known limit
+  where `legion-implementer[bot]` merged it and the newest `merge-bot` run of App 5341240 at its
+  head that started by the update of `main` completed successfully by that update. A replacement
+  check still pending at the update makes the merge fail. An unreadable completion time on a
+  completed run gives UNKNOWN. Before the cutover's write and after a rollback, a commit a row
+  names is a merge by the bot and fails,
+  since the bot merges nothing in stage mode, and every other commit passes. The report lists,
+  with its actor and phase, each admin's merge or push, each merge within the known limit, and
+  each other merge or push before the write or after a rollback. An unread permission of an actor
+  whose commit landed from the cutover's write gives UNKNOWN. Before the write and after a
+  rollback a permission cannot change the verdict, so it is not read there.
+
+  The rows are the interval's journal: the route lists a row on each UTC day of its `intended_at`,
   `posted_at` or `confirmed_at`, and of any layer's `landed_at`, and on each day it is open at the
   start, a unit row written before the day that the bot had neither confirmed nor posted failure
-  for by then. So a landing in flight for the whole day is in the answer. A row an older release
+  for by then; a row read on two days counts once, as last read, and a row written at or after
+  the interval's end is left out. So a landing in flight for the whole interval is in the answer. A row an older release
   wrote holds no `failure_posted_at` or `landed_at`, so it is missing from a day
   that only those times would name: a later day on which a layer of a row whose failure it posted
   merged, or the merge day of a row it found merged and wrote afterwards. A layer of such a row
-  then fails as having no journal row. Run the release that writes these times before the bot
-  lands anything. Each commit that
-  landed on the day must be the squash commit of a layer of one row, merged by
+  then reads as a commit no row names: within the known limit where a success of the bot stood
+  on its head, and a failure otherwise. Run the release that writes these times before the bot
+  lands anything. Each commit that a row names
+  must be the squash commit of a layer of that one row, merged by
   `legion-implementer[bot]` with id 343353655 at the head its group tested. A row's merged layers
   must be a run from its lowest layer, each held to the
   bot's own merge: on `main_before` or the layer below, with the success that let it merge. A
@@ -155,10 +271,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   later than the merge must be a success posted no earlier than the row's write, and no later run
   may replace it. GitHub stamps whole seconds, so these orders compare at the second.
 
-  At the day's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
-  (`success`, `neutral` or `skipped`) may stand on an open pull request's current head or on a
-  head a row of the day names, unless that head merged by then, or a row held its landing then.
-  Such a row was written before the day's end, was not confirmed before it, and posted that
+  At the interval's end no `merge-bot` run of App 5341240 that GitHub lets through for a required check
+  (`success`, `neutral` or `skipped`) may stand on the head a pull request held while open at the
+  interval's end, or on a head a row of the interval names, unless that head merged by then or a
+  row held its landing then. The checker can use an unchanged pull request's snapshot. For
+  pull requests updated since the endpoint it reads `GET /repos/{repo}/issues/{number}/timeline`
+  to place closes and reopens. If the pull request was open at the endpoint, the activity of
+  its head ref must establish which commit it held then. Missing state or head evidence gives
+  UNKNOWN. Closed pull requests are listed newest update first back to the interval's end.
+  Such a row was written before the interval's end, was not confirmed before it, and posted that
   success (it started no earlier than the row's write, and no run of the App that is not a success
   came after the write and before it); and its merge was confirmed at or after the end, the head
   is a layer of its merged run that merged then, or the bot gave the merge up at or after the end.
@@ -166,13 +287,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   it records no refusal (`failure_posted_at`): a success that stands at the end on a head the bot
   gave up before the end fails, with that time. Where only a row the journal has not settled
   could hold it, or a row whose give-up time the journal does not hold (a release before those
-  times wrote it) and whose success a later run replaced, the day is UNKNOWN. The ruleset's bypass
+  times wrote it) and whose success a later run replaced, the interval is UNKNOWN. The ruleset's bypass
   list must pass the same rule as in `required-set`, read after everything else. Missing or null
   `bypass_actors`, an unread journal, a refusal with no `refused_kind` (an older release wrote it)
-  or with a kind this check does not know, an unread check-run list or pull request, or a day with
-  no commit on `main` gives UNKNOWN. The report lists each merge found done with its head, its
-  parent and the time from its success to the merge. A reading lists the check runs of each open
-  pull request's head, one call or more for each.
+  or with a kind this check does not know, an unread check-run list or pull request, a check-run
+  list whose `total_count` differs from the runs it holds, an unread ruleset history, or an
+  interval with no commit on `main` gives UNKNOWN. The report lists each
+  merge found done with its head, its parent and the time from its success to the merge. A reading
+  lists the check runs of the head of each pull request open at the end, and of the head of each
+  pull request `legion-implementer[bot]` merged in the interval, one call or more for each.
 - `private-names` checks recorded groups against the pull request base at the
   pass and the latest scan started by that pass. A sufficiently old successful
   scan makes its main-based omission wrong; a stacked pull request left out for
@@ -392,19 +515,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 `github-stack` writes. It lands a group of one plain pull request and a native GitHub stack the
 way the merge bot does, and runs three negative cases. It needs a scratch repository whose `main`
-rules hold linear history, squash as the one merge method, no `merge_queue` rule, no requirement
-that branches be up to date (`strict_required_status_checks_policy` false: the plain squash moves
-`main` before the stack merges), and `merge-bot` required from App 5341240. GitHub sends only the
+rules are those of the profile `cutover` (`--profile cutover`, the default and the one profile),
+the rules legion's `main` holds from the cutover: linear history, squash as the one merge method,
+no `merge_queue` rule, no requirement that branches be up to date
+(`strict_required_status_checks_policy` false: the plain squash moves `main` before the stack
+merges), and `merge-bot` from App 5341240 alone as the required check. GitHub sends only the
 rules of an active ruleset in `main`'s rules, so a disabled or evaluate-only ruleset leaves them
-unmet. Other required checks may stand: the run waits for each of them at every head before it
-posts. Its `pull_request` rule must require exactly one approving review with a code owner's review
+unmet. Any other required check, from any App or none (`ci`, `ci-ok` or `pr-title` among them),
+is not the profile's and refuses the run before its first write, as a record of it gives UNKNOWN.
+Its `pull_request` rule must require exactly one approving review with a code owner's review
 (`required_approving_review_count` 1 and `require_code_owner_review` true), as legion's ruleset
 12331919 does: the run approves every pull request it merges, once, as App 5341240, and under a rule
 that needs no approval GitHub merges without one, so a pass would not show that the approval
 counts. Any other count, a rule that records none, or a rule without the code owner's review
-refuses the run before its first write. Rules that the three identities cannot meet refuse it too:
-reviewers required by name (`required_reviewers`), or another required check pinned to App 5341240,
-which posts only `merge-bot` in the run. A required-checks rule that records no
+refuses the run before its first write. Reviewers required by name (`required_reviewers`), which
+the three identities cannot meet, refuse it too. A required-checks rule that records no
 `strict_required_status_checks_policy` gives UNKNOWN.
 
 The code owner's review stands only while no code owner owns the run's files, which all sit under
@@ -435,8 +560,8 @@ environment; no flag takes a token, and none reaches the record:
 The run refuses before any write when one of the three is empty.
 
 ```sh
-go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
-go run ./cmd/merge-bot-check github-stack --from-file stack.json --layers 3
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --profile cutover --layers 3 --record stack.json
+go run ./cmd/merge-bot-check github-stack --from-file stack.json --profile cutover --layers 3
 ```
 
 The command refuses `cybermonklabs/legion` and a `--repo` left to its default before it sends a
@@ -445,9 +570,12 @@ it as `cybermonklabs/legion`, by full name or by id, under another name than `--
 default branch other than `main`: GitHub answers a renamed repository's old name with the repository
 it names now, and sends writes there too. It follows no redirect of a write, since a 307 re-sends
 the write, its token and its body to where it points. It then reads the rules GitHub applies to
-`main` (`GET /repos/<repo>/rules/branches/main`) and records them; a rule above that is not met
-refuses the run before its first write, and so does CODEOWNERS that owns the run's files; a record
-of such rules or such a read gives UNKNOWN. Every read of a pull request asks API version
+`main` (`GET /repos/<repo>/rules/branches/main`) and `main`'s classic branch protection
+(`GET /repos/<repo>/branches/main/protection`) and records both. A rule above that is not met
+refuses the run before its first write, and so do a `workflows` rule, a classic protection that
+requires a status check, a classic protection the token cannot read (any answer but a 200 or a
+404 `Branch not protected`) and CODEOWNERS that owns the run's files; a record of such rules or
+such a read gives UNKNOWN. Every read of a pull request asks API version
 `2022-11-28`: GitHub's default version, `2026-03-10`, answers no `merge_commit_sha`.
 
 Before its first write it also reads, with `GH_TOKEN`, each ruleset that applies one of those rules
@@ -618,7 +746,7 @@ of using a newer attempt.
 Every command supports `--record path.json` and `--from-file path.json`:
 
 ```sh
-go run ./cmd/merge-bot-check required-set --record ruleset.json
+go run ./cmd/merge-bot-check required-set --profile cutover --before before.json --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 
@@ -634,6 +762,46 @@ UNKNOWN. An unreadable input or an empty population cannot produce PASS.
 binary when a caller needs to distinguish exit 3 from exit 1. Under `bazel run` the working
 directory is the binary's runfiles: goal reads `main`'s history in `BUILD_WORKSPACE_DIRECTORY`,
 but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
+
+## One strict reader per evidence shape
+
+Shared readers in `strict.go`, `read_dispatch.go`, `read_github.go`, `read_audit.go`,
+`read_objects.go`, `read_files.go` and `bind.go` validate the evidence they handle.
+Some commands still decode parts of their own records, including `staging`, `private-names`
+and `required-set`. `decodeStrict[T](source, raw, closed)` returns the value and every gap
+between the bytes and `T`:
+
+- a field whose json tag holds no `omitempty` must be present, because the producer always serves
+  it;
+- only a pointer takes `null`;
+- a value of another type, and an enum value the `enum` tag does not list, are gaps;
+- a shape that embeds `closedObject`, or any shape read with `closed`, refuses a key it does not
+  hold; a shape that embeds `openObject` takes the fields GitHub adds, and still requires its
+  identity and its times.
+
+The required lists come from Dispatch's published contract in
+`packages/contracts/schemas/dispatch-openapi-v2`. Fields the checkers read ahead of their
+producer are listed in `testdata/contracts/ahead-of-the-producer.json` with the commit they were
+read at, and `contract_test.go` fails once the published schema holds one of them.
+
+Each gap carries the JSON path it was found at and, where it concerns one key, that key:
+
+- a whole item in a complete list can prove PASS or FAIL;
+- an item gap makes UNKNOWN only the conclusions about its key (`gaps.about`);
+- a gap with no key leaves the whole source unread (`gaps.whole`), so no claim of absence stands;
+- a source the verdict does not reach is not read (`gaps.reaching`);
+- a repeated key is UNKNOWN for that key (`uniqueBy`), unless a check's text names it a fault.
+
+A list read keeps its rows as the API gave them (`listPages`), so `--record` writes what the read
+saw and the strict decode happens where the verdict is made. An enveloped GitHub list must carry
+`total_count`, it must equal the rows enumerated, `incomplete_results` must be false, a total at
+GitHub's 1000-result limit is a gap, and a next-page link must stay on the API's origin.
+
+`read_table_test.go` generates the reader table from the fixtures under `testdata/strict`: it
+deletes each required key, nulls each value outside a pointer, adds a key to each closed shape,
+gives each enum a value it does not list, drops a counted list's last item and repeats a keyed
+item, and the reader must name the exact path. It also deletes each optional key, which must give
+no gap at all.
 
 ## Local tests
 

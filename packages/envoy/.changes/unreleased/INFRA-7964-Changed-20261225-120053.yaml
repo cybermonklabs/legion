@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  `merge-bot-check required-set` takes `--profile` and `--before`. The profile names the write's
+  one change and `ci.yaml`'s push trigger for `automation/merge-bot/**`: `cutover` (`ci` from App
+  15368 replaced by `merge-bot` from App 5341240, trigger kept), `trigger-removed` (the same
+  change, no trigger), `cutover-rollback` (`merge-bot` replaced by `ci`, trigger kept) and
+  `cutover-rollback-unwritten` (no write: the ruleset equals the `--before` record, GitHub's
+  `updated_at` included; `--before-taken` and `--rollback-started` say when the record was taken
+  and when the rollback started). `--before` is the ruleset's JSON taken before the write: its
+  required checks must be the profile's starting set, the ruleset's must be that set with the
+  one change, and its name, target, enforcement, conditions, bypass list, rules and every rule
+  parameter must equal the ruleset's. Every rule GitHub applies to `main` must come from ruleset
+  12331919 and equal its rules. `Dispatch verification` may be required from the App that
+  `DISPATCH_APP_ID` names, which the record keeps. The check also requires the `deletion` and
+  `non_fast_forward` rules and `require_last_push_approval` false. The split-workflow layout
+  (`ci-ok`, `pr-title`) and an optional `private-names` no longer pass.
+time: 2026-12-25T12:00:53Z
+custom:
+  Issue: INFRA-7964
