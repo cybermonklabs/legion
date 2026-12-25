@@ -37,6 +37,6 @@ func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
 	}
 }
 
-func withKnownSessionOpenings(seen func(nats.JetStreamContext)) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.openings = seen }
+func withKnownSessionOpenings(wrap func(nats.JetStreamContext) nats.JetStreamContext) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.openings = wrap }
 }

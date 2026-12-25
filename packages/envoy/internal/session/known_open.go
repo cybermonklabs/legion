@@ -61,7 +61,7 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 	opening, err := knownJetStream(conn, s.openWait)
 	if err == nil {
 		if s.openings != nil {
-			s.openings(opening)
+			opening = s.openings(opening)
 		}
 		kv, err = openKnownBucket(ctx, conn, s.replicas, opening, s.serveWait)
 	}
