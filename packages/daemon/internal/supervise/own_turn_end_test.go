@@ -309,14 +309,43 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
 	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
 
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 	if took := h.m.turnEndTaken; took.generation != ran {
-		t.Fatalf("the stale end was taken under run %d, want the run %d that sent it", took.generation, ran)
+		t.Fatalf("the end of run %d was taken under run %d, want the run that sent it", ran, took.generation)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+
 	h.wantState(StateWorking)
 
 	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
 
 	h.wantState(StateIdle)
+}
+func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *testing.T) {
+	t.Parallel()
+	h := updateHarness(t, PodUpdateContract-2)
+	h.reach(StateIdle)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.m.deps.PluginContract = PodUpdateContract
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+	ran := h.generation()
+	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	fresh := h.generation()
+	h.connect()
+	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract})
+	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	h.must(StreamTurnEnd{Claim: h.token, Number: 2, Generation: ran})
+
+	h.wantState(StateWorking)
+	if took := h.m.turnEndTaken; took.number != 1 || took.generation != ran {
+		t.Fatalf("the machine took turn end %d of run %d, want the run %d end 1 it took before: an end of a run the claim has left is taken for nothing",
+			took.number, took.generation, ran)
+	}
 }

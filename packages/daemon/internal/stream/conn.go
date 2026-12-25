@@ -202,6 +202,9 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 
 func (c *Conn) Sequence() uint64 { return c.seq }
 
+// Generation is the run of the claim whose shim opened this connection.
+func (c *Conn) Generation() uint64 { return c.generation }
+
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
 		return runtime.ConnState{}, err

@@ -1484,18 +1484,27 @@ type turnEndAcker interface {
 	AckTurnEnd(ctx context.Context, turnEnd uint64) error
 }
 
-func (m *Machine) takeTurnEnd(ctx context.Context, generation, number uint64) {
-	m.turnEndTaken = takenTurnEnd{generation: generation, number: number}
-	m.ackTurnEnd(ctx, number)
+type connGeneration interface {
+	Generation() uint64
 }
 
-func (m *Machine) ackTurnEnd(ctx context.Context, number uint64) {
+func (m *Machine) takeTurnEnd(ctx context.Context, generation, number uint64) {
+	m.turnEndTaken = takenTurnEnd{generation: generation, number: number}
+	m.ackTurnEnd(ctx, generation, number)
+}
+
+func (m *Machine) ackTurnEnd(ctx context.Context, generation, number uint64) {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
 		return
 	}
 	acker, ok := conn.(turnEndAcker)
 	if !ok {
+		return
+	}
+	if named, ok := conn.(connGeneration); ok && generation != 0 && named.Generation() != generation {
+		m.log.Info("supervise: the connection of this claim runs another run than the one that sent the turn end, so it is not told of it",
+			"turnEnd", number, "sentBy", generation, "connection", named.Generation())
 		return
 	}
 	if err := acker.AckTurnEnd(ctx, number); err != nil {

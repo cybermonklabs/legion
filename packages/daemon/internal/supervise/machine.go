@@ -1604,10 +1604,17 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnEnd:
-		if m.turnEndTaken.took(m.turnEndGeneration(ev), ev.Number) {
+		sentBy := m.turnEndGeneration(ev)
+		if m.turnEndTaken.took(sentBy, ev.Number) {
 			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
 				"turnEnd", ev.Number, "state", m.claim.State)
-			m.ackTurnEnd(ctx, ev.Number)
+			m.ackTurnEnd(ctx, sentBy, ev.Number)
+			return false, nil
+		}
+		if ev.Number != 0 && sentBy < m.claim.Generation {
+			m.log.Info("supervise: a turn end of a run this claim has left ends no turn of the run it runs now",
+				"turnEnd", ev.Number, "sentBy", sentBy, "generation", m.claim.Generation, "state", m.claim.State)
+			m.ackTurnEnd(ctx, sentBy, ev.Number)
 			return false, nil
 		}
 	case StreamPromptResult:
