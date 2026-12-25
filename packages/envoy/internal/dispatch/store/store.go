@@ -718,6 +718,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return nil
 		}
 		if migration.Baseline != nil {
+			if err := locking.ExecBaseline(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+				return executeError{err}
+			}
 			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
 			if err != nil {
 				return err
