@@ -57,10 +57,10 @@ type run struct {
 	grants string
 	// during, where set, is called once for each start, after its events and its window, while the
 	// process still runs.
-	during func(t *testing.T, start int, s *started)
+	during func(t testing.TB, start int, s *started)
 	// sample, where set, is called every sampleEvery through each start's window, while the process
 	// runs.
-	sample func(t *testing.T)
+	sample func(t testing.TB)
 	// starts is how many times the run starts the process, 0 for a start and its one restart.
 	starts int
 	// withoutAdded leaves the register's added settings out of the launch, but for those a run
@@ -231,7 +231,7 @@ func (res *result) writes() int {
 }
 
 // execute runs r on acc, whose stores the caller has made, and logs its report line.
-func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r run, fill []string) *result {
+func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r run, fill []string) *result {
 	t.Helper()
 	grant := r.grant
 	if grant == "" {
@@ -442,7 +442,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 				report.FirstRead, report.LastRead = read.first.UTC().Format(time.RFC3339Nano), read.last.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		report.Exited = s.stop(late{t})
+		report.Exited = s.stop(t)
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
 		lasted += s.ended.Sub(from)
 		if state := s.Cmd.ProcessState; state != nil {
@@ -462,8 +462,8 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		res.waitedEach = append(res.waitedEach, named)
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
-	c.StopCallout(late{t})
-	c.drained(late{t}, listening, acc)
+	c.StopCallout(t)
+	c.drained(t, listening, acc)
 	c.readAccount(t, res, acc, id, began, startedAt)
 	res.requested = map[storeVerb]bool{}
 	c.readWrites(t, res, listening, marks, acc)
@@ -527,7 +527,7 @@ func periodicTasks(list storesites.List, p string, run storesites.Settings, b bu
 // target's own user, the account's admin, fails the run. Where the process connected at all, the read
 // must hold a connection of each of its starts (startedAt, by when each began): a start that exits by
 // itself, as the reach-back Job does, and the first start before a restart are read too.
-func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id identity, since time.Time, startedAt []time.Time) {
+func (c *cluster) readAccount(t testing.TB, res *result, acc *runAccount, id identity, since time.Time, startedAt []time.Time) {
 	t.Helper()
 	var processStarts []time.Time
 	for _, conn := range c.connections(t, since) {
@@ -568,7 +568,7 @@ func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id ide
 // server sends its audit events through a queue that a loaded host can hold for seconds. None
 // credits a record: the client-ingress trace (streamIngress) gives the requests the records answer
 // for.
-func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []int, acc *runAccount) {
+func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []int, acc *runAccount) {
 	t.Helper()
 	for _, msg := range l.events.all() {
 		var event struct {
@@ -687,7 +687,7 @@ func namingLines(out string, stores []string) []string {
 // the process may then name as missing in that start; each session an event registered with the
 // process; and the ci-state-recreated event, which it starts after the others and which runs on
 // beside the start's window (recreateCIState): a failure names an event the rig has no driver for.
-func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) (driven, remade, sessions []string, recreating *recreation) {
+func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) (driven, remade, sessions []string, recreating *recreation) {
 	t.Helper()
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
@@ -731,7 +731,7 @@ const ciFollower = "storeaudit-ci-follower"
 // Either way the relay logs a line with the reference's subject. A reference published before the
 // consumer follows its subject reaches no relay, so it publishes none until then. It answers each
 // step, for the report, and whether the listener took the session's registration.
-func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *started) (string, bool) {
+func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *started) (string, bool) {
 	t.Helper()
 	const session, owner, repo = ciFollower, "storeaudit", "audit"
 	registration, err := json.Marshal(listenerwire.SubscribeRequest{
@@ -803,7 +803,7 @@ const eventSettle = 30 * time.Second
 
 // followed is whether the durable consumer of the notification stream of session (consumerSession),
 // as conn, an admin's connection, lists it, follows subject.
-func followed(t *testing.T, conn *nats.Conn, session, subject string) bool {
+func followed(t testing.TB, conn *nats.Conn, session, subject string) bool {
 	t.Helper()
 	infos, _ := listAll[nats.ConsumerInfo](t, conn, "$JS.API.CONSUMER.LIST."+bus.Stream, 10*time.Second)
 	return slices.ContainsFunc(infos, func(info nats.ConsumerInfo) bool {
@@ -835,7 +835,7 @@ const auditRole = "reviewer"
 // the outbox's routing of the mention reads the role's claim and then its holder's session record
 // (roles.Buckets.Holder). It publishes to the bucket's subject, which sends no JetStream API
 // request the run's sources would count; where the account holds no role bucket, nothing answers.
-func (c *cluster) claimRole(t *testing.T, acc *runAccount) string {
+func (c *cluster) claimRole(t testing.TB, acc *runAccount) string {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -852,7 +852,7 @@ func (c *cluster) claimRole(t *testing.T, acc *runAccount) string {
 // the role and session buckets. Where retries watch the outbox's retries, they track the comment's
 // event; else it waits for the outbox's first attempt of that event in database (outboxAttempted),
 // in which it routes the mention.
-func roleRoutedComment(t *testing.T, s *started, database string, retries retryWatch) string {
+func roleRoutedComment(t testing.TB, s *started, database string, retries retryWatch) string {
 	t.Helper()
 	key, out := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
 	if key == "" {
@@ -873,7 +873,7 @@ func roleRoutedComment(t *testing.T, s *started, database string, retries retryW
 
 // outboxAttempted waits up to eventSettle for Dispatch's outbox, on database, to publish the comment
 // event of issue or count a failed attempt of it, and answers which, for the report.
-func outboxAttempted(t *testing.T, database, issue string) string {
+func outboxAttempted(t testing.TB, database, issue string) string {
 	t.Helper()
 	conn, err := pgx.Connect(testwait.Context(t), database)
 	if err != nil {
@@ -911,7 +911,7 @@ const (
 // of the repository of an issue it creates. The read's reader of the CI record bucket opens it
 // (cistore.OpenReader, through cmd/dispatch's ciRecordStamps), finds no record of the head and
 // answers 404.
-func ciVerificationRead(t *testing.T, s *started) string {
+func ciVerificationRead(t testing.TB, s *started) string {
 	t.Helper()
 	key, out := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+ciReadOwner+"/"+ciReadRepo+`"`)
 	if key == "" {
@@ -948,7 +948,7 @@ type recreation struct {
 // the watcher would not end. The next verify pass's listing makes the watcher again on the new
 // bucket (cistore.VerifyWatch.repair, kvwatch.Watcher.Rewatch), whose read logs another warm-up.
 // The start's window runs beside it, and the start joins it before it ends (recreation.join).
-func (c *cluster) recreateCIState(t *testing.T, acc *runAccount, s *started) *recreation {
+func (c *cluster) recreateCIState(t testing.TB, acc *runAccount, s *started) *recreation {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	create := c.bucketsCreateCommand(t, acc)
@@ -963,7 +963,7 @@ func (c *cluster) recreateCIState(t *testing.T, acc *runAccount, s *started) *re
 
 // join waits for r to end, fails t on its error, and answers each of its steps, with its time since
 // the delete, for the report.
-func (r *recreation) join(t *testing.T) string {
+func (r *recreation) join(t testing.TB) string {
 	t.Helper()
 	testwait.Receive(t, "the recreation of the CI record bucket", r.done)
 	if r.made != "" {
@@ -1040,7 +1040,7 @@ var dispatchPerson = map[string]string{"X-Dispatch-User": "storeaudit"}
 
 // call sends one JSON request to s's API with header, and answers its status and body, or 0 and the
 // error where no answer came.
-func (s *started) call(t *testing.T, method, path, body string, header map[string]string) (int, string) {
+func (s *started) call(t testing.TB, method, path, body string, header map[string]string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(s.port)+path, bytes.NewBufferString(body))
 	if err != nil {
@@ -1063,7 +1063,7 @@ func (s *started) call(t *testing.T, method, path, body string, header map[strin
 // newIssue creates, through Dispatch's API as a person, the project whose key is project and in it
 // an issue of fields, the members of the issue's create beside its project. It answers the issue's
 // key, "" where the create failed, which fails t, and each call's status, for the report.
-func newIssue(t *testing.T, s *started, project, fields string) (string, []string) {
+func newIssue(t testing.TB, s *started, project, fields string) (string, []string) {
 	t.Helper()
 	status, _ := s.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"Store audit `+project+`"}`, dispatchPerson)
 	out := []string{fmt.Sprintf("project %d", status)}
@@ -1081,7 +1081,7 @@ func newIssue(t *testing.T, s *started, project, fields string) (string, []strin
 
 // githubStandIn is a stand-in for GitHub's API that Dispatch's App calls: the webhook delivery
 // list its redelivery sweep reads, checked against the App's key; any other call is answered 404.
-func githubStandIn(t *testing.T) string {
+func githubStandIn(t testing.TB) string {
 	t.Helper()
 	key, _ := githubtest.Key(t)
 	return githubtest.NewWebhook(t, &key.PublicKey, appClientID, nil).URL()

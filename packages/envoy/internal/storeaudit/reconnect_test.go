@@ -17,7 +17,7 @@ import (
 // waits behind the recorder's gate until every candidate has ended (gatedKick), so that it cuts off
 // no store request. The watches the process makes again on the new connections fall in the start's
 // window, which follows its events. It answers what it did, for the report.
-func (c *cluster) reconnect(t *testing.T, acc *runAccount, r run, l *launch, s *started, recordPath string) string {
+func (c *cluster) reconnect(t testing.TB, acc *runAccount, r run, l *launch, s *started, recordPath string) string {
 	t.Helper()
 	var n int
 	var reconnected bool
@@ -56,7 +56,7 @@ const kickSettle = 30 * time.Second
 // (siterecord's gated), takes the recorder's lock exclusively, so that each request that found no
 // gate has its candidate line, waits up to bound for the open candidates to end, kicks, and removes
 // the gate. At the bound it removes the gate without kicking and answers the candidates still open.
-func gatedKick(t *testing.T, path string, bound time.Duration, kick func()) []siteRecord {
+func gatedKick(t testing.TB, path string, bound time.Duration, kick func()) []siteRecord {
 	t.Helper()
 	gate := path + ".gate"
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {

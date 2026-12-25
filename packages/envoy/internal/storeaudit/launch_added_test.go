@@ -22,7 +22,7 @@ func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p
 		return
 	}
 	var without *result
-	t.Run("without its added settings", func(t *testing.T) { without = c.withoutAddedRun(t, list, p, untagged) })
+	t.Run("without its added settings", func(t *testing.T) { without = c.withoutAddedRun(late{t}, list, p, untagged) })
 	if without == nil {
 		t.FailNow()
 	}
@@ -63,7 +63,8 @@ func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p
 // addedSettingsRecordWithoutThem runs the storeaudit pass of the process's run without its added
 // settings on the first hub (withoutAddedRun), a test of its own: it records each request's site and
 // is judged on its writes and its records alone.
-func addedSettingsRecordWithoutThem(t *testing.T, name string) {
+func addedSettingsRecordWithoutThem(t testing.TB, name string) {
+	t = late{t}
 	list, p, c := soleRun(t, name)
 	c.withoutAddedRun(t, list, p, storeaudit)
 }
@@ -85,7 +86,7 @@ func droppedSettings(p storesites.Process) []string {
 // started and restarted, and judges it as every run and on its writes. It drives the events and
 // runs through the periods of the run with its added settings, with no floor: the first hub lacks
 // no store, so the process waits for none.
-func (c *cluster) withoutAddedRun(t *testing.T, list storesites.List, p storesites.Process, b build) *result {
+func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesites.Process, b build) *result {
 	t.Helper()
 	acc := c.account(t)
 	fill := c.fillFirst(t, list, acc)

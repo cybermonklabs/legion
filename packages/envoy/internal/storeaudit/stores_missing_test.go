@@ -40,7 +40,8 @@ func missingAloneStores(t testing.TB, list storesites.List, name string) []strin
 // where no open of it comes at the start, under the release's grant alone. It reads the readiness
 // probe only where the store opens after readiness alone: then the hub holds every store the
 // process needs at its start, and where one opens at the start, the process may stop.
-func eachNeededStoreMissingAloneIsNamed(t *testing.T, name, store string, b build) {
+func eachNeededStoreMissingAloneIsNamed(t testing.TB, name, store string, b build) {
+	t = late{t}
 	list := register(t)
 	if !slices.Contains(missingAloneStores(t, list, name), store) {
 		t.Fatalf("%s is no store %s needs under its production settings with a missing store's message", store, name)
@@ -119,7 +120,7 @@ var loopRetry = map[string]time.Duration{
 // outbox's persisted attempts (retryObserver) or the relay's redeliveries (redeliveryObserver). An
 // event that p does not retry comes no more once the run drives it, and nor does the open of a start
 // that ends.
-func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, run storesites.Settings, store string) (time.Duration, string) {
+func holdAfterNaming(t testing.TB, list storesites.List, p storesites.Process, run storesites.Settings, store string) (time.Duration, string) {
 	t.Helper()
 	var interval time.Duration
 	periods := map[string]time.Duration{}
@@ -185,7 +186,7 @@ func openedAtStart(list storesites.List, p string, run storesites.Settings, stor
 // together from their serving points, and the report's note of it: two retry intervals
 // (holdAfterNaming) of each store p needs under run that the hub lacks, which p waits for, so a
 // create on a later try shows; none where the hub lacks no store p tries again.
-func waitFloor(t *testing.T, list storesites.List, p storesites.Process, run storesites.Settings, held []string) (time.Duration, []string) {
+func waitFloor(t testing.TB, list storesites.List, p storesites.Process, run storesites.Settings, held []string) (time.Duration, []string) {
 	t.Helper()
 	var floor time.Duration
 	var waits []string
@@ -236,7 +237,7 @@ func eventsReaching(list storesites.List, p string, run storesites.Settings, sto
 // stores. Each store p probes without needing it is then held as production's hub holds it:
 // fillNeeded fails t on one held otherwise. It answers what each maker and the admin did, and each
 // such store's state.
-func (c *cluster) fillNeeded(t *testing.T, list storesites.List, acc *runAccount, p string, run storesites.Settings, missing string) []string {
+func (c *cluster) fillNeeded(t testing.TB, list storesites.List, acc *runAccount, p string, run storesites.Settings, missing string) []string {
 	t.Helper()
 	needed := neededStores(list, p, run)
 	stores := slices.Clone(needed)
@@ -265,7 +266,7 @@ func (c *cluster) fillNeeded(t *testing.T, list storesites.List, acc *runAccount
 
 // removeStore deletes store from acc as its admin and waits until the account's stream names no
 // longer hold it, and answers the line of what it did, for the run's fill.
-func (c *cluster) removeStore(t *testing.T, acc *runAccount, store string) string {
+func (c *cluster) removeStore(t testing.TB, acc *runAccount, store string) string {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()

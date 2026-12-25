@@ -113,7 +113,7 @@ authorization {
 // Production's hub declares no account (infra/core's Authorization.Render writes no accounts block),
 // so its clients' $G takes JetStream with no account limit, each of which $JS.API.INFO answers as -1;
 // a run account declared with `jetstream: enabled` and nothing else answers the same.
-func (c *cluster) requireProductionLimits(t *testing.T, acc *runAccount) {
+func (c *cluster) requireProductionLimits(t testing.TB, acc *runAccount) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -145,7 +145,7 @@ func (c *cluster) requireProductionLimits(t *testing.T, acc *runAccount) {
 // logged where t failed, and, where another account waits for a run, the account's stores are
 // deleted, which that run's need room for (clearAccount); the cluster's last account keeps them,
 // as no run follows.
-func (c *cluster) account(t *testing.T) *runAccount {
+func (c *cluster) account(t testing.TB) *runAccount {
 	t.Helper()
 	c.mu.Lock()
 	var acc *runAccount
@@ -188,7 +188,7 @@ const memberLogLines = 50000
 
 // reservedStorage is each member's file-store reserve for the declared sizes of the streams it
 // holds, by its server id, from its /jsz.
-func (c *cluster) reservedStorage(t *testing.T) map[string]uint64 {
+func (c *cluster) reservedStorage(t testing.TB) map[string]uint64 {
 	t.Helper()
 	reserved := map[string]uint64{}
 	for i := range c.Monitors {
@@ -209,7 +209,7 @@ func (c *cluster) reservedStorage(t *testing.T) map[string]uint64 {
 // that: a member's STATSZ is how the meta leader learns its reserve, and the leader places no copy
 // of a store on a member whose reserve it holds too high for it, so the next run's stores fit where
 // acc's did.
-func (c *cluster) clearAccount(t *testing.T, acc *runAccount, before map[string]uint64) {
+func (c *cluster) clearAccount(t testing.TB, acc *runAccount, before map[string]uint64) {
 	t.Helper()
 	sys, err := testnats.ConnectSeed(t, c.URLs[0], c.sysSeed, nats.Name("storeaudit system"))
 	if err != nil {
@@ -301,7 +301,7 @@ type connection struct {
 
 // connections is every connection of every account the members hold, open or closed, opened at or
 // after since (/connz with auth=true and state=all).
-func (c *cluster) connections(t *testing.T, since time.Time) []connection {
+func (c *cluster) connections(t testing.TB, since time.Time) []connection {
 	t.Helper()
 	var all []connection
 	for i := range c.Monitors {
@@ -324,7 +324,7 @@ func (c *cluster) connections(t *testing.T, since time.Time) []connection {
 // kick drops each open connection whose user is user on each member, as a broken link drops it,
 // through the system account's kick request ($SYS.REQ.SERVER.<id>.KICK): the client reconnects.
 // It answers how many it dropped.
-func (c *cluster) kick(t *testing.T, account, user string) int {
+func (c *cluster) kick(t testing.TB, account, user string) int {
 	t.Helper()
 	kicked := 0
 	for i := range c.Monitors {
@@ -514,7 +514,7 @@ func (o *outboxCapture) all() []watchedEvent {
 // its drain sentinels, and returns once all but the outbox's are present on each member: a server
 // sends no audit event while it has no subscriber, and a member a process reaches holds the
 // subscription or a route's interest in it.
-func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
+func (c *cluster) listen(t testing.TB, acc *runAccount) *listening {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	l := &listening{since: time.Now(), conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)},
@@ -557,7 +557,7 @@ func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 // streamsOf is each stream of acc with its configuration, as its admin reads them. A stream just
 // made or given more copies has no leader for a moment, and a cluster's stream list names it
 // missing then, so the list is read again until it names none.
-func (c *cluster) streamsOf(t *testing.T, acc *runAccount) map[string]nats.StreamConfig {
+func (c *cluster) streamsOf(t testing.TB, acc *runAccount) map[string]nats.StreamConfig {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -577,7 +577,7 @@ func (c *cluster) streamsOf(t *testing.T, acc *runAccount) map[string]nats.Strea
 // leader holds them ($JS.API.STREAM.NAMES). A stream list asks each stream's leader for its state
 // and waits for each, so a wait that polls one while stores are being made adds a request for every
 // stream to the members making them; a names request asks no stream's leader.
-func streamNames(t *testing.T, conn *nats.Conn) map[string]bool {
+func streamNames(t testing.TB, conn *nats.Conn) map[string]bool {
 	t.Helper()
 	names := map[string]bool{}
 	for _, name := range listNames(t, conn, "$JS.API.STREAM.NAMES", 30*time.Second) {
@@ -594,7 +594,7 @@ const namesPoll = 250 * time.Millisecond
 // stream once it assigns it, before the stream has a leader, and a process that opens a store with
 // none waits out its request and reads the store as missing. It asks each store's leader once all
 // are named.
-func unled(t *testing.T, conn *nats.Conn, stores []string) []string {
+func unled(t testing.TB, conn *nats.Conn, stores []string) []string {
 	t.Helper()
 	names := streamNames(t, conn)
 	var waiting []string
@@ -624,7 +624,7 @@ func unled(t *testing.T, conn *nats.Conn, stores []string) []string {
 }
 
 // consumersOf is each consumer of each stream of acc, as "<stream>/<consumer>", sorted.
-func (c *cluster) consumersOf(t *testing.T, acc *runAccount) []string {
+func (c *cluster) consumersOf(t testing.TB, acc *runAccount) []string {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -657,7 +657,7 @@ type listPage[T any] struct {
 // one whose items and missing ones are fewer than the rest of the total, up to the page's limit.
 // nats.go's channel listers end a list at a failed page with no error, so a failed list reads as a
 // shorter one.
-func listAll[T any](t *testing.T, conn *nats.Conn, subject string, wait time.Duration) ([]T, []string) {
+func listAll[T any](t testing.TB, conn *nats.Conn, subject string, wait time.Duration) ([]T, []string) {
 	t.Helper()
 	var all []T
 	var missing []string
@@ -691,7 +691,7 @@ func listAll[T any](t *testing.T, conn *nats.Conn, subject string, wait time.Dur
 }
 
 // listNames is listAll of a names request, whose answer names none missing.
-func listNames(t *testing.T, conn *nats.Conn, subject string, wait time.Duration) []string {
+func listNames(t testing.TB, conn *nats.Conn, subject string, wait time.Duration) []string {
 	t.Helper()
 	names, _ := listAll[string](t, conn, subject, wait)
 	return names
@@ -701,7 +701,7 @@ func listNames(t *testing.T, conn *nats.Conn, subject string, wait time.Duration
 // lists in acc, with the grants of the directory grants names where it names one (calloutd
 // -service-grants) and the release's grants where it is "". A calloutd still running when t ends is
 // stopped then, so the next test's starts on the process's cluster.
-func (c *cluster) startCallout(t *testing.T, acc *runAccount, tokens, grants string, entries []string) {
+func (c *cluster) startCallout(t testing.TB, acc *runAccount, tokens, grants string, entries []string) {
 	t.Helper()
 	args := []string{"-account", acc.name, "-services", strings.Join(entries, " "), "-service-tokens", tokens}
 	if grants != "" {

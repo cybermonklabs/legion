@@ -40,7 +40,7 @@ func (b build) flags() []string {
 
 // program is the binary of the program a register command names, in build b: the build Bazel
 // declares (ENVOY_TEST_BINARIES), else a host go build of the module's own command.
-func program(t *testing.T, name string, b build) string {
+func program(t testing.TB, name string, b build) string {
 	t.Helper()
 	targets := map[string]string{"envoy-listener": "./cmd/listener", "envoy-dispatch": "./cmd/dispatch"}
 	target, known := targets[name]
@@ -51,7 +51,7 @@ func program(t *testing.T, name string, b build) string {
 }
 
 // envoyInfra is the envoy-infra binary: Bazel's, else a host go build of the infra module's own.
-func envoyInfra(t *testing.T) string {
+func envoyInfra(t testing.TB) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: filepath.Join(moduleRoot, "infra"), Target: "./cmd/envoy-infra"})
 }
@@ -90,7 +90,7 @@ func processNamed(t testing.TB, list storesites.List, name string) storesites.Pr
 }
 
 // appPEM is the GitHub App key Dispatch's runs present, which the stand-in for GitHub checks.
-func appPEM(t *testing.T) string {
+func appPEM(t testing.TB) string {
 	t.Helper()
 	_, pem := githubtest.Key(t)
 	return pem
@@ -98,7 +98,7 @@ func appPEM(t *testing.T) string {
 
 // setValue is the value the rig gives a setting production sets to a value this repository does
 // not hold (storesites.Set).
-func setValue(t *testing.T, key string, id identity) string {
+func setValue(t testing.TB, key string, id identity) string {
 	t.Helper()
 	switch key {
 	case "ENVOY_MACHINE_ID":
@@ -155,7 +155,7 @@ type connectionSettings struct {
 }
 
 // newLaunch builds p's launch under run, the run's settings, in build b.
-func newLaunch(t *testing.T, p storesites.Process, run storesites.Settings, b build, conn connectionSettings) *launch {
+func newLaunch(t testing.TB, p storesites.Process, run storesites.Settings, b build, conn connectionSettings) *launch {
 	t.Helper()
 	l := &launch{name: p.Name, process: p, id: identityOf(p, run), apiToken: rand.Text()}
 	l.binary = program(t, p.Command[0], b)
@@ -349,7 +349,7 @@ type started struct {
 }
 
 // start starts l's process, with the rig's held socket where it serves.
-func (l *launch) start(t *testing.T, name string) *started {
+func (l *launch) start(t testing.TB, name string) *started {
 	t.Helper()
 	cmd := exec.Command(l.binary, l.args...)
 	env := maps.Clone(l.env)
@@ -468,7 +468,7 @@ type readinessReads struct {
 // readiness reads l's production readiness probe, as the register records it, every 100 ms until
 // stop is closed, and sends what the reads showed, each read that does not pass as production's
 // probe passes it within the probe's timeout, any answer or a 2xx answer, as failed.
-func (l *launch) readiness(t *testing.T, s *started, stop <-chan struct{}) <-chan readinessReads {
+func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-chan readinessReads {
 	t.Helper()
 	reads := make(chan readinessReads, 1)
 	r := l.process.Readiness
@@ -512,7 +512,7 @@ func (l *launch) readiness(t *testing.T, s *started, stop <-chan struct{}) <-cha
 // dispatchDatabase is a new database for one Dispatch process: a clone of the server's template of
 // this tree's migrations (storetest.Open), so the process starts with nothing left to migrate. It
 // fails t where runShard left the database out (databaseLeftOut), where storetest would skip t.
-func dispatchDatabase(t *testing.T) string {
+func dispatchDatabase(t testing.TB) string {
 	t.Helper()
 	if databaseLeftOut {
 		t.Fatal("TestMain left Dispatch's test database out, as topLevels marks no test it runs as starting Dispatch's program (topLevel.dispatch), yet this one does")
@@ -521,7 +521,7 @@ func dispatchDatabase(t *testing.T) string {
 }
 
 // homeDir is a directory of the run's own, for a process that keeps files under HOME.
-func homeDir(t *testing.T) string {
+func homeDir(t testing.TB) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "home")
 	if err := os.Mkdir(dir, 0o700); err != nil {

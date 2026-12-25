@@ -69,7 +69,7 @@ func createsStore(list storesites.List, p string, run storesites.Settings, store
 // bucket by `envoy-infra buckets create`, which makes each of bus.CopiedBuckets, a bucket no process
 // needs and the register lists no maker of among them; a row by the table's Apply; a store of the
 // session listener's by that listener's start. It answers what each maker did, for the report.
-func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
+func (c *cluster) makeStores(t testing.TB, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
 	t.Helper()
 	var buckets, rows, sessionListener []string
 	for _, store := range stores {
@@ -125,7 +125,7 @@ type bucketsCommand struct {
 }
 
 // bucketsCreateCommand is the bucketsCommand of acc.
-func (c *cluster) bucketsCreateCommand(t *testing.T, acc *runAccount) bucketsCommand {
+func (c *cluster) bucketsCreateCommand(t testing.TB, acc *runAccount) bucketsCommand {
 	t.Helper()
 	seed := filepath.Join(t.TempDir(), "admin.seed")
 	if err := os.WriteFile(seed, []byte(acc.seed), 0o600); err != nil {
@@ -148,7 +148,7 @@ func (b bucketsCommand) run(buckets []string, replicas int) (did, log string, er
 }
 
 // bucketsCreate runs acc's bucketsCommand of buckets at replicas and answers what it did.
-func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string, replicas int) string {
+func (c *cluster) bucketsCreate(t testing.TB, acc *runAccount, buckets []string, replicas int) string {
 	t.Helper()
 	return c.bucketsCreateBeside(t, acc, buckets, replicas, func() {})
 }
@@ -156,7 +156,7 @@ func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string,
 // bucketsCreateBeside runs acc's bucketsCommand of buckets at replicas on a goroutine of its own
 // while beside runs on the test's, which makes other stores, and answers what the command did once
 // both have ended.
-func (c *cluster) bucketsCreateBeside(t *testing.T, acc *runAccount, buckets []string, replicas int, beside func()) string {
+func (c *cluster) bucketsCreateBeside(t testing.TB, acc *runAccount, buckets []string, replicas int, beside func()) string {
 	t.Helper()
 	command := c.bucketsCreateCommand(t, acc)
 	var did, log string
@@ -197,7 +197,7 @@ const applyWidth = 4
 // request went unanswered, which may have been applied, or that the hub answered as momentarily
 // unavailable (reconcile.IsMomentary), is read and applied again after namesPoll: neither is a
 // refusal, and the first hub judges the configurations Apply leaves (fillFirst), not its changes.
-func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
+func (c *cluster) apply(t testing.TB, acc *runAccount, named []string) ([]reconcile.Change, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
@@ -239,7 +239,7 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 // calloutd then starts with none of their connections in its read. It answers each maker's
 // command, arguments and settings, what each did, and each line of its output that names a store
 // (the session listener's own line among them).
-func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
+func (c *cluster) runMakers(t testing.TB, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
 	if err := os.Mkdir(tokens, 0o700); err != nil {
@@ -327,7 +327,7 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 
 // fillControl fills acc as p's control hub: each store p needs under run at which the register
 // names no create site of p, made by its maker.
-func (c *cluster) fillControl(t *testing.T, list storesites.List, acc *runAccount, p string, run storesites.Settings) []string {
+func (c *cluster) fillControl(t testing.TB, list storesites.List, acc *runAccount, p string, run storesites.Settings) []string {
 	t.Helper()
 	var stores []string
 	for _, store := range neededStores(list, p, run) {
@@ -341,7 +341,7 @@ func (c *cluster) fillControl(t *testing.T, list storesites.List, acc *runAccoun
 // fillApplied fills acc as the applied hub: `envoy-infra buckets create` beside the table's Apply,
 // which make different stores, then the session listener, each run as the register gives it with
 // the switch unset.
-func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccount) []string {
+func (c *cluster) fillApplied(t testing.TB, list storesites.List, acc *runAccount) []string {
 	t.Helper()
 	var changes []reconcile.Change
 	created := c.bucketsCreateBeside(t, acc, copiedBuckets(list), 3, func() {
@@ -378,7 +378,7 @@ func firstHubSettings(p storesites.Process) storesites.Settings {
 // merge-state bucket, and another age on the sessions bucket. It answers what each maker, the Apply
 // and the admin did, a refusal of the Apply and each change of a store the owning code made among
 // them, and each probed store's state.
-func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount) []string {
+func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount) []string {
 	t.Helper()
 	did := []string{c.bucketsCreate(t, acc, bus.CopiedBuckets(), 1)}
 	var makers []run
@@ -454,7 +454,7 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 // configChanges are the fields of a stream's configuration that differ from before to after, each
 // as "<field> <before> -> <after>" by its JSON name, sorted. The server's own metadata (its "_nats."
 // keys), which it writes again at each update, is no field of either.
-func configChanges(t *testing.T, before, after nats.StreamConfig) []string {
+func configChanges(t testing.TB, before, after nats.StreamConfig) []string {
 	t.Helper()
 	fields := func(cfg nats.StreamConfig) map[string]any {
 		raw, err := json.Marshal(cfg)
@@ -497,7 +497,7 @@ var productionStores = []string{
 
 // probedStores are the stores a switched process probes under its production settings with the
 // switch on, sorted.
-func probedStores(t *testing.T, list storesites.List) []string {
+func probedStores(t testing.TB, list storesites.List) []string {
 	t.Helper()
 	probed := map[string]bool{}
 	for _, name := range switched {
