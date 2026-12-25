@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  `legion gh` closes a gap: gh could run an alias or an installed extension that the leak check had
+  not read. `legion gh` now refuses every call under a gh directory whose `config.yml` sets any alias
+  but gh's own default, `co: pr checkout`, or holds YAML beyond plain settings, and the refusal names
+  the file and what to remove. It reads that file once for a call and runs gh on what it read. A
+  custom alias that stood for a guarded write ran before and is refused now: run the command it
+  stands for. `gh alias set` and `gh alias import` are refused too.
+  `legion gh help` and `legion gh help <command>` print gh's own help whatever extensions are
+  installed.
+  `legion gh --version` starts no shared leak check: gh prints its version whatever aliases and
+  extensions it has. The call is still refused when the check that is found is not the one whose
+  manifest digest the deployment names.
+  The relay reads the system's certificate roots at its first request to GitHub, not when it starts,
+  and starts to read them while the leak check runs.
+time: 2026-12-25T10:26:02Z
+custom:
+  Issue: INFRA-6469
