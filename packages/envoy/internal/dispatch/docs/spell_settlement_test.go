@@ -406,7 +406,13 @@ func TestASettlementWhoseReadNeedsASpellingRepairTakesOneTryOneSpellingAndOneHol
 	before := latestVersionNumber(t, service, artifactID)
 	record := recordSpellings(t)
 	var holds atomic.Int32
-	restore := OwnerLockHoldsForTest(func(time.Time, time.Time) { holds.Add(1) })
+	var wrongRun atomic.Bool
+	restore := OwnerLockHoldsForTest(func(run OwnerLockRunForTest, _, _ time.Time) {
+		holds.Add(1)
+		if run.ID == 0 || run.SettlementArtifactID != artifactID {
+			wrongRun.Store(true)
+		}
+	})
 	testcleanup.Add(t, restore)
 
 	tries := settleCountingTries(t, service, artifactID)
@@ -414,6 +420,9 @@ func TestASettlementWhoseReadNeedsASpellingRepairTakesOneTryOneSpellingAndOneHol
 
 	if spellings, held := len(record.rendered()), holds.Load(); spellings != 1 || held != 1 {
 		t.Fatalf("the settlement made %d spellings and %d owner-lock holds, want one of each", spellings, held)
+	}
+	if wrongRun.Load() {
+		t.Fatalf("the settlement recorded an owner-lock hold without its run identity for %s", artifactID)
 	}
 	requireVersionedInOneTry(t, service, registry, artifactID, before, tries)
 	stored := latestVersionMarkdown(t, service, artifactID)

@@ -33,11 +33,17 @@ export function registerBodyReferences(
   references: readonly ReferenceAnchor[]
 ): () => void {
   return registerCopiedReferences(root, () =>
-    references.map(({ anchor, reads, route }) => ({
-      address: buildDispatchReference(route),
-      element: anchor,
-      reads,
-    }))
+    references.flatMap(({ anchor, holdsPicture, reads, route }) =>
+      holdsPicture
+        ? []
+        : [
+            {
+              address: buildDispatchReference(route),
+              element: anchor,
+              reads,
+            },
+          ]
+    )
   );
 }
 

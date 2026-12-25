@@ -64,16 +64,56 @@ func mainHold(t *testing.T, name string) time.Duration {
 	return 0
 }
 
-// mainHoldValue is main's hold of row as source gives it, raw milliseconds, which must be a
-// positive number a Duration holds: a NaN passes every comparison with the head's hold, and a value
-// out of a Duration's range overflows the difference.
+// mainHoldValue reads milliseconds from either the recorded holds or the paired main command.
+// NaN would pass the hold comparison; both sources must leave room for its 250 ms allowance.
 func mainHoldValue(t *testing.T, source, row, raw string) time.Duration {
 	t.Helper()
-	ms, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-	if err != nil || !(ms > 0) || ms > float64(math.MaxInt64/int64(time.Millisecond)) {
-		t.Fatalf("%s gives main's hold of %s as %q, want a positive number of milliseconds", source, row, raw)
+	hold, ok := parseMainHold(raw)
+	if !ok {
+		t.Fatalf("%s gives main's hold of %s as %q, want a positive duration in milliseconds with 250 ms headroom", source, row, raw)
 	}
-	return time.Duration(ms * float64(time.Millisecond))
+	return hold
+}
+
+func parseMainHold(raw string) (time.Duration, bool) {
+	ms, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	ns := ms * float64(time.Millisecond)
+	if err != nil || !(ns >= 1) || ns >= float64(math.MaxInt64) {
+		return 0, false
+	}
+	hold := time.Duration(ns)
+	return hold, hold > 0 && hold <= time.Duration(math.MaxInt64)-250*time.Millisecond
+}
+
+func TestMainHoldValueRejectsUnrepresentableComparisonBounds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		raw  string
+		want bool
+	}{
+		{"50", true}, {" 0.000001 ", true}, {"9223372036604", true}, {"9223372036604.775", true},
+		{"0", false}, {"-1", false}, {"0.0000009", false}, {"1e-300", false},
+		{"NaN", false}, {"+Inf", false}, {"-Inf", false}, {"not-a-number", false}, {"", false},
+		{"9223372036604.777", false}, {"9223372036605", false}, {"9223372036854", false}, {"9223372036855", false}, {"1e100", false},
+	} {
+		t.Run(test.raw, func(t *testing.T) {
+			hold, ok := parseMainHold(test.raw)
+			if ok != test.want {
+				t.Fatalf("parseMainHold(%q) = %s, %t, want accepted %t", test.raw, hold, ok, test.want)
+			}
+			if ok && (hold <= 0 || hold > time.Duration(math.MaxInt64)-250*time.Millisecond) {
+				t.Fatalf("accepted hold %s has no positive duration or 250 ms headroom", hold)
+			}
+		})
+	}
+	for _, test := range []struct {
+		raw  string
+		want time.Duration
+	}{{"50", 50 * time.Millisecond}, {"0.000001", time.Nanosecond}} {
+		if got, ok := parseMainHold(test.raw); !ok || got != test.want {
+			t.Errorf("parseMainHold(%q) = %s, %t, want %s, true", test.raw, got, ok, test.want)
+		}
+	}
 }
 
 // cgroupLimits is the container's CPU limit (cgroup v2's cpu.max, else v1's quota and period) and
@@ -194,7 +234,7 @@ type jobRecord struct {
 func recordJob(t *testing.T) *jobRecord {
 	t.Helper()
 	record := &jobRecord{}
-	restoreHolds := OwnerLockHoldsForTest(func(start, end time.Time) {
+	restoreHolds := OwnerLockHoldsForTest(func(_ OwnerLockRunForTest, start, end time.Time) {
 		record.mu.Lock()
 		record.holds = append(record.holds, jobHold{start, end})
 		record.mu.Unlock()

@@ -20,12 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// heldStatements is a pool tracer that keeps every statement the pool sends: when it was sent, on
-// which connection, its first six words, and which of refs' two respell reads (respelledBlocks) it
-// is: 1 for the read of the texts recorded for a version's respell candidates, 2 for the read of
-// the stored markdown of versions by number (versions.Form.Texts), which no other step of the row's
-// write sends, 0 for any other. Where plant is set, the control run's, it waits that long before it
-// sends the first read of kind 1, inside the hold that read runs in.
+// heldStatements keeps queries reported by pgx.QueryTracer, not statements sent through SendBatch:
+// when each query started, on which connection, its first six words, and which respell read it
+// is (respelledBlocks): 1 for the texts recorded for a version's respell candidates, 2 for the
+// stored markdown of versions by number (versions.Form.Texts), which no other step of the row's
+// write sends, 0 for any other. Where plant is set, the control run's, it waits that long before
+// the first read of kind 1 starts, inside the hold that read runs in.
 type heldStatements struct {
 	mu         sync.Mutex
 	conns      map[*pgx.Conn]int
@@ -33,7 +33,7 @@ type heldStatements struct {
 	plant      time.Duration
 }
 
-// heldStatement is one statement heldStatements kept, with the wait the control made before it.
+// heldStatement is one QueryTracer query heldStatements kept, with the wait the control made before it.
 type heldStatement struct {
 	at      time.Time
 	conn    int
@@ -75,7 +75,7 @@ func (h *heldStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 
 func (h *heldStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers and forgets the statements kept so far.
+// take answers and forgets the queries kept so far.
 func (h *heldStatements) take() []heldStatement {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -88,8 +88,8 @@ func (h *heldStatements) take() []heldStatement {
 // of its holds one did.
 type respellCounts struct{ first, second, holds int }
 
-// listHolds prints row's hold listing: each of holds, with every statement of statements that
-// started in it.
+// listHolds prints row's hold listing: each of holds, with every QueryTracer query of statements
+// that started in it.
 func listHolds(row string, holds []jobHold, statements []heldStatement) respellCounts {
 	var counts respellCounts
 	for index, hold := range holds {

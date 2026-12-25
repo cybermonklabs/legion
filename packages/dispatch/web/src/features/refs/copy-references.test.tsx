@@ -211,6 +211,66 @@ test("a selection that holds no reference is left to the browser's own copy", as
   }
 });
 
+test("a linked picture's fallback words stay on the browser's copy path", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    ...CORE_1,
+    documents: [
+      {
+        id: "notes",
+        kind: "doc",
+        latest_version: 1,
+        name: "notes.md",
+        primary: false,
+        slug: "notes-md",
+      },
+    ],
+  });
+  const view = body("See [![notes](dispatch://CORE-1/artifact/notes-md)](dispatch://CORE-1) here.");
+  try {
+    const words = await view.findByText("CORE-1 notes-md");
+    expect(words.closest("a")).toHaveAttribute("href", "/issues/CORE-1");
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(false);
+    expect(copied.types).toEqual([]);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("copying a text reference beside a linked picture leaves the picture's fallback words as drawn", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    ...CORE_1,
+    documents: [
+      {
+        id: "notes",
+        kind: "doc",
+        latest_version: 1,
+        name: "notes.md",
+        primary: false,
+        slug: "notes-md",
+      },
+    ],
+  });
+  const view = body(
+    `See [![notes](dispatch://CORE-1/artifact/notes-md)](dispatch://CORE-1) and ${COMMENT}.`
+  );
+  try {
+    await view.findByText("CORE-1 notes-md");
+    await waitFor(() => expect(view.container.textContent).toContain(CITATION));
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe(`See CORE-1 notes-md and ${COMMENT}.`);
+    const links = markup(copied.html).querySelectorAll("a");
+    expect(links).toHaveLength(2);
+    expect(links[0]?.textContent).toBe("CORE-1 notes-md");
+    expect(links[0]?.getAttribute("href")).toBe(`${TEST_ORIGIN}/issues/CORE-1`);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
 test("a selection that starts inside a reference's words copies the whole reference", async () => {
   const view = body(`See ${COMMENT} first.`);
   try {

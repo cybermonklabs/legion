@@ -294,9 +294,13 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
       if (!isPlainClick(event.nativeEvent)) {
         if (picture && route !== undefined && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
-          const href = referenceHref(route);
-          if (href !== undefined) {
-            window.open(href, "_blank", "noopener,noreferrer");
+          if (needsSpecSlug(route)) {
+            void fetchReferenceHref(queryClient, route).then((href) => {
+              if (href !== undefined) window.open(href, "_blank", "noopener,noreferrer");
+            });
+          } else {
+            const href = referenceHref(route);
+            if (href !== undefined) window.open(href, "_blank", "noopener,noreferrer");
           }
         }
         return;

@@ -537,6 +537,7 @@ go_test(
         "room_sync_test.go",
         "roomstate_lifecycle_test.go",
         "round_trip_test.go",
+        "row_groups_guard_test.go",
         "row_groups_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",

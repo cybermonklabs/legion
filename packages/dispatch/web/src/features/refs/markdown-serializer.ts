@@ -36,10 +36,14 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           const spec = image(node);
-          if (held && Array.isArray(spec) && spec[0] === "img") {
-            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
-          }
-          return spec;
+          if (!held || !Array.isArray(spec)) return spec;
+          const pictureSpec = spec[0] === "a" ? spec[2] : spec;
+          if (!Array.isArray(pictureSpec) || pictureSpec[0] !== "img") return spec;
+          const heldPicture = [
+            "img",
+            { ...pictureSpec[1], [HELD_IMAGE_SOURCE]: pictureSpec[1]?.src, src: null },
+          ] as const;
+          return pictureSpec === spec ? heldPicture : ["a", spec[1], heldPicture];
         }
         const { named, route } = picture;
         const placeholder = {

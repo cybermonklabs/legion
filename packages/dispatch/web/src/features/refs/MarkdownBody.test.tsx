@@ -3283,6 +3283,46 @@ test("a body drawn with chips draws each link to an issue as its chip, and any o
   }
 });
 
+test("a body drawn with chips keeps pictures linked to the issue before and after its text chip", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      markdown={
+        "[![before](https://example.com/before.png)](dispatch://DEMO-7) " +
+        "[DEMO-7](dispatch://DEMO-7) " +
+        "[![after](https://example.com/after.png)](dispatch://DEMO-7)"
+      }
+      referenceText=""
+      taskComments={WHOLE_TEXT}
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    for (const name of ["before", "after"]) {
+      const image = await view.findByRole("img", { name });
+      const anchor = image.closest("a");
+      expect(anchor).toHaveAttribute("href", "/issues/DEMO-7");
+      expect(anchor).toHaveAccessibleName(name);
+      expect(anchor?.textContent).toBe("");
+      expect(anchor?.childNodes).toHaveLength(1);
+    }
+    expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-7");
+    expect(view.getAllByRole("link")).toHaveLength(3);
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
 test("a body drawn with chips draws an issue's chip at its first link, and a later link to it as its words", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],

@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,7 +102,12 @@ type jobSpelling struct {
 	at               time.Time
 }
 
-type jobHold struct{ start, end time.Time }
+type jobHold struct {
+	run        docs.OwnerLockRunForTest
+	start, end time.Time
+}
+
+type jobRequestKey struct{}
 
 // jobRecord is the owner-lock holds of writes under a spelling run and the spellings their runs
 // kept, from recordJob to the test's end.
@@ -115,9 +120,9 @@ type jobRecord struct {
 func recordJob(t *testing.T) *jobRecord {
 	t.Helper()
 	record := &jobRecord{}
-	restoreHolds := docs.OwnerLockHoldsForTest(func(start, end time.Time) {
+	restoreHolds := docs.OwnerLockHoldsForTest(func(run docs.OwnerLockRunForTest, start, end time.Time) {
 		record.mu.Lock()
-		record.holds = append(record.holds, jobHold{start, end})
+		record.holds = append(record.holds, jobHold{run: run, start: start, end: end})
 		record.mu.Unlock()
 	})
 	restoreSpellings := docs.SpellingsForTest(func(artifactID, path string, spelling pmdoc.DocumentSpelling) {
@@ -148,24 +153,63 @@ func summed(holds []jobHold) time.Duration {
 	return total
 }
 
+func requestHolds(holds []jobHold, request string) []jobHold {
+	var own []jobHold
+	for _, hold := range holds {
+		if hold.run.ID != 0 && hold.run.SettlementArtifactID == "" && hold.run.Context != nil && hold.run.Context.Value(jobRequestKey{}) == request {
+			own = append(own, hold)
+		}
+	}
+	return own
+}
+
+func settlementHolds(holds []jobHold, artifactID string) []jobHold {
+	var own []jobHold
+	for _, hold := range holds {
+		if hold.run.ID != 0 && hold.run.SettlementArtifactID == artifactID {
+			own = append(own, hold)
+		}
+	}
+	return own
+}
+
+func checkMainHold(holds []jobHold, main time.Duration) error {
+	if len(holds) == 0 {
+		return errors.New("the crafted write recorded no owner-lock hold")
+	}
+	if held := summed(holds); held > main+250*time.Millisecond {
+		return fmt.Errorf("the crafted write held its owner lock %s in all, past main's %s for the same write and 250 ms", held, main)
+	}
+	return nil
+}
+
 // mainHold is main's owner-lock hold for the write a row names, as SPELLINGJOB_MAIN_HOLDS gives it
 // ("name=ms,name=ms"). It is measured at main on the machine the row runs on, so a row that holds
-// its write to main's hold and 250 ms fails without it. It must be a positive number of
-// milliseconds a Duration holds: a NaN passes every comparison with the head's hold, and a value out
-// of a Duration's range overflows the sum.
+// its write to main's hold and 250 ms fails without it. NaN would pass the comparison, and the
+// allowance must not overflow the parsed duration.
 func mainHold(t *testing.T, name string) time.Duration {
 	t.Helper()
 	for _, pair := range strings.Split(os.Getenv("SPELLINGJOB_MAIN_HOLDS"), ",") {
 		if key, value, ok := strings.Cut(pair, "="); ok && key == name {
-			ms, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if err != nil || !(ms > 0) || ms > float64(math.MaxInt64/int64(time.Millisecond)) {
-				t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives main's hold of %s as %q, want a positive number of milliseconds", name, value)
+			hold, ok := parseMainHold(value)
+			if !ok {
+				t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives main's hold of %s as %q, want a positive duration in milliseconds with 250 ms headroom", name, value)
 			}
-			return time.Duration(ms * float64(time.Millisecond))
+			return hold
 		}
 	}
 	t.Fatalf("SPELLINGJOB_MAIN_HOLDS gives no hold of main's for %s: measure it at main on this machine", name)
 	return 0
+}
+
+func parseMainHold(raw string) (time.Duration, bool) {
+	ms, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	ns := ms * float64(time.Millisecond)
+	if err != nil || !(ns >= 1) || ns >= float64(math.MaxInt64) {
+		return 0, false
+	}
+	hold := time.Duration(ns)
+	return hold, hold > 0 && hold <= time.Duration(math.MaxInt64)-250*time.Millisecond
 }
 
 // printRow prints one write's line: its path, its run's spellings' work, bound, stop and hold, its
@@ -475,10 +519,9 @@ func misreadPeerTree(t *testing.T, peer *syncedPeer) *pmdoc.Node {
 func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 	record := recordJob(t)
 	const slowed = 2500 * time.Millisecond
-	// The comment is posted once the crafted write holds its place, inside the slowed span before its
-	// spelling's first search.
 	comment := func(t *testing.T, handler http.Handler, service *docs.Service, key string) <-chan timedAnswer {
 		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "A comment while the write spells."}, "alice")
+		request = request.WithContext(context.WithValue(request.Context(), jobRequestKey{}, "comment"))
 		answered := make(chan timedAnswer, 1)
 		go func() {
 			if err := testwait.InHelper("the comment row", "the crafted write holding its place", func() bool {
@@ -488,9 +531,8 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 				answered <- timedAnswer{err: err}
 				return
 			}
-			started := time.Now()
 			response, took := servedTimed(handler, request)
-			answered <- timedAnswer{response: response, took: took, started: started}
+			answered <- timedAnswer{response: response, took: took}
 		}()
 		return answered
 	}
@@ -503,24 +545,11 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 			t.Fatalf("the comment answered %d after %s, want it stored within 2 s: %s", got.response.Code, got.took, got.response.Body.String())
 		}
 	}
-	split := func(holds []jobHold, got timedAnswer) (write, other []jobHold) {
-		for _, hold := range holds {
-			if !hold.start.Before(got.started) && !hold.end.After(got.started.Add(got.took)) {
-				other = append(other, hold)
-				continue
-			}
-			write = append(write, hold)
-		}
-		return write, other
-	}
 	requireMainHold := func(t *testing.T, name string, write []jobHold) string {
 		t.Helper()
-		if len(write) == 0 {
-			t.Fatal("the crafted write recorded no owner-lock hold")
-		}
-		held, mainHeld := summed(write), mainHold(t, name)
-		if held > mainHeld+250*time.Millisecond {
-			t.Errorf("the crafted write held its owner lock %s in all, past main's %s for the same write and 250 ms", held, mainHeld)
+		mainHeld := mainHold(t, name)
+		if err := checkMainHold(write, mainHeld); err != nil {
+			t.Error(err)
 		}
 		return fmt.Sprintf("main_hold_ms=%.1f", float64(mainHeld.Microseconds())/1000)
 	}
@@ -553,8 +582,17 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 		restore()
 		holds, spellings := record.take()
 		requireComment(t, got)
-		write, other := split(holds, got)
-		printRow("comment-while-spelling", "room", settleEnd.Sub(settleStart), write, spellings, fmt.Sprintf("slowed_ms=%d", slowed.Milliseconds()), requireMainHold(t, "comment/room", write))
+		write, other := settlementHolds(holds, artifact.ID), requestHolds(holds, "comment")
+		if len(other) == 0 {
+			t.Fatal("the comment recorded no owner-lock hold under its request identity")
+		}
+		var own []jobSpelling
+		for _, spelling := range spellings {
+			if spelling.artifactID == artifact.ID && (spelling.path == "settlement" || spelling.path == "settlement-repair") {
+				own = append(own, spelling)
+			}
+		}
+		printRow("comment-while-spelling", "room", settleEnd.Sub(settleStart), write, own, fmt.Sprintf("slowed_ms=%d", slowed.Milliseconds()), requireMainHold(t, "comment/room", write))
 		printRow("comment-while-spelling", "comment", got.took, other, nil)
 	})
 	t.Run("upload", func(t *testing.T) {
@@ -569,6 +607,7 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 			"name": "crafted.md", "content": markdown + "\nReplaced.\n",
 			"precondition": uploadBaseNamed(t, handler, owner, "crafted.md"),
 		}, "alice")
+		request = request.WithContext(context.WithValue(request.Context(), jobRequestKey{}, "upload"))
 		answered := comment(t, handler, service, issue.Key)
 		record.take()
 		restore := pmdoc.SlowSpellingsForTest(slowed)
@@ -582,10 +621,13 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 			t.Fatalf("the upload answered %d: %s", response.Code, response.Body.String())
 		}
 		requireComment(t, got)
-		write, other := split(holds, got)
+		write, other := requestHolds(holds, "upload"), requestHolds(holds, "comment")
+		if len(other) == 0 {
+			t.Fatal("the comment recorded no owner-lock hold under its request identity")
+		}
 		var own []jobSpelling
 		for _, s := range spellings {
-			if s.artifactID == artifact.ID && !slices.Contains([]string{"settlement"}, s.path) {
+			if s.artifactID == artifact.ID && s.path != "settlement" && s.path != "settlement-repair" {
 				own = append(own, s)
 			}
 		}
@@ -594,11 +636,166 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 	})
 }
 
-// timedAnswer is a request's answer, how long it took, and when it started, or err where the
-// request was never made.
+// timedAnswer is a request's answer and how long it took, or err where the request was never made.
 type timedAnswer struct {
 	response *httptest.ResponseRecorder
 	took     time.Duration
-	started  time.Time
 	err      error
+}
+
+//nolint:paralleltest // it installs the process-wide spelling and owner-lock observers.
+func TestJobHoldIdentityThroughRequestsAndSettlement(t *testing.T) {
+	record := recordJob(t)
+	handler, service, issue := jobServer(t, 300*time.Millisecond)
+	artifact := uploadIssueDocument(t, handler, issue.Key, "plain.md", "Before.\n")
+	peer := connectBrowserPeer(t, service, artifact.ID)
+	testcleanup.Add(t, peer.close)
+	awaitIdle(t, service)
+	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	request := newDispatchRequest(t, http.MethodPost, owner, map[string]any{
+		"name": "plain.md", "content": "After.\n",
+		"precondition": uploadBaseNamed(t, handler, owner, "plain.md"),
+	}, "alice")
+	request = request.WithContext(context.WithValue(request.Context(), jobRequestKey{}, "upload"))
+	comment := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Plain comment."}, "alice")
+	comment = comment.WithContext(context.WithValue(comment.Context(), jobRequestKey{}, "comment"))
+	record.take()
+	response, _ := servedTimed(handler, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the plain upload answered %d: %s", response.Code, response.Body.String())
+	}
+	response, _ = servedTimed(handler, comment)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the plain comment answered %d: %s", response.Code, response.Body.String())
+	}
+	peer.edit(t, func(current *pmdoc.Node) error {
+		current.Children = []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "After, typed."}}}}
+		return nil
+	})
+	peer.barrier(t)
+	awaitIdle(t, service)
+	holds, spellings := record.take()
+	write, other, settled := requestHolds(holds, "upload"), requestHolds(holds, "comment"), settlementHolds(holds, artifact.ID)
+	if len(write) == 0 || len(other) == 0 || len(settled) == 0 {
+		t.Fatalf("request/settlement attribution lost holds: upload=%d comment=%d settlement=%d", len(write), len(other), len(settled))
+	}
+	if write[0].run.ID == other[0].run.ID || write[0].run.ID == settled[0].run.ID || other[0].run.ID == settled[0].run.ID {
+		t.Fatalf("different writes shared a run identity: upload=%d comment=%d settlement=%d", write[0].run.ID, other[0].run.ID, settled[0].run.ID)
+	}
+	if len(spellings) != 0 {
+		t.Fatalf("the noncandidate writes kept %d spellings, want none", len(spellings))
+	}
+	invalid := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": ""}, "alice")
+	invalid = invalid.WithContext(context.WithValue(invalid.Context(), jobRequestKey{}, "invalid-comment"))
+	response, _ = servedTimed(handler, invalid)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("the empty comment answered %d: %s", response.Code, response.Body.String())
+	}
+	holds, _ = record.take()
+	if own := requestHolds(holds, "invalid-comment"); len(own) != 0 {
+		t.Fatalf("the refused comment acquired %d owner-lock holds", len(own))
+	}
+}
+
+func TestCommentRowAttributesOverlappingRequestsByIdentity(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(0, 0)
+	uploadContext := context.WithValue(t.Context(), jobRequestKey{}, "upload")
+	commentContext := context.WithValue(t.Context(), jobRequestKey{}, "comment")
+	upload := docs.OwnerLockRunForTest{ID: 1, Context: uploadContext}
+	comment := docs.OwnerLockRunForTest{ID: 2, Context: commentContext}
+	settlement := docs.OwnerLockRunForTest{ID: 3, Context: uploadContext, SettlementArtifactID: "crafted"}
+	unrelated := docs.OwnerLockRunForTest{ID: 4, Context: t.Context(), SettlementArtifactID: "other"}
+	untagged := docs.OwnerLockRunForTest{ID: 5}
+	hold := func(run docs.OwnerLockRunForTest, start, end int) jobHold {
+		return jobHold{run: run, start: at.Add(time.Duration(start) * time.Millisecond), end: at.Add(time.Duration(end) * time.Millisecond)}
+	}
+	for _, test := range []struct {
+		name  string
+		holds []jobHold
+	}{
+		{"one try", []jobHold{hold(upload, 2600, 2950), hold(comment, 2950, 2970), hold(settlement, 5800, 5815)}},
+		{"retries and unrelated settlement", []jobHold{hold(upload, 2600, 2700), hold(comment, 2950, 2970),
+			hold(upload, 2700, 2950), hold(untagged, 5500, 5510), hold(unrelated, 5600, 5610), hold(settlement, 5800, 5815)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, held := range test.holds {
+				var request any
+				if held.run.Context != nil {
+					request = held.run.Context.Value(jobRequestKey{})
+				}
+				t.Logf("run=%d request=%v settlement=%q span=%s..%s hold=%s", held.run.ID, request,
+					held.run.SettlementArtifactID, held.start.Sub(at), held.end.Sub(at), held.end.Sub(held.start))
+			}
+			write, other := requestHolds(test.holds, "upload"), requestHolds(test.holds, "comment")
+			if got := summed(write); got != 350*time.Millisecond {
+				t.Fatalf("upload holds = %s, want its 350 ms even though the comment's HTTP window contains them", got)
+			}
+			if got := summed(other); got != 20*time.Millisecond {
+				t.Fatalf("comment holds = %s, want its own 20 ms, without the upload", got)
+			}
+			if err := checkMainHold(write, 50*time.Millisecond); err == nil {
+				t.Fatal("the upload's 350 ms passed main's 50 ms plus 250 ms")
+			}
+			room := settlementHolds(test.holds, "crafted")
+			if len(room) != 1 || summed(room) != 15*time.Millisecond {
+				t.Fatalf("room holds = %+v, want only its own 15 ms settlement", room)
+			}
+			if err := checkMainHold(room, 50*time.Millisecond); err != nil {
+				t.Fatalf("the later settlement is the old false-pass substitute, but should pass by itself: %v", err)
+			}
+			commentStart, commentEnd := at.Add(2400*time.Millisecond), at.Add(2980*time.Millisecond)
+			var oldWrite []jobHold
+			for _, hold := range test.holds {
+				if hold.start.Before(commentStart) || hold.end.After(commentEnd) {
+					oldWrite = append(oldWrite, hold)
+				}
+			}
+			if err := checkMainHold(oldWrite, 50*time.Millisecond); err != nil {
+				t.Fatalf("the witness no longer reproduces the old containment false pass: %v", err)
+			}
+		})
+	}
+	if err := checkMainHold(nil, 50*time.Millisecond); err == nil {
+		t.Fatal("a request with no attributed owner-lock hold passed")
+	}
+	boundary := []jobHold{hold(upload, 2600, 2900)}
+	if err := checkMainHold(boundary, 50*time.Millisecond); err != nil {
+		t.Fatalf("exactly main plus 250 ms failed: %v", err)
+	}
+	boundary[0].end = boundary[0].end.Add(time.Nanosecond)
+	if err := checkMainHold(boundary, 50*time.Millisecond); err == nil {
+		t.Fatal("main plus 250 ms and one nanosecond passed")
+	}
+}
+
+func TestMainHoldRejectsUnrepresentableComparisonBounds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		raw  string
+		want bool
+	}{
+		{"50", true}, {" 0.000001 ", true}, {"9223372036604", true}, {"9223372036604.775", true},
+		{"0", false}, {"-1", false}, {"0.0000009", false}, {"1e-300", false},
+		{"NaN", false}, {"+Inf", false}, {"-Inf", false}, {"not-a-number", false}, {"", false},
+		{"9223372036604.777", false}, {"9223372036605", false}, {"9223372036854", false}, {"9223372036855", false}, {"1e100", false},
+	} {
+		t.Run(test.raw, func(t *testing.T) {
+			hold, ok := parseMainHold(test.raw)
+			if ok != test.want {
+				t.Fatalf("parseMainHold(%q) = %s, %t, want accepted %t", test.raw, hold, ok, test.want)
+			}
+			if ok && (hold <= 0 || hold > time.Duration(math.MaxInt64)-250*time.Millisecond) {
+				t.Fatalf("accepted hold %s has no positive duration or 250 ms headroom", hold)
+			}
+		})
+	}
+	for _, test := range []struct {
+		raw  string
+		want time.Duration
+	}{{"50", 50 * time.Millisecond}, {"0.000001", time.Nanosecond}} {
+		if got, ok := parseMainHold(test.raw); !ok || got != test.want {
+			t.Errorf("parseMainHold(%q) = %s, %t, want %s, true", test.raw, got, ok, test.want)
+		}
+	}
 }

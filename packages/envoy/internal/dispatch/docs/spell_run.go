@@ -53,7 +53,8 @@ type spellRun struct {
 	locked atomic.Bool
 	ended  atomic.Bool
 	spellGuard
-	holds []ownerLockHold
+	holds       []ownerLockHold
+	observation OwnerLockRunForTest
 }
 
 type runSpelling struct {
@@ -86,6 +87,12 @@ type ownerLockHold struct{ start, end time.Time }
 type spellRunKey struct{}
 
 func withSpellRun(ctx context.Context, run *spellRun) context.Context {
+	if ownerLockHolds.Load() != nil {
+		run.observation = OwnerLockRunForTest{Context: ctx, ID: ownerLockRuns.Add(1)}
+		if run.settlement {
+			run.observation.SettlementArtifactID = run.document
+		}
+	}
 	return store.WithOwnerLockObserver(context.WithValue(ctx, spellRunKey{}, run), run)
 }
 
@@ -502,14 +509,14 @@ func (r *spellRun) endTry() {
 		case span.start.IsZero():
 			span = hold
 		case hold.start.After(span.end):
-			r.service.noteOwnerLockHold(span.start, span.end)
+			r.noteOwnerLockHold(span.start, span.end)
 			span = hold
 		case hold.end.After(span.end):
 			span.end = hold.end
 		}
 	}
 	if !span.start.IsZero() {
-		r.service.noteOwnerLockHold(span.start, span.end)
+		r.noteOwnerLockHold(span.start, span.end)
 	}
 }
 
@@ -553,6 +560,7 @@ func (r *spellRun) end() {
 	r.place = nil
 	r.spelled, r.used, r.logged, r.holds = nil, nil, nil, nil
 	r.wanted, r.refused, r.answered, r.needs = nil, nil, nil, nil
+	r.observation = OwnerLockRunForTest{}
 	r.memo, r.foreseen = pmdoc.Spellings{}, nil
 	r.mu.Unlock()
 	r.measuredMu.Lock()
@@ -609,20 +617,31 @@ func (r *spellRun) letGo(first, last int, at time.Time) {
 	}
 }
 
-var ownerLockHolds atomic.Pointer[func(start, end time.Time)]
+// OwnerLockRunForTest identifies one request's or settlement's spelling run across every try,
+// including runs that spell no candidate. Context is the run's parent context; a settlement's
+// artifact is fixed when its run starts, independent of documents it later spells.
+type OwnerLockRunForTest struct {
+	Context              context.Context
+	ID                   uint64
+	SettlementArtifactID string
+}
+
+var ownerLockRuns atomic.Uint64
+var ownerLockHolds atomic.Pointer[func(OwnerLockRunForTest, time.Time, time.Time)]
 
 // OwnerLockHoldsForTest records, through record, each span in which a try of a write under a
 // spelling run held an owner lock: the union of its takes, each from before its statement to its
 // statement's failure, the rollback to a savepoint begun before it or its transaction's end. One
-// try's spans do not overlap, so a test sums a write's holds; restore puts the record back.
-func OwnerLockHoldsForTest(record func(start, end time.Time)) (restore func()) {
+// try's spans do not overlap, so a test sums every try's holds for the same run. Run identities
+// cover runs started while record is installed; restore puts the previous record back.
+func OwnerLockHoldsForTest(record func(run OwnerLockRunForTest, start, end time.Time)) (restore func()) {
 	previous := ownerLockHolds.Swap(&record)
 	return func() { ownerLockHolds.Store(previous) }
 }
 
-func (s *Service) noteOwnerLockHold(start, end time.Time) {
+func (r *spellRun) noteOwnerLockHold(start, end time.Time) {
 	if record := ownerLockHolds.Load(); record != nil {
-		(*record)(start, end)
+		(*record)(r.observation, start, end)
 	}
 }
 

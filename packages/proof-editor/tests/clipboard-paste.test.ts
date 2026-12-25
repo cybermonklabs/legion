@@ -218,6 +218,115 @@ test("a data: image in a pasted table cell keeps its src", async () => {
   expect(await pastedCell(`<img src="${src}" alt="dot">`)).toEqual([{ image: src, alt: "dot" }]);
 });
 
+for (const target of ["a caret in a table cell", "a selected table cell"] as const) {
+  for (const { name, html, link, linkTitle, marks, textLinked } of [
+    {
+      name: "an anchor around one image",
+      html: '<a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture"></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: [],
+      textLinked: false,
+    },
+    {
+      name: "a marked image with its own link inside a text link",
+      html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"> after</span></strong></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: ["proofComment", "strong"],
+      textLinked: true,
+    },
+    {
+      name: "a marked image with no link inside a text link",
+      html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture"> after</span></strong></a>',
+      link: "",
+      linkTitle: "",
+      marks: ["proofComment", "strong"],
+      textLinked: true,
+    },
+  ]) {
+    test(`${name} pasted onto ${target} keeps the image's link separate from marked text links`, async () => {
+      await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+        const body = cellHolding(view.state.doc, "body");
+        if (target === "a selected table cell") selectCells(view, body, body);
+        else placeCaret(view, positionAfter(view, "body"));
+        withHTMLElementGlobal(() =>
+          pasteClipboard(view, { html: `<table><tr><td>${html}</td></tr></table>` })
+        );
+
+        const cell = view.state.doc.nodeAt(body);
+        if (cell === null) throw new Error("the pasted body cell is missing");
+        const images: ProseMirrorNode[] = [];
+        const text: Array<{ text: string | undefined; href: unknown; marks: string[] }> = [];
+        cell.descendants((node) => {
+          if (node.type.name === "image") images.push(node);
+          if (node.isText) {
+            text.push({
+              text: node.text,
+              href: node.marks.find((mark) => mark.type.name === "link")?.attrs.href,
+              marks: node.marks.map((mark) => mark.type.name).sort(),
+            });
+          }
+        });
+        expect(images).toHaveLength(1);
+        expect(images[0].attrs).toMatchObject({
+          src: "https://image.example/chart.png",
+          alt: "chart",
+          title: "picture",
+          link,
+          linkTitle,
+        });
+        expect(images[0].marks.map((mark) => mark.type.name).sort()).toEqual(marks);
+        if (textLinked) {
+          expect(
+            images[0].marks.find((mark) => mark.type.name === "proofComment")?.attrs
+          ).toMatchObject({ id: "comment-1", by: "user:alice" });
+          expect(text).toEqual([
+            {
+              text: "before ",
+              href: "https://text.example/page",
+              marks: ["link", "proofComment", "strong"],
+            },
+            {
+              text: " after",
+              href: "https://text.example/page",
+              marks: ["link", "proofComment", "strong"],
+            },
+          ]);
+        } else {
+          expect(text).toEqual([]);
+        }
+
+        const cellDom = view.nodeDOM(body) as HTMLElement;
+        expect(cellDom.querySelectorAll("a a")).toHaveLength(0);
+        expect(cellDom.querySelectorAll("a img")).toHaveLength(link === "" ? 0 : 1);
+        const image = cellDom.querySelector("img");
+        expect(image?.getAttribute("src")).toBe("https://image.example/chart.png");
+        expect(image?.closest("a")?.getAttribute("href") ?? "").toBe(link);
+        expect(image?.closest("a")?.getAttribute("title") ?? "").toBe(linkTitle);
+        expect(
+          Array.from(cellDom.querySelectorAll("a"))
+            .filter((anchor) => anchor.querySelector("img") === null)
+            .map((anchor) => [anchor.getAttribute("href"), anchor.textContent])
+        ).toEqual(
+          textLinked
+            ? [
+                ["https://text.example/page", "before "],
+                ["https://text.example/page", " after"],
+              ]
+            : []
+        );
+        if (textLinked) {
+          const comment = image?.closest('[data-proof="comment"]');
+          expect(comment?.getAttribute("data-id")).toBe("comment-1");
+          expect(comment?.getAttribute("data-by")).toBe("user:alice");
+          expect(image?.closest("strong")).not.toBeNull();
+        }
+      });
+    });
+  }
+}
+
 test("a pasted table cell reads no iframe's fallback and no template's content", async () => {
   expect(await pastedCell("before<iframe>fallback</iframe>after")).toEqual([
     { text: "beforeafter", href: null },

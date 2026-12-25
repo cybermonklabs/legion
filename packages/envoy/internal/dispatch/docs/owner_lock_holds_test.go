@@ -20,7 +20,7 @@ func recordOwnerLockHolds(t *testing.T) func() []ownerLockHold {
 	t.Helper()
 	var mu sync.Mutex
 	var holds []ownerLockHold
-	testcleanup.Add(t, OwnerLockHoldsForTest(func(start, end time.Time) {
+	testcleanup.Add(t, OwnerLockHoldsForTest(func(_ OwnerLockRunForTest, start, end time.Time) {
 		mu.Lock()
 		holds = append(holds, ownerLockHold{start: start, end: end})
 		mu.Unlock()
@@ -160,7 +160,7 @@ func TestAnOwnerLockATryTakesThroughStoreIsOneHoldOfItsRequest(t *testing.T) {
 	service, artifactID, _ := roundTripService(t)
 	var mu sync.Mutex
 	var starts []time.Time
-	restore := OwnerLockHoldsForTest(func(start, _ time.Time) {
+	restore := OwnerLockHoldsForTest(func(_ OwnerLockRunForTest, start, _ time.Time) {
 		mu.Lock()
 		starts = append(starts, start)
 		mu.Unlock()
@@ -187,5 +187,80 @@ func TestAnOwnerLockATryTakesThroughStoreIsOneHoldOfItsRequest(t *testing.T) {
 	defer mu.Unlock()
 	if len(starts) != 1 || starts[0].Before(beforeTake) {
 		t.Fatalf("the request recorded holds starting at %v, want one starting at its take, after %v", starts, beforeTake)
+	}
+}
+
+//nolint:paralleltest // it installs the process-wide owner-lock observer.
+func TestOwnerLockHoldsKeepTheirRunIdentityAcrossTries(t *testing.T) {
+	type requestKey struct{}
+	type recordedHold struct {
+		run        OwnerLockRunForTest
+		start, end time.Time
+	}
+	var got []recordedHold
+	testcleanup.Add(t, OwnerLockHoldsForTest(func(run OwnerLockRunForTest, start, end time.Time) {
+		got = append(got, recordedHold{run, start, end})
+	}))
+	service := &Service{}
+	request := &spellRun{service: service}
+	comment := &spellRun{service: service}
+	settlement := &spellRun{service: service, settlement: true, document: "room"}
+	ctx := context.WithValue(t.Context(), requestKey{}, "upload")
+	withSpellRun(ctx, request)
+	withSpellRun(context.WithValue(t.Context(), requestKey{}, "comment"), comment)
+	withSpellRun(ctx, settlement)
+	defer request.end()
+	defer comment.end()
+	defer settlement.end()
+	at := time.Unix(0, 0)
+	span := func(start, end int) ownerLockHold {
+		return ownerLockHold{at.Add(time.Duration(start) * time.Millisecond), at.Add(time.Duration(end) * time.Millisecond)}
+	}
+	request.startTry()
+	request.holds = []ownerLockHold{span(2600, 2700), span(2650, 2750)}
+	request.endTry()
+	comment.startTry()
+	comment.holds = []ownerLockHold{span(2950, 2970)}
+	comment.endTry()
+	request.startTry()
+	request.holds = []ownerLockHold{span(2750, 2950)}
+	request.endTry()
+	settlement.startTry()
+	settlement.document = "another-document-spelled-in-the-run"
+	settlement.holds = []ownerLockHold{span(5800, 5815)}
+	settlement.endTry()
+	if len(got) != 4 {
+		t.Fatalf("recorded %d spans, want the request's two tries, the comment and the settlement", len(got))
+	}
+	if got[0].run.ID == 0 || got[0].run.ID != got[2].run.ID ||
+		got[0].run.ID == got[1].run.ID || got[0].run.ID == got[3].run.ID || got[1].run.ID == got[3].run.ID {
+		t.Fatalf("run identities = %d, %d, %d, %d, want one request across tries and distinct comment and settlement runs",
+			got[0].run.ID, got[1].run.ID, got[2].run.ID, got[3].run.ID)
+	}
+	for _, index := range []int{0, 2} {
+		if got[index].run.Context.Value(requestKey{}) != "upload" || got[index].run.SettlementArtifactID != "" {
+			t.Fatalf("request try %d lost its request context or became a settlement: %+v", index, got[index].run)
+		}
+	}
+	if got[1].run.Context.Value(requestKey{}) != "comment" || got[1].run.SettlementArtifactID != "" {
+		t.Fatalf("the noncandidate comment lost its own request identity: %+v", got[1].run)
+	}
+	if got[3].run.SettlementArtifactID != "room" {
+		t.Fatalf("the settlement belongs to %q, want its original room", got[3].run.SettlementArtifactID)
+	}
+	want := []ownerLockHold{span(2600, 2750), span(2950, 2970), span(2750, 2950), span(5800, 5815)}
+	for index, hold := range got {
+		if hold.start != want[index].start || hold.end != want[index].end {
+			t.Errorf("span %d = %v to %v, want %v to %v", index, hold.start, hold.end, want[index].start, want[index].end)
+		}
+	}
+	var total time.Duration
+	for _, hold := range got {
+		if hold.run.ID == got[0].run.ID {
+			total += hold.end.Sub(hold.start)
+		}
+	}
+	if total != 350*time.Millisecond {
+		t.Fatalf("the request's holds across tries sum to %s, want the union of each try, 350 ms", total)
 	}
 }

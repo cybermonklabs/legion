@@ -7,6 +7,10 @@ body: |-
   A linked image, such as a README badge (`[![alt](src)](https://… "title")`), keeps its link and
   link title through the documents API, the live document and the browser editor, and every view
   draws the link with a text link's protections.
+  Linked pictures resolve pinned Dispatch versions and missing targets like text references,
+  stay unloaded while their view is held, and keep their own link separate from surrounding
+  text links on table-cell paste. Multiline link titles use bounded escaping context, and
+  parsed images keep the schema's string defaults for absent link attributes.
   A stored document reads back as the tree that was written where five writers of the renderer
   (front matter, an inline HTML value, a code block's language, a link's title and a code span)
   wrote their text as it stands; a tree no markdown spells is stored in its nearest spelling, and

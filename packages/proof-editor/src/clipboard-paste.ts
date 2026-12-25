@@ -27,6 +27,7 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
+import { withoutImageLinkMarks } from "./editor/schema/linked-image";
 import type { CellAlignment } from "./table-cell-alignment";
 
 function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
@@ -209,7 +210,7 @@ function copiedCells(html: string, schema: Schema): __Area | null {
       row.create(
         null,
         cells.map(({ alignment, content }) =>
-          fitCell(cell, inlineSlice(content, schema), { alignment })
+          fitCell(cell, withoutImageLinkMarks(inlineSlice(content, schema), schema), { alignment })
         )
       )
     )

@@ -3,10 +3,8 @@
  * keeps its link: the image node's `link` and `linkTitle` attributes, which
  * `src/editor/schema/linked-image.ts` reads and writes.
  *
- * A parse gives `link: null, linkTitle: null` for an image no link holds, `link: "u",
- * linkTitle: null` for a linked image with no titles, and both strings when both titles are there;
- * a Y.Doc and a DOM read of an image give the schema's default, `""`, where the image holds none.
- * Each means "no link" alike, so `linkOf` reads both as none.
+ * A parse, a Y.Doc and a DOM read use the schema's string default, `""`, for an absent link or
+ * link title. `linkOf` reads that as no link.
  *
  * Only a link whose label is exactly one image and whose destination is not empty is read so, as
  * Go's reader reads it. Every other shape reads and writes as the headless engine reads and writes
@@ -89,7 +87,7 @@ test("a linked image survives the Y.Doc", async () => {
   for (const [markdown, parsed, copied] of [
     [
       LINKED,
-      { src: "i.png", alt: "x", title: null, link: "https://u.com", linkTitle: null },
+      { src: "i.png", alt: "x", title: null, link: "https://u.com", linkTitle: "" },
       // The Y.Doc keeps no attribute that holds `null`, and its reader gives the schema's default.
       { src: "i.png", alt: "x", title: "", link: "https://u.com", linkTitle: "" },
     ],
@@ -199,7 +197,7 @@ test("a text/plain paste of a linked image gives one image that keeps its link a
     // picture with no title of its own as titled by its alt text, as it does for every image.
     [
       LINKED,
-      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: null },
+      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: "" },
       '[![x](i.png "x")](https://u.com)\n',
     ],
   ] as const) {
@@ -241,7 +239,7 @@ test("an HTML paste of a rendered README's linked image keeps the anchor's link 
     // Milkdown's image rule titles a picture with no title of its own by its alt text.
     [
       '<a href="https://u.com"><img src="i.png" alt="x"></a>',
-      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: null },
+      { src: "i.png", alt: "x", title: "x", link: "https://u.com", linkTitle: "" },
       '[![x](i.png "x")](https://u.com)\n',
     ],
   ] as const) {

@@ -14,7 +14,7 @@
  *   (../../nested-links.ts), which splits a label that holds another link, so such a label
  *   (`[![x](i.png)<https://u.test>](u)`) is not one whole image.
  * - The image schema declares both attributes as the preset declares `title` (default `""`), and
- *   its markdown reader passes `null` for an absent link or title, as the preset passes `title`.
+ *   its readers use that string default for an absent link or link title.
  *   Its writer puts a link around the image when `link` is set, its title left out when empty,
  *   and writes each line feed and carriage return of the link title as `&#10;` and `&#13;`: a raw
  *   line ending would end a heading or a table row, and two would end the paragraph
@@ -69,7 +69,7 @@ function asLinkedImage(node: MdastNode): MdastNode | undefined {
   if (node.type !== "link" || !node.url || node.children?.length !== 1) return undefined;
   const [image] = node.children;
   if (image.type !== "image") return undefined;
-  const data: LinkedImageData = { link: node.url, linkTitle: node.title ?? null };
+  const data: LinkedImageData = { link: node.url, linkTitle: node.title ?? "" };
   return { ...image, data: { ...image.data, ...data }, position: node.position ?? image.position };
 }
 
@@ -96,9 +96,11 @@ type Handle = NonNullable<NonNullable<RemarkStringifyOptions["handlers"]>["link"
  * line feed and carriage return of its title is `&#10;` or `&#13;`. remark-stringify writes a line
  * ending in a title raw, and would escape an `&#10;` the title held as text (`\&#10;`), which
  * reads back as those five characters. The label and the destination are the link handler's own:
- * it writes the link with a one-letter title, and the title is written where that letter stands,
- * a run between line endings at a time, each escaped as that handler escapes a title, with what
- * follows it.
+ * it writes the link with a one-letter title, and the title is written where that letter stands.
+ * Each run between line endings uses the same escapes and its immediate neighbors: the opening
+ * quote or the previous entity's semicolon, and the next entity's ampersand or the closing quote.
+ * No run contains a raw line ending, so no at-break pattern can reach across those neighbors;
+ * the pinned title and extension patterns need no earlier context.
  */
 const writeLineEndsTitledLink: Handle = (node: MdastNode, parent, state, info) => {
   const [link] = node.children ?? [];
@@ -110,20 +112,23 @@ const writeLineEndsTitledLink: Handle = (node: MdastNode, parent, state, info) =
   if (!written.endsWith(`${quote}t${quote})`)) {
     throw new Error(`a linked image's link written as ${written} does not end in its title`);
   }
-  let value = written.slice(0, -3);
+  const value = written.slice(0, -3);
   const exitLink = state.enter("link");
   const exitTitle = state.enter(quote === "'" ? "titleApostrophe" : "titleQuote");
   const runs = (link.title ?? "").split(/([\n\r])/);
   for (const [index, run] of runs.entries()) {
     if (index % 2 === 1) {
-      value += run === "\n" ? "&#10;" : "&#13;";
+      runs[index] = run === "\n" ? "&#10;" : "&#13;";
     } else {
-      value += state.safe(run, { after: index + 1 < runs.length ? "&" : quote, before: value });
+      runs[index] = state.safe(run, {
+        after: index + 1 < runs.length ? "&" : quote,
+        before: index === 0 ? quote : ";",
+      });
     }
   }
   exitTitle();
   exitLink();
-  return `${value}${quote})`;
+  return `${value}${runs.join("")}${quote})`;
 };
 
 /** The mdast-util-to-markdown extension that writes a `linkedImageLink`
@@ -169,9 +174,9 @@ function pictureLink(picture: HTMLElement): LinkedImageData {
   const anchor = picture.parentElement;
   const read =
     own !== null
-      ? { link: own, linkTitle: picture.getAttribute("data-link-title") }
+      ? { link: own, linkTitle: picture.getAttribute("data-link-title") ?? "" }
       : anchor !== null && linksOnePicture(anchor)
-        ? { link: anchor.getAttribute("href") ?? "", linkTitle: anchor.getAttribute("title") }
+        ? { link: anchor.getAttribute("href") ?? "", linkTitle: anchor.getAttribute("title") ?? "" }
         : undefined;
   return read?.link ? read : {};
 }
@@ -235,8 +240,14 @@ export function linkedImageNodeSpec(
     parseMarkdown: {
       match: image.parseMarkdown.match,
       runner: (state, node, type) => {
-        const { link = null, linkTitle = null } = (node.data ?? {}) as LinkedImageData;
-        state.addNode(type, { src: node.url, alt: node.alt, title: node.title, link, linkTitle });
+        const { link, linkTitle } = (node.data ?? {}) as LinkedImageData;
+        state.addNode(type, {
+          src: node.url,
+          alt: node.alt,
+          title: node.title,
+          link: link ?? "",
+          linkTitle: linkTitle ?? "",
+        });
       },
     },
     toMarkdown: {

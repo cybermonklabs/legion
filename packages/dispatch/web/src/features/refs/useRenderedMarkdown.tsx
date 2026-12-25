@@ -297,12 +297,12 @@ function paintOutlets({
   asks,
 }: PreparedPaint): Map<HTMLElement, PaintOutlet> {
   const outlets = new Map<HTMLElement, PaintOutlet>();
-  for (const { anchor, host, route, text, marked, reads, address } of references) {
+  for (const { anchor, host, route, text, marked, reads, address, holdsPicture } of references) {
     outlets.set(anchor, {
-      opaque: anchor === host,
+      opaque: !holdsPicture && anchor === host,
       reference: {
         address: buildDispatchReference(route),
-        words: JSON.stringify([text, marked, reads, address]),
+        words: JSON.stringify([text, marked, reads, address, holdsPicture]),
       },
     });
     if (anchor !== host) outlets.set(host, { opaque: true });
@@ -880,11 +880,12 @@ export function useRenderedMarkdown(
     isSource,
     portals: [
       ...portals.references.map(
-        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+        ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
+              holdsPicture={holdsPicture}
               marked={marked}
               reads={reads}
               route={route}

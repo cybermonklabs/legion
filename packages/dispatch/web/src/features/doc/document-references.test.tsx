@@ -968,8 +968,8 @@ test("a click on a person in a document opens nothing and keeps the reader's pla
 
 /** The past version with `html` drawn in its editor, as the editor draws a linked picture: the
  *  schema's anchor around the picture, or around a Dispatch picture's wrapper. */
-async function versionDrawing(html: string) {
-  const rendered = renderVersion();
+async function versionDrawing(html: string, options: Parameters<typeof renderVersion>[2] = {}) {
+  const rendered = renderVersion(TEXT, "/", options);
   await waitFor(() => expect(rendered.editors).toHaveLength(1));
   const root = rendered.editors[0]?.root;
   if (root === undefined) throw new Error("editor root missing");
@@ -1059,6 +1059,65 @@ test("a Ctrl or Cmd click on a picture inside a dispatch:// link opens the issue
     view.unmount();
   }
 });
+
+test.each([
+  ["a plain click", {}, false],
+  ["a Ctrl click", { ctrlKey: true }, true],
+  ["a Cmd click", { metaKey: true }, true],
+] as const)(
+  "%s on a linked picture resolves its pinned spec before opening it",
+  async (_name, modifiers, newTab) => {
+    const open = spyOn(window, "open").mockImplementation(() => null);
+    const read = Promise.withResolvers<IssueReferenceSummary>();
+    const queryClient = seededQueryClient();
+    queryClient.removeQueries({ queryKey: ["issue-summary", "CORE-1"] });
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() => read.promise);
+    const rendered = await versionDrawing(
+      '<p><a href="" data-dispatch-href="dispatch://CORE-1/spec#b-p1@v3"><img alt="badge" src="https://example.com/b.png"></a></p>',
+      { queryClient }
+    );
+    try {
+      const picture = within(rendered.root).getByRole("img", { name: "badge" });
+      expect(click(picture, modifiers)).toBe(true);
+      expect(open).not.toHaveBeenCalled();
+      expect(rendered.route()).toBe("/");
+      await act(async () => {
+        read.resolve({
+          ...summary,
+          documents: [
+            {
+              id: "artifact-1",
+              kind: "doc",
+              latest_version: 5,
+              name: "core-1.md",
+              primary: true,
+              slug: "core-1-md",
+            },
+          ],
+        });
+      });
+      if (newTab) {
+        await waitFor(() =>
+          expect(open.mock.calls).toEqual([
+            ["/issues/CORE-1/artifacts/core-1-md?v=3", "_blank", "noopener,noreferrer"],
+          ])
+        );
+        expect(rendered.route()).toBe("/");
+      } else {
+        await waitFor(() =>
+          expect(within(rendered.view.container).getByTestId("current-location").textContent).toBe(
+            "/issues/CORE-1/artifacts/core-1-md?v=3"
+          )
+        );
+        expect(open).not.toHaveBeenCalled();
+      }
+    } finally {
+      rendered.view.unmount();
+      getIssueSummary.mockRestore();
+      open.mockRestore();
+    }
+  }
+);
 
 test("a plain click on a picture inside a web link follows nothing: the page's link handler has it", async () => {
   const open = spyOn(window, "open").mockImplementation(() => null);
