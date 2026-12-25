@@ -321,10 +321,7 @@ func (noArtifacts) OutageJoin(context.Context, dispatch.OutageJoin) (string, err
 }
 func (noArtifacts) OutageEnd(context.Context, string, int64, int64) error { return errNoOutageRoute }
 
-func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
-	return nil, nil
-}
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
 	return name, nil
 }
 func (noArtifacts) ArtifactToken(_ context.Context, _, slug string) (dispatch.DocumentToken, error) {
@@ -883,31 +880,19 @@ func TestOutboxMessagePostsItsMarkerAndReturnsReadFailure(t *testing.T) {
 
 type artifactDispatch struct {
 	*outboxDispatch
-	slugs     []string
-	slugsErr  error
 	uploads   []record.MessageArtifact
+	keys      []string
 	uploadErr error
 	filedAs   string
 }
 
-func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
-	if d.slugsErr != nil {
-		return nil, d.slugsErr
-	}
-	artifacts := make([]dispatch.Artifact, len(d.slugs))
-	for i, slug := range d.slugs {
-		artifacts[i] = dispatch.Artifact{Slug: slug}
-	}
-	return artifacts, nil
-}
-func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content string) (string, error) {
+func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, key string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
+	d.keys = append(d.keys, key)
 	if d.uploadErr != nil {
 		return "", d.uploadErr
 	}
-	slug := cmp.Or(d.filedAs, name)
-	d.slugs = append(d.slugs, slug)
-	return slug, nil
+	return cmp.Or(d.filedAs, name), nil
 }
 
 func rescueListRow(t *testing.T) (record.OutboxRow, record.MessageArtifact) {
@@ -918,36 +903,38 @@ func rescueListRow(t *testing.T) (record.OutboxRow, record.MessageArtifact) {
 	return row, document
 }
 
-func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
+func TestAMessagePutsItsDocumentOnTheIssueUnderTheRowsKeyBeforeItPosts(t *testing.T) {
 	t.Parallel()
 	row, document := rescueListRow(t)
 	posted := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n<!-- legion-outbox:61 -->"
+	key := "legion-LEGION-outbox-61-document"
 
 	client := &artifactDispatch{outboxDispatch: &outboxDispatch{postErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}}}
-	runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	if err := runner.execute(context.Background(), row); err == nil || permanentRefusal(row, err) {
 		t.Fatalf("a post Dispatch failed = %v, want a failure the row runs again on", err)
 	}
-	if !reflect.DeepEqual(client.uploads, []record.MessageArtifact{document}) {
-		t.Fatalf("uploads = %+v, want the row's document once, before the post", client.uploads)
+	if !reflect.DeepEqual(client.uploads, []record.MessageArtifact{document}) || len(client.messages) != 1 {
+		t.Fatalf("uploads = %+v before posts %q, want the row's document once, before the post", client.uploads, client.messages)
 	}
 	client.postErr = nil
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the row's second run: %v", err)
 	}
-	if len(client.uploads) != 1 {
-		t.Fatalf("uploads = %d after the row ran again, want the one upload: a second would write the document a second version", len(client.uploads))
+	if !slices.Equal(client.keys, []string{key, key}) {
+		t.Fatalf("uploads went under keys %q, want both under %q, so Dispatch answers the second with the first", client.keys, key)
 	}
 	if want := []string{posted, posted}; !slices.Equal(client.messages, want) {
 		t.Fatalf("posts = %q, want the failed post and the one that went through, each the body and its marker alone", client.messages)
 	}
 
-	there := &artifactDispatch{outboxDispatch: &outboxDispatch{}, slugs: []string{"plan-md", document.Name}}
-	if err := (&outbox{dispatch: there, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("a row whose document is already there: %v", err)
+	landed := &artifactDispatch{outboxDispatch: &outboxDispatch{},
+		uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the write landed", Echoed: true}}
+	if err := (&outbox{dispatchProject: "LEGION", dispatch: landed, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
+		t.Fatalf("a row whose upload Dispatch answers KEY_COMMITTED: %v", err)
 	}
-	if len(there.uploads) != 0 || !slices.Equal(there.messages, []string{posted}) {
-		t.Fatalf("uploads %+v and posts %q, want no upload and the one post", there.uploads, there.messages)
+	if !slices.Equal(landed.messages, []string{posted}) {
+		t.Fatalf("posts = %q after a KEY_COMMITTED upload, want the one post: the upload landed", landed.messages)
 	}
 }
 
@@ -962,8 +949,6 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	}{
 		{name: "the upload refused", uploaded: 1, client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}}},
-		{name: "the read of the issue's documents refused", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			slugsErr: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -997,7 +982,7 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 		{name: "no answer", want: "connection refused", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}}},
 		{name: "a credential Dispatch did not take", want: "token expired", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			slugsErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
+			uploadErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {

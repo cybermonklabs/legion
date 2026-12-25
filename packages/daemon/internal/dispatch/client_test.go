@@ -1037,6 +1037,10 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
 		}
 		assertBearer(t, r)
+		if got := r.Header.Get(IdempotencyKeyHeader); got != "legion-LEGION-outbox-61-document" {
+			t.Fatalf("Idempotency-Key = %q, want the caller's legion-LEGION-outbox-61-document, so a repeat is answered the first upload", got)
+		}
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json, the upload Dispatch reads as a markdown document", got)
 		}
@@ -1073,14 +1077,14 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	defer server.Close()
 
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, "legion-LEGION-outbox-61-document")
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
 	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content); err == nil {
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, "legion-LEGION-outbox-61-document"); err == nil {
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
-	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, "legion-LEGION-outbox-61-document")
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
 	}
@@ -1927,7 +1931,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifact", route: "POST /api/v1/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
+				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "legion-OTHER-outbox-3-document")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,

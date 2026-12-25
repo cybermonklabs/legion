@@ -30,8 +30,7 @@ type Client interface {
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostComment(ctx context.Context, key, body, idempotencyKey string) error
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
-	Artifacts(ctx context.Context, key string) ([]Artifact, error)
-	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
+	UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (slug string, err error)
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
 	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)

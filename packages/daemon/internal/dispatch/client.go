@@ -488,13 +488,13 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return artifacts, nil
 }
 
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
+func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
 	var response struct {
 		Artifact struct {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", artifactUpload{
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", idempotencyKey, artifactUpload{
 		Name:    name,
 		Content: content,
 		Actor:   c.actor(key),

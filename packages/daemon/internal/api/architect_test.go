@@ -155,8 +155,6 @@ type statusRecorder struct {
 	documents        map[string]string
 	approvals        map[string]dispatch.Approval
 	issues           map[string]dispatch.Issue
-	artifacts        map[string][]dispatch.Artifact
-	artifactFails    map[string]error
 	written          []writtenHandoff
 	handoffErr       error
 	beforeHandoff    any
@@ -503,13 +501,6 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	return approval, nil
 }
 
-func (r *statusRecorder) Artifacts(_ context.Context, key string) ([]dispatch.Artifact, error) {
-	if err, fails := r.artifactFails[key]; fails {
-		return nil, err
-	}
-	return r.artifacts[key], nil
-}
-
 func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	switch act := r.beforeHandoff.(type) {
 	case nil:
@@ -595,7 +586,7 @@ func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error 
 	return errNoOutageRoute
 }
 
-func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
+func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _, _ string) (string, error) {
 	r.taken = append(r.taken, "UploadArtifact "+key)
 	return name, nil
 }

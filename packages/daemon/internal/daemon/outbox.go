@@ -1787,14 +1787,18 @@ func messageKey(project string, row int64) string {
 	return "legion-" + project + "-outbox-" + strconv.FormatInt(row, 10)
 }
 
+// messageDocumentKey keys the upload of a message's document, so a row that runs again after its
+// upload landed is answered the first upload rather than writing the document a second version.
+// Dispatch keeps a key 24 hours; a row that runs again after that files one more version of the
+// same document, which the upload finds by its name.
+func messageDocumentKey(project string, row int64) string {
+	return messageKey(project, row) + "-document"
+}
+
 func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, artifact record.MessageArtifact) (*dispatch.Error, error) {
-	held, err := r.dispatch.Artifacts(ctx, row.Issue)
-	if err == nil && slices.ContainsFunc(held, func(document dispatch.Artifact) bool { return document.Slug == artifact.Name }) {
+	slug, err := r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content, messageDocumentKey(r.dispatchProject, row.ID))
+	if dispatch.VerdictOf(err) == dispatch.Committed {
 		return nil, nil
-	}
-	slug := ""
-	if err == nil {
-		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
 	}
 	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
 		r.logger().Error("outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so",
