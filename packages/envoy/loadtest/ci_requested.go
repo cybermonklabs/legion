@@ -461,7 +461,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	var stopping atomic.Bool
 	var t0Clock time.Time
 	var snapshot func(change func(at time.Time))
-	var sealExit func(mark func() time.Time)
+	var sealExit func(change func(at time.Time))
 	var ticks chan struct{}
 	defer func() {
 		if err != nil && !errors.Is(err, errCrFaulted) {
@@ -472,18 +472,13 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		if ticks != nil {
 			<-ticks
 		}
-		mark := func() time.Time {
-			if snapshot == nil {
-				record.Ended = time.Now().UTC()
-			} else {
-				snapshot(func(at time.Time) { record.Ended = at })
-			}
-			return record.Ended
-		}
-		if sealExit != nil {
-			sealExit(mark)
-		} else {
-			mark()
+		switch {
+		case sealExit != nil:
+			sealExit(func(at time.Time) { record.Ended = at })
+		case snapshot != nil:
+			snapshot(func(at time.Time) { record.Ended = at })
+		default:
+			record.Ended = time.Now().UTC()
 		}
 		if !t0Clock.IsZero() {
 			record.RealElapsedSeconds = time.Since(t0Clock).Seconds()
@@ -584,8 +579,8 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	}
 	recordLog := writers[crFileRecord]
 	faults.attach(recordLog)
-	snapshot = func(change func(at time.Time)) {
-		recordLog.write(func(at time.Time) any {
+	recordAt := func(stamp time.Time, change func(at time.Time)) {
+		recordLog.writeAt(stamp, func(at time.Time) any {
 			if change != nil {
 				change(at)
 			}
@@ -597,6 +592,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 			return crRecordRow{T: at, Record: &r}
 		})
 	}
+	snapshot = func(change func(at time.Time)) { recordAt(time.Time{}, change) }
 	snapshot(nil)
 	supervisor, err = newCrSupervisor(o.Out, recordLog)
 	if err != nil {
@@ -614,7 +610,6 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if err != nil {
 		return err
 	}
-	var sealMu sync.Mutex
 	requestsLog, historyLog, kvLog, notificationLog := writers[crFileCalls], writers[crFileHistory], writers[crFileKV], writers[crFileNotifications]
 	leaseLog, arrivalsLog, webhookLog, preparationLog := writers[crFileLease], writers[crFileArrivals], writers[crFileWebhooks], writers[crFilePreparation]
 	coldPreparationLog, coldArrivalsLog := writers[crFileColdPreparation], writers[crFileColdArrivals]
@@ -724,19 +719,11 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		go crForward(ctx, obs.failed, fail)
 	}
 	sealNow := func(kind, archive string) error {
-		sealMu.Lock()
-		defer sealMu.Unlock()
-		_, err := sealer.seal(kind, time.Now().UTC(), []crBoundaryObserver{kv.tick(), notifications.tick()}, archive)
+		_, err := sealer.boundary(kind, observers, nil, archive)
 		return err
 	}
-	sealBoundary := func(kind string, mark func() time.Time) (crSeal, error) {
-		sealMu.Lock()
-		defer sealMu.Unlock()
-		at, observed := crCatchUp(observers, crCatchUpBound, mark)
-		return sealer.seal(kind, at, observed, "")
-	}
-	sealExit = func(mark func() time.Time) {
-		if _, err := sealBoundary(crSealKindExit, mark); err != nil {
+	sealExit = func(change func(at time.Time)) {
+		if _, err := sealer.boundary(crSealKindExit, observers, func(at time.Time) { recordAt(at, change) }, ""); err != nil {
 			faults.add(crFault{At: time.Now().UTC(), Err: fmt.Errorf("seal the exit: %w", err)})
 		}
 	}
@@ -897,10 +884,9 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		return errors.New("the warm event driver did not finish by the end of the warm drain")
 	}
 	record.KVObserver, record.NotificationObserver = kv.record(kv.filter), notifications.record(notifications.filter)
-	warm, err := sealBoundary(crSealKindWarm, func() time.Time {
-		snapshot(func(at time.Time) { record.WarmEnd = at })
-		return record.WarmEnd
-	})
+	warm, err := sealer.boundary(crSealKindWarm, observers, func(at time.Time) {
+		recordAt(at, func(at time.Time) { record.WarmEnd = at })
+	}, "")
 	if err != nil {
 		return fmt.Errorf("seal W: %w", err)
 	}
@@ -953,10 +939,9 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		if coldDriveDone != nil || coldPrepareDone != nil {
 			return errors.New("the appended event driver did not finish by the end of the cold drain")
 		}
-		if _, err := sealBoundary(crSealKindCold, func() time.Time {
-			snapshot(func(at time.Time) { record.ObservationEnd, record.Completed = at, true })
-			return record.ObservationEnd
-		}); err != nil {
+		if _, err := sealer.boundary(crSealKindCold, observers, func(at time.Time) {
+			recordAt(at, func(at time.Time) { record.ObservationEnd, record.Completed = at, true })
+		}, ""); err != nil {
 			return fmt.Errorf("seal O: %w", err)
 		}
 		return nil

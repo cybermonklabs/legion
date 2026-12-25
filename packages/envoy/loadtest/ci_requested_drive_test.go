@@ -78,7 +78,7 @@ func TestCIRequestedTheFakesPagingRefusalNamesItsHead(t *testing.T) {
 	if len(calls) != 1 || calls[0].Status != http.StatusUnprocessableEntity || calls[0].SHA != sha {
 		t.Fatalf("the fake logged %+v; want one 422 that names head %s", calls, sha)
 	}
-	if why := crFaults(nil, nil, true, nil, calls, now.Add(time.Hour), nil).exclusions(crKeyVerify, crFixtureKey(n), time.Time{}); len(why) == 0 {
+	if why := crFaults(nil, nil, time.Time{}, nil, calls, now.Add(time.Hour), nil).exclusions(crKeyVerify, crFixtureKey(n), time.Time{}); len(why) == 0 {
 		t.Errorf("the paging 422 of head %s excludes none of its requests from the census", sha)
 	}
 }

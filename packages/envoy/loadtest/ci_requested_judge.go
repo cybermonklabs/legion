@@ -393,22 +393,30 @@ func crBackgroundCases(passes []crReconcilePass, kv []crKVEntry, run *crRunRecor
 }
 
 type crWindowSummary struct {
-	Name                string  `json:"name"`
-	Required            bool    `json:"required"`
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+	crWindowVerify
+	crWindowRead
+	ReconcilePasses int `json:"reconcile_passes"`
+	HeadsHeldMax    int `json:"reconcile_heads_held_max"`
+	HeadsWaitingMax int `json:"reconcile_heads_waiting_max"`
+}
+
+type crWindowVerify struct {
 	VerifyRequests      int     `json:"verify_requests_including_rewrites"`
 	VerifyDistinctHeads int     `json:"verify_distinct_request_heads"`
 	VerifyEpisodes      int     `json:"verify_episodes"`
 	VerifySettled       int     `json:"verify_settled"`
 	VerifyFailed        int     `json:"verify_failed"`
-	ReadRequests        int     `json:"read_requests"`
-	ReadDistinctHeads   int     `json:"read_distinct_request_heads"`
-	ReadAnswered        int     `json:"read_answered"`
-	ReadFailed          int     `json:"read_failed"`
 	VerifyMaxMs         float64 `json:"verify_max_ms"`
-	ReadMaxMs           float64 `json:"read_max_ms"`
-	ReconcilePasses     int     `json:"reconcile_passes"`
-	HeadsHeldMax        int     `json:"reconcile_heads_held_max"`
-	HeadsWaitingMax     int     `json:"reconcile_heads_waiting_max"`
+}
+
+type crWindowRead struct {
+	ReadRequests      int     `json:"read_requests"`
+	ReadDistinctHeads int     `json:"read_distinct_request_heads"`
+	ReadAnswered      int     `json:"read_answered"`
+	ReadFailed        int     `json:"read_failed"`
+	ReadMaxMs         float64 `json:"read_max_ms"`
 }
 
 type crReconcilePass struct {
@@ -446,10 +454,18 @@ type crPreparedHead struct {
 }
 
 type crHourSummary struct {
-	Hour                int `json:"measured_hour"`
+	Hour int `json:"measured_hour"`
+	crHourVerify
+	crHourRead
+}
+
+type crHourVerify struct {
 	VerifyDistinctHeads int `json:"distinct_verify_request_heads"`
-	ReadDistinctHeads   int `json:"distinct_read_request_heads"`
 	MinimumVerify       int `json:"minimum_distinct_verify_request_heads"`
+}
+
+type crHourRead struct {
+	ReadDistinctHeads int `json:"distinct_read_request_heads"`
 }
 
 func crMeasuredHead(requestKey string) string {
@@ -497,7 +513,7 @@ func crCountActualHeads(kv []crKVEntry, run *crRunRecord, windows map[string]*cr
 	}
 	hours := make([]crHourSummary, 2)
 	for hour := range 2 {
-		hours[hour] = crHourSummary{Hour: hour + 1, VerifyDistinctHeads: len(hourSets[0][hour]), ReadDistinctHeads: len(hourSets[1][hour]), MinimumVerify: run.Options.Inputs.MinimumDistinctVerifyPerHour}
+		hours[hour] = crHourSummary{Hour: hour + 1, crHourVerify: crHourVerify{VerifyDistinctHeads: len(hourSets[0][hour]), MinimumVerify: run.Options.Inputs.MinimumDistinctVerifyPerHour}, crHourRead: crHourRead{ReadDistinctHeads: len(hourSets[1][hour])}}
 	}
 	return hours
 }
@@ -522,7 +538,6 @@ type crJudgment struct {
 	ColdSignal             crColdRecord        `json:"cold_signal"`
 	Replacement            crReplacementRecord `json:"replacement"`
 	NoDispatch             crInterval          `json:"no_dispatch"`
-	ColdHeads              *crColdHeads        `json:"achieved_distinct_cold_verify_request_heads,omitempty"`
 	WorkloadInterpretation string              `json:"workload_interpretation"`
 	Inputs                 []crInputLine       `json:"inputs"`
 	Binaries               []crBinaryRecord    `json:"binaries"`
@@ -534,35 +549,48 @@ type crJudgment struct {
 	Kill                   crKillRecord        `json:"kill"`
 	Windows                []*crWindowSummary  `json:"windows"`
 	Hours                  []crHourSummary     `json:"achieved_distinct_request_heads_per_hour"`
-	VerifyEpisodes         int                 `json:"verify_episodes"`
-	ReadRequests           int                 `json:"read_requests"`
-	VerifyFailures         int                 `json:"verify_failures"`
-	ReadFailures           int                 `json:"read_failures"`
-	LongestVerifyAnswerMs  float64             `json:"longest_verify_answer_ms"`
-	VerifyPastBound        crPastBound         `json:"verify_requests_past_answer_bound"`
-	VerifyUnansweredAtEnd  int                 `json:"verify_requests_unanswered_at_end"`
-	LongestReadAnswerMs    float64             `json:"longest_read_answer_ms"`
-	ReadsNotBeforeNext     int                 `json:"read_requests_not_answered_before_next_request"`
-	ListenerGiveUps        int                 `json:"listener_give_ups"`
-	SettledHeadGiveUps     int                 `json:"give_ups_of_heads_already_settled_on_github"`
-	StaleStamps            int                 `json:"stale_verified_revision_observations"`
-	GitHubAnswers          int                 `json:"github_answers"`
-	GitHubNotModified      int                 `json:"github_304_answers"`
-	InjectedFaults         int                 `json:"injected_github_502_answers"`
-	GitHubLatencyMs        float64             `json:"injected_github_latency_ms"`
-	Unmodelled             map[string]int      `json:"unmodelled_github_routes"`
-	ReconcilePasses        int                 `json:"reconcile_passes"`
-	ReconcileHeldMin       int                 `json:"observed_reconcile_heads_held_min"`
-	ReconcileHeldMax       int                 `json:"observed_reconcile_heads_held_max"`
-	ReconcileLines         []crReconcilePass   `json:"reconcile_pass_lines"`
-	Background             []crBackgroundCase  `json:"background_passes,omitempty"`
-	Verify                 []*crVerifyEpisode  `json:"-"`
-	Reads                  []*crReadEvidence   `json:"-"`
-	ListenerLogs           []crLogLine         `json:"-"`
-	DispatchLogs           []crLogLine         `json:"-"`
-	Reproduction           *crReproduction     `json:"-"`
-	Entries                []crCensusEntry     `json:"-"`
-	GiveUps                []crLogLine         `json:"-"`
+	crVerifyResults
+	crReadResults
+	crGiveUpResults
+	GitHubAnswers     int                `json:"github_answers"`
+	GitHubNotModified int                `json:"github_304_answers"`
+	InjectedFaults    int                `json:"injected_github_502_answers"`
+	GitHubLatencyMs   float64            `json:"injected_github_latency_ms"`
+	Unmodelled        map[string]int     `json:"unmodelled_github_routes"`
+	ReconcilePasses   int                `json:"reconcile_passes"`
+	ReconcileHeldMin  int                `json:"observed_reconcile_heads_held_min"`
+	ReconcileHeldMax  int                `json:"observed_reconcile_heads_held_max"`
+	ReconcileLines    []crReconcilePass  `json:"reconcile_pass_lines"`
+	Background        []crBackgroundCase `json:"background_passes,omitempty"`
+	ListenerLogs      []crLogLine        `json:"-"`
+	DispatchLogs      []crLogLine        `json:"-"`
+	Entries           []crCensusEntry    `json:"-"`
+}
+
+type crVerifyResults struct {
+	VerifyEpisodes        int                `json:"verify_episodes"`
+	VerifyFailures        int                `json:"verify_failures"`
+	LongestVerifyAnswerMs float64            `json:"longest_verify_answer_ms"`
+	VerifyPastBound       crPastBound        `json:"verify_requests_past_answer_bound"`
+	VerifyUnansweredAtEnd int                `json:"verify_requests_unanswered_at_end"`
+	StaleStamps           int                `json:"stale_verified_revision_observations"`
+	ColdHeads             *crColdHeads       `json:"achieved_distinct_cold_verify_request_heads,omitempty"`
+	Verify                []*crVerifyEpisode `json:"-"`
+	Reproduction          *crReproduction    `json:"-"`
+}
+
+type crReadResults struct {
+	ReadRequests        int               `json:"read_requests"`
+	ReadFailures        int               `json:"read_failures"`
+	LongestReadAnswerMs float64           `json:"longest_read_answer_ms"`
+	ReadsNotBeforeNext  int               `json:"read_requests_not_answered_before_next_request"`
+	Reads               []*crReadEvidence `json:"-"`
+}
+
+type crGiveUpResults struct {
+	ListenerGiveUps    int         `json:"listener_give_ups"`
+	SettledHeadGiveUps int         `json:"give_ups_of_heads_already_settled_on_github"`
+	GiveUps            []crLogLine `json:"-"`
 }
 
 type crPastBound struct {

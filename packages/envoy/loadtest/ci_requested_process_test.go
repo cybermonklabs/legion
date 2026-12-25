@@ -176,7 +176,7 @@ func TestCIRequestedAJobKilledDuringTheCutKeepsAWarmFailureThatStands(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(dir, e.warmObservers, e.run.WarmEnd), "")
+	w, err := crSealAt(sealer, crSealKindWarm, e.run.WarmEnd, e.catchUp(dir, e.warmObservers, e.run.WarmEnd), "")
 	if err != nil {
 		t.Fatal(err)
 	}

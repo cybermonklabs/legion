@@ -29,21 +29,41 @@ import (
 )
 
 type crJSONL struct {
-	mu        sync.Mutex
-	path      string
-	f         *os.File
-	w         *bufio.Writer
-	bytes     int64
-	lines     int64
-	sha       hash.Hash
-	err       error
-	failedAt  time.Time
-	closed    bool
-	now       func() time.Time
-	onFail    func(crFault)
-	stateMu   sync.Mutex
-	state     crSealedSource
-	writtenAt time.Time
+	mu       sync.Mutex
+	path     string
+	f        *os.File
+	w        *bufio.Writer
+	bytes    int64
+	lines    int64
+	sha      hash.Hash
+	err      error
+	failedAt time.Time
+	closed   bool
+	now      func() time.Time
+	onFail   func(crFault)
+	stateMu  sync.Mutex
+	states   []crWriterState
+	base     int
+	holds    []int
+}
+
+type crMessage struct {
+	seq    uint64
+	stored time.Time
+}
+
+type crWriterState struct {
+	crSealedSource
+	writing bool
+	stamp   time.Time
+	last    crMessage
+	flight  crMessage
+}
+
+func (s crWriterState) source(file string) crSealedSource {
+	src := s.crSealedSource
+	src.File = file
+	return src
 }
 
 func crCreateJSONL(path string) (*crJSONL, error) {
@@ -56,7 +76,7 @@ func crCreateJSONL(path string) (*crJSONL, error) {
 
 func newCrJSONL(path string, f *os.File, w io.Writer) *crJSONL {
 	j := &crJSONL{path: path, f: f, w: bufio.NewWriterSize(w, 64<<10), sha: sha256.New(), now: func() time.Time { return time.Now().UTC() }}
-	j.publish()
+	j.states = []crWriterState{{crSealedSource: crSealedSource{SHA256: hex.EncodeToString(j.sha.Sum(nil)), Reached: j.now()}}}
 	return j
 }
 
@@ -64,35 +84,81 @@ func (j *crJSONL) fail(err error) bool {
 	if j.err != nil {
 		return false
 	}
-	j.err, j.failedAt = fmt.Errorf("%s: %w", j.path, err), j.now()
-	j.publish()
+	j.err = fmt.Errorf("%s: %w", j.path, err)
+	j.reach(func(s *crWriterState) {
+		j.failedAt = s.Reached
+		s.Failed, s.Error = s.Reached, j.err.Error()
+	})
 	return true
 }
 
-func (j *crJSONL) publish() {
-	s := crSealedSource{Bytes: j.bytes, Lines: j.lines, SHA256: hex.EncodeToString(j.sha.Sum(nil)), Failed: j.failedAt}
-	if j.err != nil {
-		s.Error = j.err.Error()
-	}
+func (j *crJSONL) reach(change func(s *crWriterState)) {
 	j.stateMu.Lock()
 	defer j.stateMu.Unlock()
-	j.state, j.writtenAt = s, j.now()
+	s := j.states[len(j.states)-1]
+	s.Reached = j.now()
+	change(&s)
+	j.states = append(j.states, s)
+	j.prune()
 }
 
-func (j *crJSONL) write(row func(at time.Time) any) {
-	if j.writeRow(row) && j.onFail != nil {
+func (j *crJSONL) prune() {
+	keep := j.base + len(j.states) - 1
+	for _, from := range j.holds {
+		keep = min(keep, from)
+	}
+	j.states = slices.Delete(j.states, 0, keep-j.base)
+	j.base = keep
+}
+
+func (j *crJSONL) hold() func() {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	from := j.base + len(j.states) - 1
+	j.holds = append(j.holds, from)
+	return func() {
+		j.stateMu.Lock()
+		defer j.stateMu.Unlock()
+		i := slices.Index(j.holds, from)
+		j.holds = slices.Delete(j.holds, i, i+1)
+		j.prune()
+	}
+}
+
+func (j *crJSONL) write(row func(at time.Time) any) { j.writeAt(time.Time{}, row) }
+
+func (j *crJSONL) writeAt(stamp time.Time, row func(at time.Time) any) {
+	j.writeRow(stamp, crMessage{}, row)
+}
+
+func (j *crJSONL) writeMessage(m crMessage, line any) {
+	j.writeRow(time.Time{}, m, func(time.Time) any { return line })
+}
+
+func (j *crJSONL) writeRow(stamp time.Time, m crMessage, row func(at time.Time) any) {
+	if j.appendRow(stamp, m, row) && j.onFail != nil {
 		j.onFail(j.fault())
 	}
 }
 
-func (j *crJSONL) writeRow(row func(at time.Time) any) bool {
+func (j *crJSONL) appendRow(stamp time.Time, m crMessage, row func(at time.Time) any) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	v := row(j.now())
-	switch {
-	case j.err != nil:
+	if j.err != nil {
+		if stamp.IsZero() {
+			stamp = j.now()
+		}
+		row(stamp)
 		return false
-	case j.closed:
+	}
+	j.reach(func(s *crWriterState) {
+		if stamp.IsZero() {
+			stamp = s.Reached
+		}
+		s.writing, s.stamp, s.flight = true, stamp, m
+	})
+	v := row(stamp)
+	if j.closed {
 		return j.fail(errors.New("written after it was closed"))
 	}
 	b, err := json.Marshal(v)
@@ -109,30 +175,36 @@ func (j *crJSONL) writeRow(row func(at time.Time) any) bool {
 	j.sha.Write(b)
 	j.bytes += int64(len(b))
 	j.lines++
-	j.publish()
+	j.reach(func(s *crWriterState) {
+		s.Bytes, s.Lines, s.SHA256 = j.bytes, j.lines, hex.EncodeToString(j.sha.Sum(nil))
+		s.writing, s.stamp, s.last, s.flight = false, time.Time{}, m, crMessage{}
+	})
 	return false
 }
 
-func (j *crJSONL) sealed(file string, deadline time.Time) crSealedSource {
-	for !j.mu.TryLock() {
-		if time.Now().After(deadline) {
-			j.stateMu.Lock()
-			defer j.stateMu.Unlock()
-			s := j.state
-			s.File = file
-			if s.Error == "" {
-				s.Failed, s.Error = j.writtenAt, fmt.Sprintf("%s: the writer was still writing a row at the seal's bound, so its rows end at its last whole write", j.path)
-			}
+func (j *crJSONL) reached(deadline time.Time) crWriterState {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	i := len(j.states) - 1
+	for i > 0 && j.states[i].Reached.After(deadline) {
+		i--
+	}
+	return j.states[i]
+}
+
+func (j *crJSONL) sealed(at, deadline time.Time, now func() time.Time) crWriterState {
+	for {
+		past := now().After(deadline)
+		s := j.reached(deadline)
+		switch {
+		case s.Error != "" || !s.writing || s.stamp.After(at):
+			return s
+		case past:
+			s.Failed, s.Error, s.Stalled = s.stamp, fmt.Sprintf("%s: the writer was still writing a row stamped by the seal's moment at its bound, so its rows end at its last whole write", j.path), true
 			return s
 		}
 		time.Sleep(time.Millisecond)
 	}
-	defer j.mu.Unlock()
-	s := crSealedSource{File: file, Bytes: j.bytes, Lines: j.lines, SHA256: hex.EncodeToString(j.sha.Sum(nil)), Failed: j.failedAt}
-	if j.err != nil {
-		s.Error = j.err.Error()
-	}
-	return s
 }
 
 func (j *crJSONL) failure() error {
@@ -339,14 +411,16 @@ func crDecodeNotification(seq uint64, stored time.Time, subject string, header n
 }
 
 type crGap struct {
-	From uint64    `json:"from"`
-	To   uint64    `json:"to"`
-	At   time.Time `json:"at"`
+	From  uint64    `json:"from"`
+	To    uint64    `json:"to"`
+	At    time.Time `json:"at"`
+	After time.Time `json:"after_stored"`
 }
 
 type crObserved struct {
-	seq  uint64
-	line any
+	seq    uint64
+	stored time.Time
+	line   any
 }
 
 type crStreamObserver struct {
@@ -372,6 +446,7 @@ type crStreamObserver struct {
 
 	mu       sync.Mutex
 	lastSeq  uint64
+	stored   time.Time
 	firstSeq uint64
 	lines    int64
 	failure  error
@@ -483,17 +558,25 @@ func crKVEmpty(info *jetstream.StreamInfo) error {
 
 func (o *crStreamObserver) note(message string) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.errs) < 100 {
-		note := crFaultRecord{At: time.Now().UTC(), Error: message}
-		o.errs = append(o.errs, note)
-		o.row(crRecordRow{T: note.At, Stream: o.name, Note: &note})
+	full := len(o.errs) >= 100
+	if !full {
+		o.errs = append(o.errs, crFaultRecord{At: time.Now().UTC(), Error: message})
+	}
+	o.mu.Unlock()
+	if !full {
+		o.row(crRecordRow{Stream: o.name, Note: &crFaultRecord{Error: message}})
 	}
 }
 
 func (o *crStreamObserver) row(r crRecordRow) {
 	if o.rows != nil {
-		o.rows.write(func(time.Time) any { return r })
+		o.rows.write(func(at time.Time) any {
+			r.T = at
+			if r.Note != nil {
+				r.Note.At = at
+			}
+			return r
+		})
 	}
 }
 
@@ -511,7 +594,7 @@ func (o *crStreamObserver) handle(msg jetstream.Msg) {
 		o.fail(fmt.Errorf("%s: a message without its metadata: %w", o.name, err))
 		return
 	}
-	o.send(crObserved{seq: meta.Sequence.Stream, line: o.decode(meta.Sequence.Stream, meta.Timestamp, msg.Subject(), msg.Headers(), msg.Data())})
+	o.send(crObserved{seq: meta.Sequence.Stream, stored: meta.Timestamp, line: o.decode(meta.Sequence.Stream, meta.Timestamp, msg.Subject(), msg.Headers(), msg.Data())})
 }
 
 func (o *crStreamObserver) handleRepublished(msg *nats.Msg) {
@@ -521,7 +604,7 @@ func (o *crStreamObserver) handleRepublished(msg *nats.Msg) {
 		o.fail(fmt.Errorf("%s: a republished message without its stored headers: %w", o.name, err))
 		return
 	}
-	o.send(crObserved{seq: seq, line: o.decode(seq, stored, subject, msg.Header, msg.Data)})
+	o.send(crObserved{seq: seq, stored: stored, line: o.decode(seq, stored, subject, msg.Header, msg.Data)})
 }
 
 func crRepublished(header nats.Header) (uint64, time.Time, string, error) {
@@ -572,13 +655,16 @@ func (o *crStreamObserver) writeLoop() {
 			o.mu.Unlock()
 			continue
 		}
+		var gap *crGap
 		if o.contiguous && observed.seq != o.lastSeq+1 {
-			gap := crGap{From: o.lastSeq + 1, To: observed.seq - 1, At: time.Now().UTC()}
-			o.gaps = append(o.gaps, gap)
-			o.row(crRecordRow{T: gap.At, Stream: o.name, Gap: &gap})
+			gap = &crGap{From: o.lastSeq + 1, To: observed.seq - 1, At: time.Now().UTC(), After: o.stored}
+			o.gaps = append(o.gaps, *gap)
 		}
 		o.mu.Unlock()
-		o.out.write(func(time.Time) any { return observed.line })
+		if gap != nil {
+			o.row(crRecordRow{Stream: o.name, Gap: gap})
+		}
+		o.out.writeMessage(crMessage{seq: observed.seq, stored: observed.stored}, observed.line)
 		err := o.out.failure()
 		o.mu.Lock()
 		if err != nil {
@@ -587,7 +673,7 @@ func (o *crStreamObserver) writeLoop() {
 			if o.firstSeq == 0 {
 				o.firstSeq = observed.seq
 			}
-			o.lastSeq = observed.seq
+			o.lastSeq, o.stored = observed.seq, observed.stored
 			o.lines++
 		}
 		o.mu.Unlock()
@@ -644,38 +730,89 @@ func (o *crStreamObserver) catchUp(ctx context.Context, wait time.Duration) (uin
 }
 
 type crBoundaryObserver struct {
-	Stream     string          `json:"stream"`
-	Filter     string          `json:"filter"`
-	TargetSeq  uint64          `json:"target_seq"`
-	WrittenSeq uint64          `json:"written_seq"`
-	CaughtUp   bool            `json:"caught_up"`
-	CaughtUpAt time.Time       `json:"caught_up_at"`
-	Missed     bool            `json:"missed"`
-	Error      string          `json:"error,omitempty"`
-	Gaps       []crGap         `json:"-"`
-	Errors     []crFaultRecord `json:"-"`
+	Stream        string          `json:"stream"`
+	Filter        string          `json:"filter"`
+	TargetSeq     uint64          `json:"target_seq"`
+	WrittenSeq    uint64          `json:"written_seq"`
+	WrittenStored time.Time       `json:"written_stored"`
+	CaughtUp      bool            `json:"caught_up"`
+	Missed        bool            `json:"missed"`
+	HeldSeq       uint64          `json:"held_seq"`
+	HeldStored    time.Time       `json:"held_stored"`
+	Error         string          `json:"error,omitempty"`
+	Gaps          []crGap         `json:"gaps,omitempty"`
+	Errors        []crFaultRecord `json:"-"`
+	prefix        *crKVPrefix
+	writer        *crJSONL
+}
+
+func (o *crBoundaryObserver) take(s crWriterState, at time.Time) {
+	o.WrittenSeq, o.WrittenStored, o.HeldSeq, o.HeldStored = s.last.seq, s.last.stored, s.flight.seq, s.flight.stored
+	o.CaughtUp = o.Error == "" && o.WrittenSeq >= o.TargetSeq
+	o.Missed = !o.covers(at)
+}
+
+type crPosition struct {
+	written      uint64
+	wholeThrough time.Time
+	caughtUp     bool
+	held         uint64
+	heldStored   time.Time
+}
+
+func (o crBoundaryObserver) position() crPosition {
+	p := crPosition{written: o.WrittenSeq, caughtUp: o.CaughtUp && o.WrittenSeq >= o.TargetSeq, held: o.HeldSeq, heldStored: o.HeldStored}
+	if o.Stream == crKVStream {
+		switch {
+		case o.prefix == nil:
+			p.wholeThrough = o.WrittenStored
+		case o.WrittenSeq >= o.prefix.last:
+			p.written, p.wholeThrough = o.prefix.last, o.prefix.stored
+		default:
+			p.wholeThrough = o.prefix.writtenStored
+		}
+		p.caughtUp = p.written >= o.TargetSeq
+		if p.held != p.written+1 {
+			p.held, p.heldStored = 0, time.Time{}
+		}
+	} else if !o.WrittenStored.IsZero() {
+		p.wholeThrough = o.WrittenStored.Add(-time.Nanosecond)
+	}
+	p.caughtUp = p.caughtUp && o.Error == ""
+	return p
 }
 
 func (o crBoundaryObserver) cut() uint64 {
+	written := o.position().written
 	if o.Error != "" {
-		return o.WrittenSeq
+		return written
 	}
-	return min(o.TargetSeq, o.WrittenSeq)
+	return min(o.TargetSeq, written)
 }
 
-func (o crBoundaryObserver) covered() bool {
-	return o.Error == "" && o.CaughtUp && o.WrittenSeq >= o.TargetSeq
+func (o crBoundaryObserver) tailFrom(at time.Time) time.Time {
+	p := o.position()
+	switch {
+	case p.caughtUp:
+		return at.Add(time.Nanosecond)
+	case o.Error == "" && p.held != 0:
+		return p.heldStored
+	}
+	return p.wholeThrough.Add(time.Nanosecond)
+}
+
+func (o crBoundaryObserver) covers(m time.Time) bool {
+	return o.tailFrom(m).After(m)
 }
 
 func (o crBoundaryObserver) problems(at time.Time) []string {
+	p := o.position()
 	var out []string
 	switch {
 	case o.Error != "":
-		out = append(out, fmt.Sprintf("observer %s did not read its target within %s of %s (%s), so it is cut at sequence %d, its own written position", o.Stream, crCatchUpBound, crTimeText(at), o.Error, o.WrittenSeq))
-	case !o.CaughtUp || o.Missed:
-		out = append(out, fmt.Sprintf("observer %s did not write every message its filter %s selects up to sequence %d within %s of %s", o.Stream, o.Filter, o.TargetSeq, crCatchUpBound, crTimeText(at)))
-	case o.CaughtUpAt.After(at.Add(crCatchUpBound)):
-		out = append(out, fmt.Sprintf("observer %s did not write every message its filter %s selects up to sequence %d within %s of %s: it wrote them at %s", o.Stream, o.Filter, o.TargetSeq, crCatchUpBound, crTimeText(at), crTimeText(o.CaughtUpAt)))
+		out = append(out, fmt.Sprintf("observer %s did not read its target within %s of %s (%s), so it is cut at sequence %d, its own written position", o.Stream, crCatchUpBound, crTimeText(at), o.Error, p.written))
+	case !o.covers(at):
+		out = append(out, fmt.Sprintf("observer %s did not write every message its filter %s selects that was stored by %s within %s of it: its target was sequence %d and it wrote up to sequence %d", o.Stream, o.Filter, crTimeText(at), crCatchUpBound, o.TargetSeq, p.written))
 	}
 	if len(o.Gaps) != 0 || len(o.Errors) != 0 {
 		out = append(out, fmt.Sprintf("observer %s recorded gaps=%d %+v among the sequences up to %d, and errors=%v up to %s", o.Stream, len(o.Gaps), o.Gaps, o.cut(), o.Errors, crTimeText(at)))
@@ -733,66 +870,24 @@ func (o *crStreamObserver) lastSelected(ctx context.Context) (uint64, error) {
 	return answer.Message.Seq, nil
 }
 
-func (o *crStreamObserver) reach(ctx context.Context, target uint64) (time.Time, bool) {
-	deadline, _ := ctx.Deadline()
-	for {
-		reached := o.last() >= target
-		now := time.Now()
-		if now.After(deadline) {
-			return time.Time{}, false
-		}
-		if reached {
-			return now.UTC(), true
-		}
+func (o *crStreamObserver) snapshot(at, deadline time.Time, catchUp bool) crBoundaryObserver {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	s := crBoundaryObserver{Stream: o.name, Filter: o.filter, writer: o.out}
+	target, err := o.lastSelected(ctx)
+	if err != nil {
+		s.Error = "read the target: " + err.Error()
+	}
+	s.TargetSeq = target
+	s.take(o.out.reached(deadline), at)
+	for catchUp && s.Missed && ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
-			return time.Time{}, false
 		case <-time.After(10 * time.Millisecond):
 		}
+		s.take(o.out.reached(deadline), at)
 	}
-}
-
-type crTarget struct {
-	seq uint64
-	err error
-}
-
-func (o *crStreamObserver) snapshot(at time.Time, target crTarget, wait time.Duration) crBoundaryObserver {
-	ctx, cancel := context.WithDeadline(context.Background(), at.Add(wait))
-	defer cancel()
-	s := crBoundaryObserver{Stream: o.name, Filter: o.filter}
-	if target.err != nil {
-		s.Missed, s.Error = true, "read the target: "+target.err.Error()
-	} else {
-		s.TargetSeq = target.seq
-		s.CaughtUpAt, s.CaughtUp = o.reach(ctx, target.seq)
-		s.Missed = !s.CaughtUp
-	}
-	s.WrittenSeq = o.record(o.filter).LastSeq
 	return s
-}
-
-func (o *crStreamObserver) tick() crBoundaryObserver {
-	r := o.record(o.filter)
-	return crBoundaryObserver{Stream: o.name, Filter: o.filter, TargetSeq: r.LastSeq, WrittenSeq: r.LastSeq}
-}
-
-func crCatchUp(observers []*crStreamObserver, wait time.Duration, mark func() time.Time) (time.Time, []crBoundaryObserver) {
-	targets := make([]crTarget, len(observers))
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	var wg sync.WaitGroup
-	for i, o := range observers {
-		wg.Go(func() { targets[i].seq, targets[i].err = o.lastSelected(ctx) })
-	}
-	wg.Wait()
-	cancel()
-	at := mark()
-	out := make([]crBoundaryObserver, len(observers))
-	for i, o := range observers {
-		wg.Go(func() { out[i] = o.snapshot(at, targets[i], wait) })
-	}
-	wg.Wait()
-	return at, out
 }
 
 func (o *crStreamObserver) stop() {

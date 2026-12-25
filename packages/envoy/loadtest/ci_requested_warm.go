@@ -95,7 +95,12 @@ func (c crCut) head(h crHeadEvent) bool      { return c.by(h.T) }
 func (c crCut) arrival(a crArrival) bool     { return c.by(a.Finished) }
 func (c crCut) webhook(d crWebhookLine) bool { return c.by(d.Done) }
 func (c crCut) lease(l crLeaseSample) bool   { return c.by(l.T) }
-func (c crCut) record(r crRecordRow) bool    { return r.Gap != nil || c.by(r.T) }
+func (c crCut) record(r crRecordRow) bool {
+	if r.Gap != nil {
+		return r.Gap.After.IsZero() || c.by(r.Gap.After)
+	}
+	return c.by(r.T)
+}
 
 type crKeepLine func(line []byte) (bool, error)
 
@@ -147,16 +152,19 @@ func (c crCut) logLines(file, process string, into *[]crLogLine) crKeepLine {
 	return func(line []byte) (bool, error) {
 		raw := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
 		l, timed, relevant, err := crLogLineOf(file, process, raw)
+		if err != nil {
+			return false, err
+		}
 		if timed {
 			at = l.T
 		}
 		if !c.by(at) {
 			return false, nil
 		}
-		if relevant && err == nil {
+		if relevant {
 			*into = append(*into, l)
 		}
-		return true, err
+		return true, nil
 	}
 }
 
@@ -225,7 +233,7 @@ func crSealWarm(out string, s crSeal) (crWarmCensus, error) {
 	if err := closeCopies(); err != nil {
 		return census, err
 	}
-	c := crCutOf(s.At, s.Observers)
+	c := crCutOf(s.At, ev.observers)
 	var manifest []crManifestFile
 	for _, src := range crSources {
 		cut := copies[src.file]
@@ -242,14 +250,17 @@ func crSealWarm(out string, s crSeal) (crWarmCensus, error) {
 		}
 		manifest = append(manifest, m)
 	}
+	ev.run = crWarmView(ev.run, s.At)
 	seals, _ := crReadSeals(out)
-	held := crSealsUpTo(seals, &s)
-	if len(held) == 0 || held[len(held)-1].Number != s.Number {
-		held = append(held, s)
+	if !slices.ContainsFunc(seals, func(x crSeal) bool { return x.Number == s.Number }) {
+		seals = append(seals, s)
 	}
-	j, invalid := crJudgeFrom(out, held, ev, crJudgeWarmSeal)
+	r := newCrSealReader(out)
+	r.read[crKeyOf(&s)] = ev
+	j, invalid, held := crJudgePhase(r, seals, s.At, &s, crJudgeWarmSeal)
+	selected, _ := r.run(held)
 	j.Invalid = crSettle(j, invalid)
-	crDecide(j, ev.run.Mode, len(j.Invalid) == 0)
+	crDecide(j, selected.Mode, len(j.Invalid) == 0)
 	run, err := crWriteManifested(dir, "run.json", s.At, ev.run, true)
 	if err != nil {
 		return census, err

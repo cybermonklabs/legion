@@ -232,6 +232,7 @@ type crEvidence struct {
 	failed        map[string]time.Time
 	late          []crLateLine
 	duringCut     func(t *testing.T, dir string)
+	beforeFinal   func(t *testing.T, dir string)
 	final         time.Time
 }
 
@@ -365,12 +366,12 @@ func crBuiltEvidence(mode string, firstHour, secondHour, coldHalfHour int) *crEv
 		Completed: true,
 	}
 	e.warmObservers = []crBoundaryObserver{
-		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true, CaughtUpAt: w.Add(40 * time.Millisecond)},
-		{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true, CaughtUpAt: w.Add(60 * time.Millisecond)},
+		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true},
+		{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true},
 	}
 	e.coldObservers = []crBoundaryObserver{
-		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true, CaughtUpAt: o.Add(40 * time.Millisecond)},
-		{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true, CaughtUpAt: o.Add(60 * time.Millisecond)},
+		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true},
+		{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true},
 	}
 	e.leases = []crLeaseSample{{T: t0.Add(-10 * time.Minute)}, {T: t0.Add(5 * time.Second), Holder: crDispatchA, Holders: 1}, {T: kill.Add(30 * time.Second), Holder: crDispatchB, Holders: 1}}
 	e.listenerLog(t0.Add(-11*time.Minute), crListenerGuardOn, "verify_via_dispatch", true)
@@ -850,7 +851,7 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 		switch s.kind {
 		case crSealKindWarm:
 			var w crSeal
-			if w, err = sealer.seal(s.kind, s.at, e.catchUp(dir, e.warmObservers, s.at), ""); err == nil {
+			if w, err = crSealAt(sealer, s.kind, s.at, e.catchUp(dir, e.warmObservers, s.at), ""); err == nil {
 				if e.duringCut != nil {
 					e.duringCut(t, dir)
 				}
@@ -861,11 +862,11 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 				}
 			}
 		case crSealKindRetain:
-			_, err = sealer.seal(s.kind, s.at, e.tick(dir, s.at), e.run.WarmCensus.SHA256)
+			_, err = crSealAt(sealer, s.kind, s.at, e.tick(dir, s.at), e.run.WarmCensus.SHA256)
 		case crSealKindCold:
-			_, err = sealer.seal(s.kind, s.at, e.catchUp(dir, e.coldObservers, s.at), "")
+			_, err = crSealAt(sealer, s.kind, s.at, e.catchUp(dir, e.coldObservers, s.at), "")
 		default:
-			_, err = sealer.seal(s.kind, s.at, e.tick(dir, s.at), "")
+			_, err = crSealAt(sealer, s.kind, s.at, e.tick(dir, s.at), "")
 		}
 		restore()
 		if err != nil {
@@ -877,6 +878,9 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 	}
 	if !e.final.IsZero() {
 		e.appendRecord(writeRecord, rows, e.final, e.final)
+		if e.beforeFinal != nil {
+			e.beforeFinal(t, dir)
+		}
 		if _, err := crSealFinal(dir, e.final); err != nil {
 			t.Fatal(err)
 		}
@@ -884,6 +888,10 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 	if err := crWriteJSON(filepath.Join(dir, "run.json"), e.run); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func crSealAt(s *crSealer, kind string, at time.Time, observers []crBoundaryObserver, archive string) (crSeal, error) {
+	return s.write(crSeal{Kind: kind, At: at, Sources: s.sources(at, at.Add(s.bound), observers), Observers: observers, Archive: archive})
 }
 
 func crAppendRows(t *testing.T, path string, rows []crRecordRow) {

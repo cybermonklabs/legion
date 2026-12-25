@@ -50,9 +50,19 @@ func (e *crEvidence) lateColdExit(t *testing.T) {
 func (e *crEvidence) missWarmCatchUp(stream string) {
 	for i := range e.warmObservers {
 		o := &e.warmObservers[i]
-		if o.Stream == stream {
-			o.CaughtUp, o.Missed, o.CaughtUpAt = false, true, time.Time{}
+		if o.Stream != stream {
+			continue
 		}
+		o.CaughtUp, o.Missed = false, true
+		if stream != crKVStream {
+			continue
+		}
+		for _, row := range e.kv {
+			if !row.T.After(e.run.WarmEnd) {
+				o.TargetSeq = max(o.TargetSeq, row.Rev)
+			}
+		}
+		o.WrittenSeq = o.TargetSeq - 1
 	}
 }
 
@@ -379,7 +389,7 @@ func TestCIRequestedAFailedKVTargetReadCutsAtTheObserversWrittenPosition(t *test
 	e.request(open, e.run.WarmEnd.Add(-3*time.Minute))
 	for i := range e.warmObservers {
 		if o := &e.warmObservers[i]; o.Stream == crKVStream {
-			o.Error, o.Missed, o.CaughtUp, o.CaughtUpAt = "read the target: planted", true, false, time.Time{}
+			o.Error, o.Missed, o.CaughtUp = "read the target: planted", true, false
 		}
 	}
 	j := e.judge(t)
@@ -400,14 +410,10 @@ func TestCIRequestedACatchUpPastItsThirtySecondsIsMissed(t *testing.T) {
 		verdict string
 		reason  string
 	}{
-		{"a target first reached just past W + 30 s", func(e *crEvidence) {
-			e.warmObservers[0].CaughtUpAt = e.run.WarmEnd.Add(crCatchUpBound + time.Nanosecond)
-		}, "INVALID", "warm phase INVALID: observer " + crKVStream + " did not write every message"},
-		{"a target reached at W + 30 s", func(e *crEvidence) {
-			e.warmObservers[0].CaughtUpAt = e.run.WarmEnd.Add(crCatchUpBound)
-		}, "FIXED_PASS", ""},
-		{"a target first reached just past O + 30 s", func(e *crEvidence) {
-			e.coldObservers[1].CaughtUpAt = e.run.ObservationEnd.Add(crCatchUpBound + time.Nanosecond)
+		{"a KV target its writer had not reached by W + 30 s", func(e *crEvidence) { e.missWarmCatchUp(crKVStream) },
+			"INVALID", "warm phase INVALID: observer " + crKVStream + " did not write every message"},
+		{"a notification target its writer had not reached by O + 30 s", func(e *crEvidence) {
+			e.coldObservers[1].CaughtUp, e.coldObservers[1].Missed = false, true
 		}, "INVALID", "cold phase INVALID: observer notifications did not write every message"},
 		{"an arm that reached O with no catch-up recorded there", func(e *crEvidence) { e.coldObservers = nil },
 			"INVALID", "cold phase INVALID: no cold catch-up was recorded at O"},
@@ -470,6 +476,40 @@ func TestCIRequestedAWarmFailureAtWStaysFinalThroughALaterHarnessFault(t *testin
 			entry := crEntryOf(t, j.Cold, "give_up", n)
 			if !entry.Fails || !entry.Written.Equal(written) || entry.Final != row.coldFinal || entry.Stands != row.coldFinal {
 				t.Errorf("appended give-up entry %+v; the post-W give-up of the W-3 episode is judged there, final %t", entry, row.coldFinal)
+			}
+		})
+	}
+}
+
+func TestCIRequestedWithNoMatchingRunRecordTheRetainedWarmCensusGivesTheModeAndInputs(t *testing.T) {
+	t.Parallel()
+	const n = 1_000_069
+	for _, row := range []struct {
+		name     string
+		evidence func() *crEvidence
+		verdict  string
+		reason   string
+	}{
+		{"a scored run keeps its frozen open_at_end failure", func() *crEvidence { return crValidEvidence("fixed") }, "FIXED_FAIL", "no seal holds a run record that matches it"},
+		{"a preflight is never a scored failure", func() *crEvidence { return crPreflightEvidence("fixed") }, "PREFLIGHT_INVALID", "a preflight record proves the machinery only"},
+		{"a run whose own inputs depart from v28's is INVALID", func() *crEvidence {
+			e := crValidEvidence("fixed")
+			e.run.Options.Inputs.OpenHeads, e.run.Options.Inputs.StampedHeads = 1746, 1052
+			return e
+		}, "INVALID", "-open-heads is 1746, not Verification v28's 1747"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := row.evidence()
+			e.answer(n, e.request(n, e.run.WarmEnd.Add(-4*time.Minute)), e.run.WarmEnd.Add(time.Minute))
+			dir := e.sealed(t)
+			if err := os.Remove(filepath.Join(dir, crFileRecord)); err != nil {
+				t.Fatal(err)
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, row.verdict, row.reason)
+			if entry := crEntryOf(t, j.Warm, crKeyVerify, n); entry.Outcome != "open_at_end" || !entry.Final {
+				t.Errorf("frozen warm entry %+v; the retained census holds it as a final open_at_end failure", entry)
 			}
 		})
 	}
@@ -673,7 +713,7 @@ func TestCIRequestedTheWarmVerdictIsReadFromTheRetainedArchive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(dir, e.warmObservers, e.run.WarmEnd), ""); err != nil {
+		if _, err := crSealAt(sealer, crSealKindWarm, e.run.WarmEnd, e.catchUp(dir, e.warmObservers, e.run.WarmEnd), ""); err != nil {
 			t.Fatal(err)
 		}
 		j, err := crJudgeRun(dir)

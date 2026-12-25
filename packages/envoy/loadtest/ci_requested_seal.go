@@ -17,14 +17,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const crSealDir = "seals"
-
-const crWriterStall = 5 * time.Second
 
 const (
 	crSealKindTick   = "tick"
@@ -90,7 +89,7 @@ var crSources = []crSource{
 	crRows(crFileColdPreparation, nil, true, func(ev *crEvidenceSet) *[]crArrival { return &ev.coldPrepared }, crCut.arrival),
 	crRows(crFileColdArrivals, nil, true, func(ev *crEvidenceSet) *[]crArrival { return &ev.coldArrivals }, crCut.arrival),
 	crRows(crFileLease, nil, false, func(ev *crEvidenceSet) *[]crLeaseSample { return &ev.leases }, crCut.lease),
-	crRows(crFileRecord, crEveryKind, false, func(ev *crEvidenceSet) *[]crRecordRow { return &ev.records }, crCut.record),
+	crRows(crFileRecord, crEveryKind, false, func(ev *crEvidenceSet) *[]crRecordRow { return &ev.records }, crRecordKept),
 	crLog("listener", crVerifyKinds, false, func(ev *crEvidenceSet) *[]crLogLine { return &ev.listener }),
 	crLog(crDispatchA, crReadKinds, false, crDispatchSource),
 	crLog(crDispatchB, crReadKinds, false, crDispatchSource),
@@ -104,12 +103,14 @@ var crNonSources = []string{
 }
 
 type crSealedSource struct {
-	File   string    `json:"file"`
-	Bytes  int64     `json:"bytes"`
-	Lines  int64     `json:"lines"`
-	SHA256 string    `json:"sha256"`
-	Failed time.Time `json:"failed"`
-	Error  string    `json:"error,omitempty"`
+	File    string    `json:"file"`
+	Bytes   int64     `json:"bytes"`
+	Lines   int64     `json:"lines"`
+	SHA256  string    `json:"sha256"`
+	Reached time.Time `json:"reached"`
+	Failed  time.Time `json:"failed"`
+	Error   string    `json:"error,omitempty"`
+	Stalled bool      `json:"stalled,omitempty"`
 }
 
 type crSeal struct {
@@ -119,7 +120,7 @@ type crSeal struct {
 	Sources   []crSealedSource     `json:"sources"`
 	Observers []crBoundaryObserver `json:"observers"`
 	Archive   string               `json:"archive_sha256,omitempty"`
-	cutAtW    bool
+	cutFrom   time.Time
 }
 
 func (s *crSeal) source(file string) crSealedSource {
@@ -132,12 +133,12 @@ func (s *crSeal) source(file string) crSealedSource {
 }
 
 func (s *crSeal) caughtUp() bool {
-	return !s.cutAtW && (s.Kind == crSealKindWarm || s.Kind == crSealKindCold || s.Kind == crSealKindExit)
+	return s.cutFrom.IsZero() && (s.Kind == crSealKindWarm || s.Kind == crSealKindCold || s.Kind == crSealKindExit)
 }
 
 func (s *crSeal) describe() string {
-	if s.cutAtW {
-		return fmt.Sprintf("seal %d (%s, cut at W %s)", s.Number, s.Kind, crTimeText(s.At))
+	if !s.cutFrom.IsZero() {
+		return fmt.Sprintf("seal %d (%s, cut at %s)", s.Number, s.Kind, crTimeText(s.At))
 	}
 	return fmt.Sprintf("seal %d (%s at %s)", s.Number, s.Kind, crTimeText(s.At))
 }
@@ -150,6 +151,10 @@ type crRecordRow struct {
 	Stream  string           `json:"stream,omitempty"`
 	Gap     *crGap           `json:"gap,omitempty"`
 	Note    *crFaultRecord   `json:"note,omitempty"`
+}
+
+func crRecordKept(c crCut, r crRecordRow) bool {
+	return (r.Gap == nil || r.Stream != crKVStream) && c.record(r)
 }
 
 func crFoldRecord(rows []crRecordRow, observers []crBoundaryObserver) (crRunRecord, []crBoundaryObserver) {
@@ -176,7 +181,9 @@ func crFoldRecord(rows []crRecordRow, observers []crBoundaryObserver) (crRunReco
 			switch {
 			case r.Stream == "" || o.Stream != r.Stream:
 			case r.Gap != nil && r.Gap.From <= o.cut():
-				o.Gaps = append(o.Gaps, *r.Gap)
+				if !slices.ContainsFunc(o.Gaps, func(g crGap) bool { return g.From == r.Gap.From && g.To == r.Gap.To }) {
+					o.Gaps = append(o.Gaps, *r.Gap)
+				}
 			case r.Note != nil:
 				o.Errors = append(o.Errors, *r.Note)
 			}
@@ -194,13 +201,14 @@ type crFileHash struct {
 	sha    hash.Hash
 	failed time.Time
 	err    string
+	held   *crSealedSource
 }
 
 func newCrFileHash() *crFileHash { return &crFileHash{sha: sha256.New()} }
 
 func (f *crFileHash) seal(path, file string, at time.Time) crSealedSource {
-	if f.err == "" {
-		if err := f.extend(path, -1); err != nil {
+	if f.held == nil && f.err == "" {
+		if err := f.extend(path); err != nil {
 			f.failed, f.err = at, err.Error()
 		}
 	}
@@ -208,27 +216,36 @@ func (f *crFileHash) seal(path, file string, at time.Time) crSealedSource {
 }
 
 func (f *crFileHash) sealed(file string) crSealedSource {
+	if f.held != nil {
+		s := *f.held
+		s.File = file
+		return s
+	}
 	return crSealedSource{File: file, Bytes: f.bytes, Lines: f.lines, SHA256: hex.EncodeToString(f.sha.Sum(nil)), Failed: f.failed, Error: f.err}
 }
 
-func (f *crFileHash) resume(path string, earlier crSealedSource, at time.Time) {
-	if earlier.Bytes == 0 && earlier.Error == "" {
+func (f *crFileHash) resume(path string, earlier crSealedSource, keep crKeepLine) {
+	terminal := earlier.Error != "" && !earlier.Stalled
+	if terminal || crReadSealedSource(path, earlier, keep, f.add) != "" {
+		f.held = &earlier
 		return
 	}
-	err := f.extend(path, earlier.Bytes)
-	switch {
-	case earlier.Error != "":
-		f.failed, f.err = earlier.Failed, earlier.Error
-	case err != nil:
-		f.failed, f.err = at, err.Error()
-	case f.bytes != earlier.Bytes || f.lines != earlier.Lines || hex.EncodeToString(f.sha.Sum(nil)) != earlier.SHA256:
-		f.failed, f.err = at, fmt.Sprintf("%s does not hold the %d bytes with sha256 %s an earlier seal holds", path, earlier.Bytes, earlier.SHA256)
+	if earlier.Stalled {
+		if err := f.extend(path); err != nil || f.lines == earlier.Lines {
+			f.held = &earlier
+		}
 	}
 }
 
-func (f *crFileHash) extend(path string, limit int64) error {
+func (f *crFileHash) add(line []byte) {
+	f.sha.Write(line)
+	f.bytes += int64(len(line))
+	f.lines++
+}
+
+func (f *crFileHash) extend(path string) error {
 	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) && f.bytes == 0 && limit < 0 {
+	if errors.Is(err, fs.ErrNotExist) && f.bytes == 0 {
 		return nil
 	}
 	if err != nil {
@@ -239,17 +256,10 @@ func (f *crFileHash) extend(path string, limit int64) error {
 	if err != nil {
 		return err
 	}
-	end := info.Size()
-	if limit >= 0 {
-		if end < limit {
-			return fmt.Errorf("%s holds %d bytes, fewer than the %d an earlier seal holds", path, end, limit)
-		}
-		end = limit
+	if info.Size() < f.bytes {
+		return fmt.Errorf("%s holds %d bytes, fewer than the %d an earlier seal holds", path, info.Size(), f.bytes)
 	}
-	if end < f.bytes {
-		return fmt.Errorf("%s holds %d bytes, fewer than the %d an earlier seal holds", path, end, f.bytes)
-	}
-	r := bufio.NewReaderSize(io.NewSectionReader(file, f.bytes, end-f.bytes), 64<<10)
+	r := bufio.NewReaderSize(io.NewSectionReader(file, f.bytes, info.Size()-f.bytes), 64<<10)
 	for {
 		line, err := crReadLine(r)
 		if errors.Is(err, io.EOF) {
@@ -258,17 +268,18 @@ func (f *crFileHash) extend(path string, limit int64) error {
 		if err != nil {
 			return err
 		}
-		f.sha.Write(line)
-		f.bytes += int64(len(line))
-		f.lines++
+		f.add(line)
 	}
 }
 
 type crSealer struct {
+	mu      sync.Mutex
 	dir     string
 	next    int
 	writers map[string]*crJSONL
 	logs    map[string]*crFileHash
+	bound   time.Duration
+	now     func() time.Time
 }
 
 func newCrSealer(dir string, writers map[string]*crJSONL) (*crSealer, error) {
@@ -280,7 +291,7 @@ func newCrSealer(dir string, writers map[string]*crJSONL) (*crSealer, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &crSealer{dir: dir, next: 1, writers: writers, logs: map[string]*crFileHash{}}
+	s := &crSealer{dir: dir, next: 1, writers: writers, logs: map[string]*crFileHash{}, bound: crCatchUpBound, now: func() time.Time { return time.Now().UTC() }}
 	for _, e := range entries {
 		number, _, _ := strings.Cut(e.Name(), "-")
 		if n, err := strconv.Atoi(number); err == nil && n >= s.next {
@@ -295,21 +306,74 @@ func newCrSealer(dir string, writers map[string]*crJSONL) (*crSealer, error) {
 	return s, nil
 }
 
-func (s *crSealer) seal(kind string, at time.Time, observers []crBoundaryObserver, archive string) (crSeal, error) {
-	return s.write(crSeal{Kind: kind, At: at, Sources: s.sources(at), Observers: observers, Archive: archive})
+func (s *crSealer) boundary(kind string, observers []*crStreamObserver, mark func(at time.Time), archive string) (crSeal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, release := s.stamp()
+	defer release()
+	seal := crSeal{Kind: kind, At: at, Archive: archive}
+	deadline := at.Add(s.bound)
+	marked := make(chan struct{})
+	go func() {
+		if mark != nil {
+			mark(at)
+		}
+		close(marked)
+	}()
+	seal.Observers = crObserve(at, deadline, observers, seal.caughtUp())
+	var late error
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-marked:
+	case <-timer.C:
+		select {
+		case <-marked:
+		default:
+			late = fmt.Errorf("the %s seal's record write did not end within %s of its moment", kind, s.bound)
+		}
+	}
+	seal.Sources = s.sources(at, deadline, seal.Observers)
+	written, err := s.write(seal)
+	return written, errors.Join(err, late)
 }
 
-func (s *crSealer) sources(at time.Time) []crSealedSource {
-	deadline := at.Add(crCatchUpBound)
-	if least := time.Now().Add(crWriterStall); least.After(deadline) {
-		deadline = least
+func (s *crSealer) stamp() (time.Time, func()) {
+	releases := make([]func(), 0, len(s.writers))
+	for _, w := range s.writers {
+		releases = append(releases, w.hold())
 	}
+	return s.now(), func() {
+		for _, release := range releases {
+			release()
+		}
+	}
+}
+
+func crObserve(at, deadline time.Time, observers []*crStreamObserver, catchUp bool) []crBoundaryObserver {
+	observed := make([]crBoundaryObserver, len(observers))
+	var wg sync.WaitGroup
+	for i, o := range observers {
+		wg.Go(func() { observed[i] = o.snapshot(at, deadline, catchUp) })
+	}
+	wg.Wait()
+	return observed
+}
+
+func (s *crSealer) sources(at, deadline time.Time, observers []crBoundaryObserver) []crSealedSource {
 	out := make([]crSealedSource, 0, len(crSources))
 	for _, src := range crSources {
-		if w := s.writers[src.file]; w != nil {
-			out = append(out, w.sealed(src.file, deadline))
-		} else {
+		w := s.writers[src.file]
+		if w == nil {
 			out = append(out, s.logs[src.file].seal(filepath.Join(s.dir, src.file), src.file, at))
+			continue
+		}
+		state := w.sealed(at, deadline, s.now)
+		out = append(out, state.source(src.file))
+		for i := range observers {
+			if observers[i].writer == w {
+				observers[i].take(state, at)
+			}
 		}
 	}
 	return out
@@ -324,6 +388,8 @@ func (s *crSealer) write(seal crSeal) (crSeal, error) {
 	return seal, nil
 }
 
+const crNoTarget = "no target: the wrapper's final seal has no live observer to read one"
+
 func crSealFinal(dir string, at time.Time) (crSeal, error) {
 	sealer, err := newCrSealer(dir, nil)
 	if err != nil {
@@ -332,16 +398,16 @@ func crSealFinal(dir string, at time.Time) (crSeal, error) {
 	if seals, _ := crReadSeals(dir); len(seals) > 0 {
 		earlier := &seals[len(seals)-1]
 		for _, src := range crSources {
-			sealer.logs[src.file].resume(filepath.Join(dir, src.file), earlier.source(src.file), at)
+			sealer.logs[src.file].resume(filepath.Join(dir, src.file), earlier.source(src.file), src.rows(&crEvidenceSet{}, crWholeCut))
 		}
 	}
-	seal := crSeal{Kind: crSealKindFinal, At: at, Sources: sealer.sources(at)}
-	kv := crLastWritten(dir, seal.source(crFileKV), at, func(e crKVEntry) (uint64, time.Time) { return e.Rev, e.T })
-	notes := crLastWritten(dir, seal.source(crFileNotifications), at, func(n crNotification) (uint64, time.Time) { return n.Seq, n.T })
-	seal.Observers = []crBoundaryObserver{
-		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", TargetSeq: kv, WrittenSeq: kv},
-		{Stream: bus.Stream, Filter: crSettlementSubjects(), TargetSeq: notes, WrittenSeq: notes},
-	}
+	seal := crSeal{Kind: crSealKindFinal, At: at, Observers: []crBoundaryObserver{
+		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", Error: crNoTarget},
+		{Stream: bus.Stream, Filter: crSettlementSubjects(), Error: crNoTarget},
+	}}
+	seal.Sources = sealer.sources(at, at.Add(crCatchUpBound), seal.Observers)
+	seal.Observers[0].WrittenSeq = crLastWritten(dir, seal.source(crFileKV), at, func(e crKVEntry) (uint64, time.Time) { return e.Rev, e.T })
+	seal.Observers[1].WrittenSeq = crLastWritten(dir, seal.source(crFileNotifications), at, func(n crNotification) (uint64, time.Time) { return n.Seq, n.T })
 	return sealer.write(seal)
 }
 
@@ -432,25 +498,77 @@ type crSourceFault struct {
 
 func (f crSourceFault) describe() string { return "source " + f.file + " " + f.reason }
 
+type crKVPrefix struct {
+	last          uint64
+	stored        time.Time
+	holes         []crGap
+	written       uint64
+	writtenStored time.Time
+}
+
+func (p *crKVPrefix) add(e crKVEntry) bool {
+	if p.last != 0 && e.Rev > p.last+1 {
+		p.holes = append(p.holes, crGap{From: p.last + 1, To: e.Rev - 1, After: p.stored})
+	}
+	if e.Rev == p.written {
+		p.writtenStored = e.T
+	}
+	p.last, p.stored = e.Rev, e.T
+	return true
+}
+
 func crReadSealed(dir string, s *crSeal, tee func(src crSource) func(line []byte)) *crEvidenceSet {
 	ev := &crEvidenceSet{at: s.At, caughtUp: s.caughtUp()}
-	c := crCutOf(s.At, s.Observers)
+	observers := slices.Clone(s.Observers)
+	c := crCutOf(s.At, observers)
 	for _, src := range crSources {
 		var each func(line []byte)
 		if tee != nil {
 			each = tee(src)
 		}
 		sealed := s.source(src.file)
-		if problem := crReadSealedSource(filepath.Join(dir, src.file), sealed, src.rows(ev, c), each); problem != "" {
+		var prefix *crKVPrefix
+		var keep crKeepLine
+		if src.file == crFileKV {
+			kv, _ := crKVAt(observers)
+			prefix = &crKVPrefix{written: kv.WrittenSeq}
+			keep = crKeepInto(&ev.kv, prefix.add)
+		} else {
+			keep = src.rows(ev, c)
+		}
+		problem := crReadSealedSource(filepath.Join(dir, src.file), sealed, keep, each)
+		if problem != "" {
 			ev.sources = append(ev.sources, crSourceFault{file: src.file, kinds: src.kinds, reason: problem})
 		}
 		if sealed.Error != "" {
 			ev.sources = append(ev.sources, crSourceFault{file: src.file, kinds: src.kinds, from: sealed.Failed,
 				reason: fmt.Sprintf("holds its rows only up to its writer's failure at %s: %s", crTimeText(sealed.Failed), sealed.Error)})
 		}
+		if prefix == nil {
+			continue
+		}
+		for i := range observers {
+			if o := &observers[i]; o.Stream == crKVStream {
+				o.prefix, o.Gaps, o.WrittenStored = nil, nil, time.Time{}
+				if problem == "" {
+					o.prefix, o.Gaps = prefix, prefix.holes
+				}
+			}
+		}
+		c = crCutOf(s.At, observers)
+		ev.kv = slices.DeleteFunc(ev.kv, func(e crKVEntry) bool { return !c.kv(e) })
 	}
 	slices.SortStableFunc(ev.dispatch, func(a, b crLogLine) int { return a.T.Compare(b.T) })
-	ev.run, ev.observers = crFoldRecord(ev.records, s.Observers)
+	var gaps []crRecordRow
+	for i := range observers {
+		for _, g := range observers[i].Gaps {
+			if row := (crRecordRow{Stream: observers[i].Stream, Gap: &g}); c.record(row) {
+				gaps = append(gaps, row)
+			}
+		}
+		observers[i].Gaps = nil
+	}
+	ev.run, ev.observers = crFoldRecord(append(gaps, ev.records...), observers)
 	return ev
 }
 
@@ -495,25 +613,6 @@ func crReadSealedSource(path string, sealed crSealedSource, keep crKeepLine, eac
 		return "holds a line inside the seal that does not decode: " + undecodable.Error()
 	}
 	return ""
-}
-
-func crKindFiles(kind string) []string {
-	var files []string
-	for _, src := range crSources {
-		if slices.Contains(src.kinds, kind) {
-			files = append(files, src.file)
-		}
-	}
-	return files
-}
-
-func crSealHolds(dir string, s *crSeal, files ...string) bool {
-	for _, src := range crSources {
-		if slices.Contains(files, src.file) && crReadSealedSource(filepath.Join(dir, src.file), s.source(src.file), src.rows(&crEvidenceSet{}, crWholeCut), nil) != "" {
-			return false
-		}
-	}
-	return true
 }
 
 var crWholeCut = crCut{At: time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC), KV: ^uint64(0), Notes: ^uint64(0)}
