@@ -10,7 +10,7 @@ import {
 
 interface Rules<State> {
   readonly name: string;
-  readonly start: (cursor: string | undefined) => State;
+  readonly start: (cursor: string | undefined, of?: string) => State;
   readonly step: (
     state: State,
     event: PagingEvent
@@ -83,6 +83,7 @@ const keptAtCc842b86: Rules<Kept> = {
 type Shown = "more" | "loading" | "failed" | "end";
 
 class Spec {
+  of: string | undefined;
   cursor: string | undefined;
   drawn = false;
   query: PagingQuery = "idle";
@@ -116,7 +117,16 @@ class Spec {
   apply(event: PagingEvent): void {
     switch (event.type) {
       case "observed":
-        if (event.cursor !== this.cursor) this.pressed = undefined;
+        if (event.of !== this.of) {
+          this.of = event.of;
+          this.asked.clear();
+          this.pressed = undefined;
+          this.refused = false;
+          this.inFlight = undefined;
+          this.inFlightByPress = false;
+        } else if (event.cursor !== this.cursor) {
+          this.pressed = undefined;
+        }
         this.cursor = event.cursor;
         this.drawn = event.drawn;
         this.query = event.query;
@@ -238,6 +248,7 @@ function seeded(seed: number): () => number {
 }
 
 const CURSORS = [undefined, "1", "2", "3", "4", "5"] as const;
+const LISTS = [undefined, "A", "B"] as const;
 const QUERIES: readonly PagingQuery[] = ["idle", "idle", "fetching", "paused"];
 
 function sequence<State>(rules: Rules<State>, seed: number, length: number): PagingEvent[] {
@@ -252,6 +263,7 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
       {
         cursor: random() < 0.6 ? spec.cursor : pick(CURSORS),
         drawn: random() < 0.6,
+        of: random() < 0.85 ? spec.of : pick(LISTS),
         query: pick(QUERIES),
         type: "observed",
       },
@@ -353,7 +365,7 @@ test("the model offers only the controls the list draws: no press while loading 
   expect(judge(reducer, [{ type: "retry" }])).toBe("invalid");
   expect(
     judge(reducer, [
-      { cursor: "1", drawn: false, query: "idle", type: "observed" },
+      { cursor: "1", drawn: false, of: "A", query: "idle", type: "observed" },
       { type: "retry" },
     ])
   ).toBe("invalid");
@@ -375,12 +387,12 @@ test("the model finds cc842b86's paging asking again after a refused page (I2), 
 
 test("the review's case: after a failed Retry the reducer asks for nothing until the next Retry", () => {
   const events: PagingEvent[] = [
-    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+    { cursor: "1", drawn: true, of: "A", query: "idle", type: "observed" },
     { cursor: "1", outcome: "failed", type: "settled" },
-    { cursor: "3", drawn: true, query: "idle", type: "observed" },
+    { cursor: "3", drawn: true, of: "A", query: "idle", type: "observed" },
     { type: "retry" },
     { cursor: "3", outcome: "failed", type: "settled" },
-    { cursor: "3", drawn: true, query: "idle", type: "observed" },
+    { cursor: "3", drawn: true, of: "A", query: "idle", type: "observed" },
   ];
   let state = pagingStart(undefined);
   const requests: string[] = [];
@@ -397,10 +409,10 @@ test("the review's case: after a failed Retry the reducer asks for nothing until
 
 test("a load the live check skipped leaves its cursor askable at the next observation, where cc842b86 counted it as landed", () => {
   const events: PagingEvent[] = [
-    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+    { cursor: "1", drawn: true, of: "A", query: "idle", type: "observed" },
     { cursor: "1", outcome: "skipped", type: "settled" },
-    { cursor: "3", drawn: false, query: "idle", type: "observed" },
-    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+    { cursor: "3", drawn: false, of: "A", query: "idle", type: "observed" },
+    { cursor: "1", drawn: true, of: "A", query: "idle", type: "observed" },
   ];
   let state = pagingStart(undefined);
   const requests: string[] = [];
@@ -413,4 +425,46 @@ test("a load the live check skipped leaves its cursor askable at the next observ
   expect(judge(reducer, events)).toBeUndefined();
   const legacy = judge(keptAtCc842b86, events);
   expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I5");
+});
+
+function requestsOf(events: readonly PagingEvent[]): string[] {
+  let state = pagingStart(undefined, "A");
+  const requests: string[] = [];
+  for (const event of events) {
+    const stepped = pagingStep(state, event);
+    state = stepped.state;
+    if (stepped.request !== undefined) requests.push(stepped.request);
+  }
+  return requests;
+}
+
+test("the review's case: a changed filter leaves the same window, and its next page is read for the new list", () => {
+  const events: PagingEvent[] = [
+    { cursor: "50", drawn: true, of: "A", query: "idle", type: "observed" },
+    { cursor: "50", outcome: "landed", type: "settled" },
+    { cursor: "100", drawn: false, of: "A", query: "idle", type: "observed" },
+    { cursor: "50", drawn: true, of: "B", query: "idle", type: "observed" },
+  ];
+  expect(requestsOf(events)).toEqual(["50", "50"]);
+  expect(judge(reducer, events)).toBeUndefined();
+});
+
+test("the review's case: Load more on a changed filter is not taken for the old list's request", () => {
+  const events: PagingEvent[] = [
+    { cursor: "50", drawn: true, of: "A", query: "idle", type: "observed" },
+    { cursor: "50", outcome: "landed", type: "settled" },
+    { cursor: "50", drawn: false, of: "B", query: "idle", type: "observed" },
+    { type: "show-more" },
+  ];
+  expect(requestsOf(events)).toEqual(["50", "50"]);
+});
+
+test("a page that lands for the list the window has left is not taken for the new list", () => {
+  const events: PagingEvent[] = [
+    { cursor: "50", drawn: true, of: "A", query: "idle", type: "observed" },
+    { cursor: "50", drawn: true, of: "B", query: "idle", type: "observed" },
+    { cursor: "50", outcome: "landed", type: "settled" },
+    { cursor: "50", drawn: true, of: "B", query: "idle", type: "observed" },
+  ];
+  expect(requestsOf(events)).toEqual(["50", "50"]);
 });

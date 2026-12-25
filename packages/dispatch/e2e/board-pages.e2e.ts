@@ -2,6 +2,8 @@
  *  and searches; the rows read its list requests, the rank after a reload and the search hits */
 import { writeFile } from "node:fs/promises";
 
+import type { Route } from "@playwright/test";
+
 import { TIMING_MARK } from "../web/src/lib/timing-contract";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
@@ -153,6 +155,8 @@ const BOARD_OVERSCAN = 6;
 
 const NEAR_SIDEWAYS_PX = 640;
 
+const BOARD_PAGE_ROWS = 50;
+
 const MOST_CELL_CARDS =
   Math.ceil(WINDOW_VIEWPORT.height / BOARD_CARD_FLOOR_PX) + 2 * BOARD_OVERSCAN;
 
@@ -224,6 +228,11 @@ test("each Board column mounts one window of its cards, and a column far off scr
     box.scrollLeft = box.scrollWidth;
   });
   await expect(triage.locator("[data-board-card]")).toHaveCount(0);
+  const readsWhenClipped = reads.length;
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(1_000);
+  expect(reads, "a column clipped off screen read its next page").toHaveLength(readsWhenClipped);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await sideways.evaluate((box) => {
     box.scrollLeft = 0;
   });
@@ -241,4 +250,44 @@ test("each Board column mounts one window of its cards, and a column far off scr
     await expect(card).toBeInViewport();
     await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
   }
+
+  let refusal: Route | undefined;
+  await page.route("**/api/v1/issues/WIN-3", async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.fallback();
+      return;
+    }
+    refusal = route;
+  });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const moved = triage.getByRole("article", { name: "WIN-3 Card 3" });
+  await moved.focus();
+  await page.keyboard.press("Shift+L");
+  await expect.poll(() => refusal !== undefined).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.locator('[data-board-card="WIN-3"]')).toHaveCount(0);
+  await refusal?.fulfill({
+    body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
+    contentType: "application/json",
+    status: 409,
+  });
+  const restored = page.locator('[data-board-card="WIN-3"]');
+  await expect(restored, "the refused move left the focus outside the card").toBeFocused();
+  await expect(restored).toBeInViewport();
+  await page.unroute("**/api/v1/issues/WIN-3");
+
+  await page.reload();
+  await expect(triage.getByRole("article", { name: "WIN-1 Card 1" })).toBeVisible();
+  const readsBeforeTheWalk = reads.length;
+  await triage.getByRole("article", { name: "WIN-1 Card 1" }).focus();
+  for (let press = 0; press < BOARD_PAGE_ROWS + 2; press += 1) await page.keyboard.press("j");
+  const onTheNextPage = triage.getByRole("article", {
+    name: `WIN-${BOARD_PAGE_ROWS + 3} Card ${BOARD_PAGE_ROWS + 3}`,
+  });
+  await expect(onTheNextPage, "the walk stopped at the first page's last card").toBeFocused();
+  await expect(onTheNextPage).toBeInViewport();
+  expect(reads.length, "the walk crossed into a page the column had not read").toBeGreaterThan(
+    readsBeforeTheWalk
+  );
+  await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
 });
