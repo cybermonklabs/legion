@@ -2997,7 +2997,7 @@ module task_take_test_all {
     .then(M::mv("deliverReport", "D1"))
     .then(M::mvk("checkTake", "D2", "K1"))
     .then(M::reopenAs)
-    .expect(not(M::canMove(M::s, { kind: "checkLaunch", d: "D2", k: "K1" })) and M::p11 and M::s.checks.get("K1").holder == "D2" and M::s.attempt == 2)
+    .expect(not(M::canMove(M::s, { kind: "checkLaunch", d: "D2", k: "K1" })) and not(M::canMove(M::s, { kind: "checkTake", d: "D2", k: "K1" })) and M::p11 and M::s.checks.get("K1").holder == "D2" and M::s.attempt == 2)
 
   run checkTakesNewAttemptTest =
     M::init
