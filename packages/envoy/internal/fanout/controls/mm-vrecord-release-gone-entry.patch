@@ -1,0 +1,17 @@
+Control mm-vrecord-release-gone-entry of marks-v-record (4): the absence release counts a retained end (b) whose
+end key is gone, so beside a newer standing mark a late context of that binding is released and retires past its
+absence bound.
+It must fail TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWithItsEndKeyGone, then TestMarksVRecord4:
+go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWithItsEndKeyGone$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_absence.go
++++ b/packages/envoy/internal/fanout/scan/marks_absence.go
+@@ -100,7 +100,7 @@ func (p *Partition) readReleased(w protocol.Write) {
+ 	}
+ 	p.runs.Go(func() {
+ 		auth := l.leaderAuthority(p.running, key, st.Parts, st.Revision)
+-		record, read := l.keyNamedEnds(p.running, w.Session, standing.Record, auth)
++		record, read := standing.Record, true // Control mm-vrecord-release-gone-entry: the release counts every retained end (b), its end key unread.
+ 		if !read {
+ 			return
+ 		}
