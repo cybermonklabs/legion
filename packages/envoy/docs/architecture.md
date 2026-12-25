@@ -2503,8 +2503,10 @@ A daemon without a committed project wake record reads the shared subject alone.
 A daemon with the record also reads its project's subject, `private.<PROJECT>.notifications.legion.<project token>.wake` for a private project.
 It uses the retained stream identity and sequence from `/etc/legion-wake-trust/wake-trust.json`; it does not choose a boundary at boot.
 The daemon records the two copies as one event and holds the same boundary across restarts and give-up replay.
-It takes the project's privacy from that mount at each start, not from the committed boundary, and moves its project durable to the subject that privacy names with the durable's position kept.
-With a committed boundary and no mount that matches it, the daemon keeps project wake intake closed and logs the refusal at ERROR.
+It takes the project's privacy from that mount at each start, not from the committed boundary.
+When that privacy moves the project durable to the other subject, a daemon on fixed consumer names deletes the durable and creates it again on that subject from the first sequence after the boundary, and each wake it already applied is dropped by its event identity; a daemon on fresh consumer names holds no delete, so it keeps project wake intake closed and logs the refusal at ERROR.
+With a committed boundary and no mount that matches it, the daemon keeps project wake intake closed and logs both records at ERROR.
+A refused mount that still names a privacy points the closed durable at that privacy's subject without reading it, so the project's wakes wait there and the lane's stall alert sees them.
 
 ### Followed-topic wakes
 

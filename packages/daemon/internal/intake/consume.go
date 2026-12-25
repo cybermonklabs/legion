@@ -376,6 +376,9 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		}
 	}
 	created := existing.CachedInfo().Config
+	if spec.WakeTrustFile != "" && projectWakeFilterMoved(spec.Project, created, config) {
+		return recreateProjectWake(ctx, js, stream, pool, spec, remade, created, config)
+	}
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
 }

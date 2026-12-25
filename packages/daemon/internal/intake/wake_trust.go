@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -91,15 +92,29 @@ func (r WakeTrustRecord) validate(project string, info *jetstream.StreamInfo) er
 
 var errNoWakeTrustMount = errors.New("a project wake boundary is committed, but no wake trust record is mounted to give the project's privacy, so project wake intake stays closed")
 
-func refusedWakeTrustMount(err error) error {
-	return fmt.Errorf("mounted project wake trust record refused, so project wake intake stays closed: %w", err)
+type wakeTrustRefusal struct {
+	committed WakeTrustRecord
+	mounted   *WakeTrustRecord
+	reason    error
 }
+
+func (r *wakeTrustRefusal) Error() string {
+	mounted := "unreadable"
+	if m := r.mounted; m != nil {
+		mounted = fmt.Sprintf("project=%s stream=%s envoy_stream_id=%s last_sequence=%d private=%t", m.Project, m.Stream, m.StreamID, m.Sequence, m.Private)
+	}
+	return fmt.Sprintf("mounted project wake trust record refused, so project wake intake stays closed: %v (committed project=%s stream_id=%s boundary=%d; mounted %s)",
+		r.reason, r.committed.Project, r.committed.StreamID, r.committed.Sequence, mounted)
+}
+
+func (r *wakeTrustRefusal) Unwrap() error { return r.reason }
 
 func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (WakeTrustRecord, error) {
 	input, mountErr := readWakeTrustFile(file)
 	if mountErr == nil && input != nil {
 		mountErr = input.validate(project, info)
 	}
+	mounted := input
 	if mountErr != nil {
 		input = nil
 	}
@@ -127,11 +142,11 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 	case err != nil:
 		return WakeTrustRecord{}, err
 	case mountErr != nil:
-		return WakeTrustRecord{}, refusedWakeTrustMount(mountErr)
+		return WakeTrustRecord{}, &wakeTrustRefusal{committed: record, mounted: mounted, reason: mountErr}
 	case input == nil:
 		return WakeTrustRecord{}, errNoWakeTrustMount
 	case input.Sequence != record.Sequence:
-		return WakeTrustRecord{}, refusedWakeTrustMount(errors.New("wake trust record differs from the committed boundary"))
+		return WakeTrustRecord{}, &wakeTrustRefusal{committed: record, mounted: mounted, reason: errors.New("wake trust record differs from the committed boundary")}
 	}
 	record.Private = input.Private
 	return record, nil
@@ -148,26 +163,69 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
+	var refused *wakeTrustRefusal
+	if errors.As(err, &refused) && refused.mounted != nil {
+		closed := refused.committed
+		closed.Private = refused.mounted.Private
+		if _, _, pointErr := c.openProjectWakeDurable(ctx, closed); pointErr != nil {
+			err = errors.Join(err, fmt.Errorf("point the closed project wake durable at the mounted privacy: %w", pointErr))
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("validate and commit the project wake trust record: %w", err)
 	}
-	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
+	consumer, subject, err := c.openProjectWakeDurable(ctx, trust)
 	if err != nil {
 		return nil, err
 	}
 	name := projectWakeConsumerName(trust.Project)
-	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
-		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq: trust.Sequence + 1})
-	if err != nil {
-		return nil, fmt.Errorf("open the project wake durable: %w", err)
-	}
 	p := &projectWake{trust: trust, subject: subject, consumer: consumer,
 		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}}
 	c.projectWake.Store(p)
 	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence,
 		"private", trust.Private)
 	return p, nil
+}
+
+func (c *Consumers) openProjectWakeDurable(ctx context.Context, trust WakeTrustRecord) (jetstream.Consumer, string, error) {
+	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
+	if err != nil {
+		return nil, "", err
+	}
+	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: projectWakeConsumerName(trust.Project), FilterSubject: subject,
+		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq: trust.Sequence + 1})
+	if err != nil {
+		return nil, "", fmt.Errorf("open the project wake durable: %w", err)
+	}
+	return consumer, subject, nil
+}
+
+func projectWakeFilterMoved(project string, held, config jetstream.ConsumerConfig) bool {
+	return config.Durable == projectWakeConsumerName(project) && held.FilterSubject != config.FilterSubject
+}
+
+const projectWakeDeleteBound = 10 * time.Second
+
+func recreateProjectWake(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures,
+	held, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update wake_ack_floors set stream_seq = $3 where consumer = $1 and stream_id = $2 and stream_seq > $3`,
+			config.Durable, consumernames.StreamIdentity(stream.CachedInfo()), int64(config.OptStartSeq-1))
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("lower the stored floor of %s to its boundary before its subject moves: %w", config.Durable, err)
+	}
+	deleting, cancel := context.WithTimeout(ctx, projectWakeDeleteBound)
+	err := stream.DeleteConsumer(deleting, config.Durable)
+	cancel()
+	if err != nil && fault.NATS(fault.NATSConsumerDelete, err).Class != fault.Gone {
+		return nil, fmt.Errorf("delete %s (%s) to move it to subject family %s, which NATS does not answer when the daemon's NATS user lacks the grant: %w",
+			config.Durable, consumerDeleteSubject(config.Durable), projectWakeFamily(config.FilterSubject), err)
+	}
+	spec.Logger.Warn("intake: the project wake durable's privacy changed, so it was deleted and is created again on the other subject from the first sequence after the boundary; each wake it already applied is dropped by its event identity",
+		"consumer", config.Durable, "from_family", projectWakeFamily(held.FilterSubject), "to_family", projectWakeFamily(config.FilterSubject), "start", config.OptStartSeq)
+	return createConsumer(ctx, js, stream, pool, spec, remade, config)
 }
 
 // An absent mount neither establishes nor revokes a boundary, and project wake intake waits for a mount to give the project's privacy.
@@ -211,13 +269,16 @@ func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) 
 	return c.openProjectWake(work, stream.CachedInfo())
 }
 
-func logProjectWake(ctx context.Context, logger *slog.Logger, level slog.Level, text, consumer, subject string, metadata *jetstream.MsgMetadata, err error) {
-	family := "notifications.legion.*.wake"
+func projectWakeFamily(subject string) string {
 	if strings.HasPrefix(subject, "private.") {
-		family = "private.*.notifications.legion.*.wake"
+		return "private.*.notifications.legion.*.wake"
 	}
+	return "notifications.legion.*.wake"
+}
+
+func logProjectWake(ctx context.Context, logger *slog.Logger, level slog.Level, text, consumer, subject string, metadata *jetstream.MsgMetadata, err error) {
 	var fields [6]slog.Attr
-	fields[0], fields[1] = slog.String("consumer", consumer), slog.String("subject_family", family)
+	fields[0], fields[1] = slog.String("consumer", consumer), slog.String("subject_family", projectWakeFamily(subject))
 	attrs := fields[:2]
 	if metadata != nil {
 		attrs = append(attrs, slog.Uint64("stream_seq", metadata.Sequence.Stream),

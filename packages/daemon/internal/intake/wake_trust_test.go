@@ -324,7 +324,7 @@ func wakeTestRecord(seq uint64) WakeTrustRecord {
 	return WakeTrustRecord{Project: "CAPTURE", Stream: notificationStream, StreamID: wakeTestStreamID, Sequence: seq, Private: true}
 }
 
-func TestWakeTrustPrivacyFollowsTheMountOnTheSameDurable(t *testing.T) {
+func TestWakeTrustPrivacyChangeMovesTheProjectDurableToTheNewSubjectFromTheBoundary(t *testing.T) {
 	t.Parallel()
 	subjectOf := func(private bool) string {
 		if private {
@@ -348,12 +348,13 @@ func TestWakeTrustPrivacyFollowsTheMountOnTheSameDurable(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				pool := migratedPool(t)
-				spec := consumerSpec(&lockedBuffer{})
+				logs := &lockedBuffer{}
+				spec := consumerSpec(logs)
 				var js jetstream.JetStream
 				if fresh {
 					cutover(t, pool, consumernames.CutoverDone)
 					js = testnats.JetStream(t)
-					spec = freshSpec(t, &lockedBuffer{}, js)
+					spec = freshSpec(t, logs, js)
 				} else {
 					js = testnats.InProcessJetStream(t)
 				}
@@ -377,17 +378,47 @@ func TestWakeTrustPrivacyFollowsTheMountOnTheSameDurable(t *testing.T) {
 				mount := wakeTestRecord(boundary.Sequence)
 				mount.Private = change.from
 				writeWakeTrustRecord(t, spec.WakeTrustFile, mount)
-				applied := make(chan string, 4)
+				applied := make(chan string, 8)
+				storedFloor := func() uint64 {
+					t.Helper()
+					if fresh {
+						floor := selectionOf(t, pool, wakeTestProject).LastFloor
+						if floor == nil {
+							t.Fatal("the project wake selection records no floor")
+						}
+						return floor.Floor
+					}
+					var seq uint64
+					if err := pool.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2`,
+						wakeTestProject, wakeTestStreamID).Scan(&seq); err != nil {
+						t.Fatalf("read the stored project wake floor: %v", err)
+					}
+					return seq
+				}
 
 				first := openIntake(t, js, pool, spec)
-				physical := wakeTestProject
+				physical, shared := wakeTestProject, wakeTestShared
 				if fresh {
-					physical = currentName(t, pool, wakeTestProject)
+					physical, shared = currentName(t, pool, wakeTestProject), currentName(t, pool, wakeTestShared)
 				}
 				stop := runConsumers(t, first, wakeTestHandler(applied))
-				before := publishWakeTestFact(t, js, subjectOf(change.from), "before-the-change")
+				publishWakeTestFact(t, js, subjectOf(change.from), "before-the-change")
 				requireWakeTestFact(t, applied, "before-the-change")
-				assertAcknowledgedThrough(t, stream, physical, before)
+				carried := publishWakeTestFact(t, js, legionWakeSubject, "carried-on-both")
+				publishWakeTestFact(t, js, subjectOf(change.to), "carried-on-both")
+				publishWakeTestFact(t, js, subjectOf(change.to), "below-the-old-delivery")
+				above := publishWakeTestFact(t, js, subjectOf(change.from), "old-delivered-above")
+				firstApplied := []string{testwait.Receive(t, "a wake of the first start", applied), testwait.Receive(t, "a wake of the first start", applied)}
+				slices.Sort(firstApplied)
+				if !slices.Equal(firstApplied, []string{"carried-on-both", "old-delivered-above"}) {
+					t.Fatalf("first start applied %v; want the carried wake from the shared subject and the old-subject wake", firstApplied)
+				}
+				assertAcknowledgedThrough(t, stream, shared, carried)
+				assertAcknowledgedThrough(t, stream, physical, above)
+				first.saveWakeFloors(ctx, make(map[string]uint64))
+				if floor := storedFloor(); floor != above.Sequence {
+					t.Fatalf("stored floor after the first start = %d; want %d", floor, above.Sequence)
+				}
 				stop()
 				first.Close()
 				held := heldInfo(t, stream, physical)
@@ -401,21 +432,44 @@ func TestWakeTrustPrivacyFollowsTheMountOnTheSameDurable(t *testing.T) {
 				mount.Private = change.to
 				writeWakeTrustRecord(t, spec.WakeTrustFile, mount)
 				second := openIntake(t, js, pool, spec)
-				if fresh {
-					if current := currentName(t, pool, wakeTestProject); current != physical {
-						t.Fatalf("second start selected %s; want the same durable %s", current, physical)
-					}
-				}
 				moved := heldInfo(t, stream, physical)
-				if moved == nil || !moved.Created.Equal(held.Created) || moved.Config.FilterSubject != subjectOf(change.to) ||
-					moved.Config.OptStartSeq != boundary.Sequence+1 || moved.Delivered.Stream != held.Delivered.Stream ||
-					moved.AckFloor.Stream != held.AckFloor.Stream {
-					t.Fatalf("second start's durable %s = %+v;\nwant created %s, filter %q, start %d, delivered through %d and acknowledged through %d",
-						physical, moved, held.Created, subjectOf(change.to), boundary.Sequence+1, held.Delivered.Stream, held.AckFloor.Stream)
+				if fresh {
+					defer second.Close()
+					if line := logLine(logs.String(), `"level":"ERROR"`, "project wake intake refused", "the daemon's NATS grant has no consumer delete"); line == "" {
+						t.Fatalf("fresh naming did not refuse the move at ERROR, naming the refused delete:\n%s", logs)
+					}
+					if second.projectWake.Load() != nil || moved == nil || !moved.Created.Equal(held.Created) || moved.Config.FilterSubject != subjectOf(change.from) ||
+						moved.Delivered.Stream != held.Delivered.Stream || moved.AckFloor.Stream != held.AckFloor.Stream {
+						t.Fatalf("fresh naming moved or opened durable %s = %+v; want project intake closed and the durable as the first start left it", physical, moved)
+					}
+					if row := readBoundaryRow(); row != committed {
+						t.Fatalf("boundary row after the refused move = %+v; want the first start's row untouched, %+v", row, committed)
+					}
+					return
+				}
+				if moved == nil || moved.Config.FilterSubject != subjectOf(change.to) || moved.Config.OptStartSeq != boundary.Sequence+1 ||
+					moved.Delivered.Stream != boundary.Sequence || moved.AckFloor.Stream != boundary.Sequence || moved.NumPending != 3 {
+					t.Fatalf("second start's durable %s = %+v;\nwant filter %q, start %d, read again from boundary %d with the three new-subject wakes pending",
+						physical, moved, subjectOf(change.to), boundary.Sequence+1, boundary.Sequence)
+				}
+				if floor := storedFloor(); floor != boundary.Sequence {
+					t.Fatalf("stored floor after the change = %d; want boundary %d, so a lost durable reads the new subject again", floor, boundary.Sequence)
 				}
 				defer runConsumers(t, second, wakeTestHandler(applied))()
-				requireWakeTestFact(t, applied, "new-subject-after-the-change")
 				assertAcknowledgedThrough(t, stream, physical, after)
+				var again []string
+				for drained := false; !drained; {
+					select {
+					case report := <-applied:
+						again = append(again, report)
+					default:
+						drained = true
+					}
+				}
+				slices.Sort(again)
+				if !slices.Equal(again, []string{"below-the-old-delivery", "new-subject-after-the-change"}) {
+					t.Fatalf("second start applied %v; want the wake below the old delivery and the later wake once each, and the carried wake not again", again)
+				}
 				if row := readBoundaryRow(); row != committed {
 					t.Fatalf("boundary row after the second start = %+v; want the first start's row untouched, %+v", row, committed)
 				}
@@ -464,12 +518,24 @@ func TestWakeTrustRejectsInvalidMountsWithoutRevokingAValidBoundary(t *testing.T
 			} else {
 				writeWakeTrustRecord(t, spec.WakeTrustFile, replacement)
 			}
+			mounted := fmt.Sprintf("mounted project=CAPTURE stream=%s envoy_stream_id=%s last_sequence=%d private=true",
+				notificationStream, replacement.StreamID, replacement.Sequence)
+			if row.name == "malformed" {
+				mounted = "mounted unreadable"
+			}
 			applied := make(chan string, 2)
 			defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
-			if line := logLine(logs.String(), "level=ERROR", "mounted project wake trust record refused", row.refusal); line == "" {
-				t.Fatalf("boot did not report the rejected wake trust record:\n%s", logs)
+			if line := logLine(logs.String(), "level=ERROR", "mounted project wake trust record refused", row.refusal,
+				fmt.Sprintf("committed project=CAPTURE stream_id=%s boundary=%d", wakeTestStreamID, original.Sequence), mounted); line == "" {
+				t.Fatalf("boot did not report the rejected wake trust record with both records:\n%s", logs)
 			}
-			requireProjectWakeAbsent(t, stream)
+			if row.name == "malformed" {
+				requireProjectWakeAbsent(t, stream)
+			} else if held := heldInfo(t, stream, wakeTestProject); held == nil || held.Config.FilterSubject != wakeTestPrivate ||
+				held.NumPending != 1 || held.NumAckPending != 0 || held.AckFloor.Stream != original.Sequence {
+				t.Fatalf("closed durable after the refused mount = %+v; want the retained wake pending on %q over the unmoved floor %d",
+					held, wakeTestPrivate, original.Sequence)
+			}
 			writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(original.Sequence))
 			assertAcknowledgedThrough(t, stream, wakeTestProject, retained)
 			if held := heldInfo(t, stream, wakeTestProject); held == nil || held.Config.OptStartSeq != original.Sequence+1 {
@@ -483,6 +549,48 @@ func TestWakeTrustRejectsInvalidMountsWithoutRevokingAValidBoundary(t *testing.T
 			}
 		})
 	}
+}
+
+func TestWakeTrustARefusedMountPointsTheClosedDurableAtTheMountedPrivacy(t *testing.T) {
+	t.Parallel()
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	boundary := publishWakeTestFact(t, js, "notifications.legion.capture.wake", "at-the-boundary")
+	mount := wakeTestRecord(boundary.Sequence)
+	mount.Private = false
+	writeWakeTrustRecord(t, spec.WakeTrustFile, mount)
+	openIntake(t, js, pool, spec).Close()
+	waiting := publishWakeTestFact(t, js, wakeTestPrivate, "waiting-on-the-closed-durable")
+	refused := mount
+	refused.Private, refused.Sequence = true, waiting.Sequence
+	writeWakeTrustRecord(t, spec.WakeTrustFile, refused)
+	applied := make(chan string, 2)
+	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+	if line := logLine(logs.String(), "level=ERROR", "mounted project wake trust record refused",
+		fmt.Sprintf("committed project=CAPTURE stream_id=%s boundary=%d", wakeTestStreamID, boundary.Sequence),
+		fmt.Sprintf("mounted project=CAPTURE stream=%s envoy_stream_id=%s last_sequence=%d private=true",
+			notificationStream, wakeTestStreamID, waiting.Sequence)); line == "" {
+		t.Fatalf("boot did not report the refused mount with both records:\n%s", logs)
+	}
+	held := heldInfo(t, stream, wakeTestProject)
+	if held == nil || held.Config.FilterSubject != wakeTestPrivate || held.NumPending != 1 || held.NumAckPending != 0 ||
+		held.AckFloor.Stream != boundary.Sequence {
+		t.Fatalf("closed durable after a refused private mount = %+v; want the private wake pending on %q over floor %d",
+			held, wakeTestPrivate, boundary.Sequence)
+	}
+	select {
+	case report := <-applied:
+		t.Fatalf("closed project wake intake applied %q", report)
+	default:
+	}
+	mount.Private = true
+	writeWakeTrustRecord(t, spec.WakeTrustFile, mount)
+	assertAcknowledgedThrough(t, stream, wakeTestProject, waiting)
+	requireWakeTestFact(t, applied, "waiting-on-the-closed-durable")
 }
 
 func TestWakeTrustAnInvalidMountDoesNotAuthorizeIntake(t *testing.T) {

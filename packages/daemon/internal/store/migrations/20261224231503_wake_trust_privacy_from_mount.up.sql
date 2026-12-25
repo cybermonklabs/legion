@@ -2,11 +2,10 @@
 -- the project's privacy (INFRA-9380).
 --
 -- The daemon takes a project's privacy from the wake trust record mounted at each start, and moves
--- its project wake durable to the subject that privacy names, with the durable's position kept
--- (internal/intake's wakeTrustFor). A privacy stored beside the boundary would win over a project
--- that turned private after its boundary was committed, and keep that project's private wakes off
--- its durable. The row keeps the boundary alone: the stream identity and its sequence, which no
--- statement updates.
+-- its project wake durable to the subject that privacy names (internal/intake's wakeTrustFor). A
+-- privacy stored beside the boundary would win over a project that turned private after its
+-- boundary was committed, and keep that project's private wakes off its durable. The row keeps the
+-- boundary alone: the stream identity and its sequence, which no statement updates.
 --
 -- The way back below lets the release before this one read and insert the column again. It gives
 -- every row false, so it serves a rollback while no project is private: that release reads a

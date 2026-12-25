@@ -269,6 +269,11 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	if err != nil {
 		return nil, d.failed(logical, sel, operationUpdate, err)
 	}
+	if projectWakeFilterMoved(d.project, info.Config, config) {
+		_, err := durableServer{d}.Delete(ctx, current)
+		return nil, d.failed(logical, sel, consumernames.OperationDelete,
+			fmt.Errorf("move %s to subject family %s, which needs its delete and a new create: %w", current, projectWakeFamily(config.FilterSubject), err))
+	}
 	selected := d.physicalConfig(config, current)
 	selected.DeliverPolicy, selected.OptStartSeq, selected.OptStartTime = info.Config.DeliverPolicy, info.Config.OptStartSeq, info.Config.OptStartTime
 	consumer, err := js.UpdateConsumer(ctx, notificationStream, selected)

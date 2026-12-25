@@ -1,10 +1,15 @@
 kind: Changed
 body: >-
   A daemon takes its project's wake privacy from the mounted wake trust record at each
-  start, and moves its project wake durable to the matching subject with the durable's
-  position kept, so a project that turns private reads its private wakes. The committed
-  boundary no longer stores privacy. With a committed boundary and no matching mount,
-  project wake intake stays closed and the daemon logs why.
+  start. When the privacy changes, a daemon on fixed consumer names deletes its project
+  wake durable and creates it again on the matching subject from the first sequence after
+  the boundary, so a project that turns private reads its private wakes, and a wake it
+  already applied is not applied again; a daemon on fresh consumer names refuses the
+  change and keeps project wake intake closed.
+  The committed boundary no longer stores privacy. With a committed boundary and no
+  matching mount, project wake intake stays closed and the daemon logs both records; a
+  refused mount that names a privacy points the closed durable at that subject, so its
+  wakes wait there for the lane's stall alert.
 time: 2026-12-24T23:25:39Z
 custom:
     Issue: INFRA-9380
