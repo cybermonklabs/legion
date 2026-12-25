@@ -1,0 +1,17 @@
+forced-order.sh: nats-server v2.15.4, hooked by /legion/scratch/tmp/i8446/wt-c126-base/packages/envoy/internal/testnats/testdata/hooked/v2.15.4, in /legion/scratch/tmp/i8446/wt-c126-base/packages/envoy, built in a copy of /legion/scratch/tmp/i8446/wt-c126-base/go.work
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== PAUSE TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== CONT  TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window
+    stream_replicas_test.go:58: FORCED C-126: the first leader election of S-R3F-ATmHOo2f held on 2 members for 45s
+2026/12/25 07:58:54 WARN envoy nats stream has no leader yet, waiting stream=ENVOY_NOTIFICATIONS behind="the stream has no leader yet" retry_in=25ms
+2026/12/25 07:59:30 INFO envoy nats disconnected name=envoy
+2026/12/25 07:59:30 INFO envoy nats connection closed name=envoy
+2026/12/25 07:59:30 INFO envoy nats recovery cancelled name=envoy
+    stream_replicas_test.go:64: start the listener's stream with 3 replicas and byte limit 8388608: open ENVOY_NOTIFICATIONS: the stream had no leader that takes writes when the wait ended: the stream has no leader yet: the start's hang guard passed after 36s: context deadline exceeded
+C-126: the held create answered: nats: connection closed
+--- FAIL: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream (38.34s)
+    --- FAIL: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window (36.13s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	38.455s
